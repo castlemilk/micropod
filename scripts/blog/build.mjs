@@ -111,6 +111,11 @@ async function buildPost(file) {
 
 rmSync(OUT_DIR, { recursive: true, force: true });
 mkdirSync(OUT_DIR, { recursive: true });
+// Copy lightweight interactive Bklit-style chart runtime.
+writeFileSync(
+  join(OUT_DIR, "charts.js"),
+  readFileSync(join(HERE, "charts-client.js")),
+);
 // Static assets (generated thumbnails etc.) live in blog/assets — OUT_DIR is
 // wiped each build, so copy them through every time.
 const ASSETS_SRC = join(ROOT, "blog/assets");

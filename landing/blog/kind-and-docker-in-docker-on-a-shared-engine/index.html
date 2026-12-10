@@ -215,6 +215,447 @@
       .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
     }
 
+    /* Bklit-inspired SVG chart components (.bc-*) */
+    .bc {
+      overflow: visible;
+    }
+    .bc-head {
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm) var(--space-md);
+      flex-wrap: wrap;
+    }
+    .bc-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bc-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.3;
+    }
+    .bc-subtitle {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.35;
+    }
+    .bc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .bc-legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+    }
+    .bc-legend-btn:hover,
+    .bc-legend-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .bc-legend-btn--dim {
+      opacity: 0.42;
+    }
+    .bc-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-stage {
+      position: relative;
+      padding: var(--space-sm) var(--space-sm) var(--space-xs);
+      background: var(--color-paper);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+    }
+    .bc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .bc-grid-line {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+    }
+    .bc-axis-line {
+      stroke: var(--color-rule-2);
+      stroke-width: 1;
+    }
+    .bc-row-sep {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      opacity: 0.65;
+    }
+    .bc-tick {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-unit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-cat-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-commit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-h-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-sub-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-val-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-val-lbl--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-h-val {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-h-val--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-track {
+      fill: var(--color-paper-3);
+      opacity: 0.72;
+    }
+    .bc-dumbbell-track {
+      stroke: var(--color-rule);
+      stroke-width: 1.5;
+      stroke-dasharray: 2 3;
+    }
+    .bc-hover-band {
+      fill: var(--color-accent-wash);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .bc-group {
+      cursor: pointer;
+      outline: none;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc[data-has-active="true"] .bc-group:not([data-active="true"]) {
+      opacity: var(--bc-faded, 0.28);
+    }
+    .bc-group[data-active="true"] .bc-hover-band,
+    .bc-group:focus-visible .bc-hover-band {
+      opacity: 0.78;
+    }
+    .bc-series-dim {
+      opacity: 0.16 !important;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc-pill {
+      stroke-width: 1;
+    }
+    .bc-pill--win {
+      fill: var(--color-accent-wash);
+      stroke: var(--color-accent-2);
+    }
+    .bc-pill--warn {
+      fill: oklch(95% 0.04 27);
+      stroke: oklch(78% 0.11 27);
+    }
+    .bc-pill--neutral {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule-2);
+    }
+    .bc-pill--muted {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule);
+    }
+    .bc-pill-txt {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-pill-txt--win { fill: var(--color-accent-deep); }
+    .bc-pill-txt--warn { fill: var(--color-error); }
+    .bc-pill-txt--neutral { fill: var(--color-ink-2); }
+    .bc-pill-txt--muted { fill: var(--color-muted); }
+
+    .bc-ref-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-crosshair {
+      stroke: var(--color-accent);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .bc-pt-dot, .bc-pt-halo {
+      transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .bc-group[data-active="true"] .bc-pt-dot {
+      transform: scale(1.25);
+    }
+    .bc-group[data-active="true"] .bc-pt-halo {
+      transform: scale(1.35);
+      opacity: 0.28;
+    }
+
+    /* Concentric Radial Ring Cards (MetricRings) */
+    .bc-ring-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-xs);
+      padding: var(--space-xs);
+    }
+    @media (max-width: 44rem) {
+      .bc-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bc-ring-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: var(--space-sm) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-input);
+      background: var(--color-paper);
+      transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+    .bc-ring-card[data-active="true"],
+    .bc-ring-card:focus-visible {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .bc-ring-svg {
+      width: 118px;
+      height: 118px;
+      display: block;
+    }
+    .bc-ring-val {
+      font-family: var(--font-display);
+      font-size: 21px;
+      font-weight: 600;
+      fill: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-sub {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-ring-title {
+      margin-top: 6px;
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.25;
+    }
+    .bc-ring-nums {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-before { color: var(--color-muted); }
+    .bc-ring-arrow { color: var(--color-rule-2); }
+    .bc-ring-after { color: var(--color-ink); font-weight: 600; }
+
+    /* Floating Bklit-style graphite tooltip */
+    .bc-tooltip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      min-width: 196px;
+      max-width: 290px;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+      border: 1px solid var(--color-graphite-rule);
+      box-shadow: 0 10px 28px -6px oklch(15% 0.03 262 / 0.36);
+      font-size: 12px;
+      line-height: 1.4;
+      transition: transform 90ms var(--ease-out);
+    }
+    .bc-tip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .bc-tip-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      color: var(--color-graphite-ink);
+    }
+    .bc-tip-badge {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-tip-badge--win {
+      background: oklch(52% 0.19 258 / 0.28);
+      color: oklch(86% 0.09 252);
+    }
+    .bc-tip-badge--warn {
+      background: oklch(54% 0.19 27 / 0.32);
+      color: oklch(88% 0.09 27);
+    }
+    .bc-tip-badge--neutral,
+    .bc-tip-badge--muted {
+      background: oklch(100% 0 0 / 0.09);
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-sub {
+      margin-top: 2px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-rows {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-graphite-rule);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bc-tip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bc-tip-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-graphite-muted);
+      font-size: 11.5px;
+    }
+    .bc-tip-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-tip-val {
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-graphite-ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .bc-tip-row--win .bc-tip-val {
+      font-weight: 600;
+      color: #fff;
+    }
+    .bc-tip-meta {
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-footer {
+      padding: var(--space-xs) var(--space-md);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+
+    /* Subtle calm entrance motion (respects reduced-motion) */
+    .bc--will-enter .bc-anim-v {
+      transform: scaleY(0);
+    }
+    .bc--entered .bc-anim-v {
+      transform: scaleY(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-anim-h {
+      transform: scaleX(0);
+    }
+    .bc--entered .bc-anim-h {
+      transform: scaleX(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-circ);
+    }
+    .bc--entered .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-off);
+      transition: stroke-dashoffset 520ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bc--will-enter .bc-anim-v,
+      .bc--will-enter .bc-anim-h { transform: none; }
+      .bc--will-enter .bc-ring-arc { stroke-dashoffset: var(--bc-ring-off); }
+    }
+
     .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
     .sg-item {
       padding: var(--space-md);
@@ -398,10 +839,11 @@ docker run --rm alpine echo hi
 </ul>
 <p>Round 1 ran at load averages of 11 to 53 and holds every engine&#x27;s slowest one-node create; on a busier Mac every time here would be longer. For 92 s during round 7 the Mac&#x27;s own rig restarted, so a few Docker Desktop and Colima samples and that round&#x27;s docker-in-docker samples ran without its load. The benchmark write-up lists both events.</p>
 <h2>Timings</h2>
+<figure class="fig bc bc--bar-v" data-bklit-chart="bar-v" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Four-engine stock kind comparison on Gamma (8 vCPU, 16 GiB, median of 11 rounds)</span><span class="bc-subtitle">Seconds, lower is better. Click any engine in the legend to isolate its bars; hover any group for exact four-engine timings.</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>Micropod</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>OrbStack 2.2.5</span></button><button type="button" class="bc-legend-btn" data-series-toggle="2" aria-pressed="false"><span class="bc-swatch" style="background:oklch(54% 0.13 160)"></span><span>Docker Desktop</span></button><button type="button" class="bc-legend-btn" data-series-toggle="3" aria-pressed="false"><span class="bc-swatch" style="background:oklch(63% 0.14 68)"></span><span>Colima 0.10.3</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 316" role="img" aria-label="Four-engine stock kind comparison on Gamma (8 vCPU, 16 GiB, median of 11 rounds)"><defs><linearGradient id="bc-bar-rh2paw-g0" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient><linearGradient id="bc-bar-rh2paw-g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(78% 0.013 254)"></stop><stop offset="100%" stop-color="oklch(68% 0.017 255)"></stop></linearGradient><linearGradient id="bc-bar-rh2paw-g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(62% 0.13 158)"></stop><stop offset="100%" stop-color="oklch(49% 0.13 162)"></stop></linearGradient><linearGradient id="bc-bar-rh2paw-g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(70% 0.14 70)"></stop><stop offset="100%" stop-color="oklch(57% 0.14 65)"></stop></linearGradient></defs><g class="bc-grid"><g><line x1="66" y1="262" x2="720" y2="262" class="bc-axis-line"></line><text x="56" y="266" text-anchor="end" class="bc-tick">0</text></g><g><line x1="66" y1="209.5" x2="720" y2="209.5" class="bc-grid-line"></line><text x="56" y="213.5" text-anchor="end" class="bc-tick">10</text></g><g><line x1="66" y1="157" x2="720" y2="157" class="bc-grid-line"></line><text x="56" y="161" text-anchor="end" class="bc-tick">20</text></g><g><line x1="66" y1="104.5" x2="720" y2="104.5" class="bc-grid-line"></line><text x="56" y="108.5" text-anchor="end" class="bc-tick">30</text></g><g><line x1="66" y1="52" x2="720" y2="52" class="bc-grid-line"></line><text x="56" y="56" text-anchor="end" class="bc-tick">40</text></g><text x="56" y="34" text-anchor="end" class="bc-unit-lbl">s</text></g><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;1-node create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;Fastest 8/11&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;8.3 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;11.6 s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Docker Desktop&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;9.9 s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Colima 0.10.3&quot;,&quot;color&quot;:&quot;oklch(63% 0.14 68)&quot;,&quot;value&quot;:&quot;9.5 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.19966216216216215" data-anchor-y="0.6110759493670886"><rect x="70" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="93.35" y="161.1" width="108.80000000000001" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="147.75" y="174.1" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">Fastest 8/11</text></g><g class="bc-bar-item" data-series="0"><path d="M88.89,262 L88.89,223.425 Q88.89,218.425 93.89,218.425 L110.32,218.425 Q115.32,218.425 115.32,223.425 L115.32,262 Z" fill="url(#bc-bar-rh2paw-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:102.105px 262px;--bc-delay:0ms"></path><text x="102.105" y="213.425" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">8.3</text></g><g class="bc-bar-item" data-series="1"><path d="M119.32,262 L119.32,206.1 Q119.32,201.1 124.32,201.1 L140.75,201.1 Q145.75,201.1 145.75,206.1 L145.75,262 Z" fill="url(#bc-bar-rh2paw-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:132.535px 262px;--bc-delay:25ms"></path><text x="132.535" y="196.1" text-anchor="middle" class="bc-val-lbl">11.6</text></g><g class="bc-bar-item" data-series="2"><path d="M149.75,262 L149.75,215.025 Q149.75,210.025 154.75,210.025 L171.18,210.025 Q176.18,210.025 176.18,215.025 L176.18,262 Z" fill="url(#bc-bar-rh2paw-g2)" class="bc-bar-path bc-anim-v" style="transform-origin:162.965px 262px;--bc-delay:50ms"></path><text x="162.965" y="205.025" text-anchor="middle" class="bc-val-lbl">9.9</text></g><g class="bc-bar-item" data-series="3"><path d="M180.18,262 L180.18,217.125 Q180.18,212.125 185.18,212.125 L201.61,212.125 Q206.61,212.125 206.61,217.125 L206.61,262 Z" fill="url(#bc-bar-rh2paw-g3)" class="bc-bar-path bc-anim-v" style="transform-origin:193.395px 262px;--bc-delay:75ms"></path><text x="193.395" y="207.125" text-anchor="middle" class="bc-val-lbl">9.5</text></g><text x="147.75" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="147.75" dy="0">1-node create</tspan></text><rect x="66" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;1-node Ready&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;11/11 vs Orb&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;25.2 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;29.9 s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Docker Desktop&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;25.8 s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Colima 0.10.3&quot;,&quot;color&quot;:&quot;oklch(63% 0.14 68)&quot;,&quot;value&quot;:&quot;26.7 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.4206081081081081" data-anchor-y="0.30704113924050636"><rect x="233.5" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="256.85" y="65.025" width="108.80000000000001" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="311.25" y="78.025" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">11/11 vs Orb</text></g><g class="bc-bar-item" data-series="0"><path d="M252.39,262 L252.39,134.7 Q252.39,129.7 257.39,129.7 L273.82,129.7 Q278.82,129.7 278.82,134.7 L278.82,262 Z" fill="url(#bc-bar-rh2paw-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:265.60499999999996px 262px;--bc-delay:45ms"></path><text x="265.60499999999996" y="124.69999999999999" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">25.2</text></g><g class="bc-bar-item" data-series="1"><path d="M282.82,262 L282.82,110.025 Q282.82,105.025 287.82,105.025 L304.25,105.025 Q309.25,105.025 309.25,110.025 L309.25,262 Z" fill="url(#bc-bar-rh2paw-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:296.03499999999997px 262px;--bc-delay:70ms"></path><text x="296.03499999999997" y="100.025" text-anchor="middle" class="bc-val-lbl">29.9</text></g><g class="bc-bar-item" data-series="2"><path d="M313.25,262 L313.25,131.54999999999998 Q313.25,126.54999999999998 318.25,126.54999999999998 L334.68,126.54999999999998 Q339.68,126.54999999999998 339.68,131.54999999999998 L339.68,262 Z" fill="url(#bc-bar-rh2paw-g2)" class="bc-bar-path bc-anim-v" style="transform-origin:326.465px 262px;--bc-delay:95ms"></path><text x="326.465" y="121.54999999999998" text-anchor="middle" class="bc-val-lbl">25.8</text></g><g class="bc-bar-item" data-series="3"><path d="M343.67999999999995,262 L343.67999999999995,126.82500000000002 Q343.67999999999995,121.82500000000002 348.67999999999995,121.82500000000002 L365.10999999999996,121.82500000000002 Q370.10999999999996,121.82500000000002 370.10999999999996,126.82500000000002 L370.10999999999996,262 Z" fill="url(#bc-bar-rh2paw-g3)" class="bc-bar-path bc-anim-v" style="transform-origin:356.8949999999999px 262px;--bc-delay:120ms"></path><text x="356.8949999999999" y="116.82500000000002" text-anchor="middle" class="bc-val-lbl">26.7</text></g><text x="311.25" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="311.25" dy="0">1-node Ready</tspan></text><rect x="229.5" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;3-node create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;Fastest 7/11&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;18.8 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;22.5 s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Docker Desktop&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;19.9 s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Colima 0.10.3&quot;,&quot;color&quot;:&quot;oklch(63% 0.14 68)&quot;,&quot;value&quot;:&quot;20.2 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.6415540540540541" data-anchor-y="0.4299841772151899"><rect x="397" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="420.35" y="103.875" width="108.80000000000001" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="474.75" y="116.875" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">Fastest 7/11</text></g><g class="bc-bar-item" data-series="0"><path d="M415.89,262 L415.89,168.3 Q415.89,163.3 420.89,163.3 L437.32,163.3 Q442.32,163.3 442.32,168.3 L442.32,262 Z" fill="url(#bc-bar-rh2paw-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:429.10499999999996px 262px;--bc-delay:90ms"></path><text x="429.10499999999996" y="158.3" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">18.8</text></g><g class="bc-bar-item" data-series="1"><path d="M446.32,262 L446.32,148.875 Q446.32,143.875 451.32,143.875 L467.75,143.875 Q472.75,143.875 472.75,148.875 L472.75,262 Z" fill="url(#bc-bar-rh2paw-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:459.53499999999997px 262px;--bc-delay:115ms"></path><text x="459.53499999999997" y="138.875" text-anchor="middle" class="bc-val-lbl">22.5</text></g><g class="bc-bar-item" data-series="2"><path d="M476.75,262 L476.75,162.525 Q476.75,157.525 481.75,157.525 L498.18,157.525 Q503.18,157.525 503.18,162.525 L503.18,262 Z" fill="url(#bc-bar-rh2paw-g2)" class="bc-bar-path bc-anim-v" style="transform-origin:489.965px 262px;--bc-delay:140ms"></path><text x="489.965" y="152.525" text-anchor="middle" class="bc-val-lbl">19.9</text></g><g class="bc-bar-item" data-series="3"><path d="M507.17999999999995,262 L507.17999999999995,160.95 Q507.17999999999995,155.95 512.18,155.95 L528.6099999999999,155.95 Q533.6099999999999,155.95 533.6099999999999,160.95 L533.6099999999999,262 Z" fill="url(#bc-bar-rh2paw-g3)" class="bc-bar-path bc-anim-v" style="transform-origin:520.395px 262px;--bc-delay:165ms"></path><text x="520.395" y="150.95" text-anchor="middle" class="bc-val-lbl">20.2</text></g><text x="474.75" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="474.75" dy="0">3-node create</tspan></text><rect x="393" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;3-node Ready&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;10/11 vs Orb&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;31.6 s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;35.4 s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Docker Desktop&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;31.5 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Colima 0.10.3&quot;,&quot;color&quot;:&quot;oklch(63% 0.14 68)&quot;,&quot;value&quot;:&quot;32.5 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.8625" data-anchor-y="0.21566455696202533"><rect x="560.5" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="583.85" y="36.150000000000006" width="108.80000000000001" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="638.25" y="49.150000000000006" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">10/11 vs Orb</text></g><g class="bc-bar-item" data-series="0"><path d="M579.39,262 L579.39,101.1 Q579.39,96.1 584.39,96.1 L600.8199999999999,96.1 Q605.8199999999999,96.1 605.8199999999999,101.1 L605.8199999999999,262 Z" fill="url(#bc-bar-rh2paw-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:592.605px 262px;--bc-delay:135ms"></path><text x="592.605" y="91.1" text-anchor="middle" class="bc-val-lbl">31.6</text></g><g class="bc-bar-item" data-series="1"><path d="M609.8199999999999,262 L609.8199999999999,81.15 Q609.8199999999999,76.15 614.8199999999999,76.15 L631.2499999999999,76.15 Q636.2499999999999,76.15 636.2499999999999,81.15 L636.2499999999999,262 Z" fill="url(#bc-bar-rh2paw-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:623.035px 262px;--bc-delay:160ms"></path><text x="623.035" y="71.15" text-anchor="middle" class="bc-val-lbl">35.4</text></g><g class="bc-bar-item" data-series="2"><path d="M640.25,262 L640.25,101.625 Q640.25,96.625 645.25,96.625 L661.68,96.625 Q666.68,96.625 666.68,101.625 L666.68,262 Z" fill="url(#bc-bar-rh2paw-g2)" class="bc-bar-path bc-anim-v" style="transform-origin:653.465px 262px;--bc-delay:185ms"></path><text x="653.465" y="91.625" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">31.5</text></g><g class="bc-bar-item" data-series="3"><path d="M670.68,262 L670.68,96.375 Q670.68,91.375 675.68,91.375 L692.1099999999999,91.375 Q697.1099999999999,91.375 697.1099999999999,96.375 L697.1099999999999,262 Z" fill="url(#bc-bar-rh2paw-g3)" class="bc-bar-path bc-anim-v" style="transform-origin:683.895px 262px;--bc-delay:210ms"></path><text x="683.895" y="86.375" text-anchor="middle" class="bc-val-lbl">32.5</text></g><text x="638.25" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="638.25" dy="0">3-node Ready</tspan></text><rect x="556.5" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="bc-footer">Micropod ded6407fa vs OrbStack 2.2.5, Docker Desktop 4.101.0, and Colima 0.10.3 on Apple M5 Max running live CI.</div></figure>
 <figure class="fig dt"><figcaption class="fig-title">Medians, seconds, lower is better (11 rounds; 19 for docker-in-docker)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Step</th><th style="text-align:right">Micropod</th><th style="text-align:right">OrbStack 2.2.5</th><th style="text-align:right">Docker Desktop 4.101.0</th><th style="text-align:right">Colima 0.10.3</th></tr></thead><tbody><tr><td style="text-align:left">One node from the Mac: kind create cluster returns</td><td style="text-align:right">8.3 s</td><td style="text-align:right">11.6 s</td><td style="text-align:right">9.9 s</td><td style="text-align:right">9.5 s</td></tr><tr><td style="text-align:left">One node: node Ready, from the start of create</td><td style="text-align:right">25.2 s</td><td style="text-align:right">29.9 s</td><td style="text-align:right">25.8 s</td><td style="text-align:right">26.7 s</td></tr><tr><td style="text-align:left">One node: kind delete cluster</td><td style="text-align:right">0.7 s</td><td style="text-align:right">1.4 s</td><td style="text-align:right">0.5 s</td><td style="text-align:right">0.6 s</td></tr><tr><td style="text-align:left">Three nodes from the Mac: kind create cluster returns</td><td style="text-align:right">18.8 s</td><td style="text-align:right">22.5 s</td><td style="text-align:right">19.9 s</td><td style="text-align:right">20.2 s</td></tr><tr><td style="text-align:left">Three nodes: all Ready, from the start of create</td><td style="text-align:right">31.6 s</td><td style="text-align:right">35.4 s</td><td style="text-align:right">31.5 s</td><td style="text-align:right">32.5 s</td></tr><tr><td style="text-align:left">Three nodes: 30-replica Deployment Available</td><td style="text-align:right">1.6 s</td><td style="text-align:right">1.9 s</td><td style="text-align:right">1.3 s</td><td style="text-align:right">1.6 s</td></tr><tr><td style="text-align:left">Three nodes: kind delete cluster</td><td style="text-align:right">1.8 s</td><td style="text-align:right">2.6 s</td><td style="text-align:right">1.5 s</td><td style="text-align:right">1.1 s</td></tr><tr><td style="text-align:left">kind load docker-image, 212 MiB image, three nodes</td><td style="text-align:right">4.0 s</td><td style="text-align:right">3.8 s</td><td style="text-align:right">4.3 s</td><td style="text-align:right">4.4 s</td></tr><tr><td style="text-align:left">In a CI job: kind create cluster</td><td style="text-align:right">7.6 s</td><td style="text-align:right">9.4 s</td><td style="text-align:right">8.0 s</td><td style="text-align:right">7.6 s</td></tr><tr><td style="text-align:left">In a CI job: create to a pod Running</td><td style="text-align:right">25.2 s</td><td style="text-align:right">27.8 s</td><td style="text-align:right">25.4 s</td><td style="text-align:right">25.0 s</td></tr><tr><td style="text-align:left">docker:28-dind: run until the nested docker info answers</td><td style="text-align:right">1.1 s</td><td style="text-align:right">1.1 s</td><td style="text-align:right">1.2 s</td><td style="text-align:right">1.4 s</td></tr></tbody></table></div></figure>
 <h3>Against OrbStack: consistently ahead</h3>
 <p>The one comparison that held round after round was OrbStack. Micropod&#x27;s sample was the faster of the pair in 9 to 11 of 11 rounds for create, Ready and delete, from the Mac and from a job. The median per-round difference to Ready was 4.62 s for one node, 3.84 s for three nodes and 1.98 s in a job.</p>
-<figure class="fig pc"><figcaption class="fig-title pc-head"><span>Micropod vs OrbStack 2.2.5, median seconds (right: rounds of 11 in which Micropod was faster)</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>Micropod</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>OrbStack 2.2.5</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">1 node: create</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:71.55172413793103%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">8.3 s</span><span class="pc-val ">11.6 s</span></div><span class="pc-ratio">10/11</span></div><div class="pc-row"><span class="pc-label">1 node: Ready</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:84.2809364548495%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">25.2 s</span><span class="pc-val ">29.9 s</span></div><span class="pc-ratio">11/11</span></div><div class="pc-row"><span class="pc-label">3 nodes: create</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:83.55555555555556%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">18.8 s</span><span class="pc-val ">22.5 s</span></div><span class="pc-ratio">9/11</span></div><div class="pc-row"><span class="pc-label">3 nodes: Ready</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:89.26553672316385%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">31.6 s</span><span class="pc-val ">35.4 s</span></div><span class="pc-ratio">10/11</span></div><div class="pc-row"><span class="pc-label">Job: create</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:80.85106382978722%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">7.6 s</span><span class="pc-val ">9.4 s</span></div><span class="pc-ratio">10/11</span></div><div class="pc-row"><span class="pc-label">Job: node Ready</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:92.80303030303031%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">24.5 s</span><span class="pc-val ">26.4 s</span></div><span class="pc-ratio">9/11</span></div><div class="pc-row"><span class="pc-label">Job: pod Running</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:90.64748201438849%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">25.2 s</span><span class="pc-val ">27.8 s</span></div><span class="pc-ratio">9/11</span></div></div></figure>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Micropod vs OrbStack 2.2.5, median seconds (right: rounds of 11 in which Micropod was faster)</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>Micropod</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>OrbStack 2.2.5</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 362" role="img" aria-label="Micropod vs OrbStack 2.2.5, median seconds (right: rounds of 11 in which Micropod was faster)"><defs><linearGradient id="bc-bar-ga8aiw-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-ga8aiw-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;1 node: create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;10/11&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;8.3 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;11.6 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.08508287292817679"><rect x="6" y="16" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="62" x2="726" y2="62" class="bc-row-sep"></line><text x="14" y="42" class="bc-h-lbl"><tspan x="14" dy="0">1 node: create</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="24" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,24 L453.89655172413796,24 Q457.89655172413796,24 457.89655172413796,28 L457.89655172413796,32 Q457.89655172413796,36 453.89655172413796,36 L186,36 Z" fill="url(#bc-bar-ga8aiw-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 30px;--bc-delay:0ms"></path><text x="652" y="34" text-anchor="end" class="bc-h-val bc-h-val--win">8.3 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="40" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,40 L562,40 Q566,40 566,44 L566,48 Q566,52 562,52 L186,52 Z" fill="url(#bc-bar-ga8aiw-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 46px;--bc-delay:20ms"></path><text x="652" y="50" text-anchor="end" class="bc-h-val">11.6 s</text></g><g class="bc-delta-tag"><rect x="662" y="28" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="41.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">10/11</text></g><rect x="6" y="14" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;1 node: Ready&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;11/11&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;25.2 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;29.9 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.2176795580110497"><rect x="6" y="64" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="110" x2="726" y2="110" class="bc-row-sep"></line><text x="14" y="90" class="bc-h-lbl"><tspan x="14" dy="0">1 node: Ready</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="72" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,72 L502.2675585284281,72 Q506.2675585284281,72 506.2675585284281,76 L506.2675585284281,80 Q506.2675585284281,84 502.2675585284281,84 L186,84 Z" fill="url(#bc-bar-ga8aiw-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 78px;--bc-delay:35ms"></path><text x="652" y="82" text-anchor="end" class="bc-h-val bc-h-val--win">25.2 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="88" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,88 L562,88 Q566,88 566,92 L566,96 Q566,100 562,100 L186,100 Z" fill="url(#bc-bar-ga8aiw-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 94px;--bc-delay:55ms"></path><text x="652" y="98" text-anchor="end" class="bc-h-val">29.9 s</text></g><g class="bc-delta-tag"><rect x="662" y="76" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="89.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">11/11</text></g><rect x="6" y="62" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;3 nodes: create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;9/11&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;18.8 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;22.5 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.35027624309392263"><rect x="6" y="112" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="158" x2="726" y2="158" class="bc-row-sep"></line><text x="14" y="138" class="bc-h-lbl"><tspan x="14" dy="0">3 nodes: create</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="120" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,120 L499.5111111111111,120 Q503.5111111111111,120 503.5111111111111,124 L503.5111111111111,128 Q503.5111111111111,132 499.5111111111111,132 L186,132 Z" fill="url(#bc-bar-ga8aiw-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 126px;--bc-delay:70ms"></path><text x="652" y="130" text-anchor="end" class="bc-h-val bc-h-val--win">18.8 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="136" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,136 L562,136 Q566,136 566,140 L566,144 Q566,148 562,148 L186,148 Z" fill="url(#bc-bar-ga8aiw-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 142px;--bc-delay:90ms"></path><text x="652" y="146" text-anchor="end" class="bc-h-val">22.5 s</text></g><g class="bc-delta-tag"><rect x="662" y="124" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="137.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">9/11</text></g><rect x="6" y="110" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;3 nodes: Ready&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;10/11&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;31.6 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;35.4 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.4828729281767956"><rect x="6" y="160" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="206" x2="726" y2="206" class="bc-row-sep"></line><text x="14" y="186" class="bc-h-lbl"><tspan x="14" dy="0">3 nodes: Ready</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="168" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,168 L521.2090395480227,168 Q525.2090395480227,168 525.2090395480227,172 L525.2090395480227,176 Q525.2090395480227,180 521.2090395480227,180 L186,180 Z" fill="url(#bc-bar-ga8aiw-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 174px;--bc-delay:105ms"></path><text x="652" y="178" text-anchor="end" class="bc-h-val bc-h-val--win">31.6 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="184" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,184 L562,184 Q566,184 566,188 L566,192 Q566,196 562,196 L186,196 Z" fill="url(#bc-bar-ga8aiw-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 190px;--bc-delay:125ms"></path><text x="652" y="194" text-anchor="end" class="bc-h-val">35.4 s</text></g><g class="bc-delta-tag"><rect x="662" y="172" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="185.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">10/11</text></g><rect x="6" y="158" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="4" data-tooltip="{&quot;title&quot;:&quot;Job: create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;10/11&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;7.6 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;9.4 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.6154696132596685"><rect x="6" y="208" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="254" x2="726" y2="254" class="bc-row-sep"></line><text x="14" y="234" class="bc-h-lbl"><tspan x="14" dy="0">Job: create</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="216" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,216 L489.23404255319144,216 Q493.23404255319144,216 493.23404255319144,220 L493.23404255319144,224 Q493.23404255319144,228 489.23404255319144,228 L186,228 Z" fill="url(#bc-bar-ga8aiw-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 222px;--bc-delay:140ms"></path><text x="652" y="226" text-anchor="end" class="bc-h-val bc-h-val--win">7.6 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="232" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,232 L562,232 Q566,232 566,236 L566,240 Q566,244 562,244 L186,244 Z" fill="url(#bc-bar-ga8aiw-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 238px;--bc-delay:160ms"></path><text x="652" y="242" text-anchor="end" class="bc-h-val">9.4 s</text></g><g class="bc-delta-tag"><rect x="662" y="220" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="233.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">10/11</text></g><rect x="6" y="206" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="5" data-tooltip="{&quot;title&quot;:&quot;Job: node Ready&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;9/11&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;24.5 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;26.4 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.7480662983425415"><rect x="6" y="256" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="302" x2="726" y2="302" class="bc-row-sep"></line><text x="14" y="282" class="bc-h-lbl"><tspan x="14" dy="0">Job: node Ready</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="264" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,264 L534.6515151515152,264 Q538.6515151515152,264 538.6515151515152,268 L538.6515151515152,272 Q538.6515151515152,276 534.6515151515152,276 L186,276 Z" fill="url(#bc-bar-ga8aiw-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 270px;--bc-delay:175ms"></path><text x="652" y="274" text-anchor="end" class="bc-h-val bc-h-val--win">24.5 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="280" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,280 L562,280 Q566,280 566,284 L566,288 Q566,292 562,292 L186,292 Z" fill="url(#bc-bar-ga8aiw-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 286px;--bc-delay:195ms"></path><text x="652" y="290" text-anchor="end" class="bc-h-val">26.4 s</text></g><g class="bc-delta-tag"><rect x="662" y="268" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="281.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">9/11</text></g><rect x="6" y="254" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="6" data-tooltip="{&quot;title&quot;:&quot;Job: pod Running&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;9/11&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;25.2 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;OrbStack 2.2.5&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;27.8 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.8806629834254144"><rect x="6" y="304" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="330" class="bc-h-lbl"><tspan x="14" dy="0">Job: pod Running</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="312" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,312 L526.4604316546762,312 Q530.4604316546762,312 530.4604316546762,316 L530.4604316546762,320 Q530.4604316546762,324 526.4604316546762,324 L186,324 Z" fill="url(#bc-bar-ga8aiw-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 318px;--bc-delay:210ms"></path><text x="652" y="322" text-anchor="end" class="bc-h-val bc-h-val--win">25.2 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="328" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,328 L562,328 Q566,328 566,332 L566,336 Q566,340 562,340 L186,340 Z" fill="url(#bc-bar-ga8aiw-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 334px;--bc-delay:230ms"></path><text x="652" y="338" text-anchor="end" class="bc-h-val">27.8 s</text></g><g class="bc-delta-tag"><rect x="662" y="316" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="329.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">9/11</text></g><rect x="6" y="302" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
 <p>kind prints a line as each step of <code>kind create cluster</code> finishes, and the harness timestamped them (rounds 2 to 11, so n=10). OrbStack spent longer than the other three in &quot;Preparing nodes&quot;, where the node containers are created and started, and in &quot;Starting control-plane&quot;, where kubeadm runs in the node. The benchmark does not measure why.</p>
 <figure class="fig dt"><figcaption class="fig-title">kind create cluster, step by step: median seconds (n=10)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Step</th><th style="text-align:right">Micropod</th><th style="text-align:right">OrbStack</th><th style="text-align:right">Docker Desktop</th><th style="text-align:right">Colima</th></tr></thead><tbody><tr><td style="text-align:left">One node: Preparing nodes</td><td style="text-align:right">0.9 s</td><td style="text-align:right">2.0 s</td><td style="text-align:right">1.6 s</td><td style="text-align:right">1.4 s</td></tr><tr><td style="text-align:left">One node: Starting control-plane</td><td style="text-align:right">6.1 s</td><td style="text-align:right">8.1 s</td><td style="text-align:right">6.4 s</td><td style="text-align:right">6.5 s</td></tr><tr><td style="text-align:left">Three nodes: Preparing nodes</td><td style="text-align:right">1.2 s</td><td style="text-align:right">3.2 s</td><td style="text-align:right">1.8 s</td><td style="text-align:right">2.0 s</td></tr><tr><td style="text-align:left">Three nodes: Starting control-plane</td><td style="text-align:right">6.4 s</td><td style="text-align:right">7.8 s</td><td style="text-align:right">5.9 s</td><td style="text-align:right">6.3 s</td></tr><tr><td style="text-align:left">Three nodes: Joining worker nodes</td><td style="text-align:right">10.7 s</td><td style="text-align:right">10.7 s</td><td style="text-align:right">8.6 s</td><td style="text-align:right">10.7 s</td></tr></tbody></table></div></figure>
 <h3>Against Docker Desktop and Colima: on par</h3>
@@ -456,7 +898,7 @@ micropod kind delete cluster --name ci
 <h3>Measured: stock <code>kind</code> vs <code>micropod kind</code> on <code>c50af6850</code></h3>
 <p>Five interleaved rounds on the same Apple M5 Max (8 vCPU / 16 GiB throwaway HVF VM, live CI running throughout, median host 1-minute load average 11.06, min 8.06, max 38.05), comparing unmodified <code>kind v0.32.0</code> (<code>kindest/node:v1.36.1</code>) against <code>micropod kind</code> (<code>rancher/k3s:v1.34.1-k3s1</code>) with a 150 MiB random-payload test image:</p>
 <figure class="fig dt"><figcaption class="fig-title">Commit c50af6850 (8 vCPU / 16 GiB), medians of 5 interleaved rounds (lower is better)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Step</th><th style="text-align:right">Stock kind v0.32 (c50af6850)</th><th style="text-align:right">micropod kind (c50af6850)</th><th style="text-align:right">Delta</th></tr></thead><tbody><tr><td style="text-align:left">1 node: create to Node Ready (+ default SA on micropod kind)</td><td style="text-align:right">25.90 s</td><td style="text-align:right">12.72 s</td><td style="text-align:right">2.04x faster (5/5)</td></tr><tr><td style="text-align:left">1 node: load 150 MiB image (stock kind load vs micropod kind load)</td><td style="text-align:right">3.00 s</td><td style="text-align:right">0.83 s into kind / 1.14 s into k3s</td><td style="text-align:right">3.6x / 2.6x faster</td></tr><tr><td style="text-align:left">1 node: delete cluster</td><td style="text-align:right">0.64 s</td><td style="text-align:right">0.16 s</td><td style="text-align:right">4.0x faster (5/5)</td></tr><tr><td style="text-align:left">3 nodes: create to all 3 Ready</td><td style="text-align:right">30.87 s</td><td style="text-align:right">20.49 s</td><td style="text-align:right">1.51x faster (5/5)</td></tr><tr><td style="text-align:left">3 nodes: load 150 MiB image (all 3 nodes)</td><td style="text-align:right">3.80 s</td><td style="text-align:right">1.49 s into kind / 2.12 s into k3s</td><td style="text-align:right">2.55x / 1.79x faster</td></tr><tr><td style="text-align:left">3 nodes: delete cluster</td><td style="text-align:right">0.51 s</td><td style="text-align:right">0.70 s</td><td style="text-align:right">stock kind 3.5x faster than ded6407fa</td></tr><tr><td style="text-align:left">1 node idle host CPU (20 s window, % of 1 core)</td><td style="text-align:right">15.0 %</td><td style="text-align:right">8.8 % (7.7 % --no-coredns)</td><td style="text-align:right">41–49 % lower</td></tr><tr><td style="text-align:left">1 node idle container RAM / VMM RSS</td><td style="text-align:right">463 MiB / 856 MiB</td><td style="text-align:right">375 MiB / 409 MiB</td><td style="text-align:right">2.1x lower VMM RSS</td></tr></tbody></table></div></figure>
-<figure class="fig pc"><figcaption class="fig-title pc-head"><span>micropod kind vs stock kind v0.32 on Micropod c50af6850 (median seconds, 5 interleaved rounds)</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>micropod kind</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>Stock kind v0.32</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">1 node: Ready</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:49.11196911196912%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">12.72 s</span><span class="pc-val ">25.9 s</span></div><span class="pc-ratio">2.0x</span></div><div class="pc-row"><span class="pc-label">3 nodes: all Ready</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:66.3751214771623%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">20.49 s</span><span class="pc-val ">30.87 s</span></div><span class="pc-ratio">1.5x</span></div><div class="pc-row"><span class="pc-label">1 node: load 150 MiB (into stock kind)</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:27.666666666666668%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">0.83 s</span><span class="pc-val ">3 s</span></div><span class="pc-ratio">3.6x</span></div><div class="pc-row"><span class="pc-label">3 nodes: load 150 MiB (into stock kind)</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:39.21052631578947%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">1.49 s</span><span class="pc-val ">3.8 s</span></div><span class="pc-ratio">2.6x</span></div><div class="pc-row"><span class="pc-label">1 node: delete</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:25%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">0.16 s</span><span class="pc-val ">0.64 s</span></div><span class="pc-ratio">4.0x</span></div></div></figure>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">micropod kind vs stock kind v0.32 on Micropod c50af6850 (median seconds, 5 interleaved rounds)</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>micropod kind</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>Stock kind v0.32</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 266" role="img" aria-label="micropod kind vs stock kind v0.32 on Micropod c50af6850 (median seconds, 5 interleaved rounds)"><defs><linearGradient id="bc-bar-jq79d-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-jq79d-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;1 node: Ready&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;2.04x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod kind&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;12.7 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Stock kind v0.32&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;25.9 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.11578947368421051"><rect x="6" y="16" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="62" x2="726" y2="62" class="bc-row-sep"></line><text x="14" y="42" class="bc-h-lbl"><tspan x="14" dy="0">1 node: Ready</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="24" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,24 L368.6254826254826,24 Q372.6254826254826,24 372.6254826254826,28 L372.6254826254826,32 Q372.6254826254826,36 368.6254826254826,36 L186,36 Z" fill="url(#bc-bar-jq79d-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 30px;--bc-delay:0ms"></path><text x="652" y="34" text-anchor="end" class="bc-h-val bc-h-val--win">12.7 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="40" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,40 L562,40 Q566,40 566,44 L566,48 Q566,52 562,52 L186,52 Z" fill="url(#bc-bar-jq79d-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 46px;--bc-delay:20ms"></path><text x="652" y="50" text-anchor="end" class="bc-h-val">25.9 s</text></g><g class="bc-delta-tag"><rect x="662" y="28" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="41.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.04x</text></g><rect x="6" y="14" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;3 nodes: all Ready&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;1.51x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod kind&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;20.5 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Stock kind v0.32&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;30.9 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.2962406015037594"><rect x="6" y="64" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="110" x2="726" y2="110" class="bc-row-sep"></line><text x="14" y="90" class="bc-h-lbl"><tspan x="14" dy="0">3 nodes: all Ready</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="72" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,72 L434.2254616132167,72 Q438.2254616132167,72 438.2254616132167,76 L438.2254616132167,80 Q438.2254616132167,84 434.2254616132167,84 L186,84 Z" fill="url(#bc-bar-jq79d-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 78px;--bc-delay:35ms"></path><text x="652" y="82" text-anchor="end" class="bc-h-val bc-h-val--win">20.5 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="88" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,88 L562,88 Q566,88 566,92 L566,96 Q566,100 562,100 L186,100 Z" fill="url(#bc-bar-jq79d-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 94px;--bc-delay:55ms"></path><text x="652" y="98" text-anchor="end" class="bc-h-val">30.9 s</text></g><g class="bc-delta-tag"><rect x="662" y="76" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="89.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">1.51x</text></g><rect x="6" y="62" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;1 node: load 150 MiB (into stock kind)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;3.61x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod kind&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;0.83 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Stock kind v0.32&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;3 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.4766917293233083"><rect x="6" y="112" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="158" x2="726" y2="158" class="bc-row-sep"></line><text x="14" y="130" class="bc-h-lbl"><tspan x="14" dy="0">1 node: load 150 MiB</tspan><tspan x="14" dy="14">(into stock kind)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="120" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,120 L287.1333333333333,120 Q291.1333333333333,120 291.1333333333333,124 L291.1333333333333,128 Q291.1333333333333,132 287.1333333333333,132 L186,132 Z" fill="url(#bc-bar-jq79d-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 126px;--bc-delay:70ms"></path><text x="652" y="130" text-anchor="end" class="bc-h-val bc-h-val--win">0.83 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="136" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,136 L562,136 Q566,136 566,140 L566,144 Q566,148 562,148 L186,148 Z" fill="url(#bc-bar-jq79d-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 142px;--bc-delay:90ms"></path><text x="652" y="146" text-anchor="end" class="bc-h-val">3 s</text></g><g class="bc-delta-tag"><rect x="662" y="124" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="137.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">3.61x</text></g><rect x="6" y="110" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;3 nodes: load 150 MiB (into stock kind)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;2.55x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod kind&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;1.49 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Stock kind v0.32&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;3.8 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.6571428571428571"><rect x="6" y="160" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="206" x2="726" y2="206" class="bc-row-sep"></line><text x="14" y="178" class="bc-h-lbl"><tspan x="14" dy="0">3 nodes: load 150 MiB</tspan><tspan x="14" dy="14">(into stock kind)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="168" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,168 L331,168 Q335,168 335,172 L335,176 Q335,180 331,180 L186,180 Z" fill="url(#bc-bar-jq79d-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 174px;--bc-delay:105ms"></path><text x="652" y="178" text-anchor="end" class="bc-h-val bc-h-val--win">1.49 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="184" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,184 L562,184 Q566,184 566,188 L566,192 Q566,196 562,196 L186,196 Z" fill="url(#bc-bar-jq79d-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 190px;--bc-delay:125ms"></path><text x="652" y="194" text-anchor="end" class="bc-h-val">3.8 s</text></g><g class="bc-delta-tag"><rect x="662" y="172" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="185.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.55x</text></g><rect x="6" y="158" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="4" data-tooltip="{&quot;title&quot;:&quot;1 node: delete&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;4.00x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;micropod kind&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;0.16 s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Stock kind v0.32&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;0.64 s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.8375939849624061"><rect x="6" y="208" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="234" class="bc-h-lbl"><tspan x="14" dy="0">1 node: delete</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="216" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,216 L277,216 Q281,216 281,220 L281,224 Q281,228 277,228 L186,228 Z" fill="url(#bc-bar-jq79d-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 222px;--bc-delay:140ms"></path><text x="652" y="226" text-anchor="end" class="bc-h-val bc-h-val--win">0.16 s</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="232" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,232 L562,232 Q566,232 566,236 L566,240 Q566,244 562,244 L186,244 Z" fill="url(#bc-bar-jq79d-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 238px;--bc-delay:160ms"></path><text x="652" y="242" text-anchor="end" class="bc-h-val">0.64 s</text></g><g class="bc-delta-tag"><rect x="662" y="220" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="233.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">4.00x</text></g><rect x="6" y="206" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
 <p><strong>Trade-offs to know:</strong> <code>micropod kind</code> runs k3s (SQLite/kine) rather than kubeadm + etcd, so workloads testing etcd-specific behavior, kubeadm config patches, or systemd units inside nodes should stay on stock <code>kind</code> — where they still benefit from the 3.18x faster 3-node copy-up, 0.51 s 3-node delete, and 0.83 s <code>micropod kind load</code>. For stateful local clusters that should survive container restarts, pass <code>--persistent</code>.</p>
 <h2>Reproduce it</h2>
 <p>The <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-02/kind-engines.md">benchmark write-up</a> has the minimum, maximum and paired round counts for every row, the idle-cost tables and the events during the run. <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-02/kind-engines.json">Every sample and engine fact</a> is in one JSON file. The <a href="https://github.com/castlemilk/micropod/blob/master/scripts/bench_kind_engines.sh">harness</a> brings each engine up at the same size, runs the interleaved rounds, and restores each engine&#x27;s settings afterwards.</p>
@@ -482,5 +924,6 @@ micropod kind delete cluster --name ci
       </div>
     </div>
   </footer>
+  <script defer src="../../blog/charts.js"></script>
 </body>
 </html>

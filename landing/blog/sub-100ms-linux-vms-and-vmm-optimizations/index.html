@@ -215,6 +215,447 @@
       .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
     }
 
+    /* Bklit-inspired SVG chart components (.bc-*) */
+    .bc {
+      overflow: visible;
+    }
+    .bc-head {
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm) var(--space-md);
+      flex-wrap: wrap;
+    }
+    .bc-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bc-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.3;
+    }
+    .bc-subtitle {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.35;
+    }
+    .bc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .bc-legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+    }
+    .bc-legend-btn:hover,
+    .bc-legend-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .bc-legend-btn--dim {
+      opacity: 0.42;
+    }
+    .bc-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-stage {
+      position: relative;
+      padding: var(--space-sm) var(--space-sm) var(--space-xs);
+      background: var(--color-paper);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+    }
+    .bc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .bc-grid-line {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+    }
+    .bc-axis-line {
+      stroke: var(--color-rule-2);
+      stroke-width: 1;
+    }
+    .bc-row-sep {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      opacity: 0.65;
+    }
+    .bc-tick {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-unit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-cat-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-commit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-h-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-sub-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-val-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-val-lbl--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-h-val {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-h-val--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-track {
+      fill: var(--color-paper-3);
+      opacity: 0.72;
+    }
+    .bc-dumbbell-track {
+      stroke: var(--color-rule);
+      stroke-width: 1.5;
+      stroke-dasharray: 2 3;
+    }
+    .bc-hover-band {
+      fill: var(--color-accent-wash);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .bc-group {
+      cursor: pointer;
+      outline: none;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc[data-has-active="true"] .bc-group:not([data-active="true"]) {
+      opacity: var(--bc-faded, 0.28);
+    }
+    .bc-group[data-active="true"] .bc-hover-band,
+    .bc-group:focus-visible .bc-hover-band {
+      opacity: 0.78;
+    }
+    .bc-series-dim {
+      opacity: 0.16 !important;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc-pill {
+      stroke-width: 1;
+    }
+    .bc-pill--win {
+      fill: var(--color-accent-wash);
+      stroke: var(--color-accent-2);
+    }
+    .bc-pill--warn {
+      fill: oklch(95% 0.04 27);
+      stroke: oklch(78% 0.11 27);
+    }
+    .bc-pill--neutral {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule-2);
+    }
+    .bc-pill--muted {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule);
+    }
+    .bc-pill-txt {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-pill-txt--win { fill: var(--color-accent-deep); }
+    .bc-pill-txt--warn { fill: var(--color-error); }
+    .bc-pill-txt--neutral { fill: var(--color-ink-2); }
+    .bc-pill-txt--muted { fill: var(--color-muted); }
+
+    .bc-ref-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-crosshair {
+      stroke: var(--color-accent);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .bc-pt-dot, .bc-pt-halo {
+      transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .bc-group[data-active="true"] .bc-pt-dot {
+      transform: scale(1.25);
+    }
+    .bc-group[data-active="true"] .bc-pt-halo {
+      transform: scale(1.35);
+      opacity: 0.28;
+    }
+
+    /* Concentric Radial Ring Cards (MetricRings) */
+    .bc-ring-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-xs);
+      padding: var(--space-xs);
+    }
+    @media (max-width: 44rem) {
+      .bc-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bc-ring-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: var(--space-sm) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-input);
+      background: var(--color-paper);
+      transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+    .bc-ring-card[data-active="true"],
+    .bc-ring-card:focus-visible {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .bc-ring-svg {
+      width: 118px;
+      height: 118px;
+      display: block;
+    }
+    .bc-ring-val {
+      font-family: var(--font-display);
+      font-size: 21px;
+      font-weight: 600;
+      fill: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-sub {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-ring-title {
+      margin-top: 6px;
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.25;
+    }
+    .bc-ring-nums {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-before { color: var(--color-muted); }
+    .bc-ring-arrow { color: var(--color-rule-2); }
+    .bc-ring-after { color: var(--color-ink); font-weight: 600; }
+
+    /* Floating Bklit-style graphite tooltip */
+    .bc-tooltip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      min-width: 196px;
+      max-width: 290px;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+      border: 1px solid var(--color-graphite-rule);
+      box-shadow: 0 10px 28px -6px oklch(15% 0.03 262 / 0.36);
+      font-size: 12px;
+      line-height: 1.4;
+      transition: transform 90ms var(--ease-out);
+    }
+    .bc-tip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .bc-tip-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      color: var(--color-graphite-ink);
+    }
+    .bc-tip-badge {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-tip-badge--win {
+      background: oklch(52% 0.19 258 / 0.28);
+      color: oklch(86% 0.09 252);
+    }
+    .bc-tip-badge--warn {
+      background: oklch(54% 0.19 27 / 0.32);
+      color: oklch(88% 0.09 27);
+    }
+    .bc-tip-badge--neutral,
+    .bc-tip-badge--muted {
+      background: oklch(100% 0 0 / 0.09);
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-sub {
+      margin-top: 2px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-rows {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-graphite-rule);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bc-tip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bc-tip-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-graphite-muted);
+      font-size: 11.5px;
+    }
+    .bc-tip-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-tip-val {
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-graphite-ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .bc-tip-row--win .bc-tip-val {
+      font-weight: 600;
+      color: #fff;
+    }
+    .bc-tip-meta {
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-footer {
+      padding: var(--space-xs) var(--space-md);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+
+    /* Subtle calm entrance motion (respects reduced-motion) */
+    .bc--will-enter .bc-anim-v {
+      transform: scaleY(0);
+    }
+    .bc--entered .bc-anim-v {
+      transform: scaleY(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-anim-h {
+      transform: scaleX(0);
+    }
+    .bc--entered .bc-anim-h {
+      transform: scaleX(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-circ);
+    }
+    .bc--entered .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-off);
+      transition: stroke-dashoffset 520ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bc--will-enter .bc-anim-v,
+      .bc--will-enter .bc-anim-h { transform: none; }
+      .bc--will-enter .bc-ring-arc { stroke-dashoffset: var(--bc-ring-off); }
+    }
+
     .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
     .sg-item {
       padding: var(--space-md);
@@ -367,6 +808,7 @@
 <li><strong><code>VIRTIO_RING_F_EVENT_IDX</code> and <code>VIRTIO_RING_F_INDIRECT_DESC</code></strong>: negotiated ring event-index suppression and indirect descriptor tables across virtio devices, eliminating unnecessary doorbell kicks and allowing deep scatter-gather chains without exhausting queue entries.</li>
 </ul>
 <p>Idle host interrupt wakeups fell <strong>15.4x</strong> in paired A/B (<code>423.5/s</code> to <strong><code>27.5/s</code></strong>, down to the guest <code>NO_HZ_IDLE</code> tick floor; quiet <code>422.2/s</code> to <strong><code>29.5/s</code></strong>). Idle host CPU dropped <strong>2.69x</strong> on a quiet host (<code>0.805%</code> to <strong><code>0.299%</code></strong>) and <strong>1.62x</strong> under heavy CI load (<code>0.779%</code> to <strong><code>0.482%</code></strong>).</p>
+<figure class="fig bc bc--rings" data-bklit-chart="rings" style="--bc-faded:0.35"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Hypervisor overhead reduction: v0.20.0 (c6dbe1837) to perf/vmm-linux-vms (77356ad78)</span><span class="bc-subtitle">Inner Cobalt arc encodes remaining overhead relative to the 100% v0.20.0 baseline ring; hover any ring for exact paired and quiet figures.</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>Optimized (remaining %)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>Baseline v0.20.0 (100%)</span></button></div></figcaption><div class="bc-stage"><div class="bc-ring-grid"><div class="bc-group bc-ring-card" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;Boot MMIO exits&quot;,&quot;sub&quot;:&quot;VirtioConsole hvc0 replaces bytewise PL011 MMIO polling&quot;,&quot;badge&quot;:&quot;154x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Optimized&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;236&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;36,460&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.125" data-anchor-y="0.18"><svg class="bc-ring-svg" viewBox="0 0 140 140" role="img" aria-label="Boot MMIO exits: 36,460 to 236 (154x)"><defs><linearGradient id="bc-ring-1bjah9m-g0" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient></defs><circle cx="70" cy="70" r="58" fill="none" stroke="oklch(71% 0.016 254)" stroke-width="7" opacity="0.42"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="var(--color-paper-3)" stroke-width="8"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="url(#bc-ring-1bjah9m-g0)" stroke-width="7" stroke-linecap="round" stroke-dasharray="282.74" stroke-dashoffset="272.85" transform="rotate(-90 70 70)" class="bc-ring-arc" style="--bc-ring-circ:282.74;--bc-ring-off:272.85;--bc-delay:0ms"></circle><text x="70" y="69" text-anchor="middle" class="bc-ring-val">154x</text><text x="70" y="85" text-anchor="middle" class="bc-ring-sub">fewer</text></svg><div class="bc-ring-title">Boot MMIO exits</div><div class="bc-ring-nums"><span class="bc-ring-before">36,460</span><span class="bc-ring-arrow" aria-hidden="true">→</span><span class="bc-ring-after">236</span></div></div><div class="bc-group bc-ring-card" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;Idle wakeups / s&quot;,&quot;sub&quot;:&quot;Event-driven kqueue + GIC SPI deduplication (quiet: 422.2 to 29.5/s)&quot;,&quot;badge&quot;:&quot;15.4x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Optimized&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;27.5/s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;423.5/s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.375" data-anchor-y="0.18"><svg class="bc-ring-svg" viewBox="0 0 140 140" role="img" aria-label="Idle wakeups / s: 423.5/s to 27.5/s (15.4x)"><defs><linearGradient id="bc-ring-1bjah9m-g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient></defs><circle cx="70" cy="70" r="58" fill="none" stroke="oklch(71% 0.016 254)" stroke-width="7" opacity="0.42"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="var(--color-paper-3)" stroke-width="8"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="url(#bc-ring-1bjah9m-g1)" stroke-width="7" stroke-linecap="round" stroke-dasharray="282.74" stroke-dashoffset="264.38" transform="rotate(-90 70 70)" class="bc-ring-arc" style="--bc-ring-circ:282.74;--bc-ring-off:264.38;--bc-delay:80ms"></circle><text x="70" y="69" text-anchor="middle" class="bc-ring-val" style="font-size:17.5px">15.4x</text><text x="70" y="85" text-anchor="middle" class="bc-ring-sub">lower</text></svg><div class="bc-ring-title">Idle wakeups / s</div><div class="bc-ring-nums"><span class="bc-ring-before">423.5/s</span><span class="bc-ring-arrow" aria-hidden="true">→</span><span class="bc-ring-after">27.5/s</span></div></div><div class="bc-group bc-ring-card" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;Quiet idle CPU&quot;,&quot;sub&quot;:&quot;4 s idle window via proc_pid_rusage (loaded paired: 0.779% to 0.482%)&quot;,&quot;badge&quot;:&quot;2.69x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Optimized&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;0.299%&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;0.805%&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.625" data-anchor-y="0.18"><svg class="bc-ring-svg" viewBox="0 0 140 140" role="img" aria-label="Quiet idle CPU: 0.805% to 0.299% (2.69x)"><defs><linearGradient id="bc-ring-1bjah9m-g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient></defs><circle cx="70" cy="70" r="58" fill="none" stroke="oklch(71% 0.016 254)" stroke-width="7" opacity="0.42"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="var(--color-paper-3)" stroke-width="8"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="url(#bc-ring-1bjah9m-g2)" stroke-width="7" stroke-linecap="round" stroke-dasharray="282.74" stroke-dashoffset="177.72" transform="rotate(-90 70 70)" class="bc-ring-arc" style="--bc-ring-circ:282.74;--bc-ring-off:177.72;--bc-delay:160ms"></circle><text x="70" y="69" text-anchor="middle" class="bc-ring-val" style="font-size:17.5px">2.69x</text><text x="70" y="85" text-anchor="middle" class="bc-ring-sub">lower</text></svg><div class="bc-ring-title">Quiet idle CPU</div><div class="bc-ring-nums"><span class="bc-ring-before">0.805%</span><span class="bc-ring-arrow" aria-hidden="true">→</span><span class="bc-ring-after">0.299%</span></div></div><div class="bc-group bc-ring-card" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;Idle host RAM&quot;,&quot;sub&quot;:&quot;Zero-copy mmap kernel loading avoids dirtying untouched pages&quot;,&quot;badge&quot;:&quot;-20.4%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Optimized&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;115.7 MiB&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;145.3 MiB&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.875" data-anchor-y="0.18"><svg class="bc-ring-svg" viewBox="0 0 140 140" role="img" aria-label="Idle host RAM: 145.3 MiB to 115.7 MiB (-20.4%)"><defs><linearGradient id="bc-ring-1bjah9m-g3" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient></defs><circle cx="70" cy="70" r="58" fill="none" stroke="oklch(71% 0.016 254)" stroke-width="7" opacity="0.42"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="var(--color-paper-3)" stroke-width="8"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="url(#bc-ring-1bjah9m-g3)" stroke-width="7" stroke-linecap="round" stroke-dasharray="282.74" stroke-dashoffset="57.60" transform="rotate(-90 70 70)" class="bc-ring-arc" style="--bc-ring-circ:282.74;--bc-ring-off:57.60;--bc-delay:240ms"></circle><text x="70" y="69" text-anchor="middle" class="bc-ring-val" style="font-size:17.5px">-20.4%</text><text x="70" y="85" text-anchor="middle" class="bc-ring-sub">-29.6 MiB</text></svg><div class="bc-ring-title">Idle host RAM</div><div class="bc-ring-nums"><span class="bc-ring-before">145.3 MiB</span><span class="bc-ring-arrow" aria-hidden="true">→</span><span class="bc-ring-after">115.7 MiB</span></div></div></div><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="bc-footer">4 vCPU, 1 GiB VM on Gamma (Apple M5 Max). Wakeups and footprint from 3-pair interleaved A/B; idle CPU shown for quiet host (paired loaded: 0.779% to 0.482%, 1.62x).</div></figure>
 <h3>Real Linux VM hardware compatibility</h3>
 <p>Fast boot does not help general-purpose Linux VMs if standard tools break on missing ARM64 platform devices. We added three small pieces of virtual hardware with zero boot-time penalty:</p>
 <ul>
@@ -375,7 +817,7 @@
 <li><strong><code>PSCI_CPU_OFF</code> vCPU hotplug</strong>: previously, taking a secondary vCPU offline (<code>echo 0 &gt; /sys/devices/system/cpu/cpu1/online</code>) crashed the guest (<code>rc=3</code>) because the VMM did not park and cleanly re-enter offlined vCPU threads. Secondary vCPUs now park on <code>PSCI_CPU_OFF</code> and re-online cleanly on <code>PSCI_CPU_ON</code> (<code>cpu_hotplug_ok=true</code>).</li>
 </ul>
 <h2>2. Doubling <code>eth0</code>, 4x fsync-storm disk IOPS, and the VirtioFs mutex lesson</h2>
-<figure class="fig pc"><figcaption class="fig-title pc-head"><span>VMM I/O throughput: v0.20.0 vs perf/vmm-linux-vms (3-pair interleaved median, higher is better)</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>perf/vmm-linux-vms (77356ad78)</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>Baseline v0.20.0 (c6dbe1837)</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">eth0 TCP download (1 stream)</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:52.27777777777778%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">7,200 MiB/s</span><span class="pc-val ">3,764 MiB/s</span></div><span class="pc-ratio">1.9x</span></div><div class="pc-row"><span class="pc-label">eth0 TCP download (4 streams)</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:46.47162599235519%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">6,802 MiB/s</span><span class="pc-val ">3,161 MiB/s</span></div><span class="pc-ratio">2.2x</span></div><div class="pc-row"><span class="pc-label">VirtioBlk 64 MiB write+fsync</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:100%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:64.36205744822979%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">5,988 MiB/s</span><span class="pc-val ">3,854 MiB/s</span></div><span class="pc-ratio">1.6x</span></div><div class="pc-row"><span class="pc-label">eth0 TCP upload (1 stream)</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:97.97377830750894%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val ">4,110 MiB/s</span><span class="pc-val pc-win">4,195 MiB/s</span></div><span class="pc-ratio">flat (-2%)</span></div></div></figure>
+<figure class="fig bc bc--bar-v" data-bklit-chart="bar-v" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">VMM bulk I/O throughput: perf/vmm-linux-vms vs v0.20.0</span><span class="bc-subtitle">3-pair interleaved median (MiB/s, higher is better). Click a legend chip to isolate a series; hover any group for exact numbers.</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>perf/vmm-linux-vms (77356ad78)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>Baseline v0.20.0 (c6dbe1837)</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 316" role="img" aria-label="VMM bulk I/O throughput: perf/vmm-linux-vms vs v0.20.0"><defs><linearGradient id="bc-bar-mpesui-g0" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient><linearGradient id="bc-bar-mpesui-g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(78% 0.013 254)"></stop><stop offset="100%" stop-color="oklch(68% 0.017 255)"></stop></linearGradient></defs><g class="bc-grid"><g><line x1="66" y1="262" x2="720" y2="262" class="bc-axis-line"></line><text x="56" y="266" text-anchor="end" class="bc-tick">0</text></g><g><line x1="66" y1="209.5" x2="720" y2="209.5" class="bc-grid-line"></line><text x="56" y="213.5" text-anchor="end" class="bc-tick">2,000</text></g><g><line x1="66" y1="157" x2="720" y2="157" class="bc-grid-line"></line><text x="56" y="161" text-anchor="end" class="bc-tick">4,000</text></g><g><line x1="66" y1="104.5" x2="720" y2="104.5" class="bc-grid-line"></line><text x="56" y="108.5" text-anchor="end" class="bc-tick">6,000</text></g><g><line x1="66" y1="52" x2="720" y2="52" class="bc-grid-line"></line><text x="56" y="56" text-anchor="end" class="bc-tick">8,000</text></g><text x="56" y="34" text-anchor="end" class="bc-unit-lbl">MiB/s</text></g><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;eth0 1-stream DL&quot;,&quot;sub&quot;:&quot;Peak 7,354 MiB/s (58.8 Gbps), 3/3 pairs&quot;,&quot;badge&quot;:&quot;1.91x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;perf/vmm-linux-vms (77356ad78)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;7,200 MiB/s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline v0.20.0 (c6dbe1837)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;3,764 MiB/s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.19966216216216215" data-anchor-y="0.20569620253164558"><rect x="70" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="119.25" y="33" width="57" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="147.75" y="46" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">1.91x</text></g><g class="bc-bar-item" data-series="0"><path d="M100.75,262 L100.75,78 Q100.75,73 105.75,73 L139.75,73 Q144.75,73 144.75,78 L144.75,262 Z" fill="url(#bc-bar-mpesui-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:122.75px 262px;--bc-delay:0ms"></path><text x="122.75" y="68" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">7,200</text></g><g class="bc-bar-item" data-series="1"><path d="M150.75,262 L150.75,168.195 Q150.75,163.195 155.75,163.195 L189.75,163.195 Q194.75,163.195 194.75,168.195 L194.75,262 Z" fill="url(#bc-bar-mpesui-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:172.75px 262px;--bc-delay:25ms"></path><text x="172.75" y="158.195" text-anchor="middle" class="bc-val-lbl">3,764</text></g><text x="147.75" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="147.75" dy="0">eth0 1-stream DL</tspan></text><rect x="66" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;eth0 4-stream DL&quot;,&quot;sub&quot;:&quot;Peak 6,804 MiB/s (54.4 Gbps), 3/3 pairs&quot;,&quot;badge&quot;:&quot;2.15x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;perf/vmm-linux-vms (77356ad78)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;6,802 MiB/s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline v0.20.0 (c6dbe1837)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;3,161 MiB/s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.4206081081081081" data-anchor-y="0.23875791139240513"><rect x="233.5" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="282.75" y="43.44750000000002" width="57" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="311.25" y="56.44750000000002" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.15x</text></g><g class="bc-bar-item" data-series="0"><path d="M264.25,262 L264.25,88.44750000000002 Q264.25,83.44750000000002 269.25,83.44750000000002 L303.25,83.44750000000002 Q308.25,83.44750000000002 308.25,88.44750000000002 L308.25,262 Z" fill="url(#bc-bar-mpesui-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:286.25px 262px;--bc-delay:45ms"></path><text x="286.25" y="78.44750000000002" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">6,802</text></g><g class="bc-bar-item" data-series="1"><path d="M314.25,262 L314.25,184.02375 Q314.25,179.02375 319.25,179.02375 L353.25,179.02375 Q358.25,179.02375 358.25,184.02375 L358.25,262 Z" fill="url(#bc-bar-mpesui-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:336.25px 262px;--bc-delay:70ms"></path><text x="336.25" y="174.02375" text-anchor="middle" class="bc-val-lbl">3,161</text></g><text x="311.25" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="311.25" dy="0">eth0 4-stream DL</tspan></text><rect x="229.5" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;VirtioBlk 64M write+fsync&quot;,&quot;sub&quot;:&quot;Peak 6,288 MiB/s, MQ=4 + WRITE_ZEROES&quot;,&quot;badge&quot;:&quot;1.55x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;perf/vmm-linux-vms (77356ad78)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;5,988 MiB/s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline v0.20.0 (c6dbe1837)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;3,854 MiB/s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.6415540540540541" data-anchor-y="0.306376582278481"><rect x="397" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="446.25" y="64.815" width="57" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="474.75" y="77.815" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">1.55x</text></g><g class="bc-bar-item" data-series="0"><path d="M427.75,262 L427.75,109.815 Q427.75,104.815 432.75,104.815 L466.75,104.815 Q471.75,104.815 471.75,109.815 L471.75,262 Z" fill="url(#bc-bar-mpesui-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:449.75px 262px;--bc-delay:90ms"></path><text x="449.75" y="99.815" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">5,988</text></g><g class="bc-bar-item" data-series="1"><path d="M477.75,262 L477.75,165.83249999999998 Q477.75,160.83249999999998 482.75,160.83249999999998 L516.75,160.83249999999998 Q521.75,160.83249999999998 521.75,165.83249999999998 L521.75,262 Z" fill="url(#bc-bar-mpesui-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:499.75px 262px;--bc-delay:115ms"></path><text x="499.75" y="155.83249999999998" text-anchor="middle" class="bc-val-lbl">3,854</text></g><text x="474.75" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="474.75" dy="0">VirtioBlk 64M</tspan><tspan x="474.75" dy="14">write+fsync</tspan></text><rect x="393" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;eth0 1-stream UL&quot;,&quot;sub&quot;:&quot;Flat (faster 2/3 pairs, one loaded outlier)&quot;,&quot;badge&quot;:&quot;-2.0% flat&quot;,&quot;badgeTone&quot;:&quot;neutral&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;perf/vmm-linux-vms (77356ad78)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;4,110 MiB/s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Baseline v0.20.0 (c6dbe1837)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;4,195 MiB/s&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.8625" data-anchor-y="0.45532041139240503"><rect x="560.5" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="591.25" y="111.88125" width="94" height="19" rx="9.5" class="bc-pill bc-pill--neutral"></rect><text x="638.25" y="124.88125" text-anchor="middle" class="bc-pill-txt bc-pill-txt--neutral">-2.0% flat</text></g><g class="bc-bar-item" data-series="0"><path d="M591.25,262 L591.25,159.1125 Q591.25,154.1125 596.25,154.1125 L630.25,154.1125 Q635.25,154.1125 635.25,159.1125 L635.25,262 Z" fill="url(#bc-bar-mpesui-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:613.25px 262px;--bc-delay:135ms"></path><text x="613.25" y="149.1125" text-anchor="middle" class="bc-val-lbl">4,110</text></g><g class="bc-bar-item" data-series="1"><path d="M641.25,262 L641.25,156.88125 Q641.25,151.88125 646.25,151.88125 L680.25,151.88125 Q685.25,151.88125 685.25,156.88125 L685.25,262 Z" fill="url(#bc-bar-mpesui-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:663.25px 262px;--bc-delay:160ms"></path><text x="663.25" y="146.88125" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">4,195</text></g><text x="638.25" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="638.25" dy="0">eth0 1-stream UL</tspan></text><rect x="556.5" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="bc-footer">128 MiB eth0 TCP streams and 64 MiB VirtioBlk sequential write + fsync on Gamma (4 vCPU, 1 GiB). Peak 1-stream download hit 7,354 MiB/s (58.8 Gbps).</div></figure>
 <h3><code>eth0</code> egress: 7.2 GiB/s single-stream (<code>1.91x</code>) and 6.8 GiB/s 4-stream (<code>2.15x</code>)</h3>
 <p>Guest egress over <code>eth0</code> previously delivered 1,500-byte MTU frames one virtqueue descriptor at a time and serialized host TX writes on the RX path. Negotiating <code>VIRTIO_NET_F_MRG_RXBUF</code>, <code>VIRTIO_NET_F_CSUM</code>, <code>VIRTIO_NET_F_GUEST_CSUM</code>, and <code>VIRTIO_NET_F_GUEST_TSO4</code> allows <code>micropod-vmm</code> to emit up to 64 KiB GSO/TSO4 super-frames directly into merged guest RX buffers, while an async TX dispatch path prevents outbound socket backpressure from stalling inbound packets.</p>
 <p>In paired 3-round A/B on 128 MiB transfers:</p>
@@ -392,6 +834,7 @@
 <li><strong>64 MiB sequential write + <code>fsync</code></strong>: <code>3,854 MiB/s</code> to <strong><code>5,988 MiB/s</code></strong> (<strong>1.55x</strong>, peak <strong><code>6,288 MiB/s</code></strong>).</li>
 <li><strong>Baseline 16 KiB QD1 / QD8 reads</strong>: <code>40,937</code> / <code>104,110 IOPS</code> to <strong><code>41,625</code></strong> / <strong><code>108,348 IOPS</code></strong> (<code>+1.7%</code> / <code>+4.1%</code>, zero regression).</li>
 </ul>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">VirtioBlk 16 KiB random read IOPS: isolating fsync storms with 4 queues</span><span class="bc-subtitle">3-pair interleaved median on Gamma (higher is better). Multi-queue prevents F_BARRIERFSYNC flushes from stalling concurrent read queues.</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>perf/vmm-linux-vms (MQ=4)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>Baseline v0.20.0 (1 queue)</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 200" role="img" aria-label="VirtioBlk 16 KiB random read IOPS: isolating fsync storms with 4 queues"><defs><linearGradient id="bc-bar-1y27obr-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-1y27obr-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-grid"><g><line x1="186" y1="24" x2="186" y2="174" class="bc-axis-line"></line><text x="186" y="192" text-anchor="start" class="bc-tick">0</text></g><g><line x1="312.66666666666663" y1="24" x2="312.66666666666663" y2="174" class="bc-grid-line"></line><text x="312.66666666666663" y="192" text-anchor="middle" class="bc-tick">50k</text></g><g><line x1="439.3333333333333" y1="24" x2="439.3333333333333" y2="174" class="bc-grid-line"></line><text x="439.3333333333333" y="192" text-anchor="middle" class="bc-tick">100k</text></g><g><line x1="566" y1="24" x2="566" y2="174" class="bc-grid-line"></line><text x="566" y="192" text-anchor="end" class="bc-tick">150k</text></g><text x="566" y="18" text-anchor="end" class="bc-unit-lbl">IOPS (higher wins)</text></g><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;16K rand under fsync storm&quot;,&quot;sub&quot;:&quot;Peak 88,498 IOPS, faster 3/3 pairs&quot;,&quot;badge&quot;:&quot;4.09x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;perf/vmm-linux-vms (MQ=4)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;87,894 IOPS&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline v0.20.0 (1 queue)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;21,506 IOPS&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.22399999999999998"><rect x="6" y="30" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="76" x2="726" y2="76" class="bc-row-sep"></line><text x="14" y="48" class="bc-h-lbl"><tspan x="14" dy="0">16K rand under fsync</tspan><tspan x="14" dy="14">storm</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="38" width="380" height="12" rx="5" class="bc-track"></rect><path d="M186,38 L403.6648,38 Q408.6648,38 408.6648,43 L408.6648,45 Q408.6648,50 403.6648,50 L186,50 Z" fill="url(#bc-bar-1y27obr-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 44px;--bc-delay:0ms"></path><text x="652" y="48" text-anchor="end" class="bc-h-val bc-h-val--win">87.9k IOPS</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="54" width="380" height="12" rx="5" class="bc-track"></rect><path d="M186,54 L235.48186666666666,54 Q240.48186666666666,54 240.48186666666666,59 L240.48186666666666,61 Q240.48186666666666,66 235.48186666666666,66 L186,66 Z" fill="url(#bc-bar-1y27obr-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 60px;--bc-delay:20ms"></path><text x="652" y="64" text-anchor="end" class="bc-h-val">21.5k IOPS</text></g><g class="bc-delta-tag"><rect x="662" y="42" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="55.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">4.09x</text></g><rect x="6" y="28" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;16K rand QD8 (no flush)&quot;,&quot;sub&quot;:&quot;No regression on steady queue depth&quot;,&quot;badge&quot;:&quot;+4.1%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;perf/vmm-linux-vms (MQ=4)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;108,348 IOPS&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline v0.20.0 (1 queue)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;104,110 IOPS&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.46399999999999997"><rect x="6" y="78" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="124" x2="726" y2="124" class="bc-row-sep"></line><text x="14" y="96" class="bc-h-lbl"><tspan x="14" dy="0">16K rand QD8 (no</tspan><tspan x="14" dy="14">flush)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="86" width="380" height="12" rx="5" class="bc-track"></rect><path d="M186,86 L455.48159999999996,86 Q460.48159999999996,86 460.48159999999996,91 L460.48159999999996,93 Q460.48159999999996,98 455.48159999999996,98 L186,98 Z" fill="url(#bc-bar-1y27obr-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 92px;--bc-delay:35ms"></path><text x="652" y="96" text-anchor="end" class="bc-h-val bc-h-val--win">108.3k IOPS</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="102" width="380" height="12" rx="5" class="bc-track"></rect><path d="M186,102 L444.74533333333335,102 Q449.74533333333335,102 449.74533333333335,107 L449.74533333333335,109 Q449.74533333333335,114 444.74533333333335,114 L186,114 Z" fill="url(#bc-bar-1y27obr-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 108px;--bc-delay:55ms"></path><text x="652" y="112" text-anchor="end" class="bc-h-val">104.1k IOPS</text></g><g class="bc-delta-tag"><rect x="662" y="90" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="103.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">+4.1%</text></g><rect x="6" y="76" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;16K rand QD1 (no flush)&quot;,&quot;sub&quot;:&quot;Faster 3/3 pairs (peak 80.5k IOPS)&quot;,&quot;badge&quot;:&quot;+1.7%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;perf/vmm-linux-vms (MQ=4)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;41,625 IOPS&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline v0.20.0 (1 queue)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;40,937 IOPS&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.7040000000000001"><rect x="6" y="126" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="144" class="bc-h-lbl"><tspan x="14" dy="0">16K rand QD1 (no</tspan><tspan x="14" dy="14">flush)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="134" width="380" height="12" rx="5" class="bc-track"></rect><path d="M186,134 L286.45,134 Q291.45,134 291.45,139 L291.45,141 Q291.45,146 286.45,146 L186,146 Z" fill="url(#bc-bar-1y27obr-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 140px;--bc-delay:70ms"></path><text x="652" y="144" text-anchor="end" class="bc-h-val bc-h-val--win">41.6k IOPS</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="150" width="380" height="12" rx="5" class="bc-track"></rect><path d="M186,150 L284.70706666666666,150 Q289.70706666666666,150 289.70706666666666,155 L289.70706666666666,157 Q289.70706666666666,162 284.70706666666666,162 L186,162 Z" fill="url(#bc-bar-1y27obr-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 156px;--bc-delay:90ms"></path><text x="652" y="160" text-anchor="end" class="bc-h-val">40.9k IOPS</text></g><g class="bc-delta-tag"><rect x="662" y="138" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="151.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">+1.7%</text></g><rect x="6" y="124" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
 <h3>The 4-queue <code>VirtioFs</code> regression we caught and fixed</h3>
 <p>Not every multi-queue change is a win. In commit <code>bdd4d4837</code>, we initially defaulted <code>VirtioFs</code> to <code>request_queues = 4</code> alongside our POSIX fixes (sharing FUSE <code>nodeid</code> across hard links by <code>(st_dev, st_ino)</code>, routing <code>O_APPEND</code> writes via <code>writev</code>, adding <code>FALLOCATE</code>/<code>LSEEK</code>/<code>STATX</code>, unlocking <code>pread</code>/<code>pwrite</code> data I/O, and deduplicating <code>kqueue</code> directory watch refreshes).</p>
 <p>Running the benchmark immediately exposed a surprise: <strong><code>virtiofs_workspace par8_read</code> regressed by 79%</strong>, jumping from <code>42.14 ms</code> (<code>baseline.json</code>) to <strong><code>75.38 ms</code></strong> (<code>step5.json</code>), and <code>write_128x4k</code> regressed from <code>17.98 ms</code> to <code>45.31 ms</code>. Why? Unlike block reads, a 512-file <code>open</code>/<code>read</code>/<code>close</code> tree walk is dominated by metadata ops (<code>LOOKUP</code>, <code>OPEN</code>, <code>GETATTR</code>, <code>RELEASE</code>) that must mutate the shared inode table under <code>Mutex&lt;FsCore&gt;</code>. Spreading those short metadata calls across 4 host threads turned cheap single-thread cache hits into heavy cross-core <code>Mutex&lt;FsCore&gt;</code> lock-line ping-pong.</p>
@@ -401,10 +844,11 @@
 <li><strong><code>virtiofs_workspace seq open/read/close</code></strong>: <code>75.56 us/file</code> to <strong><code>71.15 us/file</code></strong> (<strong>-5.8%</strong>).</li>
 <li><strong><code>virtiofs_workspace write_128x4k</code></strong>: <code>19.83 ms</code> to <strong><code>17.81 ms</code></strong> (<strong>-10.2%</strong>, faster 3/3 pairs).</li>
 </ul>
+<figure class="fig bc bc--progression" data-bklit-chart="progression" style="--bc-faded:0.35"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Commit progression: catching and reverting the 4-queue VirtioFs mutex regression</span><span class="bc-subtitle">VirtioFs workspace par8_read (512 files, 32 MiB, lower is better). Scrub across commits to inspect exact values and causes.</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>workspace par8_read</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>v0.20.0 quiet baseline</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 285" role="img" aria-label="Commit progression: catching and reverting the 4-queue VirtioFs mutex regression"><defs><linearGradient id="bc-prog-f36g7o-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(56% 0.18 258 / 0.24)"></stop><stop offset="100%" stop-color="oklch(56% 0.18 258 / 0.01)"></stop></linearGradient></defs><g class="bc-grid"><g><line x1="60" y1="227" x2="708" y2="227" class="bc-axis-line"></line><text x="50" y="231" text-anchor="end" class="bc-tick">0</text></g><g><line x1="60" y1="181.75" x2="708" y2="181.75" class="bc-grid-line"></line><text x="50" y="185.75" text-anchor="end" class="bc-tick">25</text></g><g><line x1="60" y1="136.5" x2="708" y2="136.5" class="bc-grid-line"></line><text x="50" y="140.5" text-anchor="end" class="bc-tick">50</text></g><g><line x1="60" y1="91.25" x2="708" y2="91.25" class="bc-grid-line"></line><text x="50" y="95.25" text-anchor="end" class="bc-tick">75</text></g><g><line x1="60" y1="46" x2="708" y2="46" class="bc-grid-line"></line><text x="50" y="50" text-anchor="end" class="bc-tick">100</text></g><text x="50" y="30" text-anchor="end" class="bc-unit-lbl">ms</text></g><g class="bc-ref-line"><line x1="60" y1="150.72660000000002" x2="708" y2="150.72660000000002" stroke="oklch(56% 0.020 256)" stroke-width="1.25" stroke-dasharray="5 4"></line><text x="68" y="165.72660000000002" text-anchor="start" class="bc-ref-lbl">v0.20.0 quiet baseline: 42.1 ms</text></g><path d="M88.00,150.73 C137.33,150.44 186.67,150.33 236.00,149.68 C285.33,149.03 334.67,149.64 384.00,143.29 C433.33,136.93 482.67,90.56 532.00,90.56 C581.33,90.56 630.67,132.02 680.00,152.75 L680.00,227.00 L88.00,227.00 Z" fill="url(#bc-prog-f36g7o-area)" class="bc-area-fill"></path><path d="M88.00,150.73 C137.33,150.44 186.67,150.33 236.00,149.68 C285.33,149.03 334.67,149.64 384.00,143.29 C433.33,136.93 482.67,90.56 532.00,90.56 C581.33,90.56 630.67,132.02 680.00,152.75" fill="none" stroke="oklch(52% 0.19 258)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="bc-line-path"></path><line x1="88" y1="42" x2="88" y2="227" class="bc-crosshair" hidden=""></line><g class="bc-group bc-point-group" tabindex="0" data-group="0" data-point-x="88" data-tooltip="{&quot;title&quot;:&quot;v0.20.0&quot;,&quot;sub&quot;:&quot;commit c6dbe1837&quot;,&quot;badge&quot;:&quot;0.0% vs base&quot;,&quot;badgeTone&quot;:&quot;neutral&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;workspace par8_read&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;42.1 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;1 request queue baseline&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.11891891891891893" data-anchor-y="0.49377754385964917"><circle cx="88" cy="150.72660000000002" r="8" fill="oklch(52% 0.19 258)" opacity="0.12" class="bc-pt-halo"></circle><circle cx="88" cy="150.72660000000002" r="4.5" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><text x="88" y="138.72660000000002" text-anchor="middle" class="bc-val-lbl">42.1</text><text x="88" y="246" text-anchor="middle" class="bc-cat-lbl">v0.20.0</text><text x="88" y="262" text-anchor="middle" class="bc-commit-lbl">c6dbe1837</text><rect x="44" y="34" width="97" height="235" fill="transparent" class="bc-hit"></rect></g><g class="bc-group bc-point-group" tabindex="0" data-group="1" data-point-x="236" data-tooltip="{&quot;title&quot;:&quot;Idle / IRQ&quot;,&quot;sub&quot;:&quot;commit 8caa3c5bb&quot;,&quot;badge&quot;:&quot;+1.4% vs base&quot;,&quot;badgeTone&quot;:&quot;neutral&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;workspace par8_read&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;42.7 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;kqueue + EVENT_IDX + GIC dedup&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.31891891891891894" data-anchor-y="0.49009403508771937"><circle cx="236" cy="149.67680000000001" r="8" fill="oklch(52% 0.19 258)" opacity="0.12" class="bc-pt-halo"></circle><circle cx="236" cy="149.67680000000001" r="4.5" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><text x="236" y="137.67680000000001" text-anchor="middle" class="bc-val-lbl">42.7</text><text x="236" y="246" text-anchor="middle" class="bc-cat-lbl">Idle / IRQ</text><text x="236" y="262" text-anchor="middle" class="bc-commit-lbl">8caa3c5bb</text><rect x="155" y="34" width="162" height="235" fill="transparent" class="bc-hit"></rect></g><g class="bc-group bc-point-group" tabindex="0" data-group="2" data-point-x="384" data-tooltip="{&quot;title&quot;:&quot;VM HW&quot;,&quot;sub&quot;:&quot;commit 8ec7762b1&quot;,&quot;badge&quot;:&quot;+9.8% vs base&quot;,&quot;badgeTone&quot;:&quot;neutral&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;workspace par8_read&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;46.3 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;VirtioConsole + PL031 + PSCI&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.518918918918919" data-anchor-y="0.4676754385964912"><circle cx="384" cy="143.2875" r="8" fill="oklch(52% 0.19 258)" opacity="0.12" class="bc-pt-halo"></circle><circle cx="384" cy="143.2875" r="4.5" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><text x="384" y="131.2875" text-anchor="middle" class="bc-val-lbl">46.3</text><text x="384" y="246" text-anchor="middle" class="bc-cat-lbl">VM HW</text><text x="384" y="262" text-anchor="middle" class="bc-commit-lbl">8ec7762b1</text><rect x="303" y="34" width="162" height="235" fill="transparent" class="bc-hit"></rect></g><g class="bc-group bc-point-group" tabindex="0" data-group="3" data-point-x="532" data-tooltip="{&quot;title&quot;:&quot;4Q VirtioFs&quot;,&quot;sub&quot;:&quot;commit bdd4d4837&quot;,&quot;badge&quot;:&quot;+78.9%&quot;,&quot;badgeTone&quot;:&quot;warn&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;workspace par8_read&quot;,&quot;color&quot;:&quot;oklch(54% 0.19 27)&quot;,&quot;value&quot;:&quot;75.4 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;OPEN/RELEASE/LOOKUP bounced Mutex&lt;FsCore&gt; across 4 threads&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.7189189189189189" data-anchor-y="0.28267438596491234"><circle cx="532" cy="90.56220000000002" r="11" fill="oklch(54% 0.19 27)" opacity="0.18" class="bc-pt-halo"></circle><circle cx="532" cy="90.56220000000002" r="5.5" fill="oklch(54% 0.19 27)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><g class="bc-delta-tag"><rect x="432" y="56.56220000000002" width="200" height="20" rx="10" class="bc-pill bc-pill--warn"></rect><text x="532" y="70.06220000000002" text-anchor="middle" class="bc-pill-txt bc-pill-txt--warn">4Q mutex bug: 75.4 ms (+79%)</text></g><text x="532" y="246" text-anchor="middle" class="bc-cat-lbl">4Q VirtioFs</text><text x="532" y="262" text-anchor="middle" class="bc-commit-lbl">bdd4d4837</text><rect x="451" y="34" width="162" height="235" fill="transparent" class="bc-hit"></rect></g><g class="bc-group bc-point-group" tabindex="0" data-group="4" data-point-x="680" data-tooltip="{&quot;title&quot;:&quot;1Q default&quot;,&quot;sub&quot;:&quot;commit 77356ad78&quot;,&quot;badge&quot;:&quot;-12.7% paired&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;workspace par8_read&quot;,&quot;color&quot;:&quot;oklch(48% 0.14 156)&quot;,&quot;value&quot;:&quot;41 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;1Q default + unlocked pread/pwrite + kq watch dedup&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.918918918918919" data-anchor-y="0.5008905263157896"><circle cx="680" cy="152.7538" r="11" fill="oklch(48% 0.14 156)" opacity="0.18" class="bc-pt-halo"></circle><circle cx="680" cy="152.7538" r="5.5" fill="oklch(48% 0.14 156)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><g class="bc-delta-tag"><rect x="495" y="118.75380000000001" width="213" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="601.5" y="132.2538" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">Fixed: 41.0 ms (-12.7% paired)</text></g><text x="680" y="246" text-anchor="middle" class="bc-cat-lbl">1Q default</text><text x="680" y="262" text-anchor="middle" class="bc-commit-lbl">77356ad78</text><rect x="599" y="34" width="97" height="235" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="bc-footer">Commits c6dbe1837 through bdd4d4837 from quiet progression captures; final 77356ad78 from 3-pair interleaved A/B median (baseline paired median: 46.98 ms).</div></figure>
 <h2>3. Ephemeral HVF sandboxes (2.03x faster than VZ) and persistent <code>micropod vm</code></h2>
 <p>With <code>micropod-vmm</code> booting Linux under 100 ms and idling at ~27 wakeups/s, the biggest remaining opportunity for Linux VMs was putting <code>micropod sandbox</code> and a new persistent <code>micropod vm</code> manager directly onto the same HVF stack.</p>
 <figure class="fig flow"><figcaption class="fig-title">Fast HVF Linux VM &amp; sandbox launch path (zero systemd, APFS CoW disk, vsock exec)</figcaption><div class="flow-lanes"><div class="flow-lane"><span class="flow-seg"><span class="flow-node">micropod CLI</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">APFS clonefile(2)</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">micropod-vmm (mmap + hvc0 + PL031)</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">mp-hvf-init PID 1</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">vsock frameExecAck</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Command runs</span></span></div></div></figure>
-<figure class="fig pc"><figcaption class="fig-title pc-head"><span>Cold Linux boot and ephemeral sandbox wall time (lower is better)</span><span class="pc-legend"><span class="pc-key"><i class="pc-swatch pc-s0"></i>Micropod HVF (optimized)</span><span class="pc-key"><i class="pc-swatch pc-s1"></i>Baseline v0.20.0 / Apple VZ</span></span></figcaption><div class="pc-rows"><div class="pc-row"><span class="pc-label">Cold Linux boot (quiet)</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:77.663772691397%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">98.4 ms</span><span class="pc-val ">126.7 ms</span></div><span class="pc-ratio">-22.3%</span></div><div class="pc-row"><span class="pc-label">Cold Linux boot (load 24)</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:83.75912408759125%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">183.6 ms</span><span class="pc-val ">219.2 ms</span></div><span class="pc-ratio">-16.2% (4/5)</span></div><div class="pc-row"><span class="pc-label">Sandbox run (quiet, vs VZ)</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:49.29658340511053%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">171.7 ms</span><span class="pc-val ">348.3 ms</span></div><span class="pc-ratio">2.0x</span></div><div class="pc-row"><span class="pc-label">Sandbox run (load 24, vs VZ)</span><div class="pc-bars"><div class="pc-track"><div class="pc-bar pc-s0" style="width:68.31874502671364%"></div></div><div class="pc-track"><div class="pc-bar pc-s1" style="width:100%"></div></div></div><div class="pc-vals"><span class="pc-val pc-win">601 ms</span><span class="pc-val ">879.7 ms</span></div><span class="pc-ratio">1.46x (5/5)</span></div></div></figure>
+<figure class="fig bc bc--comparison" data-bklit-chart="comparison" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Cold Linux boot and ephemeral sandbox wall time: medians and individual trial runs</span><span class="bc-subtitle">Every translucent dot is one real interleaved run; solid Cobalt marker is Micropod HVF median, hollow ring is baseline / Apple VZ median (lower is better).</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>Micropod HVF</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>Baseline / Apple VZ</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 294" role="img" aria-label="Cold Linux boot and ephemeral sandbox wall time: medians and individual trial runs"><defs><linearGradient id="bc-cmp-1t6ni3f-rail" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(52% 0.19 258)"></stop><stop offset="100%" stop-color="oklch(71% 0.016 254)"></stop></linearGradient></defs><g class="bc-grid"><line x1="214" y1="28" x2="214" y2="280" class="bc-axis-line"></line><line x1="319" y1="28" x2="319" y2="280" class="bc-grid-line"></line><line x1="424" y1="28" x2="424" y2="280" class="bc-grid-line"></line><line x1="529" y1="28" x2="529" y2="280" class="bc-grid-line"></line><line x1="634" y1="28" x2="634" y2="280" class="bc-grid-line"></line><text x="214" y="20" text-anchor="start" class="bc-unit-lbl">0 (per-row scale)</text><text x="634" y="20" text-anchor="end" class="bc-unit-lbl">← lower wins · dots = trials</text></g><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;Cold Linux boot (quiet)&quot;,&quot;sub&quot;:&quot;n=5 rounds, 4 vCPU&quot;,&quot;badge&quot;:&quot;-22.3%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF median&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;98.4 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline / Apple VZ median&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;126.7 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Micropod HVF runs&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;93, 96.1, 98.4, 99.3, 100.5&quot;,&quot;meta&quot;:true},{&quot;label&quot;:&quot;Baseline / Apple VZ runs&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;120.3, 124.1, 126.7, 127.5, 128&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.7230875895157679" data-anchor-y="0.14285714285714285"><rect x="6" y="33" width="728" height="56" rx="6" class="bc-hover-band"></rect><line x1="14" y1="92" x2="726" y2="92" class="bc-row-sep"></line><text x="16" y="59" class="bc-h-lbl">Cold Linux boot (quiet)</text><text x="16" y="75" class="bc-sub-lbl">n=5 rounds, 4 vCPU</text><line x1="214" y1="63" x2="634" y2="63" class="bc-dumbbell-track"></line><circle cx="557.4436087160358" cy="56" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="568.1164720030984" cy="70" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="575.4790354471147" cy="56" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="577.8761491265619" cy="70" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="579.2173913043479" cy="56" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="479.2805805254897" cy="56" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="488.29829389102923" cy="70" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="494.69059703622173" cy="56" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="497.40161845940605" cy="70" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="500.6833812348397" cy="56" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><line x1="494.69059703622173" y1="63" x2="575.4790354471147" y2="63" stroke="url(#bc-cmp-1t6ni3f-rail)" stroke-width="4" stroke-linecap="round" class="bc-dumbbell-rail"></line><g data-series="1"><circle cx="575.4790354471147" cy="63" r="5.5" fill="var(--color-paper)" stroke="oklch(56% 0.020 256)" stroke-width="2.5"></circle><text x="575.4790354471147" y="51" text-anchor="middle" class="bc-val-lbl">126.7 ms</text></g><g data-series="0"><circle cx="494.69059703622173" cy="63" r="10" fill="oklch(52% 0.19 258)" opacity="0.14"></circle><circle cx="494.69059703622173" cy="63" r="6" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2"></circle><text x="494.69059703622173" y="51" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">98.4 ms</text></g><g class="bc-delta-tag"><rect x="642" y="52" width="82" height="22" rx="11" class="bc-pill bc-pill--win"></rect><text x="683" y="66.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">-22.3%</text></g><rect x="6" y="30" width="728" height="62" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;Cold Linux boot (load 24)&quot;,&quot;sub&quot;:&quot;5 interleaved pairs&quot;,&quot;badge&quot;:&quot;-16.2% (4/5)&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF median&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;183.6 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline / Apple VZ median&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;219.2 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Micropod HVF runs&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;158.2, 177.5, 183.6, 187.3, 232.6&quot;,&quot;meta&quot;:true},{&quot;label&quot;:&quot;Baseline / Apple VZ runs&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;199.5, 202.9, 219.2, 222.4, 278.4&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.6461269572949456" data-anchor-y="0.35374149659863946"><rect x="6" y="95" width="728" height="56" rx="6" class="bc-hover-band"></rect><line x1="14" y1="154" x2="726" y2="154" class="bc-row-sep"></line><text x="16" y="121" class="bc-h-lbl">Cold Linux boot (load 24)</text><text x="16" y="137" class="bc-sub-lbl">5 interleaved pairs</text><line x1="214" y1="125" x2="634" y2="125" class="bc-dumbbell-track"></line><circle cx="475.6678586933097" cy="118" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="480.2196306487227" cy="132" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="501.46997810627045" cy="118" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="505.7594000930718" cy="132" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="579.2173913043479" cy="118" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="421.53194267028545" cy="118" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="446.8224796444533" cy="132" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="454.79791869024905" cy="118" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="459.7038631032878" cy="132" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="519.1261309938379" cy="118" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><line x1="454.79791869024905" y1="125" x2="501.46997810627045" y2="125" stroke="url(#bc-cmp-1t6ni3f-rail)" stroke-width="4" stroke-linecap="round" class="bc-dumbbell-rail"></line><g data-series="1"><circle cx="501.46997810627045" cy="125" r="5.5" fill="var(--color-paper)" stroke="oklch(56% 0.020 256)" stroke-width="2.5"></circle><text x="512.4699781062704" y="129" text-anchor="start" class="bc-val-lbl">219.2 ms</text></g><g data-series="0"><circle cx="454.79791869024905" cy="125" r="10" fill="oklch(52% 0.19 258)" opacity="0.14"></circle><circle cx="454.79791869024905" cy="125" r="6" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2"></circle><text x="443.79791869024905" y="129" text-anchor="end" class="bc-val-lbl bc-val-lbl--win">183.6 ms</text></g><g class="bc-delta-tag"><rect x="642" y="114" width="82" height="22" rx="11" class="bc-pill bc-pill--win"></rect><text x="683" y="128.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">-16.2% (4/5)</text></g><rect x="6" y="92" width="728" height="62" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;Sandbox run (quiet vs VZ)&quot;,&quot;sub&quot;:&quot;3 interleaved pairs&quot;,&quot;badge&quot;:&quot;2.03x (3/3)&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF median&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;171.7 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline / Apple VZ median&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;348.3 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Micropod HVF runs&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;157.1, 171.7, 175.3&quot;,&quot;meta&quot;:true},{&quot;label&quot;:&quot;Baseline / Apple VZ runs&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;345.3, 348.3, 351.9&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.6538371686486888" data-anchor-y="0.564625850340136"><rect x="6" y="157" width="728" height="56" rx="6" class="bc-hover-band"></rect><line x1="14" y1="216" x2="726" y2="216" class="bc-row-sep"></line><text x="16" y="183" class="bc-h-lbl">Sandbox run (quiet vs VZ)</text><text x="16" y="199" class="bc-sub-lbl">3 interleaved pairs</text><line x1="214" y1="187" x2="634" y2="187" class="bc-dumbbell-track"></line><circle cx="572.367619259424" cy="180" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="575.4811520071167" cy="194" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="579.2173913043479" cy="180" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="377.04533155417175" cy="180" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="392.1978575929427" cy="194" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="395.9340968901739" cy="180" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><line x1="392.1978575929427" y1="187" x2="575.4811520071167" y2="187" stroke="url(#bc-cmp-1t6ni3f-rail)" stroke-width="4" stroke-linecap="round" class="bc-dumbbell-rail"></line><g data-series="1"><circle cx="575.4811520071167" cy="187" r="5.5" fill="var(--color-paper)" stroke="oklch(56% 0.020 256)" stroke-width="2.5"></circle><text x="575.4811520071167" y="175" text-anchor="middle" class="bc-val-lbl">348.3 ms</text></g><g data-series="0"><circle cx="392.1978575929427" cy="187" r="10" fill="oklch(52% 0.19 258)" opacity="0.14"></circle><circle cx="392.1978575929427" cy="187" r="6" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2"></circle><text x="392.1978575929427" y="175" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">171.7 ms</text></g><g class="bc-delta-tag"><rect x="642" y="176" width="82" height="22" rx="11" class="bc-pill bc-pill--win"></rect><text x="683" y="190.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.03x (3/3)</text></g><rect x="6" y="154" width="728" height="62" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;Sandbox run (load 24 vs VZ)&quot;,&quot;sub&quot;:&quot;5 interleaved pairs&quot;,&quot;badge&quot;:&quot;1.46x (5/5)&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF median&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;601 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline / Apple VZ median&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;879.7 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Micropod HVF runs&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;316.3, 361.7, 601, 633.6, 676.5&quot;,&quot;meta&quot;:true},{&quot;label&quot;:&quot;Baseline / Apple VZ runs&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;601, 689.4, 879.7, 960.1, 1,097.4&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.6221490299580014" data-anchor-y="0.7755102040816326"><rect x="6" y="219" width="728" height="56" rx="6" class="bc-hover-band"></rect><text x="16" y="245" class="bc-h-lbl">Sandbox run (load 24 vs VZ)</text><text x="16" y="261" class="bc-sub-lbl">5 interleaved pairs</text><line x1="214" y1="249" x2="634" y2="249" class="bc-dumbbell-track"></line><circle cx="414.0142629614662" cy="242" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="443.433998145815" cy="256" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="506.7663013763758" cy="242" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="533.5236170870278" cy="256" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="579.2173913043479" cy="242" r="3" fill="oklch(71% 0.016 254)" opacity="0.45" data-series="1"></circle><circle cx="319.26540994128413" cy="242" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="334.37464045451304" cy="256" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="414.0142629614662" cy="242" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="424.8636223167804" cy="256" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><circle cx="439.14084674447906" cy="242" r="3" fill="oklch(52% 0.19 258)" opacity="0.45" data-series="0"></circle><line x1="414.0142629614662" y1="249" x2="506.7663013763758" y2="249" stroke="url(#bc-cmp-1t6ni3f-rail)" stroke-width="4" stroke-linecap="round" class="bc-dumbbell-rail"></line><g data-series="1"><circle cx="506.7663013763758" cy="249" r="5.5" fill="var(--color-paper)" stroke="oklch(56% 0.020 256)" stroke-width="2.5"></circle><text x="506.7663013763758" y="237" text-anchor="middle" class="bc-val-lbl">879.7 ms</text></g><g data-series="0"><circle cx="414.0142629614662" cy="249" r="10" fill="oklch(52% 0.19 258)" opacity="0.14"></circle><circle cx="414.0142629614662" cy="249" r="6" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2"></circle><text x="414.0142629614662" y="237" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">601 ms</text></g><g class="bc-delta-tag"><rect x="642" y="238" width="82" height="22" rx="11" class="bc-pill bc-pill--win"></rect><text x="683" y="252.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">1.46x (5/5)</text></g><rect x="6" y="216" width="728" height="62" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="bc-footer">Sandbox runs compare micropod sandbox run golang:1.27.4 -- /bin/echo ok using the identical signed debug CLI binary on both HVF and Apple VZ. HVF beat Apple VZ in 8 of 8 total pairs.</div></figure>
 <h3>Ephemeral sandboxes: 2.03x faster than Apple VZ</h3>
 <p>Previously, <code>micropod sandbox run</code> booted an Apple Virtualization.framework VM on every invocation. In commit <code>30af7093b</code>, <code>micropod sandbox run</code> defaults to our HVF backend (<code>HVFSandboxBackend</code>) backed by <code>micropod-vmm</code> and <code>mp-hvf-init --mode sandbox</code>:</p>
 <ul>
@@ -473,5 +917,6 @@ micropod vm stop devbox
       </div>
     </div>
   </footer>
+  <script defer src="../../blog/charts.js"></script>
 </body>
 </html>

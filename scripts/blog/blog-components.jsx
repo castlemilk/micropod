@@ -1,11 +1,14 @@
-// Blog figures — hand-rolled components for the MDX posts.
-// Styles live in template.html under /* Figures */; class names are
-// semantic (dt-*, pc-*, sg-*, flow-*) and stable.
+// Blog figures — Bklit-inspired composable MDX chart components & structured figures.
+// All charts SSR to crisp responsive SVG with Cobalt tokens; charts-client.js adds
+// hover dimming (fadedOpacity), floating graphite tooltips, crosshairs, and legend filters.
 
 import { createElement as h } from "react";
+import { BarChart } from "./charts/BarChart.jsx";
+import { ComparisonChart } from "./charts/ComparisonChart.jsx";
+import { ProgressionChart } from "./charts/ProgressionChart.jsx";
+import { MetricRings } from "./charts/MetricRings.jsx";
 
-const fmt = (n) =>
-  typeof n === "number" ? (n >= 1000 ? n.toLocaleString("en-US") : String(n)) : n;
+export { BarChart, ComparisonChart, ProgressionChart, MetricRings };
 
 /* ------------------------------------------------------------------ */
 /* DataTable — bordered table that fills its column and scrolls on     */
@@ -65,89 +68,44 @@ export function DataTable({ title, columns, rows, align = [], footer }) {
 }
 
 /* ------------------------------------------------------------------ */
-/* PerfChart — horizontal bar comparison. Each row gets one bar per    */
-/* series value; bars normalize per-row ("row") or globally ("global") */
-/* so a 0.3 ms ping and a 9 s df can share the figure. A ratio chip    */
-/* marks the delta when one side wins by ≥1.5x.                        */
+/* PerfChart — backward-compatible wrapper backed by our Bklit-style   */
+/* horizontal BarChart so every existing MDX post upgrades cleanly.    */
 /* ------------------------------------------------------------------ */
-export function PerfChart({ title, unit = "ms", columns, rows, scale = "row", higherIsBetter = false }) {
-  const globalMax = Math.max(...rows.flatMap((r) => r.values));
-  return h(
-    "figure",
-    { className: "fig pc" },
-    title &&
-      h(
-        "figcaption",
-        { className: "fig-title pc-head" },
-        h("span", null, title),
-        h(
-          "span",
-          { className: "pc-legend" },
-          columns.map((c, i) =>
-            h(
-              "span",
-              { key: i, className: "pc-key" },
-              h("i", { className: `pc-swatch pc-s${i}` }),
-              c
-            )
-          )
-        )
-      ),
-    h(
-      "div",
-      { className: "pc-rows" },
-      rows.map(({ label, values, note }, ri) => {
-        const rowMax = scale === "global" ? globalMax : Math.max(...values);
-        const firstWins = higherIsBetter ? values[0] >= values[1] : values[0] <= values[1];
-        const ratio = higherIsBetter
-          ? firstWins
-            ? values[0] / values[1]
-            : values[1] / values[0]
-          : firstWins
-            ? values[1] / values[0]
-            : values[0] / values[1];
-        const winner = { w: firstWins ? 0 : 1, ratio };
-        return h(
-          "div",
-          { className: "pc-row", key: ri },
-          h("span", { className: "pc-label" }, label),
-          h(
-            "div",
-            { className: "pc-bars" },
-            values.map((v, vi) =>
-              h(
-                "div",
-                { className: `pc-track`, key: vi },
-                h("div", {
-                  className: `pc-bar pc-s${vi}`,
-                  style: { width: `${Math.max((v / rowMax) * 100, 2)}%` },
-                })
-              )
-            )
-          ),
-          h(
-            "div",
-            { className: "pc-vals" },
-            values.map((v, vi) =>
-              h(
-                "span",
-                { className: `pc-val ${vi === winner.w ? "pc-win" : ""}`, key: vi },
-                fmt(v),
-                ` ${unit}`
-              )
-            )
-          ),
-          h(
-            "span",
-            { className: "pc-ratio" },
-            winner.ratio >= 1.5
-              ? `${winner.ratio >= 10 ? Math.round(winner.ratio) : winner.ratio.toFixed(1)}x`
-              : note ?? ""
-          )
-        );
-      })
-    )
-  );
+export function PerfChart({
+  title,
+  subtitle,
+  footer,
+  unit = "ms",
+  columns = [],
+  rows = [],
+  scale = "row",
+  higherIsBetter = false,
+}) {
+  const series = columns.map((label, idx) => ({
+    key: `s${idx}`,
+    label,
+  }));
+  const data = rows.map(({ label, values = [], note, badge, sub, unit: rowUnit }) => {
+    const obj = { label, note, badge, sub, unit: rowUnit };
+    values.forEach((v, idx) => {
+      obj[`s${idx}`] = v;
+    });
+    return obj;
+  });
+
+  return h(BarChart, {
+    title,
+    subtitle,
+    footer,
+    data,
+    xKey: "label",
+    series,
+    unit,
+    orientation: "horizontal",
+    scale,
+    higherIsBetter,
+    lineCap: 4,
+  });
 }
 
 /* ------------------------------------------------------------------ */
