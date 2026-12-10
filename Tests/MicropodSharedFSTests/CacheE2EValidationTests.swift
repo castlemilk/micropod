@@ -75,23 +75,35 @@ final class CacheE2EValidationTests: XCTestCase {
         let hashes = try store.ingest(lockContent)
         XCTAssertFalse(hashes.isEmpty)
         let hash = hashes[0]
+        let coldSize = await daemon.sharedCacheSize
 
         // Cold: ingest + mount (simulate container exit promotion)
         _ = try writeSourceTree(named: "cold")
         // Simulate that cold wrote to shared store via daemon's mount path
         // For this test, cold is just the ingest above; now warm:
-        let startWarm = ContinuousClock.now
         // Warm: second repo with same lock should hit local and mount <2s
         let srcWarm = try writeSourceTree(named: "warm", content: "same-lock")
-        // Use same hash for warm mount — mountShared should be fast (clonefile)
-        let warmInfo = try await daemon.mount(src: srcWarm, readonly: false)
-        let warmDur = ContinuousClock.now - startWarm
-        XCTAssertLessThan(warmDur, .seconds(2), "warm must be <2s, got \(warmDur)")
+        // Only the mount is timed; writing the source tree is setup. A mount
+        // clones the tree and starts two FSEvents streams, round trips to
+        // fseventsd whose latency follows the whole machine's file activity
+        // (one mount has taken 0.7 s on a quiet rig, another 2.3 s on CI).
+        // So the fastest of five warm mounts is held to the bound: a stall
+        // in the warm path (a blocking wait, a sleep, a slow call it makes)
+        // costs every mount, where a busy moment on the machine costs some.
+        var warm: [Duration] = []
+        for _ in 0..<5 {
+            let started = ContinuousClock.now
+            // Use same hash for warm mount — mountShared should be fast (clonefile)
+            let warmInfo = try await daemon.mount(src: srcWarm, readonly: false)
+            warm.append(ContinuousClock.now - started)
+            try await daemon.unmount(id: warmInfo.id)
+        }
+        let fastest = try XCTUnwrap(warm.min())
+        XCTAssertLessThan(fastest, .seconds(2), "warm must be <2s; five warm mounts took \(warm)")
         // Verify sharedCacheSize reflects deduped single chunk, not doubled
         let size = await daemon.sharedCacheSize
         XCTAssertGreaterThan(size, 0)
-        // Cleanup
-        try await daemon.unmount(id: warmInfo.id)
+        XCTAssertEqual(size, coldSize, "warm mounts add nothing to the shared store")
         _ = hash  // silence unused
     }
 

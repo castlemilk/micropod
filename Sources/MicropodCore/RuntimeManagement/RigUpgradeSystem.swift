@@ -204,6 +204,12 @@ public struct RigAppProcesses: RigAppControlling {
     var quarantined: @Sendable (URL) -> Bool = {
         getxattr($0.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0
     }
+    /// The clock every wait, timeout and reported time reads, and the sleep
+    /// between polls. Variables for tests: a scripted app's timeline runs on
+    /// a clock that only these sleeps advance, so what a launch reports does
+    /// not depend on how busy the machine running the test is.
+    var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     public init(outputLog: URL? = nil, home: URL = URL(fileURLWithPath: NSHomeDirectory())) {
         self.outputLog = outputLog
@@ -260,13 +266,13 @@ public struct RigAppProcesses: RigAppControlling {
         var running = pids(paths)
         guard !running.isEmpty else { return }
         for pid in running { kill(pid, signal) }
-        let deadline = ContinuousClock.now + timeout
-        while !running.isEmpty, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(200))
+        let deadline = now() + timeout
+        while !running.isEmpty, now() < deadline {
+            try await sleep(.milliseconds(200))
             running = pids(paths)
         }
         for pid in running { kill(pid, SIGKILL) }
-        for _ in 0..<25 where !pids(paths).isEmpty { try await Task.sleep(for: .milliseconds(200)) }
+        for _ in 0..<25 where !pids(paths).isEmpty { try await sleep(.milliseconds(200)) }
         guard pids(paths).isEmpty else {
             throw MicropodError.message("\(paths.sorted().joined(separator: ", ")) did not exit")
         }
@@ -359,7 +365,7 @@ public struct RigAppProcesses: RigAppControlling {
         if !pids([main]).isEmpty, socketAccepts(controlSocket) {
             return "\(name) was running and accepting on its control socket"
         }
-        let deadline = ContinuousClock.now + budget
+        let deadline = now() + budget
         let log = outputLog.flatMap { Self.boundsItsOutput(app) ? $0 : nil }
         var local: [String] = []
         var reported: [String] = []
@@ -393,7 +399,7 @@ public struct RigAppProcesses: RigAppControlling {
             if let log, let said = Self.output(of: log, since: logStart, home: home.path) {
                 local.append("it wrote: " + said)
             }
-            guard outcome.gone, attempt == 1, ContinuousClock.now < deadline else { break }
+            guard outcome.gone, attempt == 1, now() < deadline else { break }
         }
         // An instance this launch did not see start may have come up after
         // all: the first launch's, slow to appear, which took the lock while
@@ -443,11 +449,11 @@ public struct RigAppProcesses: RigAppControlling {
                         + RigReportText.homeRelative(result.output, home: home.path))
             }
         }
-        let start = ContinuousClock.now
+        let start = now()
         let until = min(start + readyTimeout, deadline)
         var pid = running.flatMap { before.contains($0) ? $0 : nil } ?? before.first
-        while ContinuousClock.now < until {
-            if socketAccepts(controlSocket) { return .ready(ContinuousClock.now - start) }
+        while now() < until {
+            if socketAccepts(controlSocket) { return .ready(now() - start) }
             let running = pids([main])
             if let seen = pid {
                 if !running.contains(seen) {
@@ -459,16 +465,16 @@ public struct RigAppProcesses: RigAppControlling {
                         pid = holder
                         continue
                     }
-                    return .exited(ContinuousClock.now - start)
+                    return .exited(now() - start)
                 }
             } else if let first = running.first {
                 pid = first
-            } else if ContinuousClock.now - start >= appearTimeout {
-                return .unseen(ContinuousClock.now - start)
+            } else if now() - start >= appearTimeout {
+                return .unseen(now() - start)
             }
-            try await Task.sleep(for: poll)
+            try await sleep(poll)
         }
-        return pid == nil ? .unseen(ContinuousClock.now - start) : .noSocket(ContinuousClock.now - start)
+        return pid == nil ? .unseen(now() - start) : .noSocket(now() - start)
     }
 
     enum LockWait {
@@ -483,7 +489,7 @@ public struct RigAppProcesses: RigAppControlling {
     /// A running instance of the bundle (`main`) that holds it ends the wait:
     /// the app runs, and launching another would only show it.
     func awaitInstanceLock(main: String, deadline: ContinuousClock.Instant) async throws -> LockWait {
-        let start = ContinuousClock.now
+        let start = now()
         var state = instanceLock(home)
         func ours() -> Int32? {
             guard case .held(let pid?) = state, pids([main]).contains(pid) else { return nil }
@@ -492,17 +498,17 @@ public struct RigAppProcesses: RigAppControlling {
         if let pid = ours() { return .running(pid: pid) }
         guard state != .free else { return .free(waited: nil) }
         let until = min(start + lockTimeout, deadline)
-        while state != .free, ContinuousClock.now < until {
-            try await Task.sleep(for: poll)
+        while state != .free, now() < until {
+            try await sleep(poll)
             state = instanceLock(home)
             if let pid = ours() { return .running(pid: pid) }
         }
-        guard case .held(let pid) = state else { return .free(waited: ContinuousClock.now - start) }
+        guard case .held(let pid) = state else { return .free(waited: now() - start) }
         var holder = pid.map { "pid \($0)" } ?? "a process"
         if let pid, let path = UpdateServiceWitness.processPath(pid) {
             holder += " (" + RigReportText.homeRelative(path, home: home.path) + ")"
         }
-        return .held(holder: holder, waited: ContinuousClock.now - start)
+        return .held(holder: holder, waited: now() - start)
     }
 
     static func size(_ log: URL) -> UInt64 {

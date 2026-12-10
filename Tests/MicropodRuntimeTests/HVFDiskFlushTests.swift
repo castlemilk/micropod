@@ -9,13 +9,28 @@ import XCTest
 /// disks), and shown in `machine status`.
 final class HVFDiskFlushTests: XCTestCase {
     private var root: URL!
+    private var probeTimeout: Duration = .zero
+
+    /// How long a liveness wait here may take: a stand-in VMM answering
+    /// `--help`, a supervisor reaching `running`. Each wait ends as soon as
+    /// what it waits for happens; the bound only ends a test whose code never
+    /// gets there. A loaded CI rig has taken more than 5 s to start a
+    /// two-line shell script.
+    static let liveness: Duration = .seconds(120)
 
     override func setUp() {
         // Short on purpose: run/docker.sock must fit sockaddr_un.
         root = URL(fileURLWithPath: "/tmp/mphvf-f-\(UUID().uuidString.prefix(8))")
+        // The stand-in scripts answer `--help` at once; what these tests ask
+        // is what the probe makes of the answer, not how soon it comes. A
+        // binary that does not answer is cut off by the timeout its own
+        // test names.
+        probeTimeout = HVFVMMFeatures.defaultTimeout.withLock { $0 }
+        HVFVMMFeatures.defaultTimeout.withLock { $0 = Self.liveness }
     }
 
     override func tearDown() {
+        HVFVMMFeatures.defaultTimeout.withLock { [probeTimeout] in $0 = probeTimeout }
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -123,7 +138,7 @@ final class HVFDiskFlushTests: XCTestCase {
             inspector: FakeInspector(), readiness: { _ in launcher.currentIsReady },
             osDiskFlushSupport: { _ in .supported }, log: { log.append($0) }, pid: 4242)
         let run = Task { try await supervisor.run() }
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + Self.liveness
         while (try? HVFMachineState.load(from: layout.state))?.phase != .running {
             guard ContinuousClock.now < deadline else { return XCTFail("the machine never became ready") }
             try await Task.sleep(for: .milliseconds(5))
@@ -202,11 +217,17 @@ final class HVFDiskFlushTests: XCTestCase {
         unknown(HVFVMMFeatures.osDiskFlush(vmm: vmm), "exited with status 2")
         _ = try writeVMM(usage: "")
         unknown(HVFVMMFeatures.osDiskFlush(vmm: vmm), "printed no usage")
-        try Data("#!/bin/sh\nexec sleep 30\n".utf8).write(to: vmm)
+        // A binary that never answers is cut off at the timeout its caller
+        // names, not waited for. This one would run for two minutes; a probe
+        // that waited for it to exit on its own would take all of that, and
+        // one that cut it off takes the 0.2 s plus starting a script, which
+        // even a loaded machine keeps far below half of it.
+        let lifetime: Duration = .seconds(120)
+        try Data("#!/bin/sh\nexec sleep \(lifetime.components.seconds)\n".utf8).write(to: vmm)
         let started = ContinuousClock.now
         unknown(
             HVFVMMFeatures.support(for: "--disk-flush-os", vmm: vmm, timeout: .milliseconds(200)), "did not exit")
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(10))
+        XCTAssertLessThan(ContinuousClock.now - started, lifetime / 2)
         _ = try writeVMM(usage: Self.newUsage)
         XCTAssertEqual(HVFVMMFeatures.osDiskFlush(vmm: vmm), .supported)
     }
@@ -289,7 +310,7 @@ final class HVFDiskFlushTests: XCTestCase {
             layout: layout, config: HVFMachineConfig(osDiskFlush: "fsync"), policy: .fast, launcher: launcher,
             inspector: FakeInspector(), readiness: { _ in launcher.currentIsReady }, log: { log.append($0) }, pid: 4242)
         let run = Task { try await supervisor.run() }
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + Self.liveness
         while true {
             let state = try? HVFMachineState.load(from: layout.state)
             if state?.phase == .running { break }

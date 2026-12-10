@@ -6,6 +6,14 @@ import Foundation
 /// needed because URLSession cannot observe hijack framing, interim 100
 /// responses, or connection-close semantics.
 final class RawHTTPClient {
+    /// How long a test waits for the shim to answer: a liveness bound, not a
+    /// latency budget. Every read returns as soon as what it waits for has
+    /// arrived (a `Connection: close` reply ends at the shim's close), so
+    /// this only ends the wait of a shim that never answers. On a loaded CI
+    /// rig one mock CLI call has taken over 7 s and a start and a restart
+    /// over 15 s each.
+    static let responseCeiling: TimeInterval = 120
+
     let port: UInt16
     private var fd: Int32 = -1
 
@@ -110,7 +118,7 @@ final class RawHTTPClient {
 
     func request(
         _ method: String, _ path: String, body: Data? = nil,
-        headers: [(String, String)] = [], timeout: TimeInterval = 15
+        headers: [(String, String)] = [], timeout: TimeInterval = RawHTTPClient.responseCeiling
     ) throws -> Response {
         if fd >= 0 {
             Darwin.close(fd)

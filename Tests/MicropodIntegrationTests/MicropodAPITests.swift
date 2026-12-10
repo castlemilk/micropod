@@ -38,13 +38,42 @@ final class MicropodAPITests: XCTestCase {
             throw XCTSkip("MicropodAPI binary not built")
         }
 
-        let port = UInt16.random(in: 45500...45999)
+        // The port is drawn from a range another process can hold: a server
+        // that another run of this suite left behind answers /health just as
+        // this one would, and a test would then drive that server and its
+        // mock CLI instead of its own (a follower started there is not this
+        // server's child). So a port counts only once this test's server is
+        // the process listening on it; a taken one is given up for another.
+        // The server ends with this test process (`MICROPOD_PARENT_PID`), so
+        // a crashed or killed run leaves none behind.
+        for _ in 0..<5 {
+            let port = UInt16.random(in: 45500...45999)
+            try startServer(binary: binary, port: port, extraEnvironment: extraEnvironment)
+            switch try await awaitHealth(port: port) {
+            case .ours:
+                return
+            case .taken:
+                await server.stopBounded()
+            case .silent:
+                // A failure, not a skip: the binary is built and the port is
+                // the test's own, so a server that never answers is the
+                // test's to report (a skip counts as run, and hid it).
+                await server.stopBounded()
+                throw APIServerDidNotStart(port: port)
+            }
+        }
+        throw APIServerPortsTaken()
+    }
+
+    private func startServer(binary: URL, port: UInt16, extraEnvironment: [String: String]) throws {
         baseURL = URL(string: "http://127.0.0.1:\(port)")!
 
         server = Process()
         server.executableURL = binary
         server.environment = ProcessInfo.processInfo.environment.merging(
             [
+                // The server exits once this test process is gone.
+                "MICROPOD_PARENT_PID": String(getpid()),
                 "MICROPOD_CONTAINER_CLI_PATH": MockContainerCLI.scriptURL.path,
                 "MICROPOD_MOCK_STATE_DIR": stateDir.path,
                 "MICROPOD_API_PORT": String(port),
@@ -72,23 +101,29 @@ final class MicropodAPITests: XCTestCase {
         server.standardOutput = FileHandle.nullDevice
         server.standardError = FileHandle.nullDevice
         try server.run()
+    }
 
-        // Wait for /health: every test starts a server, and it answers within
-        // a few tens of milliseconds, so a 250 ms poll cost most tests a
-        // quarter of a second. Still at most 10 s.
-        for _ in 0..<500 {
+    /// Whose answer `/health` on `port` was, if any came.
+    private enum Health { case ours, taken, silent }
+
+    /// Waits for `/health` on `port`. Every test starts a server, and it
+    /// answers within a few tens of milliseconds, so a 250 ms poll cost most
+    /// tests a quarter of a second; the bound (60 s, for a loaded machine)
+    /// only ends the wait for a server that never comes up.
+    private func awaitHealth(port: UInt16) async throws -> Health {
+        let deadline = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < deadline {
             if let data = try? await URLSession.shared.data(from: baseURL.appendingPathComponent("health")).0,
                 String(data: data, encoding: .utf8)?.contains("ok") == true
             {
-                return
+                // Whoever listens on the port answered. When that is not
+                // this server, another process holds the port, which this
+                // server could not bind and never will.
+                return ListeningSockets.listens(pid: server.processIdentifier, port: port) ? .ours : .taken
             }
             try await Task.sleep(for: .milliseconds(20))
         }
-        // A failure, not a skip: the binary is built and the port is the
-        // test's own, so a server that never answers is the test's to report
-        // (a skip counts as run, and hid it).
-        server.terminate()
-        throw APIServerDidNotStart(port: port)
+        return .silent
     }
 
     /// Replaces the running server with one whose mock CLI emulates a stopped
@@ -681,7 +716,9 @@ final class MicropodAPITests: XCTestCase {
         XCTAssertEqual(ping["status"] as? String, "stopped")
         XCTAssertEqual(ping["runtimeBackend"] as? String, "cli")
         XCTAssertEqual(ping["cliVersion"] as? String, "1.2.3", "the CLI version is still known offline")
-        XCTAssertLessThan(elapsed, .seconds(2), "Ping took \(elapsed) against a stopped runtime")
+        // Half the 15 s CLI ceiling it must not sit out: room for a loaded
+        // machine's slow `system status`, none for waiting the ceiling out.
+        XCTAssertLessThan(elapsed, .milliseconds(7500), "Ping took \(elapsed) against a stopped runtime")
 
         let (systemStatus, system) = try await jsonStatus(
             "POST", "api/micropod.v1.SystemService/GetSystem", body: [:])
@@ -851,18 +888,21 @@ final class MicropodAPITests: XCTestCase {
         XCTAssertEqual(container["image"] as? String, "nginx:1.27")
         XCTAssertNil(container["exitCode"], "no registry on the CLI backend → no exit code: \(container)")
 
+        // A 30 s timeout, held to half of it: a wait that sat the timeout out
+        // takes all 30 s, an answer from the first poll takes one CLI call,
+        // which even a loaded machine keeps far below that.
         let clock = ContinuousClock()
         let started = clock.now
         let (waitStatus, wait) = try await jsonStatus(
             "POST", "api/micropod.v1.ContainerService/WaitContainer",
-            body: ["id": id, "timeoutSeconds": 1])
+            body: ["id": id, "timeoutSeconds": 30])
         let elapsed = started.duration(to: clock.now)
         XCTAssertEqual(waitStatus, 200, "WaitContainer: \(wait)")
         XCTAssertEqual(wait["exited"] as? Bool, true, "WaitContainer: \(wait)")
         XCTAssertEqual(wait["known"] as? Bool ?? false, false, "WaitContainer: \(wait)")
         XCTAssertEqual(wait["state"] as? String, "stopped")
         XCTAssertNil(wait["exitCode"], "exit_code must stay at its default when unknown")
-        XCTAssertLessThan(elapsed, .seconds(2), "an already-stopped container must not wait out the timeout")
+        XCTAssertLessThan(elapsed, .seconds(15), "an already-stopped container must not wait out the timeout")
     }
 
     /// A running container is non-terminal: `WaitContainer` polls until
@@ -959,13 +999,17 @@ final class MicropodAPITests: XCTestCase {
             mockCalls().filter { $0 == "inspect \(id)" }.count
         }
         let before = inspections()
-        let wait = try startWait(id: id, timeoutSeconds: 10)
+        // The wait has to outlast the two polls below and the state change
+        // after them on a loaded machine, where one CLI call has taken
+        // seconds; it ends at that change, not at its timeout.
+        let wait = try startWait(id: id, timeoutSeconds: 45)
         defer { wait.cancel() }
         // Synchronize on actual CLI observations, not on an assumed HTTP
         // scheduling delay. Two polls prove the pending state did not end
         // the first observation. The mock is private to this test server.
+        // The bound is for a loaded machine; the loop ends at the 2nd poll.
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(5))
+        let deadline = clock.now.advanced(by: .seconds(30))
         while inspections() < before + 2, clock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -991,7 +1035,8 @@ final class MicropodAPITests: XCTestCase {
         let elapsed = started.duration(to: clock.now)
         XCTAssertEqual(waitStatus, 404, "WaitContainer: \(wait)")
         XCTAssertEqual(wait["code"] as? String, "not_found", "WaitContainer: \(wait)")
-        XCTAssertLessThan(elapsed, .seconds(3), "an unknown id must fail fast, not wait out the default timeout")
+        // Half the 30 s default it must not wait out.
+        XCTAssertLessThan(elapsed, .seconds(15), "an unknown id must fail fast, not wait out the default timeout")
 
         let (getStatus, get) = try await jsonStatus(
             "POST", "api/micropod.v1.ContainerService/GetContainer", body: ["id": "ghost-container"])
@@ -1017,9 +1062,11 @@ final class MicropodAPITests: XCTestCase {
         let id = run["id"] as? String ?? ""
         XCTAssertFalse(id.isEmpty)
 
+        // A 40 s timeout, held to half of it: a wait that sat it out takes
+        // all 40 s, and the outage lands well inside it on a loaded machine.
         let clock = ContinuousClock()
         let started = clock.now
-        let wait = try startWait(id: id, timeoutSeconds: 10)
+        let wait = try startWait(id: id, timeoutSeconds: 40)
         try await Task.sleep(for: .milliseconds(500))
         try Data().write(to: stateDir.appendingPathComponent("runtime-stopped"))
         let (status, data) = try await wait.value
@@ -1028,7 +1075,7 @@ final class MicropodAPITests: XCTestCase {
 
         XCTAssertEqual(status, 503, "WaitContainer: \(body)")
         XCTAssertEqual(body["code"] as? String, "unavailable", "WaitContainer: \(body)")
-        XCTAssertLessThan(elapsed, .seconds(5), "an outage must end the wait, not sit out timeout_seconds")
+        XCTAssertLessThan(elapsed, .seconds(20), "an outage must end the wait, not sit out timeout_seconds")
     }
 
     /// A container removed mid-wait while the runtime keeps answering is
@@ -1040,9 +1087,10 @@ final class MicropodAPITests: XCTestCase {
         let id = run["id"] as? String ?? ""
         XCTAssertFalse(id.isEmpty)
 
+        // A 40 s timeout, held to half of it (as for an outage, above).
         let clock = ContinuousClock()
         let started = clock.now
-        let wait = try startWait(id: id, timeoutSeconds: 10)
+        let wait = try startWait(id: id, timeoutSeconds: 40)
         try await Task.sleep(for: .milliseconds(500))
         let (deleteStatus, deleted) = try await jsonStatus(
             "POST", "api/micropod.v1.ContainerService/DeleteContainer", body: ["id": id, "force": true])
@@ -1055,7 +1103,7 @@ final class MicropodAPITests: XCTestCase {
         XCTAssertEqual(body["exited"] as? Bool, true, "WaitContainer: \(body)")
         XCTAssertEqual(body["known"] as? Bool ?? false, false, "WaitContainer: \(body)")
         XCTAssertEqual(body["state"] as? String, "unknown", "WaitContainer: \(body)")
-        XCTAssertLessThan(elapsed, .seconds(5), "a vanished container must end the wait")
+        XCTAssertLessThan(elapsed, .seconds(20), "a vanished container must end the wait")
     }
 
     /// Issues `WaitContainer` in the background so the test can change the
@@ -1250,16 +1298,26 @@ final class MicropodAPITests: XCTestCase {
         let request = "GET /v1/containers/\(id)/logs?tail=2 HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n"
         _ = request.withCString { write(fd, $0, strlen($0)) }
 
-        var sawFollower = false
-        for _ in 0..<50 where !sawFollower {
-            sawFollower = followers() > 0
-            if !sawFollower { try await Task.sleep(for: .milliseconds(100)) }
+        // Until the follower shows, bounded for a loaded machine: the loop
+        // ends as soon as it is seen.
+        var seenAt: ContinuousClock.Instant?
+        let appearBy = ContinuousClock.now + .seconds(60)
+        while seenAt == nil, ContinuousClock.now < appearBy {
+            if followers() > 0 { seenAt = .now } else { try await Task.sleep(for: .milliseconds(100)) }
         }
-        XCTAssertTrue(sawFollower, "the stream should have started a follower")
+        guard let seenAt else {
+            close(fd)
+            let calls = mockCalls().filter { $0.hasPrefix("logs ") }
+            return XCTFail("the stream should have started a follower (logs calls to this test's mock: \(calls))")
+        }
         close(fd)
 
+        // The hanging follower prints its backlog, then sleeps 60 s
+        // (`Support/mock-container`): it ends on its own no sooner than a
+        // minute after it was seen, give or take one poll. Gone within 30 s
+        // of that, the server ended it.
         var remaining = followers()
-        for _ in 0..<50 where remaining > 0 {
+        while remaining > 0, ContinuousClock.now < seenAt + .seconds(30) {
             try await Task.sleep(for: .milliseconds(100))
             remaining = followers()
         }
@@ -2390,7 +2448,40 @@ enum RawHTTP {
 /// The API server a test started never answered /health.
 private struct APIServerDidNotStart: Error, CustomStringConvertible {
     let port: UInt16
-    var description: String { "the API server on 127.0.0.1:\(port) did not answer /health within 10 s" }
+    var description: String { "the API server on 127.0.0.1:\(port) did not answer /health within 60 s" }
+}
+
+/// Every port a test drew was held by another process.
+private struct APIServerPortsTaken: Error, CustomStringConvertible {
+    var description: String { "another process answered on each of five ports drawn from 45500-45999" }
+}
+
+/// The TCP sockets a process holds, read through libproc.
+enum ListeningSockets {
+    /// Whether `pid` has a TCP socket listening on `port` (any address).
+    static func listens(pid: pid_t, port: UInt16) -> Bool {
+        let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard bytes > 0 else { return false }
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / MemoryLayout<proc_fdinfo>.stride)
+        let filled = fds.withUnsafeMutableBytes {
+            proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count))
+        }
+        for fd in fds.prefix(Int(max(0, filled)) / MemoryLayout<proc_fdinfo>.stride)
+        where fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var info = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.size)
+            guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size,
+                info.psi.soi_kind == Int32(SOCKINFO_TCP)
+            else { continue }
+            let tcp = info.psi.soi_proto.pri_tcp
+            if tcp.tcpsi_state == Int32(TSI_S_LISTEN),
+                UInt16(bigEndian: UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport)) == port
+            {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 /// CI's build left no MicropodAPI binary for these tests to start.

@@ -266,7 +266,8 @@ final class HVFHostPortAllowlistTests: XCTestCase {
             layout: layout, config: config, policy: .fast, launcher: launcher, inspector: FakeInspector(),
             readiness: { _ in launcher.currentIsReady }, log: { log.append($0) }, pid: 4242)
         let run = Task { try await supervisor.run() }
-        let deadline = ContinuousClock.now + .seconds(5)
+        // A liveness bound: the loop ends once the machine runs.
+        let deadline = ContinuousClock.now + .seconds(120)
         while (try? HVFMachineState.load(from: layout.state))?.phase != .running {
             guard ContinuousClock.now < deadline else { return XCTFail("the machine never became ready") }
             try await Task.sleep(for: .milliseconds(5))
@@ -299,11 +300,29 @@ final class HVFHostPortAllowlistTests: XCTestCase {
         XCTAssertTrue(moved.contains(19047), "the live value, not a snapshot: \(moved)")
         XCTAssertFalse(HVFHostPortAllowlist.controlPorts().contains(19047))
 
+        // The cost is measured against what a read cost before: the same
+        // reads given `ProcessInfo.environment`, which builds a dictionary
+        // of the whole environment each time (~45 ms for 2000 reads, against
+        // a few ms for the live variables). Both run here, interleaved, and
+        // the fastest of five rounds of each is compared, so a machine busy
+        // with other work slows both alike instead of failing an absolute
+        // bound. A read that built the dictionary again would cost about as
+        // much as the baseline.
         let clock = ContinuousClock()
-        let started = clock.now
-        for _ in 0..<2000 { _ = HVFHostPortAllowlist.controlPorts() }
-        let elapsed = clock.now - started
-        // ~45 ms with the dictionary, a few ms without it.
-        XCTAssertLessThan(elapsed, .milliseconds(20), "2000 reads took \(elapsed)")
+        func timed(_ read: () -> Set<UInt16>) -> Duration {
+            let started = clock.now
+            for _ in 0..<2000 { _ = read() }
+            return clock.now - started
+        }
+        var live = Duration.seconds(3600)
+        var dictionary = Duration.seconds(3600)
+        for _ in 0..<5 {
+            live = min(live, timed { HVFHostPortAllowlist.controlPorts() })
+            dictionary = min(
+                dictionary,
+                timed { HVFHostPortAllowlist.controlPorts(environment: ProcessInfo.processInfo.environment) })
+        }
+        XCTAssertLessThan(
+            live * 4, dictionary, "2000 reads took \(live); through ProcessInfo.environment, \(dictionary)")
     }
 }
