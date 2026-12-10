@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "source": "58a95b43f6c2e010dbbd5b45fc4deeb1fd246782",
+  "targetVersion": "0.20.0",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-10",
+  "host": "a 64 GB Apple silicon Mac (Micropod engine only, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.20.0 CHANNEL=qualification: release assets present, release-manifest.json Ed25519 signature valid, qualification feed item matches the signed manifest (signature and length), feed served 200.",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.20.0 --yes from 0.19.0 with no work in flight and every GitHub runner idle: downloaded and verified, installed, running and verified in 1m12s; micropod update hvf status shows Current 0.20.0 (58a95b43f6c2), nothing staged.",
+    "smokePassed": "on 0.20.0. The 0.16.0 suite (28 checks through the Docker socket): 27 passed and 1 reported a failure that is the check's own expectation (it looks for the text 'No such' where the client prints 'no such object'). The 0.18.0 additions: 17 passed, 0 failed. The 0.19.0 published-port checks (8, all passed): 60,000 connections churned through one published port at 5,865/s with 0 failures while a second container's port answered 50 of 50 polls; a connection idle for 35 s was answered; an idle connection the client closed ended with EOF; refusals stayed 0. New in 0.20.0 (11 checks, all passed). The image lock: the engine's metrics carry image_lock (uses, transfers, waits by kind, slow_after_ms 2000); with a large image removed and then pulled (19 s) and an image removal queued behind that pull, 21 containers were created and run during the pull, every one succeeded, the slowest took 1.2 s, the slowest image inspect took under 0.1 s, and the queued removal ran once the pull ended (it waited 15 s, counted in the lock's metrics as a slow wait). The machine profile: micropod machine profile show --json answers with schemaVersion 1; applying the configured profile twice changes nothing; requiring a new host port without the opt-in is refused, names the port and writes nothing; a port outside 1024-65535 is refused. micropod status answers. The client reports 27.5.1+micropod.0.20.0, API 1.47.",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: the 0.19.0 payload booted, passed the health probes and activated (switchover 584 ms); a container ran on it. Returning with the same command brought the engine back to 0.20.0 (switchover 5,495 ms); a container ran; the engine's metrics carried image_lock and published_flows; the rig reported the engine healthy within a minute."
+  },
+  "notCovered": [
+    "a second rig: the upgrade was applied on one Mac only",
+    "the convoy this release fixes was reproduced with one pull and one queued removal; many concurrent pulls with many queued removals, and a removal that gives up after its ten-minute bound, are covered by the guest engine's unit tests only",
+    "machine profile apply --restart-if-needed --if-idle and --allow-loosen were not exercised on hardware (they restart the engine or loosen what containers reach); covered by unit tests",
+    "the rig relaunch gate and the drain status's probe_error, active_image_operations and active_builds fields: not exercised on hardware",
+    "the image lock over many hours of real CI load"
+  ]
+}
