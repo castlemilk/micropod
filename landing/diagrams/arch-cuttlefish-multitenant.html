@@ -4,19 +4,19 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Per-family Docker sockets and volatile CoW pull-request caches</title>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       background: #f9fafc;
       color: #1b1f2e;
-      font-family: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
       padding: 40px 28px;
       line-height: 1.5;
     }
     .sheet { max-width: 960px; margin: 0 auto; }
     .eyebrow {
-      font-family: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
       font-size: 11px;
       letter-spacing: 0.14em;
       text-transform: uppercase;
@@ -24,7 +24,7 @@
       margin-bottom: 6px;
     }
     h1 {
-      font-family: 'Instrument Serif', Georgia, serif;
+      font-family: 'Familjen Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
       font-size: 28px;
       font-weight: 400;
       letter-spacing: -0.01em;
@@ -79,85 +79,85 @@
   <!-- Zones -->
   <rect x="28" y="28" width="224" height="336" rx="8" fill="rgba(27,31,46,0.025)" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
   <rect x="40" y="32" width="72" height="12" rx="2" fill="#f9fafc"/>
-  <text x="76" y="41" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.14em">CI RIG JOBS</text>
+  <text x="76" y="41" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.14em">CI RIG JOBS</text>
   <rect x="336" y="28" width="260" height="336" rx="8" fill="rgba(27,31,46,0.025)" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
   <rect x="348" y="32" width="104" height="12" rx="2" fill="#f9fafc"/>
-  <text x="400" y="41" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.14em">FAMILY POLICY GATE</text>
+  <text x="400" y="41" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.14em">FAMILY POLICY GATE</text>
   <rect x="680" y="28" width="252" height="336" rx="8" fill="rgba(27,31,46,0.025)" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
   <rect x="692" y="32" width="108" height="12" rx="2" fill="#f9fafc"/>
-  <text x="746" y="41" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.14em">SHARED HVF VM (48G)</text>
+  <text x="746" y="41" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.14em">SHARED HVF VM (48G)</text>
 
   <!-- Orthogonal connectors (strictly separated channels, fanned ports) -->
   <line x1="232" y1="128" x2="356" y2="128" stroke="#1d5fe0" stroke-width="1.2" marker-end="url(#cf-arrow-accent)"/>
   <rect x="268" y="108" width="56" height="12" rx="2" fill="#f9fafc"/>
-  <text x="296" y="117" fill="#1d5fe0" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">FAMILY A</text>
+  <text x="296" y="117" fill="#1d5fe0" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">FAMILY A</text>
   <line x1="232" y1="280" x2="356" y2="280" stroke="#0f766e" stroke-width="1.2" marker-end="url(#cf-arrow-link)"/>
   <rect x="268" y="260" width="56" height="12" rx="2" fill="#f9fafc"/>
-  <text x="296" y="269" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">FAMILY B</text>
+  <text x="296" y="269" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">FAMILY B</text>
   <line x1="576" y1="128" x2="700" y2="128" stroke="#1d5fe0" stroke-width="1.2" marker-end="url(#cf-arrow-accent)"/>
   <rect x="608" y="108" width="64" height="12" rx="2" fill="#f9fafc"/>
-  <text x="640" y="117" fill="#1d5fe0" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">SCOPED API</text>
+  <text x="640" y="117" fill="#1d5fe0" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">SCOPED API</text>
   <line x1="576" y1="280" x2="700" y2="280" stroke="#0f766e" stroke-width="1.2" marker-end="url(#cf-arrow-link)"/>
   <rect x="604" y="260" width="72" height="12" rx="2" fill="#f9fafc"/>
-  <text x="640" y="269" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">OVERLAY COW</text>
+  <text x="640" y="269" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">OVERLAY COW</text>
   <line x1="464" y1="172" x2="464" y2="240" stroke="#4a5568" stroke-width="1.2" marker-end="url(#cf-arrow)"/>
   <rect x="472" y="202" width="60" height="12" rx="2" fill="#f9fafc"/>
-  <text x="502" y="211" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">TAG + ACL</text>
+  <text x="502" y="211" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">TAG + ACL</text>
   <line x1="804" y1="172" x2="804" y2="240" stroke="#4a5568" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#cf-arrow)"/>
   <rect x="812" y="202" width="60" height="12" rx="2" fill="#f9fafc"/>
-  <text x="842" y="211" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">MOUNT R/W</text>
+  <text x="842" y="211" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">MOUNT R/W</text>
 
   <!-- Nodes (6 total) -->
   <rect x="48" y="88" width="184" height="80" rx="6" fill="#f9fafc"/>
   <rect x="48" y="88" width="184" height="80" rx="6" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
   <rect x="56" y="96" width="48" height="12" rx="2" fill="transparent" stroke="rgba(27,31,46,0.28)" stroke-width="0.8"/>
-  <text x="80" y="105" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">TRUSTED</text>
-  <text x="140" y="132" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Main Branch CI</text>
-  <text x="140" y="148" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">Go · npm · kind · PG</text>
+  <text x="80" y="105" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">TRUSTED</text>
+  <text x="140" y="132" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Main Branch CI</text>
+  <text x="140" y="148" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">Go · npm · kind · PG</text>
   <rect x="48" y="240" width="184" height="80" rx="6" fill="#f9fafc"/>
   <rect x="48" y="240" width="184" height="80" rx="6" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
   <rect x="56" y="248" width="56" height="12" rx="2" fill="transparent" stroke="rgba(27,31,46,0.28)" stroke-width="0.8"/>
-  <text x="84" y="257" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">UNTRUSTED</text>
-  <text x="140" y="284" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Fork Pull Request</text>
-  <text x="140" y="300" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">No priv · sealed RO</text>
+  <text x="84" y="257" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">UNTRUSTED</text>
+  <text x="140" y="284" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Fork Pull Request</text>
+  <text x="140" y="300" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">No priv · sealed RO</text>
 
   <rect x="356" y="88" width="220" height="84" rx="6" fill="#f9fafc"/>
   <rect x="356" y="88" width="220" height="84" rx="6" fill="rgba(29,95,224,0.07)" stroke="#1d5fe0" stroke-width="1.4"/>
   <rect x="364" y="96" width="56" height="12" rx="2" fill="transparent" stroke="rgba(29,95,224,0.45)" stroke-width="0.8"/>
-  <text x="392" y="105" fill="#1d5fe0" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">ISOLATION</text>
-  <text x="466" y="134" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Family Socket Proxy</text>
-  <text x="466" y="150" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">0/2 neighbour leak</text>
+  <text x="392" y="105" fill="#1d5fe0" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">ISOLATION</text>
+  <text x="466" y="134" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Family Socket Proxy</text>
+  <text x="466" y="150" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">0/2 neighbour leak</text>
   <rect x="356" y="240" width="220" height="80" rx="6" fill="#f9fafc"/>
   <rect x="356" y="240" width="220" height="80" rx="6" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
   <rect x="364" y="248" width="44" height="12" rx="2" fill="transparent" stroke="rgba(27,31,46,0.28)" stroke-width="0.8"/>
-  <text x="386" y="257" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">POLICY</text>
-  <text x="466" y="284" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Cache & Image ACL</text>
-  <text x="466" y="300" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">Scoped tags · fence</text>
+  <text x="386" y="257" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">POLICY</text>
+  <text x="466" y="284" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Cache & Image ACL</text>
+  <text x="466" y="300" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">Scoped tags · fence</text>
 
   <rect x="700" y="88" width="212" height="80" rx="6" fill="#f9fafc"/>
   <rect x="700" y="88" width="212" height="80" rx="6" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
   <rect x="708" y="96" width="52" height="12" rx="2" fill="transparent" stroke="rgba(27,31,46,0.28)" stroke-width="0.8"/>
-  <text x="734" y="105" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">WORKLOAD</text>
-  <text x="806" y="132" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Scoped kind & Pods</text>
-  <text x="806" y="148" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">12.7s k3s · 0.83s load</text>
+  <text x="734" y="105" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">WORKLOAD</text>
+  <text x="806" y="132" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Scoped kind & Pods</text>
+  <text x="806" y="148" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">12.7s k3s · 0.83s load</text>
   <rect x="700" y="240" width="212" height="84" rx="6" fill="#f9fafc"/>
   <rect x="700" y="240" width="212" height="84" rx="6" fill="rgba(29,95,224,0.07)" stroke="#1d5fe0" stroke-width="1.4"/>
   <rect x="708" y="248" width="48" height="12" rx="2" fill="transparent" stroke="rgba(29,95,224,0.45)" stroke-width="0.8"/>
-  <text x="732" y="257" fill="#1d5fe0" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">STORAGE</text>
-  <text x="806" y="286" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">15-Tool caches.ext4</text>
-  <text x="806" y="302" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">0.35s Go · CoW PRs</text>
+  <text x="732" y="257" fill="#1d5fe0" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">STORAGE</text>
+  <text x="806" y="286" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">15-Tool caches.ext4</text>
+  <text x="806" y="302" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">0.35s Go · CoW PRs</text>
 
   <!-- Legend -->
   <line x1="28" y1="396" x2="932" y2="396" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
-  <text x="28" y="417" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" letter-spacing="0.14em">LEGEND</text>
+  <text x="28" y="417" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" letter-spacing="0.14em">LEGEND</text>
   <rect x="112" y="408" width="16" height="12" rx="3" fill="rgba(29,95,224,0.07)" stroke="#1d5fe0" stroke-width="1.2"/>
-  <text x="136" y="417" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">Isolation & cache core</text>
+  <text x="136" y="417" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace">Isolation & cache core</text>
   <line x1="308" y1="414" x2="328" y2="414" stroke="#1d5fe0" stroke-width="1.4"/>
-  <text x="336" y="417" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">Trusted R/W path</text>
+  <text x="336" y="417" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace">Trusted R/W path</text>
   <line x1="504" y1="414" x2="524" y2="414" stroke="#0f766e" stroke-width="1.2"/>
-  <text x="532" y="417" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">Untrusted CoW PR path</text>
+  <text x="532" y="417" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace">Untrusted CoW PR path</text>
   <line x1="700" y1="414" x2="720" y2="414" stroke="#4a5568" stroke-width="1" stroke-dasharray="4,3"/>
-  <text x="728" y="417" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">Scoped volume mount</text>
+  <text x="728" y="417" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace">Scoped volume mount</text>
 </svg>
     </div>
   </main>

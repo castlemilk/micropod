@@ -679,7 +679,7 @@ const ISO_CSS = `
 
   
 const P = {"origin":[315.68166055129603,242.41044397584068],"scale":1.3009298481754732,"azimuth":41,"elevation":30};
-const MODES = [{"id":"fsync","short":"Fsync MQ=4","height":20,"readout":"VirtioBlk MQ=4 · 87.9k IOPS (4.09×) · 5,988 MiB/s","pistons":[5,5,5,5],"amp":[1.8,1.8,1.8,1.8],"freq":5.2},{"id":"tso4","short":"eth0 TSO4","height":15.5,"readout":"eth0 TSO4 · 7,200 MiB/s 1-stream (1.91× · 58.8 Gbps)","pistons":[4.6,4.6,1.8,1.8],"amp":[1.5,1.5,0.4,0.4],"freq":4},{"id":"boot","short":"Cold Boot","height":10.5,"readout":"hvc0 boot · 98.4 ms quiet · 236 MMIO exits (154×)","pistons":[4.2,1.6,1,1],"amp":[1.4,0.4,0.2,0.2],"freq":3.1},{"id":"idle","short":"Idle WFI","height":5,"readout":"idle WFI · 27.5/s wakeups · 0.30% CPU · 115.7 MiB","pistons":[0.4,0.4,0.4,0.4],"amp":[0,0,0,0],"freq":0.5}];
+const MODES = [{"id":"fsync","short":"Fsync MQ=4","height":20,"readout":"VirtioBlk MQ=4 · 87.9k IOPS (4.09×) · 5,988 MiB/s","pistons":[5,5,5,5],"amp":[1.8,1.8,1.8,1.8],"freq":5.2},{"id":"tso4","short":"eth0 TSO4","height":15.5,"readout":"eth0 TSO4 · 7,200 MiB/s 1-stream (1.91× · 58.8 Gbps)","pistons":[4.6,4.6,1.8,1.8],"amp":[1.5,1.5,0.4,0.4],"freq":4},{"id":"boot","short":"Cold Boot","height":10.5,"readout":"hvc0 boot · 98.4 ms unloaded · 236 MMIO exits (154×)","pistons":[4.2,1.6,1,1],"amp":[1.4,0.4,0.2,0.2],"freq":3.1},{"id":"idle","short":"Idle WFI","height":5,"readout":"idle WFI · 27.5/s wakeups · 0.30% CPU · 115.7 MiB","pistons":[0.4,0.4,0.4,0.4],"amp":[0,0,0,0],"freq":0.5}];
 const BLOCKS = [20,15.5,10.5,5];
 const DIAL = [58,0];
 const DIAL_R = 22, DIAL_TOP = 91, PER_TURN = 24, STEP = 17.5, BLOCK_W = 14.5, FIRST_BLOCK_X = -33.5, TIP_R = 2.8, BASE = 9;
@@ -695,7 +695,9 @@ function mountVmmRig(root) {
   const pistons = [0, 1, 2, 3].map((i) => svg.querySelector('[data-part="piston-' + i + '"]'));
   const readout = root.querySelector("[data-readout]");
   const modeBtns = Array.from(root.querySelectorAll("[data-rig-mode]"));
+  const pauseBtn = root.querySelector("[data-rig-pause]");
   const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let paused = false;
   const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
   const heightUnder = (cx) => {
@@ -764,8 +766,8 @@ function mountVmmRig(root) {
   function tick(now) {
     const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 1 / 60;
     last = now;
-    const calm = still.matches;
-    if (touring) { clock += dt; target = tourAt(clock); }
+    const calm = still.matches || paused;
+    if (touring && !paused) { clock += dt; target = tourAt(clock); }
     x = calm ? target : x + (target - x) * (1 - Math.exp(-dt / 0.24));
     if (Math.abs(target - x) < 0.01) x = target;
 
@@ -799,9 +801,25 @@ function mountVmmRig(root) {
     touring = false;
     target = clamp(next, REACH[0], REACH[1]);
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => { touring = !still.matches; clock = modeUnder(target) * 2.8; run(); }, pauseMs);
+    idleTimer = setTimeout(() => { if (!paused) { touring = !still.matches; clock = modeUnder(target) * 2.8; run(); } }, pauseMs);
     run();
   };
+
+  if (pauseBtn) {
+    pauseBtn.addEventListener("click", () => {
+      paused = !paused;
+      touring = !paused && !still.matches;
+      pauseBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+      pauseBtn.textContent = paused ? "Resume" : "Pause";
+      if (paused) {
+        clearTimeout(idleTimer);
+        draw();
+      } else {
+        clock = modeUnder(target) * 2.8;
+        run();
+      }
+    });
+  }
 
   new IntersectionObserver((entries) => {
     visible = entries[entries.length - 1].isIntersecting;
