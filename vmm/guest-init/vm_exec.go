@@ -20,9 +20,9 @@ const (
 
 	frameExecAck byte = 0x10 // Guest -> Client: EXEC_REQ accepted, starting process
 	frameStdout  byte = 0x11 // Guest -> Client: stdout (or PTY output)
-	frameStderr byte = 0x12 // Guest -> Client: stderr (non-TTY mode)
-	frameExit   byte = 0x13 // Guest -> Client: [exitCode:i32 BE]
-	frameError  byte = 0x14 // Guest -> Client: UTF-8 error text
+	frameStderr  byte = 0x12 // Guest -> Client: stderr (non-TTY mode)
+	frameExit    byte = 0x13 // Guest -> Client: [exitCode:i32 BE]
+	frameError   byte = 0x14 // Guest -> Client: UTF-8 error text
 
 	maxExecFrameLen = 4 << 20
 )
