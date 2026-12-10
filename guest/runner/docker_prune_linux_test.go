@@ -395,6 +395,9 @@ func (s *recordingImageStore) Get(_ context.Context, req *images.GetImageRequest
 }
 
 func (s *recordingImageStore) Update(_ context.Context, req *images.UpdateImageRequest, _ ...grpc.CallOption) (*images.UpdateImageResponse, error) {
+	if err := containerdImageRefusal(req.GetImage()); err != nil {
+		return nil, err
+	}
 	s.updates++
 	s.rows[req.GetImage().GetName()].Labels = req.GetImage().GetLabels()
 	return &images.UpdateImageResponse{Image: req.GetImage()}, nil

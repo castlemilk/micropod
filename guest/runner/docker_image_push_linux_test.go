@@ -552,6 +552,9 @@ func (s *pushPartialImageStore) List(_ context.Context, _ *images.ListImagesRequ
 }
 
 func (s *pushPartialImageStore) Create(_ context.Context, req *images.CreateImageRequest, _ ...grpc.CallOption) (*images.CreateImageResponse, error) {
+	if err := containerdImageRefusal(req.GetImage()); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.entries[req.GetImage().GetName()]; exists {

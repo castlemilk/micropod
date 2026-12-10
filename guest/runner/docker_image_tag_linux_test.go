@@ -21,6 +21,9 @@ import (
 
 func (f *fakeImageMetadata) Create(ctx context.Context, req *images.CreateImageRequest, _ ...grpc.CallOption) (*images.CreateImageResponse, error) {
 	f.assertNamespace(ctx)
+	if err := containerdImageRefusal(req.GetImage()); err != nil {
+		return nil, err
+	}
 	img := req.GetImage()
 	if f.refs[img.Name] != nil {
 		return nil, status.Error(codes.AlreadyExists, "already exists")
@@ -31,6 +34,9 @@ func (f *fakeImageMetadata) Create(ctx context.Context, req *images.CreateImageR
 
 func (f *fakeImageMetadata) Update(ctx context.Context, req *images.UpdateImageRequest, _ ...grpc.CallOption) (*images.UpdateImageResponse, error) {
 	f.assertNamespace(ctx)
+	if err := containerdImageRefusal(req.GetImage()); err != nil {
+		return nil, err
+	}
 	if !slices.Equal(req.GetUpdateMask().GetPaths(), []string{"target", "labels." + criManagedImage}) {
 		f.t.Fatalf("update mask = %v", req.GetUpdateMask())
 	}
