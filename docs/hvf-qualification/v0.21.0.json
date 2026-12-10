@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "source": "f8c11cf9513dd42d42716674b833acd94011c664",
+  "targetVersion": "0.21.0",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-10",
+  "host": "a 64 GB Apple silicon Mac (Micropod engine only, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.21.0 CHANNEL=qualification: release assets present, release-manifest.json Ed25519 signature valid, qualification feed item matches the signed manifest (signature and length), feed served 200.",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.21.0 --yes from 0.20.0 with nothing running in the engine (one GitHub job running on the Mac itself was left running): downloaded and verified, installed, running and verified in 1m26s; micropod update hvf status shows Current 0.21.0 (f8c11cf9513d), nothing staged.",
+    "smokePassed": "on 0.21.0. The 0.16.0 suite (28 checks through the Docker socket): 27 passed and 1 reported a failure that is the check's own expectation (it looks for the text 'No such' where the client prints 'no such object'). The 0.18.0 additions: 17 passed, 0 failed. The 0.19.0 published-port checks (8, all passed): 60,000 connections churned through one published port at 3,954/s with 0 failures while a second container's port answered 74 of 74 polls. The 0.20.0 checks (11, all passed): 20 containers created and run during a 19 s pull with a removal queued behind it, the slowest 1.1 s; the machine profile command. New in 0.21.0, Compose env_file (6 checks, all passed). Before the upgrade, on 0.20.0, docker compose refused the same file with 'unsupported env_file format \"raw\"'. On 0.21.0, docker compose up of a service whose env_file lists a mapping with format: raw and required: true, a mapping in the default format, a mapping for an absent file with required: false, and two plain paths, plus an environment key, ran the container with all 12 expected variables: the raw file's values verbatim (double quotes kept, $ and $$ kept, a backslash sequence kept, '=' inside a value kept, comment and blank lines skipped), the default file's values as Compose reads them (quotes removed, a single-quoted value literal, export accepted, a trailing comment dropped, an empty value empty), the later file overriding the earlier, and environment kept alongside. micropod compose config parsed the same file. A required env file that is missing is an error naming its path, from docker compose and from micropod compose. A malformed line whose value looked like a secret was refused by both, naming the file and line 2, and the value did not appear in either message. The client reports 27.5.1+micropod.0.21.0.",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: the 0.20.0 payload booted, passed the health probes and activated (switchover 467 ms); a container ran on it. Returning with the same command brought the engine back to 0.21.0 (switchover 9,518 ms); a container ran; the rig reported the engine healthy within a minute."
+  },
+  "notCovered": [
+    "a second rig: the upgrade was applied on one Mac only",
+    "env_file values resolved by micropod compose up: on this Mac micropod compose up does not run (it reaches for a container runtime this engine-only Mac does not have), so the Swift parser's resolved values are covered by its unit tests; on hardware only its parsing and its two error paths were exercised, through micropod compose config",
+    "the unset-variable warning and the warning for a malformed implicit .env file: unit tests only",
+    "the other project's own compose file and nightly, whose failure prompted this release: not run here",
+    "the longer bound on the release packaging step is a workflow change with no effect on the payload"
+  ]
+}
