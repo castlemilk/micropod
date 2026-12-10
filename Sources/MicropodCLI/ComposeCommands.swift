@@ -1,5 +1,6 @@
 import Foundation
 import MicropodCore
+import MicropodRuntime
 
 enum ComposeCommands {
     static func dispatch(_ args: [String], _ services: Services) async throws {
@@ -26,29 +27,67 @@ enum ComposeCommands {
         return parsed.spec
     }
 
-    static func resolveSpecPath(_ pathArg: String?) -> URL {
-        let raw = pathArg ?? "docker-compose.yml"
+    /// The names a Compose file is found by in a directory, in Docker
+    /// Compose's order: compose-go's `cli.DefaultFileNames`, which docker
+    /// compose and Micropod's own `docker compose` (`dockercli/`) load with.
+    static let defaultFileNames = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"]
+
+    /// The Compose files in `directory`, in `defaultFileNames` order.
+    static func composeFiles(in directory: URL) -> [URL] {
+        defaultFileNames.map { directory.appendingPathComponent($0) }.filter { isFile($0.path) }
+    }
+
+    /// The Compose file a command names: a file, or a directory (the
+    /// working directory when nothing is named) holding one of
+    /// `defaultFileNames`. With more than one there, the first is used and
+    /// the others are named on stderr, as docker compose does.
+    static func resolveSpecPath(_ pathArg: String?) throws -> URL {
+        let raw = pathArg ?? FileManager.default.currentDirectoryPath
         let url = URL(fileURLWithPath: raw)
-        if FileManager.default.fileExists(atPath: url.path) { return url }
-        if !raw.hasSuffix(".yml") && !raw.hasSuffix(".yaml") {
-            for name in ["docker-compose.yml", "compose.yml", "docker-compose.yaml"] {
-                let candidate = url.appendingPathComponent(name)
-                if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
-            }
+        if isFile(url.path) { return url }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue
+        else {
+            throw MicropodError.message("no such Compose file or directory: \(url.path)")
         }
-        return url
+        let found = composeFiles(in: url)
+        guard let first = found.first else {
+            throw MicropodError.message(
+                "no Compose file in \(url.path): looked for \(defaultFileNames.joined(separator: ", "))")
+        }
+        if found.count > 1 {
+            let names = found.map(\.lastPathComponent).joined(separator: ", ")
+            fputs("warning: found multiple Compose files (\(names)); using \(first.lastPathComponent)\n", stderr)
+        }
+        return first
+    }
+
+    private static func isFile(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
     }
 
     static func up(_ args: [String], _ services: Services) async throws {
         let parsed = try parseArgs(
             args,
             boolFlags: ["--pull", "--build"],
-            valueFlags: ["--profile", "--name"],
+            valueFlags: ["--profile", "--name", "--runtime"],
             commandName: "compose up")
-        let specURL = resolveSpecPath(parsed.positionals.first)
+        let specURL = try resolveSpecPath(parsed.positionals.first)
+        let profiles = parsed.values("--profile").flatMap { $0.split(separator: ",").map(String.init) }
+        let target = try ComposeEngine.target(
+            runtime: parsed.value("--runtime"), registry: services.runtime.router?.registry)
+        if case .engine(let name, let endpoint) = target {
+            try await ComposeEngine.up(
+                engine: name, endpoint: endpoint, file: specURL,
+                options: .init(
+                    profiles: profiles, projectName: parsed.value("--name"), build: parsed.has("--build"),
+                    pull: parsed.has("--pull")),
+                registry: services.runtime.router?.registry)
+            return
+        }
         let spec = try await parse(specURL, services)
-        let profiles = Set(parsed.values("--profile").flatMap { $0.split(separator: ",").map(String.init) })
-        let plan = try services.compose.plan(spec: spec, enabledProfiles: profiles)
+        let plan = try services.compose.plan(spec: spec, enabledProfiles: Set(profiles))
         guard !plan.steps.isEmpty else {
             print("Nothing to do — no active services in \(specURL.lastPathComponent)")
             return
@@ -62,10 +101,21 @@ enum ComposeCommands {
     }
 
     static func down(_ args: [String], _ services: Services) async throws {
-        let parsed = try parseArgs(args, boolFlags: [], valueFlags: [], commandName: "compose down")
-        var composeName = parsed.positionals.first ?? ""
+        let parsed = try parseArgs(args, boolFlags: [], valueFlags: ["--runtime"], commandName: "compose down")
+        let named = parsed.positionals.first.flatMap { $0.isEmpty ? nil : $0 }
+        let target = try ComposeEngine.target(
+            runtime: parsed.value("--runtime"), registry: services.runtime.router?.registry)
+        if case .engine(let name, let endpoint) = target {
+            // A stack by name, or the stack of the Compose file here.
+            let file = named == nil ? try resolveSpecPath(nil) : nil
+            try await ComposeEngine.down(
+                engine: name, endpoint: endpoint, file: file, projectName: named,
+                registry: services.runtime.router?.registry)
+            return
+        }
+        var composeName = named ?? ""
         if composeName.isEmpty, parsed.positionals.isEmpty {
-            let spec = try await parse(resolveSpecPath(nil), services)
+            let spec = try await parse(try resolveSpecPath(nil), services)
             composeName = spec.name
         }
         guard !composeName.isEmpty else {
@@ -75,22 +125,22 @@ enum ComposeCommands {
         print(Ansi.ok("stack \(composeName) is down"))
     }
 
+    /// The containers of a stack on every enabled engine, as `micropod ps`
+    /// lists them: Micropod's Compose label on Apple's runtime, docker
+    /// compose's project label on an engine (`ComposeEngine`).
     static func ps(_ args: [String], _ services: Services) async throws {
         let parsed = try parseArgs(args, boolFlags: [], valueFlags: [], commandName: "compose ps")
         guard let composeName = parsed.positionals.first else {
             throw UsageError(message: "compose ps <name>")
         }
-        let containers = try await services.containers.list().filter {
-            $0.labels["com.skunkworq.micropod.compose"] == composeName
-        }
+        let containers = try await services.containers.list().filter { inStack($0, composeName) }
         if MicropodCLI.jsonOutput {
             emitJSON(containers)
             return
         }
         let rows = containers.map { container -> [String] in
-            let service = container.labels["com.skunkworq.micropod.service"] ?? container.id
-            return [
-                service,
+            [
+                serviceName(container),
                 container.id,
                 Ansi.state(container.state),
                 container.ipv4Address.isEmpty ? "—" : container.ipv4Address,
@@ -99,13 +149,26 @@ enum ComposeCommands {
         print(renderTable(headers: ["SERVICE", "CONTAINER", "STATE", "IP"], rows: rows))
     }
 
+    /// Labels that name a container's stack and service: Micropod's
+    /// Compose (`ComposeService`), then docker compose's.
+    static let stackLabels = ["com.skunkworq.micropod.compose", "com.docker.compose.project"]
+    static let serviceLabels = ["com.skunkworq.micropod.service", "com.docker.compose.service"]
+
+    static func inStack(_ container: Micropod_V1_Container, _ name: String) -> Bool {
+        stackLabels.contains { container.labels[$0] == name }
+    }
+
+    static func serviceName(_ container: Micropod_V1_Container) -> String {
+        serviceLabels.lazy.compactMap { container.labels[$0] }.first ?? container.id
+    }
+
     static func config(_ args: [String], _ services: Services) async throws {
         let parsed = try parseArgs(
             args,
             boolFlags: [],
             valueFlags: ["--profile"],
             commandName: "compose config")
-        let spec = try await parse(resolveSpecPath(parsed.positionals.first), services)
+        let spec = try await parse(try resolveSpecPath(parsed.positionals.first), services)
         let profiles = Set(parsed.values("--profile"))
         let plan = try services.compose.plan(spec: spec, enabledProfiles: profiles)
         print("compose name: \(plan.composeName)")

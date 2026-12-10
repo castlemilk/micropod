@@ -144,14 +144,15 @@ gh_retry api "repos/$REPO/actions/runs/$HVF_RUN_ID" | jq -e --arg sha "$LOCAL_SH
 
 # Resume: a qualification of this version and commit that is still going
 # (its draft not made yet) is waited for rather than dispatched again. A
-# dispatch of this commit whose purpose cannot be told yet stops us: its
-# publication-inputs job has not finished.
+# dispatch of this commit whose purpose cannot be told yet (GitHub has not
+# shown its title, nor finished its publication-inputs job) is waited for
+# a while (release_await_dispatch); if it still cannot be told, it stops us.
 RUN_ID=""
 gh_retry api "repos/$REPO/actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha=$LOCAL_SHA&per_page=20" \
     --jq '.workflow_runs[] | select(.status != "completed") | [.id, (.display_title // "")] | @tsv' >"$WORK/active.txt"
 while IFS=$'\t' read -r run title; do
     [ -n "$run" ] || continue
-    purpose="$(release_run_dispatch "$REPO" "$run" "$title")"
+    purpose="$(release_await_dispatch "$REPO" "$run" "$title")"
     if [ "$purpose" = "qualification $TAG" ]; then
         RUN_ID="$run"
         echo "==> Qualification run $RUN_ID of $TAG at $LOCAL_SHA is already going; waiting for it instead of dispatching"
@@ -179,7 +180,8 @@ if [ -z "$RUN_ID" ]; then
     fi
     RUN_ID="$(release_find_new_run "$REPO" release.yml "$LOCAL_SHA" workflow_dispatch "$PREV_ID")"
     [ -n "$RUN_ID" ] || { echo "!! could not locate the qualification run for $TAG; rerun this command" >&2; exit 1; }
-    purpose="$(release_run_dispatch "$REPO" "$RUN_ID")"
+    # GitHub lists the new run before it shows its title: wait for that.
+    purpose="$(release_await_dispatch "$REPO" "$RUN_ID")"
     [ "$purpose" = "qualification $TAG" ] || {
         echo "!! the new release.yml run $(release_run_url "$REPO" "$RUN_ID") is '${purpose:-of unknown purpose}', not qualification $TAG; rerun this command" >&2
         exit 1

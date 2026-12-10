@@ -11,7 +11,9 @@
 # Tunables: RELEASE_POLL_INTERVAL (20s) between status polls,
 # RELEASE_WAIT_TIMEOUT (7200s) total wait for one run, RELEASE_NOT_FOUND_GRACE
 # (120s) before a run GitHub does not know ends the wait, RELEASE_API_ATTEMPTS
-# (6) tries of one read, RELEASE_RETRY_DELAY (2s, doubling to 30s) between them.
+# (6) tries of one read, RELEASE_RETRY_DELAY (2s, doubling to 30s) between them,
+# RELEASE_PURPOSE_WAIT (120s) for a new run to show what it is for, asked every
+# RELEASE_PURPOSE_POLL (5s).
 # scripts/release_lib.test.mjs exercises these functions against a fake gh.
 
 : "${RELEASE_POLL_INTERVAL:=20}"
@@ -19,6 +21,8 @@
 : "${RELEASE_NOT_FOUND_GRACE:=120}"
 : "${RELEASE_API_ATTEMPTS:=6}"
 : "${RELEASE_RETRY_DELAY:=2}"
+: "${RELEASE_PURPOSE_WAIT:=120}"
+: "${RELEASE_PURPOSE_POLL:=5}"
 
 # gh_retry <gh arguments...>: a read-only gh call, retried with backoff when
 # it fails transiently. Not found, unauthorized and invalid requests fail
@@ -219,6 +223,34 @@ release_run_dispatch() {
     if [[ "$qualification" =~ ^$version$ ]] && [ -z "$publication" ]; then echo "qualification $qualification"; return 0; fi
     if [[ "$publication" =~ ^$version$ ]] && [ -z "$qualification" ]; then echo "publication $publication"; return 0; fi
     return 0
+}
+
+# release_await_dispatch <repo> <run-id> [<display-title>]: release_run_dispatch,
+# asked again while it cannot tell yet. GitHub lists a just-dispatched run
+# before it fills in the run's title from release.yml's run-name, and the
+# publication-inputs job that tells an older run has not finished then
+# either. Polls every RELEASE_PURPOSE_POLL (5s) for up to
+# RELEASE_PURPOSE_WAIT (120s), saying once on stderr that it waits. Prints
+# the purpose, or nothing when it still cannot be told.
+release_await_dispatch() {
+    local repo="$1" run="$2" purpose start now said=""
+    if [ $# -ge 3 ]; then
+        purpose="$(release_run_dispatch "$repo" "$run" "$3")"
+    else
+        purpose="$(release_run_dispatch "$repo" "$run")"
+    fi
+    start="$(date +%s)"
+    while [ -z "$purpose" ]; do
+        now="$(date +%s)"
+        [ $((now - start)) -lt "$RELEASE_PURPOSE_WAIT" ] || break
+        if [ -z "$said" ]; then
+            echo "    (run $run has no title yet; waiting up to ${RELEASE_PURPOSE_WAIT}s for GitHub to show what it is for)" >&2
+            said=1
+        fi
+        sleep "$RELEASE_PURPOSE_POLL"
+        purpose="$(release_run_dispatch "$repo" "$run")"
+    done
+    [ -z "$purpose" ] || printf '%s\n' "$purpose"
 }
 
 # release_qualification_runs <repo> <sha> <tag>: the release.yml dispatches

@@ -180,6 +180,44 @@ test("a run from before the run-name is told by its publication-inputs log", () 
     assert.equal(withGh([{ out: "1\n" }, { out: inputsLog("v0.14.6", "v0.14.6") }], "release_run_dispatch castlemilk/micropod 1 Release").out, "");
 });
 
+test("a new run's purpose is waited for until GitHub shows its title", () => {
+    // Just dispatched: the run is listed under the workflow's name and its
+    // publication-inputs job has not finished, twice; then the run-name shows.
+    const r = withGh([{ out: "Release\n" }, { out: "" }, { out: "Release\n" }, { out: "" }, { out: "Qualify v0.21.0\n" }],
+        "release_await_dispatch castlemilk/micropod 47400000001", { RELEASE_PURPOSE_POLL: "0" });
+    assert.equal(r.status, 0, r.err);
+    assert.equal(r.out, "qualification v0.21.0\n");
+    assert.equal(r.calls.length, 5);
+    assert.match(r.calls[0], /actions\/runs\/47400000001 --jq/);
+    assert.match(r.calls[1], /actions\/runs\/47400000001\/jobs/);
+    assert.match(r.calls[4], /actions\/runs\/47400000001 --jq/);
+    assert.equal(r.err.match(/has no title yet/g)?.length, 1, r.err);
+    assert.match(r.err, /run 47400000001 has no title yet; waiting up to 120s/);
+});
+
+test("a run that tells its purpose at once is not waited for", () => {
+    for (const [title, purpose] of [["Qualify v0.21.0", "qualification v0.21.0"], ["Publish v0.21.0", "publication v0.21.0"]]) {
+        const r = withGh([], `release_await_dispatch castlemilk/micropod 5 "${title}"`, { RELEASE_PURPOSE_POLL: "0" });
+        assert.equal(r.out, `${purpose}\n`);
+        assert.equal(r.calls.length, 0);
+        assert.equal(r.err, "");
+    }
+});
+
+test("a purpose that never shows ends the wait after RELEASE_PURPOSE_WAIT, telling nothing", () => {
+    const r = withGh([{ out: "Release\n" }, { out: "" }, { out: "Qualify v0.21.0\n" }],
+        'release_await_dispatch castlemilk/micropod 6; echo "[$?]"', { RELEASE_PURPOSE_WAIT: "0", RELEASE_PURPOSE_POLL: "0" });
+    assert.equal(r.out, "[0]\n");
+    assert.equal(r.calls.length, 2, "one look, no polls once the wait is spent");
+});
+
+test("release_qualify.sh waits for the purpose of the run it dispatched and of one it resumes", () => {
+    const script = readFileSync(fileURLToPath(new URL("./release_qualify.sh", import.meta.url)), "utf8");
+    assert.match(script, /purpose="\$\(release_await_dispatch "\$REPO" "\$RUN_ID"\)"/);
+    assert.match(script, /purpose="\$\(release_await_dispatch "\$REPO" "\$run" "\$title"\)"/);
+    assert.doesNotMatch(script, /release_run_dispatch "\$REPO"/, "no look at a run's purpose that does not wait for it");
+});
+
 test("a qualification is never a publication run of the same commit", () => {
     const runs = [
         ["47300000003", "in_progress", "none", "Publish v0.14.7"],
