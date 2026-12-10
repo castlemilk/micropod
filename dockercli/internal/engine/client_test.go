@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -343,5 +344,34 @@ func TestHostsItCannotServeAreRefusedByName(t *testing.T) {
 func TestLess(t *testing.T) {
 	if !Less("1.9", "1.44") || Less("1.47", "1.47") || !Less("1.44", "2.0") {
 		t.Fatal("numeric comparison")
+	}
+}
+
+func TestDockerCustomHeadersForwardTraceParentOnEngineMutation(t *testing.T) {
+	parent := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+	t.Setenv("DOCKER_CUSTOM_HEADERS", `"X-Worker=one,two",traceparent=`+parent)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Traceparent"); got != parent {
+			t.Errorf("traceparent = %q, want %q", got, parent)
+		}
+		if r.Header.Get("X-Worker") != "" {
+			t.Error("forwarded an unrelated custom header")
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+	client, err := New(server.URL, Options{APIVersion: "1.47"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.do(context.Background(), http.MethodPost, "/v1.47/volumes/create", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	for _, invalid := range []string{parent + "\r\n", "00-00000000000000000000000000000000-0123456789abcdef-01"} {
+		if got := customTraceParent("traceparent=" + invalid); got != "" {
+			t.Errorf("accepted invalid traceparent %q", got)
+		}
 	}
 }
