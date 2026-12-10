@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,12 +45,13 @@ const (
 
 // Client talks to one engine endpoint.
 type Client struct {
-	host      string
-	scheme    string // "http"
-	addr      string // the URL host for requests
-	http      *http.Client
-	dial      func(ctx context.Context) (net.Conn, error)
-	userAgent string
+	host        string
+	scheme      string // "http"
+	addr        string // the URL host for requests
+	http        *http.Client
+	dial        func(ctx context.Context) (net.Conn, error)
+	userAgent   string
+	traceParent string
 	// fixed is DOCKER_API_VERSION: no negotiation when set.
 	fixed string
 
@@ -71,7 +74,7 @@ func New(host string, opts Options) (*Client, error) {
 		return nil, fmt.Errorf("unable to parse docker host `%s`", host)
 	}
 	transport := &http.Transport{DisableCompression: true, MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second}
-	c := &Client{host: host, scheme: "http", userAgent: userAgent(), fixed: strings.TrimPrefix(opts.APIVersion, "v")}
+	c := &Client{host: host, scheme: "http", userAgent: userAgent(), traceParent: customTraceParent(os.Getenv("DOCKER_CUSTOM_HEADERS")), fixed: strings.TrimPrefix(opts.APIVersion, "v")}
 	switch u.Scheme {
 	case "unix":
 		path := u.Path
@@ -107,6 +110,25 @@ func New(host string, opts Options) (*Client, error) {
 		c.version, c.negotiated = c.fixed, true
 	}
 	return c, nil
+}
+
+var traceParentV0 = regexp.MustCompile(`^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$`)
+
+// Read only W3C trace context from Docker's custom header setting. Arbitrary
+// headers are not part of this client contract.
+func customTraceParent(value string) string {
+	fields, err := csv.NewReader(strings.NewReader(value)).Read()
+	if err != nil || strings.ContainsAny(value, "\r\n") {
+		return ""
+	}
+	for _, field := range fields {
+		key, parent, _ := strings.Cut(field, "=")
+		if strings.EqualFold(strings.TrimSpace(key), "traceparent") && traceParentV0.MatchString(parent) &&
+			parent[3:35] != "00000000000000000000000000000000" && parent[36:52] != "0000000000000000" {
+			return parent
+		}
+	}
+	return ""
 }
 
 func userAgent() string {
@@ -398,6 +420,9 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		for _, v := range vs {
 			req.Header.Add(k, v)
 		}
+	}
+	if method == http.MethodPost && c.traceParent != "" && req.Header.Get("Traceparent") == "" {
+		req.Header.Set("Traceparent", c.traceParent)
 	}
 	req.Header.Set("User-Agent", c.userAgent)
 	resp, err := c.http.Do(req)
