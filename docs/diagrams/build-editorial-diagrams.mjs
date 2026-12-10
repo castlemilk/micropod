@@ -23,9 +23,9 @@ const SKIN = {
   ink06: "rgba(27,31,46,0.06)",
   ink10: "rgba(27,31,46,0.12)",
   ink22: "rgba(27,31,46,0.24)",
-  fontTitle: "'Instrument Serif', Georgia, serif",
-  fontSans: "'Geist', -apple-system, BlinkMacSystemFont, sans-serif",
-  fontMono: "'Geist Mono', ui-monospace, SFMono-Regular, monospace",
+  fontTitle: "'Familjen Grotesk', -apple-system, BlinkMacSystemFont, sans-serif",
+  fontSans: "'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+  fontMono: "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace",
 };
 
 function defs(prefix) {
@@ -148,7 +148,7 @@ function wrapStandaloneHtml({ slug, eyebrow, title, subtitle, viewBoxW, svg }) {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${title}</title>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {

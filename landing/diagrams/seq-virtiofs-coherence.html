@@ -4,19 +4,19 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Keeping Virtio-FS warm at 6.98 µs with 1.33 ms edit visibility</title>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       background: #f9fafc;
       color: #1b1f2e;
-      font-family: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
       padding: 40px 28px;
       line-height: 1.5;
     }
     .sheet { max-width: 960px; margin: 0 auto; }
     .eyebrow {
-      font-family: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
       font-size: 11px;
       letter-spacing: 0.14em;
       text-transform: uppercase;
@@ -24,7 +24,7 @@
       margin-bottom: 6px;
     }
     h1 {
-      font-family: 'Instrument Serif', Georgia, serif;
+      font-family: 'Familjen Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
       font-size: 28px;
       font-weight: 400;
       letter-spacing: -0.01em;
@@ -85,14 +85,14 @@
   <!-- Combined ALT fragment frame -->
   <rect x="88" y="196" width="812" height="260" rx="4" fill="rgba(27,31,46,0.025)" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
   <rect x="88" y="196" width="44" height="16" rx="2" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
-  <text x="110" y="207" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.12em">ALT</text>
+  <text x="110" y="207" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.12em">ALT</text>
   <rect x="140" y="198" width="212" height="12" rx="2" fill="#f9fafc"/>
-  <text x="146" y="207" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" letter-spacing="0.04em">[unchanged file — warm keep-cache]</text>
+  <text x="146" y="207" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" letter-spacing="0.04em">[unchanged file — warm keep-cache]</text>
 
   <!-- ALT region divider -->
   <line x1="96" y1="280" x2="892" y2="280" stroke="rgba(27,31,46,0.24)" stroke-width="1" stroke-dasharray="4,3"/>
   <rect x="140" y="286" width="204" height="12" rx="2" fill="#f9fafc"/>
-  <text x="146" y="295" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" letter-spacing="0.04em">[else: macOS edit or atomic rename]</text>
+  <text x="146" y="295" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" letter-spacing="0.04em">[else: macOS edit or atomic rename]</text>
 
   <!-- Activation bars -->
   <rect x="600" y="120" width="8" height="48" fill="rgba(27,31,46,0.06)" stroke="#4a5568" stroke-width="0.8"/>
@@ -105,70 +105,70 @@
   <!-- Initial warm open -->
   <line x1="832" y1="128" x2="608" y2="128" stroke="#0f766e" stroke-width="1.2" marker-end="url(#seq-arrow-link)"/>
   <rect x="690" y="108" width="60" height="12" rx="2" fill="#f9fafc"/>
-  <text x="720" y="117" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">FUSE_OPEN</text>
+  <text x="720" y="117" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">FUSE_OPEN</text>
   <line x1="608" y1="160" x2="832" y2="160" stroke="#4a5568" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#seq-arrow)"/>
   <rect x="688" y="140" width="64" height="12" rx="2" fill="#f9fafc"/>
-  <text x="720" y="149" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">KEEP_CACHE</text>
+  <text x="720" y="149" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">KEEP_CACHE</text>
 
   <!-- ALT Region 1: Local page-cache self-loop (headline path) -->
   <path d="M 840,232 H 876 Q 884,232 884,240 V 252 Q 884,260 876,260 H 840" fill="none" stroke="#1d5fe0" stroke-width="1.4" marker-end="url(#seq-arrow-accent)"/>
   <rect x="668" y="236" width="152" height="14" rx="2" fill="#f9fafc"/>
-  <text x="744" y="246" fill="#1d5fe0" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">CACHE HIT · 6.98 US</text>
+  <text x="744" y="246" fill="#1d5fe0" font-size="8" font-weight="600" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">CACHE HIT · 6.98 US</text>
 
   <!-- ALT Region 2: Live host-edit invalidation -->
   <line x1="136" y1="328" x2="364" y2="328" stroke="#4a5568" stroke-width="1.2" marker-end="url(#seq-arrow)"/>
   <rect x="212" y="308" width="80" height="12" rx="2" fill="#f9fafc"/>
-  <text x="252" y="317" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">ATOMIC RENAME</text>
+  <text x="252" y="317" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">ATOMIC RENAME</text>
   <line x1="372" y1="356" x2="600" y2="356" stroke="#4a5568" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#seq-arrow-open)"/>
   <rect x="450" y="336" width="76" height="12" rx="2" fill="#f9fafc"/>
-  <text x="488" y="345" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">KQUEUE EVENT</text>
+  <text x="488" y="345" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">KQUEUE EVENT</text>
   <line x1="608" y1="388" x2="832" y2="388" stroke="#1d5fe0" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#seq-arrow-open)"/>
   <rect x="682" y="368" width="76" height="12" rx="2" fill="#f9fafc"/>
-  <text x="720" y="377" fill="#1d5fe0" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">INVAL 1.33MS</text>
+  <text x="720" y="377" fill="#1d5fe0" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">INVAL 1.33MS</text>
   <line x1="832" y1="416" x2="608" y2="416" stroke="#0f766e" stroke-width="1.2" marker-end="url(#seq-arrow-link)"/>
   <rect x="688" y="396" width="64" height="12" rx="2" fill="#f9fafc"/>
-  <text x="720" y="405" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">REVALIDATE</text>
+  <text x="720" y="405" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">REVALIDATE</text>
   <line x1="608" y1="440" x2="832" y2="440" stroke="#4a5568" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#seq-arrow)"/>
   <rect x="684" y="420" width="72" height="12" rx="2" fill="#f9fafc"/>
-  <text x="720" y="429" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">FRESH BYTES</text>
+  <text x="720" y="429" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.06em">FRESH BYTES</text>
 
   <!-- Actor headers -->
   <rect x="44" y="28" width="176" height="64" rx="6" fill="#f9fafc"/>
   <rect x="44" y="28" width="176" height="64" rx="6" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
   <rect x="52" y="36" width="32" height="12" rx="2" fill="transparent" stroke="rgba(27,31,46,0.28)" stroke-width="0.8"/>
-  <text x="68" y="45" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">HOST</text>
-  <text x="132" y="64" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">macOS Editor</text>
-  <text x="132" y="80" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">git · IDE · atomic</text>
+  <text x="68" y="45" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">HOST</text>
+  <text x="132" y="64" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">macOS Editor</text>
+  <text x="132" y="80" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">git · IDE · atomic</text>
   <rect x="280" y="28" width="176" height="64" rx="6" fill="#f9fafc"/>
   <rect x="280" y="28" width="176" height="64" rx="6" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
   <rect x="288" y="36" width="36" height="12" rx="2" fill="transparent" stroke="rgba(27,31,46,0.28)" stroke-width="0.8"/>
-  <text x="306" y="45" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">WATCH</text>
-  <text x="368" y="64" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">kqueue / FSEvents</text>
-  <text x="368" y="80" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">0 .fseventsd files</text>
+  <text x="306" y="45" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">WATCH</text>
+  <text x="368" y="64" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">kqueue / FSEvents</text>
+  <text x="368" y="80" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">0 .fseventsd files</text>
   <rect x="516" y="28" width="176" height="64" rx="6" fill="#f9fafc"/>
   <rect x="516" y="28" width="176" height="64" rx="6" fill="rgba(29,95,224,0.07)" stroke="#1d5fe0" stroke-width="1.4"/>
   <rect x="524" y="36" width="44" height="12" rx="2" fill="transparent" stroke="rgba(29,95,224,0.45)" stroke-width="0.8"/>
-  <text x="546" y="45" fill="#1d5fe0" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">SERVER</text>
-  <text x="604" y="64" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">VirtioFs (1Q)</text>
-  <text x="604" y="80" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">micropod-vmm</text>
+  <text x="546" y="45" fill="#1d5fe0" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">SERVER</text>
+  <text x="604" y="64" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">VirtioFs (1Q)</text>
+  <text x="604" y="80" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">micropod-vmm</text>
   <rect x="748" y="28" width="176" height="64" rx="6" fill="#f9fafc"/>
   <rect x="748" y="28" width="176" height="64" rx="6" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
   <rect x="756" y="36" width="36" height="12" rx="2" fill="transparent" stroke="rgba(27,31,46,0.28)" stroke-width="0.8"/>
-  <text x="774" y="45" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">GUEST</text>
-  <text x="836" y="64" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Linux FUSE</text>
-  <text x="836" y="80" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">keep-cache · 7.3.5</text>
+  <text x="774" y="45" fill="#546076" font-size="7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.08em">GUEST</text>
+  <text x="836" y="64" fill="#1b1f2e" font-size="12" font-weight="600" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif" text-anchor="middle">Linux FUSE</text>
+  <text x="836" y="80" fill="#4a5568" font-size="9" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">keep-cache · 7.3.5</text>
 
   <!-- Horizontal bottom legend -->
   <line x1="28" y1="496" x2="932" y2="496" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
-  <text x="28" y="517" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" letter-spacing="0.14em">LEGEND</text>
+  <text x="28" y="517" fill="#546076" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace" letter-spacing="0.14em">LEGEND</text>
   <line x1="112" y1="514" x2="132" y2="514" stroke="#1d5fe0" stroke-width="1.4"/>
-  <text x="140" y="517" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">6.98 us local cache hit</text>
+  <text x="140" y="517" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace">6.98 us local cache hit</text>
   <line x1="308" y1="514" x2="328" y2="514" stroke="#0f766e" stroke-width="1.2"/>
-  <text x="336" y="517" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">Sync FUSE RPC</text>
+  <text x="336" y="517" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace">Sync FUSE RPC</text>
   <line x1="504" y1="514" x2="524" y2="514" stroke="#4a5568" stroke-width="1" stroke-dasharray="4,3"/>
-  <text x="532" y="517" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">Return / async notify</text>
+  <text x="532" y="517" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace">Return / async notify</text>
   <rect x="700" y="508" width="16" height="12" rx="3" fill="rgba(29,95,224,0.07)" stroke="#1d5fe0" stroke-width="1.2"/>
-  <text x="724" y="517" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">Single-queue FUSE core</text>
+  <text x="724" y="517" fill="#4a5568" font-size="8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, monospace">Single-queue FUSE core</text>
 </svg>
     </div>
   </main>

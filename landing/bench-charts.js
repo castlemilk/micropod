@@ -49,85 +49,53 @@
     return el;
   }
 
-  function renderMetricRings(container, items) {
+  function renderOverheadStrip(container, items) {
     if (!container) return;
     container.innerHTML = "";
     var grid = document.createElement("div");
-    grid.className = "bklit-rings";
+    grid.className = "overhead-strip";
 
     items.forEach(function (item) {
-      var card = document.createElement("div");
-      card.className = "bklit-ring-item";
-      card.setAttribute("tabindex", "0");
+      var cell = document.createElement("div");
+      cell.className = "overhead-cell";
+      cell.setAttribute("tabindex", "0");
 
-      var svg = svgEl("svg", { viewBox: "0 0 116 116", width: 108, height: 108, "aria-hidden": "true" });
-      var cx = 58, cy = 58, rOuter = 44, rInner = 33;
-      var cOuter = 2 * Math.PI * rOuter;
-      var cInner = 2 * Math.PI * rInner;
+      var head = document.createElement("div");
+      head.className = "overhead-head";
 
-      // 100% baseline track
-      svgEl("circle", { cx: cx, cy: cy, r: rOuter, fill: "none", stroke: "#d5dce6", "stroke-width": 6 }, svg);
-      // Remaining inner track
-      svgEl("circle", { cx: cx, cy: cy, r: rInner, fill: "none", stroke: "#e5eaf2", "stroke-width": 7 }, svg);
+      var val = document.createElement("span");
+      val.className = "overhead-val";
+      val.textContent = item.badge + " " + item.subBadge;
 
-      var remainFrac = Math.max(0.03, Math.min(1, item.after / item.before));
-      var arc = svgEl("circle", {
-        cx: cx,
-        cy: cy,
-        r: rInner,
-        fill: "none",
-        stroke: item.color || "#1d5fe0",
-        "stroke-width": 7,
-        "stroke-linecap": "round",
-        "stroke-dasharray": (cInner * remainFrac).toFixed(1) + " " + cInner.toFixed(1),
-        transform: "rotate(-90 " + cx + " " + cy + ")",
-      }, svg);
-      void arc;
-
-      // Subtle outer dashed reference accent
-      svgEl("circle", {
-        cx: cx,
-        cy: cy,
-        r: rOuter,
-        fill: "none",
-        stroke: "#98a4b8",
-        "stroke-width": 2,
-        "stroke-dasharray": "2 5",
-        opacity: 0.7,
-      }, svg);
-
-      var big = svgEl("text", {
-        x: cx,
-        y: cy + 3,
-        "text-anchor": "middle",
-        fill: "#1b1f2e",
-        "font-family": "Familjen Grotesk, Geist, sans-serif",
-        "font-size": 17,
-        "font-weight": 600,
-      }, svg);
-      big.textContent = item.badge;
-
-      var unit = svgEl("text", {
-        x: cx,
-        y: cy + 17,
-        "text-anchor": "middle",
-        fill: "#546076",
-        "font-family": "JetBrains Mono, Geist Mono, monospace",
-        "font-size": 8.5,
-      }, svg);
-      unit.textContent = item.subBadge;
-
-      var lbl = document.createElement("div");
-      lbl.className = "bklit-ring-label";
+      var lbl = document.createElement("span");
+      lbl.className = "overhead-label";
       lbl.textContent = item.label;
 
+      head.appendChild(val);
+      head.appendChild(lbl);
+
+      var remainFrac = Math.max(0.025, Math.min(1, item.after / item.before));
+      var svg = svgEl("svg", { viewBox: "0 0 240 28", width: 240, height: 28, "aria-hidden": "true" });
+      // Baseline 100% track
+      svgEl("rect", { x: 0, y: 2, width: 240, height: 7, rx: 2, fill: "#c6cfdd" }, svg);
+      // Optimized remaining track
+      svgEl("rect", { x: 0, y: 15, width: 240, height: 9, rx: 2, fill: "#e6ecf5" }, svg);
+      svgEl("rect", {
+        x: 0,
+        y: 15,
+        width: Math.max(6, 240 * remainFrac).toFixed(1),
+        height: 9,
+        rx: 2,
+        fill: item.color || "#1d5fe0",
+      }, svg);
+
       var sub = document.createElement("div");
-      sub.className = "bklit-ring-sub";
+      sub.className = "overhead-sub";
       sub.textContent = item.beforeText + " → " + item.afterText;
 
-      card.appendChild(svg);
-      card.appendChild(lbl);
-      card.appendChild(sub);
+      cell.appendChild(head);
+      cell.appendChild(svg);
+      cell.appendChild(sub);
 
       var tipHtml =
         "<strong>" + item.label + "</strong>" +
@@ -135,16 +103,16 @@
         "Micropod: <span class=\"tip-win\">" + item.afterText + "</span> (" + item.badge + " " + item.subBadge + ")" +
         (item.note ? "<br/>" + item.note : "");
 
-      card.addEventListener("pointerenter", function (e) { showTip(e, tipHtml); });
-      card.addEventListener("pointermove", moveTip);
-      card.addEventListener("pointerleave", hideTip);
-      card.addEventListener("focus", function () {
-        var rect = card.getBoundingClientRect();
+      cell.addEventListener("pointerenter", function (e) { showTip(e, tipHtml); });
+      cell.addEventListener("pointermove", moveTip);
+      cell.addEventListener("pointerleave", hideTip);
+      cell.addEventListener("focus", function () {
+        var rect = cell.getBoundingClientRect();
         showTip({ clientX: rect.left + rect.width / 2, clientY: rect.top }, tipHtml);
       });
-      card.addEventListener("blur", hideTip);
+      cell.addEventListener("blur", hideTip);
 
-      grid.appendChild(card);
+      grid.appendChild(cell);
     });
 
     container.appendChild(grid);
@@ -232,7 +200,7 @@
           x: 0,
           y: y0 + 21,
           fill: "#1b1f2e",
-          "font-family": "Familjen Grotesk, Geist, sans-serif",
+          "font-family": "Familjen Grotesk, sans-serif",
           "font-size": 12.5,
           "font-weight": 600,
         }, g);
@@ -241,8 +209,8 @@
         var tSub = svgEl("text", {
           x: 0,
           y: y0 + 36,
-          fill: "#546076",
-          "font-family": "JetBrains Mono, Geist Mono, monospace",
+          fill: "#3d4554",
+          "font-family": "JetBrains Mono, ui-monospace, monospace",
           "font-size": 9.5,
         }, g);
         tSub.textContent = row.sub;
@@ -259,7 +227,7 @@
             x: (plotX + wA + 6).toFixed(1),
             y: y0 + 20,
             fill: "#1b1f2e",
-            "font-family": "JetBrains Mono, Geist Mono, monospace",
+            "font-family": "JetBrains Mono, ui-monospace, monospace",
             "font-size": 10,
             "font-weight": 500,
           }, g);
@@ -272,8 +240,8 @@
           var vB = svgEl("text", {
             x: (plotX + wB + 6).toFixed(1),
             y: y0 + 36,
-            fill: "#546076",
-            "font-family": "JetBrains Mono, Geist Mono, monospace",
+            fill: "#3d4554",
+            "font-family": "JetBrains Mono, ui-monospace, monospace",
             "font-size": 10,
           }, g);
           vB.textContent = row.bText;
@@ -299,7 +267,7 @@
           y: y0 + 29.5,
           "text-anchor": "middle",
           fill: isWarn ? "#9c5c00" : "#1546b5",
-          "font-family": "JetBrains Mono, Geist Mono, monospace",
+          "font-family": "JetBrains Mono, ui-monospace, monospace",
           "font-size": 10.5,
           "font-weight": 600,
         }, g);
@@ -362,8 +330,8 @@
         x: padL - 8,
         y: (gy + 3.5).toFixed(1),
         "text-anchor": "end",
-        fill: "#546076",
-        "font-family": "JetBrains Mono, Geist Mono, monospace",
+        fill: "#3d4554",
+        "font-family": "JetBrains Mono, ui-monospace, monospace",
         "font-size": 9.5,
       }, svg);
       lbl.textContent = Math.round(tv) + (config.unit || "");
@@ -388,7 +356,7 @@
         y: (by - 7).toFixed(1),
         "text-anchor": "middle",
         fill: d.tone === "warn" ? "#9c3e0a" : d.tone === "win" ? "#1546b5" : "#1b1f2e",
-        "font-family": "JetBrains Mono, Geist Mono, monospace",
+        "font-family": "JetBrains Mono, ui-monospace, monospace",
         "font-size": 10.5,
         "font-weight": 600,
       }, g);
@@ -399,7 +367,7 @@
         y: H - 24,
         "text-anchor": "middle",
         fill: "#1b1f2e",
-        "font-family": "Familjen Grotesk, Geist, sans-serif",
+        "font-family": "Familjen Grotesk, sans-serif",
         "font-size": 11.5,
         "font-weight": 600,
       }, g);
@@ -409,8 +377,8 @@
         x: cx.toFixed(1),
         y: H - 10,
         "text-anchor": "middle",
-        fill: "#546076",
-        "font-family": "JetBrains Mono, Geist Mono, monospace",
+        fill: "#3d4554",
+        "font-family": "JetBrains Mono, ui-monospace, monospace",
         "font-size": 9,
       }, g);
       xSub.textContent = d.sub || "";
@@ -435,7 +403,8 @@
   }
 
   window.MicropodCharts = {
-    renderMetricRings: renderMetricRings,
+    renderOverheadStrip: renderOverheadStrip,
+    renderMetricRings: renderOverheadStrip,
     renderCompareBars: renderCompareBars,
     renderVerticalBars: renderVerticalBars,
   };

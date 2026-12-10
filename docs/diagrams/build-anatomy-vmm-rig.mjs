@@ -71,7 +71,7 @@ const MODES = [
     id: "boot",
     short: "Cold Boot",
     height: 10.5,
-    readout: "hvc0 boot · 98.4 ms quiet · 236 MMIO exits (154×)",
+    readout: "hvc0 boot · 98.4 ms unloaded · 236 MMIO exits (154×)",
     pistons: [4.2, 1.6, 1.0, 1.0],
     amp: [1.4, 0.4, 0.2, 0.2],
     freq: 3.1,
@@ -593,7 +593,9 @@ function mountVmmRig(root) {
   const pistons = [0, 1, 2, 3].map((i) => svg.querySelector('[data-part="piston-' + i + '"]'));
   const readout = root.querySelector("[data-readout]");
   const modeBtns = Array.from(root.querySelectorAll("[data-rig-mode]"));
+  const pauseBtn = root.querySelector("[data-rig-pause]");
   const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let paused = false;
   const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
   const heightUnder = (cx) => {
@@ -653,8 +655,8 @@ function mountVmmRig(root) {
   function tick(now) {
     const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 1 / 60;
     last = now;
-    const calm = still.matches;
-    if (touring) { clock += dt; target = tourAt(clock); }
+    const calm = still.matches || paused;
+    if (touring && !paused) { clock += dt; target = tourAt(clock); }
     x = calm ? target : x + (target - x) * (1 - Math.exp(-dt / 0.24));
     if (Math.abs(target - x) < 0.01) x = target;
 
@@ -688,9 +690,25 @@ function mountVmmRig(root) {
     touring = false;
     target = clamp(next, REACH[0], REACH[1]);
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => { touring = !still.matches; clock = modeUnder(target) * 2.8; run(); }, pauseMs);
+    idleTimer = setTimeout(() => { if (!paused) { touring = !still.matches; clock = modeUnder(target) * 2.8; run(); } }, pauseMs);
     run();
   };
+
+  if (pauseBtn) {
+    pauseBtn.addEventListener("click", () => {
+      paused = !paused;
+      touring = !paused && !still.matches;
+      pauseBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+      pauseBtn.textContent = paused ? "Resume" : "Pause";
+      if (paused) {
+        clearTimeout(idleTimer);
+        draw();
+      } else {
+        clock = modeUnder(target) * 2.8;
+        run();
+      }
+    });
+  }
 
   new IntersectionObserver((entries) => {
     visible = entries[entries.length - 1].isIntersecting;
