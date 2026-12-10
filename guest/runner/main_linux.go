@@ -117,7 +117,7 @@ func connect() (*grpc.ClientConn, node, error) {
 	leaseClient := leases.NewLeasesClient(conn)
 	n := node{
 		runtime: cri.NewRuntimeServiceClient(conn), images: cri.NewImageServiceClient(conn),
-		imageStore:   images.NewImagesClient(conn),
+		imageStore:   checkedImageStore{images.NewImagesClient(conn)},
 		imagePush:    newDockerRegistryPusher(conn),
 		content:      content.NewContentClient(conn),
 		containers:   containers.NewContainersClient(conn),

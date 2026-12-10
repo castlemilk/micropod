@@ -139,6 +139,9 @@ func (w *imageWorld) shared(t *testing.T, tag string) string { return w.resolve(
 // The containerd image service.
 
 func (w *imageWorld) Create(_ context.Context, req *images.CreateImageRequest, _ ...grpc.CallOption) (*images.CreateImageResponse, error) {
+	if err := containerdImageRefusal(req.GetImage()); err != nil {
+		return nil, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	img := proto.Clone(req.GetImage()).(*images.Image)
@@ -150,6 +153,9 @@ func (w *imageWorld) Create(_ context.Context, req *images.CreateImageRequest, _
 }
 
 func (w *imageWorld) Update(_ context.Context, req *images.UpdateImageRequest, _ ...grpc.CallOption) (*images.UpdateImageResponse, error) {
+	if err := containerdImageRefusal(req.GetImage()); err != nil {
+		return nil, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	in := req.GetImage()

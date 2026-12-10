@@ -28,10 +28,13 @@ import (
 
 // emulatedStore is containerd's image store as these tests need it: records
 // by name, the label and target filters the engine sends, and updates by
-// field mask. A record CRI would index gets CRI's managed label (index).
+// field mask. A create or an update with no target is refused, as
+// containerd's service refuses it (containerdImageRefusal). With index set,
+// a record created gets CRI's managed label, as CRI's image event gives it.
 type emulatedStore struct {
-	mu   sync.Mutex
-	refs map[string]*images.Image
+	mu    sync.Mutex
+	refs  map[string]*images.Image
+	index bool
 }
 
 func (s *emulatedStore) Get(_ context.Context, req *images.GetImageRequest, _ ...grpc.CallOption) (*images.GetImageResponse, error) {
@@ -84,17 +87,29 @@ func matchesStoreFilter(img *images.Image, filter string) bool {
 }
 
 func (s *emulatedStore) Create(_ context.Context, req *images.CreateImageRequest, _ ...grpc.CallOption) (*images.CreateImageResponse, error) {
+	if err := containerdImageRefusal(req.GetImage()); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refs[req.GetImage().GetName()] != nil {
 		return nil, status.Error(codes.AlreadyExists, "exists")
 	}
 	img := cloneImage(req.GetImage())
+	if s.index {
+		if img.Labels == nil {
+			img.Labels = map[string]string{}
+		}
+		img.Labels[criManagedImage] = "managed"
+	}
 	s.refs[img.GetName()] = img
 	return &images.CreateImageResponse{Image: cloneImage(img)}, nil
 }
 
 func (s *emulatedStore) Update(_ context.Context, req *images.UpdateImageRequest, _ ...grpc.CallOption) (*images.UpdateImageResponse, error) {
+	if err := containerdImageRefusal(req.GetImage()); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	img := s.refs[req.GetImage().GetName()]
@@ -431,13 +446,88 @@ func TestEmulatedTagLabelsFollowTheLastPull(t *testing.T) {
 			t.Fatalf("labels %v lack %s", pinned.Labels, tag)
 		}
 	}
-	older := "docker.io/library/alpine@" + digest.FromString("older amd64").String()
-	f.store.refs[older] = &images.Image{Name: older, Labels: map[string]string{emulatedTagLabel("docker.io/library/alpine:3.20"): "docker.io/library/alpine:3.20"}}
+	olderDigest := digest.FromString("older amd64").String()
+	older := "docker.io/library/alpine@" + olderDigest
+	f.store.refs[older] = &images.Image{Name: older, Labels: map[string]string{emulatedTagLabel("docker.io/library/alpine:3.20"): "docker.io/library/alpine:3.20"},
+		Target: &types.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: olderDigest, Size: 10}}
 	if err := f.s.node.moveEmulatedTagLabel(context.Background(), "docker.io/library/alpine:3.20", pinned.Name); err != nil {
 		t.Fatal(err)
 	}
 	if _, still := f.store.refs[older].Labels[emulatedTagLabel("docker.io/library/alpine:3.20")]; still {
 		t.Fatal("the older image kept the tag's label")
+	}
+	if got := f.store.refs[older].GetTarget().GetDigest(); got != olderDigest {
+		t.Fatalf("the older image's target is %q, want its own %s", got, olderDigest)
+	}
+}
+
+// unpackNothing stands in for the layer unpacker: the test world has the
+// records and blobs, not the layers.
+type unpackNothing struct{ unpacked []string }
+
+func (u *unpackNothing) unpack(_ context.Context, target *types.Descriptor) error {
+	u.unpacked = append(u.unpacked, target.GetDigest())
+	return nil
+}
+
+// Two builds of one tag for linux/amd64 alone, of a changed image. BuildKit
+// names each build's index (an amd64 manifest and its attestation, no
+// linux/arm64 entry) by the tag, and finishEmulatedLoad names the amd64
+// manifest repo@digest, labelled with the tag, and moves the tag to it. The
+// second build takes the tag's label from the first build's record. That
+// update once named the record without its target, and containerd 2.4
+// panicked on it: the machine's engine stopped with every container on it,
+// at every later build of the tag.
+func TestRebuildingAnAmd64OnlyTagMovesItsLabelOffTheOlderImage(t *testing.T) {
+	f := newEmulatedPullFixture(t)
+	f.store.index = true
+	unpacker := &unpackNothing{}
+	f.s.node.unpacker = unpacker
+	tag := "docker.io/library/app:local"
+	build := func(n string) ocispec.Descriptor {
+		t.Helper()
+		config := f.registry.put(t, ocispec.MediaTypeImageConfig, ocispec.Image{Platform: amd64Platform,
+			Config: ocispec.ImageConfig{Labels: map[string]string{"build": n}},
+			RootFS: ocispec.RootFS{Type: "layers", DiffIDs: []digest.Digest{digest.FromString("layer " + n)}}})
+		manifest := f.registry.put(t, ocispec.MediaTypeImageManifest, ocispec.Manifest{Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageManifest, Config: config,
+			Layers: []ocispec.Descriptor{{MediaType: ocispec.MediaTypeImageLayerGzip, Digest: digest.FromString("blob " + n), Size: 10}}})
+		f.cri.configs[manifest.Digest.String()] = amd64Platform
+		f.cri.ids[manifest.Digest.String()] = config.Digest.String()
+		amd64 := amd64Platform
+		entry := manifest
+		entry.Platform = &amd64
+		attestation := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.FromString("attestation " + n), Size: 5,
+			Platform: &ocispec.Platform{OS: attestationEntry.OS, Architecture: attestationEntry.Architecture}}
+		index := f.registry.put(t, ocispec.MediaTypeImageIndex, ocispec.Index{Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: ocispec.MediaTypeImageIndex, Manifests: []ocispec.Descriptor{entry, attestation}})
+		f.store.mu.Lock()
+		f.store.refs[tag] = &images.Image{Name: tag, Target: &types.Descriptor{MediaType: index.MediaType, Digest: index.Digest.String(), Size: index.Size}}
+		f.store.mu.Unlock()
+		response := map[string]string{}
+		if err := (dockerBuildSolver{node: f.s.node}).finishEmulatedLoad(context.Background(), []string{tag}, response); err != nil {
+			t.Fatalf("build %s: %v", n, err)
+		}
+		if response["containerimage.config.digest"] != config.Digest.String() {
+			t.Fatalf("build %s answered %v, want its config %s", n, response, config.Digest)
+		}
+		return manifest
+	}
+	first, second := build("1"), build("2")
+	if want := []string{first.Digest.String(), second.Digest.String()}; !slices.Equal(unpacker.unpacked, want) {
+		t.Fatalf("unpacked %v, want %v", unpacker.unpacked, want)
+	}
+	key := emulatedTagLabel(tag)
+	older := f.store.refs["docker.io/library/app@"+first.Digest.String()]
+	if _, kept := older.GetLabels()[key]; kept || older.GetTarget().GetDigest() != first.Digest.String() {
+		t.Errorf("the first build's image is %v, want its own target and not the tag's label", older)
+	}
+	newer := f.store.refs["docker.io/library/app@"+second.Digest.String()]
+	if newer.GetLabels()[key] != tag {
+		t.Errorf("the second build's image is labelled %v, want the tag's label", newer.GetLabels())
+	}
+	if got := f.store.refs[tag].GetTarget().GetDigest(); got != second.Digest.String() {
+		t.Errorf("the tag names %s, want the second build's amd64 manifest %s", got, second.Digest)
 	}
 }
 
@@ -485,8 +575,10 @@ func TestEmulatedImagesAreNamedByTheTagTheyWerePulledBy(t *testing.T) {
 		t.Fatalf("pulled as %v, want %v", got, []string{named})
 	}
 
-	older := "docker.io/library/alpine@" + digest.FromString("older amd64").String()
-	f.store.refs[older] = &images.Image{Name: older, Labels: map[string]string{emulatedTagLabel(tag): tag}}
+	olderDigest := digest.FromString("older amd64").String()
+	older := "docker.io/library/alpine@" + olderDigest
+	f.store.refs[older] = &images.Image{Name: older, Labels: map[string]string{emulatedTagLabel(tag): tag},
+		Target: &types.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: olderDigest, Size: 10}}
 	if err := f.s.node.moveEmulatedTagLabel(context.Background(), tag, pinned); err != nil {
 		t.Fatal(err)
 	}
