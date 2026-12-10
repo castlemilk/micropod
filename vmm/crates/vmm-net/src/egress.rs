@@ -16,7 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -27,11 +27,13 @@ use vmm_virtio::{
 
 use crate::host_addrs::{HostAddrs, HostRefusal};
 use crate::{
-    HOST_WS_SHIFT, NetConfig, NetMetrics, RxRingState, TCP_ACK, TCP_FIN, TCP_PSH, TCP_RST, TCP_SYN,
-    VIRTIO_NET_F_CSUM, VIRTIO_NET_F_GUEST_CSUM, VIRTIO_NET_F_HOST_TSO4, VIRTIO_NET_F_MAC,
-    VIRTIO_NET_F_MTU, VIRTIO_NET_F_STATUS, VIRTIO_NET_HDR_LEN, build_arp_reply_for_request,
+    HOST_WS_SHIFT, MAX_GUEST_TSO4_PAYLOAD, NetConfig, NetMetrics, RxRingState, TCP_ACK, TCP_FIN,
+    TCP_PSH, TCP_RST, TCP_SYN, VIRTIO_NET_F_CSUM, VIRTIO_NET_F_GUEST_CSUM, VIRTIO_NET_F_GUEST_TSO4,
+    VIRTIO_NET_F_HOST_TSO4, VIRTIO_NET_F_MAC, VIRTIO_NET_F_MRG_RXBUF, VIRTIO_NET_F_MTU,
+    VIRTIO_NET_F_STATUS, VIRTIO_NET_HDR_F_DATA_VALID, VIRTIO_NET_HDR_F_NEEDS_CSUM,
+    VIRTIO_NET_HDR_GSO_TCPV4, VIRTIO_NET_HDR_LEN, build_arp_reply_for_request,
     copy_chain_slice_into, create_wake_queue, ipv4_checksum, kq_ctl, parse_tcp_syn_options,
-    trigger_kq_event,
+    tcp_ipv4_pseudo_csum, trigger_kq_event,
 };
 
 const EGRESS_WAKE_IDENT: usize = 0x4d50_4547; // "MPEG"
@@ -43,9 +45,10 @@ const UDATA_ROUTE_TAG: usize = 0x4000_0000;
 const EGRESS_MAX_TCP_FLOWS: usize = 2048;
 const EGRESS_MAX_UDP_FLOWS: usize = 512;
 const EGRESS_MAX_ICMP_FLOWS: usize = 64;
-const EGRESS_RCV_WND: usize = 256 * 1024;
-const EGRESS_TX_INFLIGHT: usize = 256 * 1024;
-const EGRESS_ACK_COALESCE: usize = 32 * 1024;
+const EGRESS_RCV_WND: usize = 1024 * 1024;
+const EGRESS_TX_INFLIGHT: usize = 1024 * 1024;
+const EGRESS_ACK_COALESCE: usize = 128 * 1024;
+const EGRESS_SOCK_BUF: libc::c_int = 1024 * 1024;
 
 /// Where egress connects a guest connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,6 +327,7 @@ fn encode_egress_tcp_headers(
     window: u16,
     payload_len: usize,
     syn_mss: Option<u16>,
+    needs_pseudo_csum: bool,
     hdr_buf: &mut [u8; 64],
 ) -> usize {
     let tcp_len = if syn_mss.is_some() { 28 } else { 20 };
@@ -353,7 +357,12 @@ fn encode_egress_tcp_headers(
     hdr_buf[46] = ((tcp_len / 4) as u8) << 4;
     hdr_buf[47] = flags;
     hdr_buf[48..50].copy_from_slice(&window.to_be_bytes());
-    hdr_buf[50..52].copy_from_slice(&0u16.to_be_bytes()); // VIRTIO_NET_HDR_F_DATA_VALID offload
+    let tcp_csum = if needs_pseudo_csum {
+        tcp_ipv4_pseudo_csum(src_ip, dst_ip, tcp_len + payload_len)
+    } else {
+        0 // VIRTIO_NET_HDR_F_DATA_VALID offload
+    };
+    hdr_buf[50..52].copy_from_slice(&tcp_csum.to_be_bytes());
     hdr_buf[52..54].copy_from_slice(&0u16.to_be_bytes());
 
     if let Some(mss) = syn_mss {
@@ -605,6 +614,14 @@ impl EgressTable {
     }
 }
 
+struct EgressTxState {
+    queue: Option<VirtQueue>,
+    mem: Option<Arc<GuestMemory>>,
+    irq: Option<IrqLine>,
+    kicked: bool,
+    worker_parked: bool,
+}
+
 struct EgressShared {
     cfg: NetConfig,
     /// This Mac's own addresses, refused as destinations (`host_addrs.rs`).
@@ -612,9 +629,13 @@ struct EgressShared {
     dns: Mutex<DnsResolverState>,
     kq_fd: OwnedFd,
     rx: Mutex<RxRingState>,
+    tx_state: (Mutex<EgressTxState>, Condvar),
     table: Mutex<EgressTable>,
     next_iss: AtomicU32,
+    guest_tso4: AtomicBool,
+    mrg_rxbuf: AtomicBool,
     metrics: Arc<NetMetrics>,
+    paused: AtomicBool,
     shutdown: AtomicBool,
 }
 
@@ -668,18 +689,22 @@ impl EgressShared {
         true
     }
     #[allow(clippy::too_many_arguments)]
-    fn send_tcp(
+    fn send_tcp_slices(
         &self,
         key: TcpFlowKey,
         seq: u32,
         ack: u32,
         flags: u8,
         window: u16,
-        payload: &[u8],
+        payload_a: &[u8],
+        payload_b: &[u8],
         syn_mss: Option<u16>,
+        gso_mss: Option<u16>,
         priority: bool,
     ) -> bool {
+        let payload_len = payload_a.len() + payload_b.len();
         let mut hdr = [0u8; 64];
+        let is_gso = gso_mss.is_some() && payload_len > 0;
         let mut rx = self.rx.lock().unwrap();
         let ip_id = rx.next_ip_id();
         let hlen = encode_egress_tcp_headers(
@@ -693,11 +718,56 @@ impl EgressShared {
             ack,
             flags,
             window,
-            payload.len(),
+            payload_len,
             syn_mss,
+            is_gso,
             &mut hdr,
         );
-        rx.send_parts(&hdr[..hlen], payload, priority, &self.metrics)
+        let mut vhdr = [0u8; VIRTIO_NET_HDR_LEN];
+        if let Some(mss) = gso_mss {
+            vhdr[0] = VIRTIO_NET_HDR_F_NEEDS_CSUM;
+            vhdr[1] = VIRTIO_NET_HDR_GSO_TCPV4;
+            vhdr[2..4].copy_from_slice(&(hlen as u16).to_le_bytes());
+            vhdr[4..6].copy_from_slice(&mss.to_le_bytes());
+            vhdr[6..8].copy_from_slice(&34u16.to_le_bytes()); // Eth(14) + IPv4(20)
+            vhdr[8..10].copy_from_slice(&16u16.to_le_bytes()); // TCP checksum offset
+        } else {
+            vhdr[0] = VIRTIO_NET_HDR_F_DATA_VALID;
+        }
+        rx.send_parts_with_vhdr(
+            vhdr,
+            &hdr[..hlen],
+            payload_a,
+            payload_b,
+            priority,
+            &self.metrics,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_tcp(
+        &self,
+        key: TcpFlowKey,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        window: u16,
+        payload: &[u8],
+        syn_mss: Option<u16>,
+        priority: bool,
+    ) -> bool {
+        self.send_tcp_slices(
+            key,
+            seq,
+            ack,
+            flags,
+            window,
+            payload,
+            &[],
+            syn_mss,
+            None,
+            priority,
+        )
     }
 
     fn send_udp(&self, key: UdpFlowKey, payload: &[u8]) -> bool {
@@ -717,10 +787,19 @@ impl EgressShared {
         rx.send_parts(&hdr[..hlen], payload, true, &self.metrics)
     }
 
+    /// Transmit unsent bytes in `flow.tx_unacked` up to `snd_wnd` directly into guest RX
+    /// descriptors (zero intermediate copy), coalescing up to 60 KiB `GUEST_TSO4` super-frames
+    /// when `VIRTIO_NET_F_GUEST_TSO4` + `VIRTIO_NET_F_MRG_RXBUF` are negotiated.
     fn flush_tcp_to_guest(&self, flow: &mut EgressTcpFlow) -> bool {
         let mut any = false;
         let wnd = flow.encoded_rcv_wnd();
-        let mut seg_buf = [0u8; 1500];
+        let use_gso =
+            self.guest_tso4.load(Ordering::Relaxed) && self.mrg_rxbuf.load(Ordering::Relaxed);
+        let max_seg = if use_gso {
+            MAX_GUEST_TSO4_PAYLOAD
+        } else {
+            flow.peer_mss.min(9000)
+        };
 
         while flow.tx_unsent_off < flow.tx_unacked.len() {
             let in_flight = flow.snd_nxt.wrapping_sub(flow.snd_una) as usize;
@@ -729,22 +808,20 @@ impl EgressShared {
                 break;
             }
             let rem = flow.tx_unacked.len() - flow.tx_unsent_off;
-            let seg_len = rem.min(allowed).min(flow.peer_mss).min(seg_buf.len());
+            let seg_len = rem.min(allowed).min(max_seg);
             if seg_len == 0 {
                 break;
             }
             let (s1, s2) = flow.tx_unacked.as_slices();
             let off = flow.tx_unsent_off;
-            if off < s1.len() {
+            let (pa, pb): (&[u8], &[u8]) = if off < s1.len() {
                 let first = (s1.len() - off).min(seg_len);
-                seg_buf[..first].copy_from_slice(&s1[off..off + first]);
-                if first < seg_len {
-                    seg_buf[first..seg_len].copy_from_slice(&s2[..seg_len - first]);
-                }
+                let second = seg_len - first;
+                (&s1[off..off + first], &s2[..second])
             } else {
                 let off2 = off - s1.len();
-                seg_buf[..seg_len].copy_from_slice(&s2[off2..off2 + seg_len]);
-            }
+                (&s2[off2..off2 + seg_len], &[])
+            };
 
             let is_last = flow.tx_unsent_off + seg_len >= flow.tx_unacked.len();
             let flags = TCP_ACK | if is_last { TCP_PSH } else { 0 };
@@ -756,14 +833,22 @@ impl EgressShared {
             flow.bytes_since_ack = 0;
             flow.last_adv_wnd = flow.rcv_wnd_bytes();
 
-            any |= self.send_tcp(
+            let gso_mss = if use_gso && seg_len > flow.peer_mss {
+                Some(flow.peer_mss.min(u16::MAX as usize) as u16)
+            } else {
+                None
+            };
+
+            any |= self.send_tcp_slices(
                 flow.key,
                 seq,
                 flow.rcv_nxt,
                 flags,
                 wnd,
-                &seg_buf[..seg_len],
+                pa,
+                pb,
                 None,
+                gso_mss,
                 false,
             );
         }
@@ -885,7 +970,9 @@ impl EgressShared {
         let mut pushed = false;
         if drained > 0 {
             let new_wnd = flow.rcv_wnd_bytes();
-            if new_wnd >= flow.last_adv_wnd + 32768 || flow.pending_to_host.is_empty() {
+            if new_wnd >= flow.last_adv_wnd + EGRESS_ACK_COALESCE
+                || flow.pending_to_host.is_empty()
+            {
                 flow.last_adv_wnd = new_wnd;
                 flow.bytes_since_ack = 0;
                 pushed = self.send_tcp(
@@ -1110,7 +1197,7 @@ impl EgressShared {
                 let fl = libc::fcntl(fd, libc::F_GETFL, 0);
                 libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
                 let one: libc::c_int = 1;
-                let buf_sz: libc::c_int = 256 * 1024;
+                let buf_sz: libc::c_int = EGRESS_SOCK_BUF;
                 libc::setsockopt(
                     fd,
                     libc::IPPROTO_TCP,
@@ -1797,7 +1884,7 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
     let kq = shared.kq_fd.as_raw_fd();
-    let mut scratch = vec![0u8; 64 * 1024];
+    let mut scratch = vec![0u8; 128 * 1024];
     let mut events = [libc::kevent {
         ident: 0,
         filter: 0,
@@ -1952,8 +2039,9 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                         continue;
                     };
                     loop {
+                        let udp_cap = scratch.len().min(65507);
                         let rc =
-                            unsafe { libc::recv(flow.fd, scratch.as_mut_ptr().cast(), 1472, 0) };
+                            unsafe { libc::recv(flow.fd, scratch.as_mut_ptr().cast(), udp_cap, 0) };
                         if rc > 0 {
                             flow.got_reply = true;
                             flow.last_activity = Instant::now();
@@ -2104,11 +2192,141 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
     }
 }
 
+/// Dedicated async TX drainer for `eth0` (`vmm-net-egress-tx`):
+/// offloads socket setup, `writev`, and TCP ACK/data pumping off the vCPU thread,
+/// using `VRING_USED_F_NO_NOTIFY` / `EVENT_IDX` with 0 idle wakeups/s.
+fn run_egress_tx_loop(shared: Arc<EgressShared>) {
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+    let mut q_local: Option<VirtQueue> = None;
+    let mut desc_buf: Vec<DescBuf> = Vec::with_capacity(64);
+    let mut scratch = vec![0u8; 128 * 1024];
+
+    loop {
+        if shared.shutdown.load(Ordering::Relaxed) {
+            return;
+        }
+        let (mem, irq) = {
+            let mut st = shared.tx_state.0.lock().unwrap();
+            if let (Some(lq), Some(sq)) = (q_local.as_ref(), st.queue.as_mut()) {
+                sq.next_avail = lq.next_avail;
+                sq.next_used = lq.next_used;
+            }
+            st.worker_parked = true;
+            shared.tx_state.1.notify_all();
+            while (shared.paused.load(Ordering::Acquire) || !st.kicked)
+                && !shared.shutdown.load(Ordering::Relaxed)
+            {
+                if !shared.paused.load(Ordering::Relaxed)
+                    && let (Some(mem), Some(q)) = (st.mem.as_ref(), q_local.as_ref())
+                    && q.ready
+                    && q.has_avail(mem)
+                {
+                    break;
+                }
+                st = shared.tx_state.1.wait(st).unwrap();
+            }
+            if shared.shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            st.kicked = false;
+            st.worker_parked = false;
+            if let Some(ref updated) = st.queue {
+                match q_local {
+                    Some(ref mut lq) => {
+                        if lq.desc_addr != updated.desc_addr
+                            || lq.avail_addr != updated.avail_addr
+                            || !lq.ready
+                        {
+                            *lq = updated.clone();
+                        } else {
+                            lq.ready = updated.ready;
+                            lq.size = updated.size;
+                            lq.event_idx = updated.event_idx;
+                        }
+                    }
+                    None => q_local = Some(updated.clone()),
+                }
+            } else {
+                q_local = None;
+            }
+            (st.mem.clone(), st.irq.clone())
+        };
+
+        let (Some(mem), Some(irq), Some(ref mut q)) = (mem, irq, q_local.as_mut()) else {
+            continue;
+        };
+        if !q.ready {
+            continue;
+        }
+
+        q.set_no_notify(&mem, true);
+        let mut last_activity = Instant::now();
+        let adaptive_spin = Duration::from_micros(40);
+
+        loop {
+            let old_used = q.next_used;
+            let mut used_tx = false;
+            let mut need_rx_irq = false;
+            for _ in 0..64 {
+                let Some(head) = q.pop_into(&mem, &mut desc_buf) else {
+                    break;
+                };
+                let total: usize = desc_buf
+                    .iter()
+                    .filter(|b| !b.is_write)
+                    .map(|b| b.len as usize)
+                    .sum();
+                if total > VIRTIO_NET_HDR_LEN {
+                    shared.metrics.tx_packets.fetch_add(1, Ordering::Relaxed);
+                    shared
+                        .metrics
+                        .tx_bytes
+                        .fetch_add((total - VIRTIO_NET_HDR_LEN) as u64, Ordering::Relaxed);
+                    need_rx_irq |= shared.handle_tx_chain(&desc_buf, &mem, total, &mut scratch);
+                }
+                q.push_used(&mem, head, 0);
+                used_tx = true;
+            }
+            if need_rx_irq {
+                shared.rx.lock().unwrap().raise_irq();
+            }
+            if used_tx {
+                if q.guest_wants_irq_since(&mem, old_used) {
+                    irq.raise_used_buffer();
+                }
+                last_activity = Instant::now();
+                continue;
+            }
+
+            if shared.shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            if shared.paused.load(Ordering::Acquire) {
+                q.set_no_notify(&mem, false);
+                break;
+            }
+            if last_activity.elapsed() < adaptive_spin {
+                std::hint::spin_loop();
+                continue;
+            }
+            q.set_no_notify(&mem, false);
+            if q.has_avail(&mem) {
+                q.set_no_notify(&mem, true);
+                last_activity = Instant::now();
+                continue;
+            }
+            break;
+        }
+    }
+}
+
 /// Virtio-Net (Device ID 1) outbound egress gateway (`eth0`, zero `vmnet`, zero TCC).
 pub struct VirtioNetEgress {
     shared: Arc<EgressShared>,
     io_handle: Option<thread::JoinHandle<()>>,
-    tx_scratch: Vec<u8>,
+    tx_handle: Option<thread::JoinHandle<()>>,
 }
 
 impl VirtioNetEgress {
@@ -2137,15 +2355,28 @@ impl VirtioNetEgress {
             dns: Mutex::new(DnsResolverState::new()),
             kq_fd,
             rx: Mutex::new(RxRingState::new()),
+            tx_state: (
+                Mutex::new(EgressTxState {
+                    queue: None,
+                    mem: None,
+                    irq: None,
+                    kicked: false,
+                    worker_parked: true,
+                }),
+                Condvar::new(),
+            ),
             table: Mutex::new(EgressTable::new()),
             next_iss: AtomicU32::new(0x4200_1000),
+            guest_tso4: AtomicBool::new(false),
+            mrg_rxbuf: AtomicBool::new(false),
             metrics,
+            paused: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         });
         Ok(Self {
             shared,
             io_handle: None,
-            tx_scratch: vec![0u8; 16 * 1024],
+            tx_handle: None,
         })
     }
 
@@ -2160,6 +2391,18 @@ impl VirtioNetEgress {
             .expect("spawn vmm-net-egress thread");
         self.io_handle = Some(handle);
     }
+
+    fn ensure_tx_started(&mut self) {
+        if self.tx_handle.is_some() {
+            return;
+        }
+        let shared = self.shared.clone();
+        let handle = thread::Builder::new()
+            .name("vmm-net-egress-tx".into())
+            .spawn(move || run_egress_tx_loop(shared))
+            .expect("spawn vmm-net-egress-tx thread");
+        self.tx_handle = Some(handle);
+    }
 }
 
 impl VirtioBackend for VirtioNetEgress {
@@ -2169,12 +2412,21 @@ impl VirtioBackend for VirtioNetEgress {
     fn features(&self) -> u64 {
         VIRTIO_NET_F_CSUM
             | VIRTIO_NET_F_GUEST_CSUM
+            | VIRTIO_NET_F_GUEST_TSO4
             | VIRTIO_NET_F_HOST_TSO4
+            | VIRTIO_NET_F_MRG_RXBUF
             | VIRTIO_NET_F_MAC
             | VIRTIO_NET_F_STATUS
             | VIRTIO_NET_F_MTU
             | VIRTIO_F_EVENT_IDX
             | VIRTIO_RING_F_INDIRECT_DESC
+    }
+    fn set_features(&mut self, features: u64) {
+        let mrg = (features & VIRTIO_NET_F_MRG_RXBUF) != 0;
+        let tso4 = mrg && (features & VIRTIO_NET_F_GUEST_TSO4) != 0;
+        self.shared.mrg_rxbuf.store(mrg, Ordering::Relaxed);
+        self.shared.guest_tso4.store(tso4, Ordering::Relaxed);
+        self.shared.rx.lock().unwrap().mrg_rxbuf = mrg;
     }
     fn num_queues(&self) -> usize {
         2
@@ -2194,30 +2446,87 @@ impl VirtioBackend for VirtioNetEgress {
         }
     }
     fn attach(&mut self, mem: Arc<GuestMemory>, irq: IrqLine) {
-        let mut rx = self.shared.rx.lock().unwrap();
-        rx.mem = Some(mem);
-        rx.irq = Some(irq);
+        {
+            let mut rx = self.shared.rx.lock().unwrap();
+            rx.mem = Some(mem.clone());
+            rx.irq = Some(irq.clone());
+        }
+        let mut tx = self.shared.tx_state.0.lock().unwrap();
+        tx.mem = Some(mem);
+        tx.irq = Some(irq);
     }
     fn queue_ready(&mut self, q_idx: usize, q: &VirtQueue) {
         if q_idx == 0 {
             self.shared.rx.lock().unwrap().rx_queue = Some(q.clone());
             self.ensure_io_started();
             trigger_kq_event(self.shared.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
+        } else if q_idx == 1 {
+            {
+                let mut tx = self.shared.tx_state.0.lock().unwrap();
+                tx.queue = Some(q.clone());
+                tx.kicked = true;
+                self.shared.tx_state.1.notify_one();
+            }
+            self.ensure_io_started();
+            self.ensure_tx_started();
         }
     }
     fn reset(&mut self) {
+        self.shared.paused.store(true, Ordering::Release);
+        self.shared.tx_state.1.notify_all();
+        {
+            let mut tx = self.shared.tx_state.0.lock().unwrap();
+            if self.tx_handle.is_some() {
+                while !tx.worker_parked {
+                    tx = self.shared.tx_state.1.wait(tx).unwrap();
+                }
+            }
+            tx.queue = None;
+            tx.kicked = false;
+        }
+        self.shared.guest_tso4.store(false, Ordering::Relaxed);
+        self.shared.mrg_rxbuf.store(false, Ordering::Relaxed);
         let mut rx = self.shared.rx.lock().unwrap();
         rx.rx_queue = None;
+        rx.mrg_rxbuf = false;
         rx.overflow_prio.clear();
         rx.overflow_norm.clear();
+        drop(rx);
+        self.shared.paused.store(false, Ordering::Release);
     }
-    fn snapshot_pause(&mut self, queues: &mut [VirtQueue], _mem: &GuestMemory) -> Vec<u8> {
+    fn snapshot_pause(&mut self, queues: &mut [VirtQueue], mem: &GuestMemory) -> Vec<u8> {
+        self.shared.paused.store(true, Ordering::Release);
+        self.shared.tx_state.1.notify_all();
+        {
+            let mut tx = self.shared.tx_state.0.lock().unwrap();
+            if self.tx_handle.is_some() {
+                while !tx.worker_parked {
+                    tx = self.shared.tx_state.1.wait(tx).unwrap();
+                }
+            }
+            if let Some(ref txq) = tx.queue {
+                queues[1].next_avail = txq.next_avail;
+                queues[1].next_used = txq.next_used;
+                if queues[1].ready {
+                    queues[1].set_no_notify(mem, false);
+                }
+            }
+        }
         let rx = self.shared.rx.lock().unwrap();
         if let Some(ref rxq) = rx.rx_queue {
             queues[0].next_avail = rxq.next_avail;
             queues[0].next_used = rxq.next_used;
         }
         Vec::new()
+    }
+    fn snapshot_resume(&mut self) {
+        self.shared.paused.store(false, Ordering::Release);
+        {
+            let mut tx = self.shared.tx_state.0.lock().unwrap();
+            tx.kicked = true;
+            self.shared.tx_state.1.notify_all();
+        }
+        trigger_kq_event(self.shared.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
     }
     fn snapshot_restore(&mut self, _blob: &[u8], queues: &[VirtQueue]) {
         // Re-read host /etc/resolv.conf immediately so forks restored on a new Wi-Fi/VPN work.
@@ -2228,6 +2537,11 @@ impl VirtioBackend for VirtioNetEgress {
             && rxq.ready
         {
             self.queue_ready(0, rxq);
+        }
+        if let Some(txq) = queues.get(1)
+            && txq.ready
+        {
+            self.queue_ready(1, txq);
         }
     }
     fn handle_queue(&mut self, q_idx: usize, queues: &mut [VirtQueue], mem: &GuestMemory) -> bool {
@@ -2246,43 +2560,17 @@ impl VirtioBackend for VirtioNetEgress {
             return pushed && rx.rx_queue.as_mut().is_some_and(|q| q.guest_wants_irq_mut(mem));
         }
         if q_idx == 1 {
+            {
+                let mut tx = self.shared.tx_state.0.lock().unwrap();
+                if tx.queue.is_none() {
+                    tx.queue = Some(queues[1].clone());
+                }
+                tx.kicked = true;
+                self.shared.tx_state.1.notify_one();
+            }
             self.ensure_io_started();
-            let q = &mut queues[1];
-            let old_used = q.next_used;
-            let mut used_tx = false;
-            let mut need_rx_irq = false;
-            loop {
-                while let Some((head, bufs)) = q.pop(mem) {
-                    let total: usize = bufs
-                        .iter()
-                        .filter(|b| !b.is_write)
-                        .map(|b| b.len as usize)
-                        .sum();
-                    if total > VIRTIO_NET_HDR_LEN {
-                        self.shared
-                            .metrics
-                            .tx_packets
-                            .fetch_add(1, Ordering::Relaxed);
-                        self.shared
-                            .metrics
-                            .tx_bytes
-                            .fetch_add((total - VIRTIO_NET_HDR_LEN) as u64, Ordering::Relaxed);
-                        need_rx_irq |=
-                            self.shared
-                                .handle_tx_chain(&bufs, mem, total, &mut self.tx_scratch);
-                    }
-                    q.push_used(mem, head, 0);
-                    used_tx = true;
-                }
-                q.arm_notify(mem);
-                if !q.has_avail(mem) {
-                    break;
-                }
-            }
-            if need_rx_irq {
-                self.shared.rx.lock().unwrap().raise_irq();
-            }
-            return used_tx && q.guest_wants_irq_since(mem, old_used);
+            self.ensure_tx_started();
+            return false;
         }
         false
     }
@@ -2292,6 +2580,18 @@ impl Drop for VirtioNetEgress {
     fn drop(&mut self) {
         self.shared.shutdown.store(true, Ordering::SeqCst);
         trigger_kq_event(self.shared.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
+        {
+            let _tx = self
+                .shared
+                .tx_state
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            self.shared.tx_state.1.notify_all();
+        }
+        if let Some(h) = self.tx_handle.take() {
+            let _ = h.join();
+        }
         if let Some(h) = self.io_handle.take() {
             let _ = h.join();
         }

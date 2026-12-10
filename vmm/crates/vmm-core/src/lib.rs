@@ -1348,9 +1348,11 @@ pub fn run_vm_with_parent(
         let mut virtio_devs: Vec<Mutex<VirtioMmioDevice>> = Vec::new();
         let mut virtio_irqs: Vec<IrqLine> = Vec::new();
         let mut virtio_descs: Vec<VirtioMmioDesc> = Vec::new();
+        let next_slot = std::cell::Cell::new(0usize);
         let mut push_dev = |backend: Box<dyn vmm_virtio::VirtioBackend>| {
-            let slot = virtio_devs.len() as u64;
-            let base = VIRTIO_MMIO_BASE + slot * VIRTIO_MMIO_STRIDE;
+            let slot = next_slot.get();
+            next_slot.set(slot + 1);
+            let base = VIRTIO_MMIO_BASE + (slot as u64) * VIRTIO_MMIO_STRIDE;
             let intid = VIRTIO_SPI_BASE_INTID + slot as u32;
             let dev = VirtioMmioDevice::new(intid, mem.clone(), backend);
             virtio_irqs.push(dev.irq_line());
@@ -1375,16 +1377,40 @@ pub fn run_vm_with_parent(
             let file = disk
                 .try_clone()
                 .map_err(|e| format!("duplicate disk descriptor: {e}"))?;
-            let blk = VirtioBlk::new(file, cfg.disk_read_only, blk_metrics.clone(), flush.os_disk)
-                .map_err(|e| format!("init virtio-blk: {e}"))?;
+            let slot = next_slot.get();
+            let blk_queues = restore_snap
+                .as_ref()
+                .and_then(|(_, s)| s.devices.get(slot))
+                .map_or(vmm_virtio::BLK_DEFAULT_QUEUES, |d| d.queues.len());
+            let blk = VirtioBlk::with_queues_and_id(
+                file,
+                cfg.disk_read_only,
+                blk_metrics.clone(),
+                flush.os_disk,
+                blk_queues,
+                "micropod-vmm-blk0",
+            )
+            .map_err(|e| format!("init virtio-blk: {e}"))?;
             push_dev(Box::new(blk));
         }
         if let Some(cache_disk) = &cache_disk {
             let file = cache_disk
                 .try_clone()
                 .map_err(|e| format!("duplicate cache disk descriptor: {e}"))?;
-            let blk = VirtioBlk::new(file, false, blk_metrics.clone(), flush.cache_disk)
-                .map_err(|e| format!("init cache virtio-blk: {e}"))?;
+            let slot = next_slot.get();
+            let blk_queues = restore_snap
+                .as_ref()
+                .and_then(|(_, s)| s.devices.get(slot))
+                .map_or(vmm_virtio::BLK_DEFAULT_QUEUES, |d| d.queues.len());
+            let blk = VirtioBlk::with_queues_and_id(
+                file,
+                false,
+                blk_metrics.clone(),
+                flush.cache_disk,
+                blk_queues,
+                "micropod-vmm-blk1",
+            )
+            .map_err(|e| format!("init cache virtio-blk: {e}"))?;
             push_dev(Box::new(blk));
         }
         if cfg.enable_balloon {
@@ -1416,12 +1442,28 @@ pub fn run_vm_with_parent(
             push_dev(Box::new(net1));
         }
         for share in &cfg.shares {
-            let vfs = VirtioFs::new(
-                &share.tag,
-                share.host_path.clone(),
-                share.read_only,
-                fs_metrics.clone(),
-            )
+            let slot = next_slot.get();
+            let vfs = if let Some(dsnap) = restore_snap
+                .as_ref()
+                .and_then(|(_, s)| s.devices.get(slot))
+                .filter(|d| d.device_id == 26)
+            {
+                VirtioFs::new_for_restore(
+                    &share.tag,
+                    share.host_path.clone(),
+                    share.read_only,
+                    fs_metrics.clone(),
+                    dsnap.queues.len(),
+                    dsnap.driver_features,
+                )
+            } else {
+                VirtioFs::new(
+                    &share.tag,
+                    share.host_path.clone(),
+                    share.read_only,
+                    fs_metrics.clone(),
+                )
+            }
             .map_err(|e| format!("init virtiofs {}: {e}", share.tag))?;
             push_dev(Box::new(vfs));
         }

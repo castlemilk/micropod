@@ -34,9 +34,9 @@ pub(crate) const VIRTIO_NET_F_CSUM: u64 = 1 << 0;
 pub(crate) const VIRTIO_NET_F_GUEST_CSUM: u64 = 1 << 1;
 pub(crate) const VIRTIO_NET_F_MTU: u64 = 1 << 3;
 pub(crate) const VIRTIO_NET_F_MAC: u64 = 1 << 5;
-const VIRTIO_NET_F_GUEST_TSO4: u64 = 1 << 7;
+pub(crate) const VIRTIO_NET_F_GUEST_TSO4: u64 = 1 << 7;
 pub(crate) const VIRTIO_NET_F_HOST_TSO4: u64 = 1 << 11;
-const VIRTIO_NET_F_MRG_RXBUF: u64 = 1 << 15;
+pub(crate) const VIRTIO_NET_F_MRG_RXBUF: u64 = 1 << 15;
 pub(crate) const VIRTIO_NET_F_STATUS: u64 = 1 << 16;
 const VIRTIO_NET_F_CTRL_VQ: u64 = 1 << 17;
 const VIRTIO_NET_F_MQ: u64 = 1 << 22;
@@ -51,9 +51,9 @@ const VIRTIO_NET_ERR: u8 = 1;
 
 const MAX_VQ_PAIRS: usize = 4;
 
-const VIRTIO_NET_HDR_F_NEEDS_CSUM: u8 = 1;
-const VIRTIO_NET_HDR_F_DATA_VALID: u8 = 2;
-const VIRTIO_NET_HDR_GSO_TCPV4: u8 = 1;
+pub(crate) const VIRTIO_NET_HDR_F_NEEDS_CSUM: u8 = 1;
+pub(crate) const VIRTIO_NET_HDR_F_DATA_VALID: u8 = 2;
+pub(crate) const VIRTIO_NET_HDR_GSO_TCPV4: u8 = 1;
 pub(crate) const VIRTIO_NET_HDR_LEN: usize = 12;
 
 pub(crate) const TCP_FIN: u8 = 0x01;
@@ -100,7 +100,7 @@ const SWEEP_EVERY: Duration = Duration::from_millis(5);
 pub(crate) const HOST_WS_SHIFT: u8 = 7; // Window scale 128x (allows up to 8 MiB advertised window)
 const DEFAULT_HOST_RCV_WND: usize = 512 * 1024; // 512 KiB backpressure buffer per flow
 const MAX_TX_INFLIGHT: usize = 512 * 1024; // 512 KiB Host->Guest pipeline (enables 60 KiB GUEST_TSO4 bursts)
-const MAX_GUEST_TSO4_PAYLOAD: usize = 60 * 1024;
+pub(crate) const MAX_GUEST_TSO4_PAYLOAD: usize = 60 * 1024;
 const FRESH_BYTE_THRESHOLD: u64 = 64 * 1024;
 const ACK_COALESCE_BYTES: usize = 128 * 1024; // 1 ACK per 128 KiB (2 TSO4 super-frames)
 
@@ -950,7 +950,7 @@ pub(crate) fn build_arp_reply_for_request(cfg: &NetConfig, req: &[u8]) -> Option
 }
 
 #[inline]
-fn tcp_ipv4_pseudo_csum(src: Ipv4Addr, dst: Ipv4Addr, tcp_len: usize) -> u16 {
+pub(crate) fn tcp_ipv4_pseudo_csum(src: Ipv4Addr, dst: Ipv4Addr, tcp_len: usize) -> u16 {
     let s = src.octets();
     let d = dst.octets();
     let mut sum: u32 = 0;
