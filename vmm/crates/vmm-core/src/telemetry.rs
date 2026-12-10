@@ -24,7 +24,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1515,8 +1515,66 @@ fn unix_socket_refuses_connections(path: &Path) -> io::Result<bool> {
     Ok(connected < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECONNREFUSED))
 }
 
+const TELEM_WAKE_IDENT: usize = 0x4d50_544c; // "MPTL"
+
+fn create_listener_kqueue(listener_fd: libc::c_int) -> io::Result<OwnedFd> {
+    let kq = unsafe { libc::kqueue() };
+    if kq < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let kq_fd = unsafe { OwnedFd::from_raw_fd(kq) };
+    let changes = [
+        libc::kevent {
+            ident: TELEM_WAKE_IDENT,
+            filter: libc::EVFILT_USER,
+            flags: libc::EV_ADD | libc::EV_CLEAR,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        },
+        libc::kevent {
+            ident: listener_fd as usize,
+            filter: libc::EVFILT_READ,
+            flags: libc::EV_ADD | libc::EV_ENABLE,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        },
+    ];
+    let rc = unsafe {
+        libc::kevent(
+            kq_fd.as_raw_fd(),
+            changes.as_ptr(),
+            changes.len() as libc::c_int,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(kq_fd)
+}
+
+fn wake_listener_kqueue(kq_fd: libc::c_int) {
+    let ev = libc::kevent {
+        ident: TELEM_WAKE_IDENT,
+        filter: libc::EVFILT_USER,
+        flags: 0,
+        fflags: libc::NOTE_TRIGGER,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    unsafe {
+        libc::kevent(kq_fd, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null());
+    }
+}
+
 pub struct TelemetryServer {
     stop: Arc<AtomicBool>,
+    stop_wait: Arc<(Mutex<bool>, Condvar)>,
+    wake_kqs: Vec<Arc<OwnedFd>>,
     socket: Option<TelemetrySocket>,
     handles: Vec<thread::JoinHandle<()>>,
 }
@@ -1525,6 +1583,8 @@ impl TelemetryServer {
     pub fn start(cfg: &TelemetryConfig, source: Arc<TelemetrySource>) -> Result<Self, String> {
         let mut server = Self {
             stop: Arc::new(AtomicBool::new(false)),
+            stop_wait: Arc::new((Mutex::new(false), Condvar::new())),
+            wake_kqs: Vec::new(),
             socket: None,
             handles: Vec::new(),
         };
@@ -1541,31 +1601,57 @@ impl TelemetryServer {
             listener
                 .set_nonblocking(true)
                 .map_err(|e| format!("telemetry socket nonblocking: {e}"))?;
+            let kq = Arc::new(
+                create_listener_kqueue(listener.as_raw_fd())
+                    .map_err(|e| format!("telemetry unix kqueue: {e}"))?,
+            );
+            server.wake_kqs.push(kq.clone());
             let stop_c = server.stop.clone();
             let src_c = source.clone();
             server.handles.push(
                 thread::Builder::new()
                     .name("vmm-telemetry-unix".into())
                     .spawn(move || {
+                        let mut events = [libc::kevent {
+                            ident: 0,
+                            filter: 0,
+                            flags: 0,
+                            fflags: 0,
+                            data: 0,
+                            udata: std::ptr::null_mut(),
+                        }; 8];
                         while !stop_c.load(Ordering::Relaxed) {
-                            match listener.accept() {
-                                Ok((stream, _)) => {
-                                    if stream.set_nonblocking(false).is_ok()
-                                        && stream
-                                            .set_read_timeout(Some(Duration::from_secs(2)))
-                                            .is_ok()
-                                        && stream
-                                            .set_write_timeout(Some(Duration::from_secs(2)))
-                                            .is_ok()
-                                    {
-                                        handle_http_conn(stream, &src_c);
+                            loop {
+                                match listener.accept() {
+                                    Ok((stream, _)) => {
+                                        if stream.set_nonblocking(false).is_ok()
+                                            && stream
+                                                .set_read_timeout(Some(Duration::from_secs(2)))
+                                                .is_ok()
+                                            && stream
+                                                .set_write_timeout(Some(Duration::from_secs(2)))
+                                                .is_ok()
+                                        {
+                                            handle_http_conn(stream, &src_c);
+                                        }
                                     }
+                                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                                    Err(_) => return,
                                 }
-                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                    thread::sleep(Duration::from_millis(20));
-                                }
-                                Err(_) => break,
                             }
+                            if stop_c.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let _ = unsafe {
+                                libc::kevent(
+                                    kq.as_raw_fd(),
+                                    std::ptr::null(),
+                                    0,
+                                    events.as_mut_ptr(),
+                                    events.len() as libc::c_int,
+                                    std::ptr::null(),
+                                )
+                            };
                         }
                     })
                     .map_err(|e| format!("spawn Unix telemetry listener: {e}"))?,
@@ -1581,31 +1667,57 @@ impl TelemetryServer {
             listener
                 .set_nonblocking(true)
                 .map_err(|e| format!("prometheus listener nonblocking: {e}"))?;
+            let kq = Arc::new(
+                create_listener_kqueue(listener.as_raw_fd())
+                    .map_err(|e| format!("telemetry tcp kqueue: {e}"))?,
+            );
+            server.wake_kqs.push(kq.clone());
             let stop_c = server.stop.clone();
             let src_c = source.clone();
             server.handles.push(
                 thread::Builder::new()
                     .name("vmm-telemetry-http".into())
                     .spawn(move || {
+                        let mut events = [libc::kevent {
+                            ident: 0,
+                            filter: 0,
+                            flags: 0,
+                            fflags: 0,
+                            data: 0,
+                            udata: std::ptr::null_mut(),
+                        }; 8];
                         while !stop_c.load(Ordering::Relaxed) {
-                            match listener.accept() {
-                                Ok((stream, _)) => {
-                                    if stream.set_nonblocking(false).is_ok()
-                                        && stream
-                                            .set_read_timeout(Some(Duration::from_secs(2)))
-                                            .is_ok()
-                                        && stream
-                                            .set_write_timeout(Some(Duration::from_secs(2)))
-                                            .is_ok()
-                                    {
-                                        handle_http_conn(stream, &src_c);
+                            loop {
+                                match listener.accept() {
+                                    Ok((stream, _)) => {
+                                        if stream.set_nonblocking(false).is_ok()
+                                            && stream
+                                                .set_read_timeout(Some(Duration::from_secs(2)))
+                                                .is_ok()
+                                            && stream
+                                                .set_write_timeout(Some(Duration::from_secs(2)))
+                                                .is_ok()
+                                        {
+                                            handle_http_conn(stream, &src_c);
+                                        }
                                     }
+                                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                                    Err(_) => return,
                                 }
-                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                                    thread::sleep(Duration::from_millis(20));
-                                }
-                                Err(_) => break,
                             }
+                            if stop_c.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let _ = unsafe {
+                                libc::kevent(
+                                    kq.as_raw_fd(),
+                                    std::ptr::null(),
+                                    0,
+                                    events.as_mut_ptr(),
+                                    events.len() as libc::c_int,
+                                    std::ptr::null(),
+                                )
+                            };
                         }
                     })
                     .map_err(|e| format!("spawn TCP telemetry listener: {e}"))?,
@@ -1621,6 +1733,7 @@ impl TelemetryServer {
                 })?;
             let interval = Duration::from_secs(cfg.otlp_interval_secs.max(1));
             let stop_c = server.stop.clone();
+            let stop_wait = server.stop_wait.clone();
             let src_c = source.clone();
             server.handles.push(
                 thread::Builder::new()
@@ -1629,12 +1742,19 @@ impl TelemetryServer {
                         // Push an initial export shortly after boot, then every `interval`.
                         let mut next_push = Instant::now() + Duration::from_millis(250);
                         while !stop_c.load(Ordering::Relaxed) {
-                            if Instant::now() >= next_push {
+                            let now = Instant::now();
+                            if now >= next_push {
                                 let payload = src_c.render_otlp_json();
                                 let _ = destination.push(&payload, OTLP_REQUEST_TIMEOUT);
                                 next_push = Instant::now() + interval;
+                            } else {
+                                let wait = next_push.saturating_duration_since(now);
+                                let g = stop_wait.0.lock().unwrap();
+                                if *g {
+                                    break;
+                                }
+                                let _ = stop_wait.1.wait_timeout(g, wait).unwrap();
                             }
-                            thread::sleep(Duration::from_millis(50));
                         }
                     })
                     .map_err(|e| format!("spawn metrics exporter: {e}"))?,
@@ -1648,6 +1768,7 @@ impl TelemetryServer {
                 )
             })?;
             let stop_c = server.stop.clone();
+            let stop_wait = server.stop_wait.clone();
             let src_c = source.clone();
             server.handles.push(
                 thread::Builder::new()
@@ -1665,7 +1786,14 @@ impl TelemetryServer {
                         };
                         while !stop_c.load(Ordering::Relaxed) {
                             flush(OTLP_REQUEST_TIMEOUT);
-                            thread::sleep(Duration::from_millis(200));
+                            let g = stop_wait.0.lock().unwrap();
+                            if *g {
+                                break;
+                            }
+                            let _ = stop_wait
+                                .1
+                                .wait_timeout(g, Duration::from_millis(200))
+                                .unwrap();
                         }
                         // Try to send the remaining spans within the shutdown budget.
                         flush(OTLP_FINAL_FLUSH_TIMEOUT);
@@ -1685,6 +1813,18 @@ impl TelemetryServer {
 impl Drop for TelemetryServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        {
+            let mut g = self
+                .stop_wait
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            *g = true;
+            self.stop_wait.1.notify_all();
+        }
+        for kq in &self.wake_kqs {
+            wake_listener_kqueue(kq.as_raw_fd());
+        }
         for h in self.handles.drain(..) {
             let _ = h.join();
         }

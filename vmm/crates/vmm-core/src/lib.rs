@@ -8,9 +8,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,7 +22,8 @@ use vmm_net::{NetConfig, NetMetrics, VirtioNetBridge};
 use vmm_virtio::virtiofs::{FsMetrics, VirtioFs};
 use vmm_virtio::vsock::{ExposeListener, HostServiceHandler, VirtioVsock, VsockExposeSpec};
 use vmm_virtio::{
-    BalloonMetrics, BlkMetrics, GuestMemory, VirtioBalloon, VirtioBlk, VirtioMmioDevice, VirtioRng,
+    BalloonMetrics, BlkMetrics, GuestMemory, IrqLine, VirtioBalloon, VirtioBlk, VirtioMmioDevice,
+    VirtioRng,
 };
 
 mod boot_clock;
@@ -60,10 +62,21 @@ const PSCI_RET_NOT_SUPPORTED: u64 = (-1i64) as u64;
 
 static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static SIGNAL_COUNT: AtomicU32 = AtomicU32::new(0);
+/// Write end of the watchdog's non-blocking self-pipe (async-signal-safe wakeup).
+static SIGNAL_WAKE_FD: AtomicI32 = AtomicI32::new(-1);
+
+#[inline]
+fn wake_watchdog_pipe(fd: i32) {
+    if fd >= 0 {
+        let byte = 1u8;
+        let _ = unsafe { libc::write(fd, (&byte as *const u8).cast(), 1) };
+    }
+}
 
 extern "C" fn handle_term_signal(_sig: libc::c_int) {
     SIGNAL_COUNT.fetch_add(1, Ordering::SeqCst);
     SIGNAL_SHUTDOWN.store(true, Ordering::SeqCst);
+    wake_watchdog_pipe(SIGNAL_WAKE_FD.load(Ordering::Acquire));
 }
 
 unsafe extern "C" {
@@ -189,6 +202,7 @@ struct Pl011 {
     rx: VecDeque<u8>,
     imsc: u32,
     ris: u32,
+    irq_asserted: bool,
     cr: u32,
     lcr_h: u32,
     ibrd: u32,
@@ -218,6 +232,7 @@ impl Pl011 {
             rx: VecDeque::new(),
             imsc: 0,
             ris: 0x20,
+            irq_asserted: false,
             cr: 0x0301,
             lcr_h: 0,
             ibrd: 0,
@@ -250,9 +265,12 @@ impl Pl011 {
         }
     }
 
-    fn update_irq(&self) {
+    fn update_irq(&mut self) {
         let level = (self.ris & self.imsc) != 0;
-        let _ = unsafe { hv_gic_set_spi(UART_INTID, level) };
+        if level != self.irq_asserted {
+            self.irq_asserted = level;
+            let _ = unsafe { hv_gic_set_spi(UART_INTID, level) };
+        }
     }
 
     fn read(&mut self, offset: u64) -> u64 {
@@ -374,6 +392,7 @@ impl Pl011 {
         self.cr = s.cr;
         self.imsc = s.imsc;
         self.ris = s.ris;
+        self.irq_asserted = (self.ris & self.imsc) != 0;
         self.lcr_h = s.lcr_h;
         self.ibrd = s.ibrd;
         self.fbrd = s.fbrd;
@@ -451,8 +470,13 @@ struct SnapshotSync {
 struct SharedState {
     uart: Mutex<Pl011>,
     virtio: Vec<Mutex<VirtioMmioDevice>>,
+    /// Per-slot IRQ lines kept outside `Mutex<VirtioMmioDevice>` so guest
+    /// `InterruptStatus` (0x060) and `InterruptACK` (0x064) never contend with
+    /// synchronous `QueueNotify` handling on another vCPU.
+    virtio_irqs: Vec<IrqLine>,
     shutdown: AtomicBool,
     shutting_down: Arc<AtomicBool>,
+    watchdog_wake_fd: AtomicI32,
     exit_reason: Mutex<String>,
     /// The `--parent-pid` supervisor disappeared during the run.
     parent_lost: AtomicBool,
@@ -506,6 +530,7 @@ impl SharedState {
         if !handles.is_empty() {
             let _ = unsafe { hv_vcpus_exit(handles.as_ptr(), handles.len() as u32) };
         }
+        wake_watchdog_pipe(self.watchdog_wake_fd.load(Ordering::Acquire));
     }
 }
 
@@ -1007,16 +1032,15 @@ pub fn run_vm_with_parent(
         let fs_metrics = Arc::new(FsMetrics::default());
 
         let mut virtio_devs: Vec<Mutex<VirtioMmioDevice>> = Vec::new();
+        let mut virtio_irqs: Vec<IrqLine> = Vec::new();
         let mut virtio_descs: Vec<VirtioMmioDesc> = Vec::new();
         let mut push_dev = |backend: Box<dyn vmm_virtio::VirtioBackend>| {
             let slot = virtio_devs.len() as u64;
             let base = VIRTIO_MMIO_BASE + slot * VIRTIO_MMIO_STRIDE;
             let intid = VIRTIO_SPI_BASE_INTID + slot as u32;
-            virtio_devs.push(Mutex::new(VirtioMmioDevice::new(
-                intid,
-                mem.clone(),
-                backend,
-            )));
+            let dev = VirtioMmioDevice::new(intid, mem.clone(), backend);
+            virtio_irqs.push(dev.irq_line());
+            virtio_devs.push(Mutex::new(dev));
             virtio_descs.push(VirtioMmioDesc {
                 base,
                 size: VIRTIO_MMIO_STRIDE,
@@ -1185,8 +1209,10 @@ pub fn run_vm_with_parent(
         let shared = Arc::new(SharedState {
             uart: Mutex::new(pl011),
             virtio: virtio_devs,
+            virtio_irqs,
             shutdown: AtomicBool::new(false),
             shutting_down: Arc::new(AtomicBool::new(false)),
+            watchdog_wake_fd: AtomicI32::new(-1),
             exit_reason: Mutex::new("unknown".into()),
             parent_lost: AtomicBool::new(false),
             vcpu_handles: Mutex::new(Vec::with_capacity(num_vcpus as usize)),
@@ -1246,14 +1272,123 @@ pub fn run_vm_with_parent(
         });
         let telemetry_server = telemetry::TelemetryServer::start(&cfg.telemetry, telemetry_source)?;
 
-        // Watch for signals, deadlines, snapshot trigger, lid-sleep clock jumps, and supervisor loss.
+        // Event-driven kqueue watchdog: zero 5 ms polling!
+        // Wakes instantaneously on SIGTERM/SIGINT (self-pipe), parent PID exit
+        // (EVFILT_PROC|NOTE_EXIT), snapshot trigger directory change (EVFILT_VNODE),
+        // VM shutdown, or exact next deadline (timeout / graceful grace / 5 s clock check).
+        let mut pipe_fds = [-1i32; 2];
+        if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } != 0 {
+            return Err(format!("watchdog pipe: {}", io::Error::last_os_error()));
+        }
+        for fd in pipe_fds {
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                let fl = libc::fcntl(fd, libc::F_GETFL, 0);
+                libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+            }
+        }
+        let wd_pipe_rd = unsafe { OwnedFd::from_raw_fd(pipe_fds[0]) };
+        let wd_pipe_wr = unsafe { OwnedFd::from_raw_fd(pipe_fds[1]) };
+        shared
+            .watchdog_wake_fd
+            .store(wd_pipe_wr.as_raw_fd(), Ordering::Release);
+        SIGNAL_WAKE_FD.store(wd_pipe_wr.as_raw_fd(), Ordering::Release);
+        // Catch any signal that landed before SIGNAL_WAKE_FD was published.
+        if SIGNAL_SHUTDOWN.load(Ordering::Acquire) {
+            wake_watchdog_pipe(wd_pipe_wr.as_raw_fd());
+        }
+
         let wd_shared = shared.clone();
         let wd_ctrl = guest_ctrl.clone();
         let timeout_secs = cfg.timeout_secs;
         let snap_trigger = cfg.snapshot_trigger.clone();
         let has_snap_out = cfg.snapshot_out.is_some();
         let watchdog = thread::Builder::new()
+            .name("vmm-watchdog".into())
             .spawn(move || {
+                let kq_raw = unsafe { libc::kqueue() };
+                let kq = if kq_raw >= 0 {
+                    Some(unsafe { OwnedFd::from_raw_fd(kq_raw) })
+                } else {
+                    None
+                };
+                if let Some(ref kq_fd) = kq {
+                    let pipe_ev = libc::kevent {
+                        ident: wd_pipe_rd.as_raw_fd() as usize,
+                        filter: libc::EVFILT_READ,
+                        flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+                        fflags: 0,
+                        data: 0,
+                        udata: std::ptr::null_mut(),
+                    };
+                    unsafe {
+                        libc::kevent(
+                            kq_fd.as_raw_fd(),
+                            &pipe_ev,
+                            1,
+                            std::ptr::null_mut(),
+                            0,
+                            std::ptr::null(),
+                        );
+                    }
+                    if let Some(ppid) = expected_parent_pid {
+                        let proc_ev = libc::kevent {
+                            ident: ppid as usize,
+                            filter: libc::EVFILT_PROC,
+                            flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
+                            fflags: libc::NOTE_EXIT,
+                            data: 0,
+                            udata: std::ptr::null_mut(),
+                        };
+                        unsafe {
+                            libc::kevent(
+                                kq_fd.as_raw_fd(),
+                                &proc_ev,
+                                1,
+                                std::ptr::null_mut(),
+                                0,
+                                std::ptr::null(),
+                            );
+                        }
+                    }
+                }
+                let _snap_dir_fd: Option<OwnedFd> = if has_snap_out
+                    && let Some(ref trig) = snap_trigger
+                    && let Some(parent) = trig.parent()
+                    && let Ok(cpath) = CString::new(parent.as_os_str().as_encoded_bytes())
+                {
+                    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
+                    if fd >= 0 {
+                        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+                        if let Some(ref kq_fd) = kq {
+                            let dir_ev = libc::kevent {
+                                ident: owned.as_raw_fd() as usize,
+                                filter: libc::EVFILT_VNODE,
+                                flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+                                fflags: libc::NOTE_WRITE | libc::NOTE_RENAME | libc::NOTE_LINK,
+                                data: 0,
+                                udata: std::ptr::null_mut(),
+                            };
+                            unsafe {
+                                libc::kevent(
+                                    kq_fd.as_raw_fd(),
+                                    &dir_ev,
+                                    1,
+                                    std::ptr::null_mut(),
+                                    0,
+                                    std::ptr::null(),
+                                );
+                            }
+                        }
+                        Some(owned)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let snap_needs_poll = has_snap_out && snap_trigger.is_some() && _snap_dir_fd.is_none();
+
                 let deadline = if timeout_secs > 0 {
                     Some(Instant::now() + Duration::from_secs(timeout_secs))
                 } else {
@@ -1262,7 +1397,6 @@ pub fn run_vm_with_parent(
                 let mut snap_fired = false;
                 let mut graceful_deadline: Option<Instant> = None;
                 let mut parent_lost = false;
-                // A forced stop is reported as what started the shutdown.
                 let forced = |parent_lost: bool| {
                     if parent_lost {
                         "parent-exited"
@@ -1270,9 +1404,20 @@ pub fn run_vm_with_parent(
                         "signal"
                     }
                 };
+                const CLOCK_CHECK_INTERVAL: Duration = Duration::from_secs(5);
                 let mut last_clock_check = Instant::now();
                 let mut last_clock_sync = Instant::now();
                 let mut last_sys_ns = ctrl::current_unix_ns(std::time::SystemTime::now());
+                let mut events = [libc::kevent {
+                    ident: 0,
+                    filter: 0,
+                    flags: 0,
+                    fflags: 0,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                }; 8];
+                let mut drain_buf = [0u8; 64];
+
                 loop {
                     if wd_shared.shutdown.load(Ordering::Relaxed) {
                         return;
@@ -1291,8 +1436,6 @@ pub fn run_vm_with_parent(
                             graceful_deadline = Some(Instant::now() + shutdown_wait);
                         }
                     }
-                    // The supervisor is gone: stop the guest the same orderly way
-                    // (engine stop, sync, read-only remount) within the same budget.
                     if !parent_lost && verify_expected_parent(expected_parent_pid).is_err() {
                         parent_lost = true;
                         wd_shared.parent_lost.store(true, Ordering::SeqCst);
@@ -1309,14 +1452,15 @@ pub fn run_vm_with_parent(
                             graceful_deadline = Some(Instant::now() + shutdown_wait);
                         }
                     }
+                    let now = Instant::now();
                     if let Some(gd) = graceful_deadline
-                        && Instant::now() >= gd
+                        && now >= gd
                     {
                         wd_shared.request_shutdown(forced(parent_lost));
                         return;
                     }
-                    let check_elapsed = last_clock_check.elapsed();
-                    if check_elapsed >= Duration::from_secs(1) {
+                    let check_elapsed = now.saturating_duration_since(last_clock_check);
+                    if check_elapsed >= CLOCK_CHECK_INTERVAL {
                         let now_sys = std::time::SystemTime::now();
                         let now_sys_ns = ctrl::current_unix_ns(now_sys);
                         let jumped = match (last_sys_ns, now_sys_ns) {
@@ -1340,48 +1484,105 @@ pub fn run_vm_with_parent(
                             }
                         }
                         last_sys_ns = now_sys_ns;
-                        last_clock_check = Instant::now();
+                        last_clock_check = now;
                     }
+                    let mut snap_waiting_cpus = false;
                     if !snap_fired
                         && has_snap_out
                         && let Some(ref trig) = snap_trigger
                         && trig.exists()
-                        && wd_shared.vcpus_online.load(Ordering::Acquire) == num_vcpus
                     {
-                        let _ = std::fs::remove_file(trig);
-                        snap_fired = true;
-                        wd_shared.snap.requested.store(true, Ordering::Release);
-                        let handles = wd_shared.vcpu_handles.lock().unwrap();
-                        if !handles.is_empty() {
-                            let _ =
-                                unsafe { hv_vcpus_exit(handles.as_ptr(), handles.len() as u32) };
+                        if wd_shared.vcpus_online.load(Ordering::Acquire) == num_vcpus {
+                            let _ = std::fs::remove_file(trig);
+                            snap_fired = true;
+                            wd_shared.snap.requested.store(true, Ordering::Release);
+                            let handles = wd_shared.vcpu_handles.lock().unwrap();
+                            if !handles.is_empty() {
+                                let _ = unsafe {
+                                    hv_vcpus_exit(handles.as_ptr(), handles.len() as u32)
+                                };
+                            }
+                        } else {
+                            snap_waiting_cpus = true;
                         }
                     }
                     if let Some(d) = deadline
-                        && Instant::now() >= d
+                        && now >= d
                     {
                         wd_shared.request_shutdown("timeout");
                         return;
                     }
-                    thread::sleep(Duration::from_millis(5));
+
+                    // Compute exact next sleep duration until earliest pending timer.
+                    let mut next_wait = CLOCK_CHECK_INTERVAL
+                        .saturating_sub(now.saturating_duration_since(last_clock_check))
+                        .max(Duration::from_millis(5));
+                    if let Some(gd) = graceful_deadline {
+                        next_wait = next_wait.min(gd.saturating_duration_since(now));
+                    }
+                    if let Some(d) = deadline {
+                        next_wait = next_wait.min(d.saturating_duration_since(now));
+                    }
+                    if snap_waiting_cpus {
+                        next_wait = next_wait.min(Duration::from_millis(5));
+                    } else if !snap_fired && snap_needs_poll {
+                        next_wait = next_wait.min(Duration::from_millis(50));
+                    }
+
+                    if let Some(ref kq_fd) = kq {
+                        let ts = libc::timespec {
+                            tv_sec: next_wait.as_secs() as libc::time_t,
+                            tv_nsec: next_wait.subsec_nanos() as libc::c_long,
+                        };
+                        let _ = unsafe {
+                            libc::kevent(
+                                kq_fd.as_raw_fd(),
+                                std::ptr::null(),
+                                0,
+                                events.as_mut_ptr(),
+                                events.len() as libc::c_int,
+                                &ts,
+                            )
+                        };
+                        // Drain wakeup self-pipe so EV_CLEAR stays primed.
+                        loop {
+                            let rc = unsafe {
+                                libc::read(
+                                    wd_pipe_rd.as_raw_fd(),
+                                    drain_buf.as_mut_ptr().cast(),
+                                    drain_buf.len(),
+                                )
+                            };
+                            if rc <= 0 {
+                                break;
+                            }
+                        }
+                    } else {
+                        thread::sleep(next_wait.min(Duration::from_millis(50)));
+                    }
                 }
             })
             .map_err(|error| format!("spawn watchdog: {error}"))?;
 
         struct WatchdogGuard {
             shared: Arc<SharedState>,
+            wake_wr: OwnedFd,
             handle: Option<thread::JoinHandle<()>>,
         }
         impl Drop for WatchdogGuard {
             fn drop(&mut self) {
                 self.shared.shutdown.store(true, Ordering::SeqCst);
+                wake_watchdog_pipe(self.wake_wr.as_raw_fd());
                 if let Some(h) = self.handle.take() {
                     let _ = h.join();
                 }
+                SIGNAL_WAKE_FD.store(-1, Ordering::Release);
+                self.shared.watchdog_wake_fd.store(-1, Ordering::Release);
             }
         }
         let watchdog_guard = WatchdogGuard {
             shared: shared.clone(),
+            wake_wr: wd_pipe_wr,
             handle: Some(watchdog),
         };
 
@@ -2017,7 +2218,12 @@ fn handle_mmio(vcpu: hv_vcpu_t, esr: u64, ipa: u64, shared: &SharedState) -> Res
             let rel = ipa - VIRTIO_MMIO_BASE;
             let slot = (rel / VIRTIO_MMIO_STRIDE) as usize;
             let off = rel % VIRTIO_MMIO_STRIDE;
-            if let Some(dev) = shared.virtio.get(slot) {
+            if off == 0x064 {
+                // Fast-path InterruptACK without locking the VirtioMmioDevice.
+                if let Some(irq) = shared.virtio_irqs.get(slot) {
+                    irq.ack(val as u32);
+                }
+            } else if let Some(dev) = shared.virtio.get(slot) {
                 dev.lock().unwrap().mmio_write(off, size, val);
             }
         }
@@ -2028,10 +2234,18 @@ fn handle_mmio(vcpu: hv_vcpu_t, esr: u64, ipa: u64, shared: &SharedState) -> Res
             let rel = ipa - VIRTIO_MMIO_BASE;
             let slot = (rel / VIRTIO_MMIO_STRIDE) as usize;
             let off = rel % VIRTIO_MMIO_STRIDE;
-            shared
-                .virtio
-                .get(slot)
-                .map_or(0, |d| d.lock().unwrap().mmio_read(off, size))
+            if off == 0x060 {
+                // Fast-path InterruptStatus without locking the VirtioMmioDevice.
+                shared
+                    .virtio_irqs
+                    .get(slot)
+                    .map_or(0, |irq| irq.status() as u64)
+            } else {
+                shared
+                    .virtio
+                    .get(slot)
+                    .map_or(0, |d| d.lock().unwrap().mmio_read(off, size))
+            }
         } else {
             0
         };

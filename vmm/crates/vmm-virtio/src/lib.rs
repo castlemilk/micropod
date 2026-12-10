@@ -23,8 +23,8 @@ const VIRTIO_MMIO_VERSION: u32 = 2;
 const VIRTIO_MMIO_VENDOR: u32 = 0x4d50_4f44; // "MPOD"
 
 const VIRTIO_F_VERSION_1: u64 = 1 << 32;
-const VIRTIO_F_EVENT_IDX: u64 = 1 << 29;
-const VIRTIO_RING_F_INDIRECT_DESC: u64 = 1 << 28;
+pub const VIRTIO_F_EVENT_IDX: u64 = 1 << 29;
+pub const VIRTIO_RING_F_INDIRECT_DESC: u64 = 1 << 28;
 
 const VIRTQ_DESC_F_NEXT: u16 = 1;
 const VIRTQ_DESC_F_WRITE: u16 = 2;
@@ -57,8 +57,22 @@ impl IrqLine {
     #[inline]
     pub fn raise_used_buffer(&self) {
         let mut g = self.isr.lock().unwrap();
+        let prev = *g;
         *g |= 1;
-        let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, true) };
+        // Level-triggered SPI: skip the HVF trap when the line is already asserted.
+        if prev == 0 {
+            let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, true) };
+        }
+    }
+
+    #[inline]
+    pub fn raise_config_change(&self) {
+        let mut g = self.isr.lock().unwrap();
+        let prev = *g;
+        *g |= 2;
+        if prev == 0 {
+            let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, true) };
+        }
     }
 
     #[inline]
@@ -69,15 +83,22 @@ impl IrqLine {
     #[inline]
     pub fn ack(&self, bits: u32) {
         let mut g = self.isr.lock().unwrap();
+        let prev = *g;
         *g &= !bits;
-        let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, *g != 0) };
+        let next = *g;
+        if (prev != 0) != (next != 0) {
+            let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, next != 0) };
+        }
     }
 
     #[inline]
     pub fn clear(&self) {
         let mut g = self.isr.lock().unwrap();
+        let prev = *g;
         *g = 0;
-        let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, false) };
+        if prev != 0 {
+            let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, false) };
+        }
     }
 
     /// Restore cached ISR status bits during VM snapshot restore without pulsing the GIC
@@ -361,6 +382,7 @@ pub struct VirtQueue {
     pub used_addr: u64,
     pub next_avail: u16,
     pub next_used: u16,
+    last_notified_used: u16,
     // The snapshot already saves the negotiated features for the entire device.
     event_idx: bool,
 }
@@ -376,6 +398,7 @@ impl VirtQueue {
             used_addr: 0,
             next_avail: 0,
             next_used: 0,
+            last_notified_used: 0,
             event_idx: false,
         }
     }
@@ -388,6 +411,7 @@ impl VirtQueue {
         self.used_addr = 0;
         self.next_avail = 0;
         self.next_used = 0;
+        self.last_notified_used = 0;
         self.event_idx = false;
     }
 
@@ -504,7 +528,7 @@ impl VirtQueue {
 
     /// Check the entire interval published since the last notification decision.
     /// With EVENT_IDX the driver gives the index of the first used entry it wants.
-    fn guest_wants_irq_since(&self, mem: &GuestMemory, old_used: u16) -> bool {
+    pub fn guest_wants_irq_since(&self, mem: &GuestMemory, old_used: u16) -> bool {
         if !self.ready || self.size == 0 {
             return false;
         }
@@ -521,6 +545,19 @@ impl VirtQueue {
         }
         let flags = mem.read_u16_acquire(self.avail_addr).unwrap_or(0);
         (flags & 1) == 0
+    }
+
+    /// Check the full interval published since the previous call on this queue
+    /// and advance `last_notified_used` to `next_used`. Safe for multi-item
+    /// batches with `VIRTIO_F_EVENT_IDX`.
+    #[inline]
+    pub fn guest_wants_irq_mut(&mut self, mem: &GuestMemory) -> bool {
+        let old = self.last_notified_used;
+        self.last_notified_used = self.next_used;
+        if old == self.next_used {
+            return false;
+        }
+        self.guest_wants_irq_since(mem, old)
     }
 
     /// Virtio 1.2 split-ring kick suppression (`VRING_USED_F_NO_NOTIFY`).
@@ -544,6 +581,14 @@ impl VirtQueue {
         std::sync::atomic::fence(Ordering::SeqCst);
     }
 
+    /// Rearm guest kicks for `VIRTIO_F_EVENT_IDX` after a synchronous drain
+    /// (writes `used->avail_event = next_avail` and fences). No-op without EVENT_IDX.
+    #[inline]
+    pub fn arm_notify(&self, mem: &GuestMemory) {
+        if self.event_idx {
+            self.set_no_notify(mem, false);
+        }
+    }
     fn configure_notifications(&mut self, mem: &GuestMemory, event_idx: bool) {
         self.event_idx = event_idx;
         if self.ready && event_idx {
@@ -699,6 +744,10 @@ impl VirtioMmioDevice {
 
     pub fn device_id(&self) -> u32 {
         self.backend.device_id()
+    }
+
+    pub fn irq_line(&self) -> IrqLine {
+        self.irq.clone()
     }
 
     pub fn mmio_read(&self, offset: u64, size: usize) -> u64 {
@@ -904,6 +953,7 @@ impl VirtioMmioDevice {
             q.used_addr = qs.used_addr;
             q.next_avail = qs.next_avail;
             q.next_used = qs.next_used;
+            q.last_notified_used = qs.next_used;
             q.configure_notifications(&self.mem, event_idx);
             if q.ready && !event_idx {
                 q.set_no_notify(&self.mem, false);
@@ -1204,6 +1254,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>) {
         }; BLK_IOVECS];
 
         loop {
+            let old_used = q.next_used;
             let mut used_any = false;
             pending_flushes.clear();
 
@@ -1462,7 +1513,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>) {
             }
 
             if used_any {
-                if q.guest_wants_irq(&mem) {
+                if q.guest_wants_irq_since(&mem, old_used) {
                     irq.raise_used_buffer();
                 }
                 last_activity = Instant::now();
@@ -1556,6 +1607,7 @@ impl VirtioBackend for VirtioBlk {
         let mut f = VIRTIO_BLK_F_BLK_SIZE
             | VIRTIO_BLK_F_FLUSH
             | VIRTIO_BLK_F_SEG_MAX
+            | VIRTIO_F_EVENT_IDX
             | VIRTIO_RING_F_INDIRECT_DESC;
         if self.read_only {
             f |= VIRTIO_BLK_F_RO;

@@ -20,7 +20,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use vmm_virtio::{DescBuf, GuestMemory, IrqLine, VirtQueue, VirtioBackend};
+use vmm_virtio::{
+    DescBuf, GuestMemory, IrqLine, VIRTIO_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC, VirtQueue,
+    VirtioBackend,
+};
 
 use crate::host_addrs::{HostAddrs, HostRefusal};
 use crate::{
@@ -28,7 +31,7 @@ use crate::{
     VIRTIO_NET_F_CSUM, VIRTIO_NET_F_GUEST_CSUM, VIRTIO_NET_F_HOST_TSO4, VIRTIO_NET_F_MAC,
     VIRTIO_NET_F_MTU, VIRTIO_NET_F_STATUS, VIRTIO_NET_HDR_LEN, build_arp_reply_for_request,
     copy_chain_slice_into, create_wake_queue, ipv4_checksum, kq_ctl, parse_tcp_syn_options,
-    trigger_kq_event, trigger_kq_wake,
+    trigger_kq_event,
 };
 
 const EGRESS_WAKE_IDENT: usize = 0x4d50_4547; // "MPEG"
@@ -1246,6 +1249,7 @@ impl EgressShared {
                     UDATA_TCP_TAG | id,
                 );
                 drop(table);
+                trigger_kq_event(self.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
                 let adv_mss = self.cfg.mtu.saturating_sub(40).max(536);
                 return self.send_tcp(
                     key,
@@ -1265,6 +1269,8 @@ impl EgressShared {
                     libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
                     UDATA_TCP_TAG | id,
                 );
+                drop(table);
+                trigger_kq_event(self.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
                 return false;
             }
         }
@@ -1639,6 +1645,7 @@ impl EgressShared {
                     last_activity: Instant::now(),
                 },
             );
+            trigger_kq_event(self.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
             fd
         };
 
@@ -1777,6 +1784,7 @@ impl EgressShared {
                     last_activity: Instant::now(),
                 },
             );
+            trigger_kq_event(self.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
             fd
         };
         let _ = unsafe { libc::send(fd, icmp.as_ptr().cast(), icmp.len(), 0) };
@@ -1811,10 +1819,36 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
             }
         }
 
-        let ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 25_000_000,
+        let wait_timeout: Option<Duration> = {
+            let table = shared.table.lock().unwrap();
+            let any_fast = table.tcp_by_id.values().any(|f| {
+                f.state == EgressTcpState::Connecting
+                    || f.state == EgressTcpState::SynRcvd
+                    || !f.tx_unacked.is_empty()
+                    || f.fin_time.is_some()
+            });
+            if any_fast {
+                Some(Duration::from_millis(50))
+            } else if !table.tcp_by_id.is_empty()
+                || !table.udp_by_id.is_empty()
+                || !table.icmp_by_id.is_empty()
+            {
+                Some(Duration::from_secs(1))
+            } else if shared.host.refuses() {
+                // Idle with host-addr refusal: route socket wakes immediately on
+                // network changes; periodic fallback refresh only every 5 s (0.2/s).
+                Some(crate::host_addrs::PERIODIC_REFRESH)
+            } else {
+                None
+            }
         };
+        let ts = wait_timeout.map(|d| libc::timespec {
+            tv_sec: d.as_secs() as libc::time_t,
+            tv_nsec: d.subsec_nanos() as libc::c_long,
+        });
+        let ts_ptr = ts
+            .as_ref()
+            .map_or(std::ptr::null(), |t| t as *const libc::timespec);
         let n = unsafe {
             libc::kevent(
                 kq,
@@ -1822,7 +1856,7 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                 0,
                 events.as_mut_ptr(),
                 events.len() as libc::c_int,
-                &ts,
+                ts_ptr,
             )
         };
 
@@ -2139,6 +2173,8 @@ impl VirtioBackend for VirtioNetEgress {
             | VIRTIO_NET_F_MAC
             | VIRTIO_NET_F_STATUS
             | VIRTIO_NET_F_MTU
+            | VIRTIO_F_EVENT_IDX
+            | VIRTIO_RING_F_INDIRECT_DESC
     }
     fn num_queues(&self) -> usize {
         2
@@ -2166,7 +2202,7 @@ impl VirtioBackend for VirtioNetEgress {
         if q_idx == 0 {
             self.shared.rx.lock().unwrap().rx_queue = Some(q.clone());
             self.ensure_io_started();
-            trigger_kq_wake(self.shared.kq_fd.as_raw_fd());
+            trigger_kq_event(self.shared.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
         }
     }
     fn reset(&mut self) {
@@ -2207,39 +2243,46 @@ impl VirtioBackend for VirtioNetEgress {
                 rx.rx_queue = Some(queues[0].clone());
             }
             let pushed = rx.drain_overflow(&self.shared.metrics);
-            return pushed && rx.rx_queue.as_ref().is_some_and(|q| q.guest_wants_irq(mem));
+            return pushed && rx.rx_queue.as_mut().is_some_and(|q| q.guest_wants_irq_mut(mem));
         }
         if q_idx == 1 {
             self.ensure_io_started();
             let q = &mut queues[1];
+            let old_used = q.next_used;
             let mut used_tx = false;
             let mut need_rx_irq = false;
-            while let Some((head, bufs)) = q.pop(mem) {
-                let total: usize = bufs
-                    .iter()
-                    .filter(|b| !b.is_write)
-                    .map(|b| b.len as usize)
-                    .sum();
-                if total > VIRTIO_NET_HDR_LEN {
-                    self.shared
-                        .metrics
-                        .tx_packets
-                        .fetch_add(1, Ordering::Relaxed);
-                    self.shared
-                        .metrics
-                        .tx_bytes
-                        .fetch_add((total - VIRTIO_NET_HDR_LEN) as u64, Ordering::Relaxed);
-                    need_rx_irq |=
+            loop {
+                while let Some((head, bufs)) = q.pop(mem) {
+                    let total: usize = bufs
+                        .iter()
+                        .filter(|b| !b.is_write)
+                        .map(|b| b.len as usize)
+                        .sum();
+                    if total > VIRTIO_NET_HDR_LEN {
                         self.shared
-                            .handle_tx_chain(&bufs, mem, total, &mut self.tx_scratch);
+                            .metrics
+                            .tx_packets
+                            .fetch_add(1, Ordering::Relaxed);
+                        self.shared
+                            .metrics
+                            .tx_bytes
+                            .fetch_add((total - VIRTIO_NET_HDR_LEN) as u64, Ordering::Relaxed);
+                        need_rx_irq |=
+                            self.shared
+                                .handle_tx_chain(&bufs, mem, total, &mut self.tx_scratch);
+                    }
+                    q.push_used(mem, head, 0);
+                    used_tx = true;
                 }
-                q.push_used(mem, head, 0);
-                used_tx = true;
+                q.arm_notify(mem);
+                if !q.has_avail(mem) {
+                    break;
+                }
             }
             if need_rx_irq {
                 self.shared.rx.lock().unwrap().raise_irq();
             }
-            return used_tx && q.guest_wants_irq(mem);
+            return used_tx && q.guest_wants_irq_since(mem, old_used);
         }
         false
     }
