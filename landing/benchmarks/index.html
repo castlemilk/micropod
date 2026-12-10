@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Benchmarks: Micropod vs OrbStack and Apple VZ</title>
-  <meta name="description" content="Measured Apple M5 Max and 16-vCPU scale benchmarks for Micropod’s HVF container engine, Virtio-FS, Testcontainers, kind and docker-in-docker, networking, 15-tool caches, and linux/amd64 emulation." />
+  <meta name="description" content="Measured Apple M5 Max and 16-vCPU scale benchmarks for Micropod’s HVF VMM, fast Linux VMs, ephemeral sandboxes, Virtio-FS, Testcontainers, kind and docker-in-docker, networking, 15-tool caches, and linux/amd64 emulation." />
   <link rel="canonical" href="https://castlemilk.github.io/micropod/benchmarks/" />
   <link rel="icon" type="image/png" href="../icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -36,7 +36,7 @@
     <section class="page-intro field-band">
       <div class="container">
         <h1>Measured on Apple Silicon</h1>
-        <p class="lead">These numbers were measured on an Apple M5 Max (18 CPU cores, 128 GB memory, macOS 26.5.1) between 20 November and 3 December 2026, on development builds that predate the 0.15.0 release and are named in each section, in VMs whose size differs from section to section. The comparisons are OrbStack 2.2.5 (Docker 29.8.2), Apple Virtualization.framework (VZ) and, for kind, Docker Desktop 4.101.0 and Colima 0.10.3. Most rows come from receipts in the repository’s <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks">docs/benchmarks</a>; figures marked “reported, no published receipt” come from a doc or blog post that has no raw data behind it in the repository.</p>
+        <p class="lead">These numbers were measured on an Apple M5 Max (18 CPU cores, 128 GB memory, macOS 26.5.1) between 20 November and 10 December 2026, on named development builds and commits (each listed in its section), in VMs whose size differs from section to section. The comparisons are OrbStack 2.2.5 (Docker 29.8.2), Apple Virtualization.framework (VZ), Micropod v0.20.0 (for the December 10 VMM paired A/B) and, for kind, Docker Desktop 4.101.0 and Colima 0.10.3. Most rows come from receipts in the repository’s <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks">docs/benchmarks</a>; figures marked “reported, no published receipt” come from a doc or blog post that has no raw data behind it in the repository.</p>
       </div>
     </section>
 
@@ -63,6 +63,7 @@
 
         <div class="tray" style="margin-top: var(--space-xl)" role="group" aria-label="Filter benchmark categories">
           <button class="key key--compact key--pressed" type="button" data-filter="all">All suites</button>
+          <button class="key key--compact" type="button" data-filter="vmm">HVF VMM &amp; Linux VMs</button>
           <button class="key key--compact" type="button" data-filter="virtiofs">Virtio-FS &amp; Git</button>
           <button class="key key--compact" type="button" data-filter="testcontainers">Testcontainers</button>
           <button class="key key--compact" type="button" data-filter="kind">kind &amp; dind</button>
@@ -73,7 +74,196 @@
           <button class="key key--compact" type="button" data-filter="amd64">linux/amd64</button>
         </div>
 
-        <div class="bench-section" data-cat="virtiofs" style="margin-top: var(--space-xl)">
+        <div class="bench-section" data-cat="vmm" style="margin-top: var(--space-xl)">
+          <div class="band-head">
+            <h2>HVF VMM optimizations, fast sandboxes, and persistent Linux VMs</h2>
+            <p>Paired interleaved A/B on Gamma (Apple M5 Max, 128 GB, macOS 26.5.1, Linux 7.3.5-micropod-cc 16 KiB pages), comparing Micropod <code>v0.20.0</code> (<code>c6dbe1837</code>) against <code>perf/vmm-linux-vms</code> (<code>77356ad78</code>), plus Apple VZ vs Micropod HVF ephemeral sandboxes and persistent <code>micropod vm</code> Linux VMs, 10 December 2026 (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-10/hvf-vmm-and-linux-vms.json">receipt</a> · <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-10/hvf-vmm-and-linux-vms.md">write-up</a> · <a href="../blog/sub-100ms-linux-vms-and-vmm-optimizations/">blog post</a>). The 3-pair VMM sweep and 5-pair loaded sandbox sweep ran while Gamma’s live CI rig hit <code>load1 = 24.34</code>; both quiet and loaded captures are reported below.</p>
+          </div>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>VMM Core &amp; Devices (4 vCPU, 1 GiB)</th>
+                  <th class="num">Baseline v0.20.0</th>
+                  <th class="num">Optimized (77356ad78)</th>
+                  <th class="num">Delta</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Boot MMIO exits (VirtioConsole hvc0 vs PL011)</td>
+                  <td class="num">36,460</td>
+                  <td class="num win">236</td>
+                  <td class="num win">154x fewer (3/3)</td>
+                </tr>
+                <tr>
+                  <td>Cold Linux boot, quiet host (n=5 median)</td>
+                  <td class="num">126.67 ms</td>
+                  <td class="num win">98.36 ms (best 88.56 ms)</td>
+                  <td class="num win">-22.3%</td>
+                </tr>
+                <tr>
+                  <td>Cold Linux boot, strictly interleaved (n=5, load 24.34)</td>
+                  <td class="num">219.15 ms</td>
+                  <td class="num win">183.57 ms</td>
+                  <td class="num win">-16.2% (4/5)</td>
+                </tr>
+                <tr>
+                  <td>Idle host interrupt wakeups/s (4 s window, paired)</td>
+                  <td class="num">423.5 /s</td>
+                  <td class="num win">27.5 /s (29.5 /s quiet)</td>
+                  <td class="num win">15.4x lower (3/3)</td>
+                </tr>
+                <tr>
+                  <td>Idle host CPU % (4 s window, paired / quiet)</td>
+                  <td class="num">0.779% / 0.805%</td>
+                  <td class="num win">0.482% / 0.299%</td>
+                  <td class="num win">1.62x / 2.69x lower</td>
+                </tr>
+                <tr>
+                  <td>Idle host physical footprint (zero-copy mmap kernel)</td>
+                  <td class="num">145.3 MiB</td>
+                  <td class="num win">115.7 MiB</td>
+                  <td class="num win">-29.6 MiB (-20.4%)</td>
+                </tr>
+                <tr>
+                  <td>eth0 TCP download, 1 stream (128 MiB, paired)</td>
+                  <td class="num">3,764 MiB/s</td>
+                  <td class="num win">7,200 MiB/s (peak 7,354)</td>
+                  <td class="num win">1.91x faster (3/3)</td>
+                </tr>
+                <tr>
+                  <td>eth0 TCP download, 4 streams (128 MiB, paired)</td>
+                  <td class="num">3,161 MiB/s</td>
+                  <td class="num win">6,802 MiB/s (peak 6,804)</td>
+                  <td class="num win">2.15x faster (3/3)</td>
+                </tr>
+                <tr>
+                  <td>eth0 TCP upload, 1 stream (128 MiB, paired)</td>
+                  <td class="num">4,195 MiB/s</td>
+                  <td class="num">4,110 MiB/s</td>
+                  <td class="num">-2.0% (flat, 2/3)</td>
+                </tr>
+                <tr>
+                  <td>VirtioBlk 16K rand reads under fsync storm (MQ=4)</td>
+                  <td class="num">21,506 IOPS</td>
+                  <td class="num win">87,894 IOPS (peak 88,498)</td>
+                  <td class="num win">4.09x faster (3/3)</td>
+                </tr>
+                <tr>
+                  <td>VirtioBlk 64 MiB seq write + fsync</td>
+                  <td class="num">3,854 MiB/s</td>
+                  <td class="num win">5,988 MiB/s (peak 6,288)</td>
+                  <td class="num win">1.55x faster (2/3)</td>
+                </tr>
+                <tr>
+                  <td>VirtioBlk 16K rand QD1 / QD8</td>
+                  <td class="num">40.9k / 104.1k IOPS</td>
+                  <td class="num win">41.6k / 108.3k IOPS</td>
+                  <td class="num win">+1.7% / +4.1%</td>
+                </tr>
+                <tr>
+                  <td>VirtioFs workspace par8_read / write_128x4k (1Q default)</td>
+                  <td class="num">46.98 ms / 19.83 ms</td>
+                  <td class="num win">41.02 ms / 17.81 ms</td>
+                  <td class="num win">-12.7% / -10.2%</td>
+                </tr>
+                <tr>
+                  <td>VirtioFs extra par8_read / write_128x4k</td>
+                  <td class="num">44.04 ms / 17.04 ms</td>
+                  <td class="num">43.03 ms / 18.14 ms</td>
+                  <td class="num">-2.3% / +6.5%</td>
+                </tr>
+                <tr>
+                  <td>PL031 RTC boot clock / PSCI_CPU_OFF vCPU hotplug</td>
+                  <td class="num">1970 / crashes (rc=3)</td>
+                  <td class="num win">2026 / PASS</td>
+                  <td class="num win">Fixed</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="table-wrap" style="margin-top: var(--space-lg)">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Ephemeral Linux Sandbox (<code>micropod sandbox run golang:1.27.4 -- /bin/echo ok</code>)</th>
+                  <th class="num">Micropod HVF</th>
+                  <th class="num">Apple VZ</th>
+                  <th class="num">Speedup</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Quiet Gamma (3 interleaved pairs, signed debug CLI)</td>
+                  <td class="num win">171.7 ms (157.1–175.3)</td>
+                  <td class="num">348.3 ms (345.3–351.9)</td>
+                  <td class="num win">2.03x faster (3/3)</td>
+                </tr>
+                <tr>
+                  <td>Loaded Gamma (5 interleaved pairs, <code>load1 = 24.34</code>)</td>
+                  <td class="num win">601.0 ms (best 316.3)</td>
+                  <td class="num">879.7 ms (601.0–1,097.4)</td>
+                  <td class="num win">1.46x faster (5/5)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="table-wrap" style="margin-top: var(--space-lg)">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Persistent Linux VM (<code>micropod vm</code>, Debian 4 vCPU, 2 GiB RAM, 8 GiB sparse ext4)</th>
+                  <th class="num">Quiet Gamma</th>
+                  <th class="num">Loaded (load1 24.34)</th>
+                  <th class="num">Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>vm create</code> (APFS CoW clone + boot + exec-ready)</td>
+                  <td class="num win">169.4 / 288.4 ms CLI</td>
+                  <td class="num">329.9 ms CLI</td>
+                  <td class="num">154 / 273 ms internal boot</td>
+                </tr>
+                <tr>
+                  <td>Warm <code>vm exec -- /bin/echo</code> (median / min)</td>
+                  <td class="num win">16.7 ms / 16.2 ms (n=5)</td>
+                  <td class="num">25.0 ms / 23.6 ms (n=10)</td>
+                  <td class="num">~15 ms debug CLI; ~1–2 ms vsock</td>
+                </tr>
+                <tr>
+                  <td><code>vm snapshot</code> (APFS CoW disk clone)</td>
+                  <td class="num win">26.6 ms</td>
+                  <td class="num">31.4 ms</td>
+                  <td class="num">Metadata-only clonefile(2)</td>
+                </tr>
+                <tr>
+                  <td><code>vm clone</code> (APFS CoW + boot)</td>
+                  <td class="num win">278.2 ms CLI (263 ms boot)</td>
+                  <td class="num">464.8 ms CLI</td>
+                  <td class="num">Independent writable ext4</td>
+                </tr>
+                <tr>
+                  <td><code>vm stop</code> (graceful PSCI) / <code>vm start</code> (cold restart)</td>
+                  <td class="num win">80.1 ms / 230.1 ms</td>
+                  <td class="num">215.8 ms / 1,362.9 ms</td>
+                  <td class="num">SIGTERM + sync + ext4 RO</td>
+                </tr>
+                <tr>
+                  <td>Idle running 2 GiB Debian VM (5 s <code>proc_pid_rusage</code>)</td>
+                  <td class="num">—</td>
+                  <td class="num win">0.252% CPU, 20.6 wakeups/s</td>
+                  <td class="num win">143.9 MiB physical footprint</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bench-section" data-cat="virtiofs" style="margin-top: var(--space-2xl)">
           <div class="band-head">
             <h2>Virtio-FS host mounts and Git workflows</h2>
             <p>1,317-file Go repository mounted from macOS into a 4 vCPU guest. Micropod 7.3.5-micropod-b8 (kernel notification invalidation and keep-cache) vs OrbStack 2.2.5, 26 November 2026 (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-11-26/phase-b8-virtiofs-notify-and-keep-cache.json">receipt</a>). The hard POSIX edge-case row is reported in the <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-11-26/phase-b8-virtiofs-notify-and-keep-cache.md">phase B8 write-up</a> with no raw data. Sequential bind-mount throughput is not yet measured: the figure shown here before timed each 64 MiB transfer with a 10 ms clock, and its read came from the guest’s page cache.</p>
@@ -682,10 +872,25 @@
       <div class="container">
         <div class="band-head">
           <h2>Honest caveats</h2>
-          <p>Benchmarks only help when they also report where you lose. These are the measured regressions and tradeoffs in the builds measured here, which predate 0.15.0.</p>
+          <p>Benchmarks only help when they also report where you lose. These are the measured regressions and tradeoffs across the builds measured here.</p>
         </div>
 
         <div class="ledger">
+          <div class="ledger-row">
+            <h3>December 10 VMM sweep under live CI load and flat rows</h3>
+            <p>Gamma’s live CI rig ramped to <code>load1 = 24.34</code> midway through the 3-pair VMM sweep, inflating consecutive boot runs in pairs 1–2 (addressed by strictly interleaved Suite A2: 219.15 to 183.57 ms, 4/5). Single-stream <code>eth0</code> upload was flat (4,195 vs 4,110 MiB/s, -2.0%), <code>virtiofs_extra write_128x4k</code> was +1.1 ms slower (17.04 to 18.14 ms while gaining full kqueue invalidation and <code>FALLOCATE</code>/<code>LSEEK</code>/<code>STATX</code> parity), and <code>VirtioBalloon</code> 256 MiB <code>munmap</code> improved quiet (6.56 to 4.47 ms) but was 7.29 vs 6.79 ms median under load 24 (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-10/hvf-vmm-and-linux-vms.md">write-up</a>).</p>
+            <div class="ledger-meta">Flat upload, load1 24.34</div>
+          </div>
+          <div class="ledger-row">
+            <h3>4-queue VirtioFs metadata contention</h3>
+            <p>Defaulting <code>VirtioFs</code> to 4 request queues regressed <code>par8_read</code> by 79% (42.14 to 75.38 ms in <code>step5.json</code>) due to <code>Mutex&lt;FsCore&gt;</code> lock-line bouncing on <code>LOOKUP</code>/<code>OPEN</code>/<code>RELEASE</code>. Micropod keeps 1 queue by default (delivering -12.7% on workspace <code>par8_read</code>) and exposes <code>MICROPOD_VIRTIOFS_QUEUES=N</code> for pure parallel data-read workloads.</p>
+            <div class="ledger-meta">1 queue default, N opt-in</div>
+          </div>
+          <div class="ledger-row">
+            <h3>HVF sandbox VZ fallback and debug CLI startup</h3>
+            <p><code>micropod sandbox run</code> routes automatically to Apple VZ when <code>--rootless-docker</code>, <code>--allow-host</code> (host MITM egress), <code>--secret</code>, or <code>-p</code> is requested. All December 10 sandbox and <code>micropod vm</code> numbers used the unoptimized 129 MB debug Swift binary (~15 ms dyld launch overhead included in every invocation, including 16.7 ms <code>vm exec</code>).</p>
+            <div class="ledger-meta">Auto VZ fallback, debug CLI</div>
+          </div>
           <div class="ledger-row">
             <h3>Dense 32-compiler sibling bulk</h3>
             <p>With 32 compilers running in the guest, in-guest sibling bulk throughput favored OrbStack in all 4 pairs: a median paired change of −11.7% for Micropod (medians 7,132 MiB/s against OrbStack’s 9,492 MiB/s). Measured on the earlier B4 VMM build, 25 November 2026 (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-11-25/phase-b4-managed-performance.md">scorecard</a>).</p>

@@ -1,0 +1,1001 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-10",
+  "machine": {
+    "name": "Gamma",
+    "cpu": "Apple M5 Max",
+    "cores": 18,
+    "memory_gib": 128,
+    "os": "macOS 26.5.1",
+    "os_build": "25F80",
+    "guest_kernel": "7.3.5-micropod-cc (aarch64, 16 KiB pages)",
+    "vm_config": {
+      "vmm_ab": "4 vCPU, 1 GiB RAM, ext4 scratch disk + workspace/extra VirtioFs mounts + eth0 vsock-backed egress + VirtioBalloon",
+      "sandbox_ab": "2 vCPU, 1 GiB RAM (default), Debian golang:1.27.4 8 GiB sparse ext4 rootfs, signed debug micropod CLI",
+      "linux_vm": "4 vCPU, 2 GiB RAM, Debian golang:1.27.4 8 GiB sparse ext4 rootfs, signed debug micropod CLI"
+    }
+  },
+  "commits": {
+    "baseline": "c6dbe1837",
+    "baseline_release": "v0.20.0",
+    "step3_idle_irq": "8caa3c5bb",
+    "step4_hw_compat": "8ec7762b1",
+    "step5_virtio_devices_pre_vfs_tune": "bdd4d4837",
+    "step6_hvf_sandbox_and_vm": "30af7093b",
+    "optimized_head": "77356ad78",
+    "branch": "perf/vmm-linux-vms"
+  },
+  "notes": [
+    "quiet_progression runs were captured on Gamma between 12:30 and 13:10 AEST before background CI load increased.",
+    "vmm_paired_ab (pairs 0..2) ran interleaved A/B from 17:19 to 17:21 AEST; Gamma background CI load jumped to load1=24.34 between A_base_1 and B_opt_1, inflating the non-interleaved 5-boot medians in B_opt_1, A_base_2, and B_opt_2.",
+    "vmm_interleaved_boot_ab ran strictly alternating 1-boot pairs (baseline then optimized) under that same load1=24.34 background load (4/5 pairs faster, median 219.15 ms -> 183.57 ms).",
+    "step5_4q_virtiofs_regression documents the measured VirtioFs par8_read regression (42.14 ms -> 75.38 ms) caused by defaulting request_queues=4 on Mutex<FsCore>; commit 30af7093b restored default 1 queue (with MICROPOD_VIRTIOFS_QUEUES=N opt-in) and deduplicated kq watch refreshes, bringing workspace par8_read down to 41.02 ms median in vmm_paired_ab.",
+    "sandbox_paired_ab and linux_vm CLI timings used the unoptimized debug Swift CLI binary (~15 ms dyld startup overhead included in every invocation, including vm exec)."
+  ],
+  "quiet_progression": {
+    "baseline_v0_20_0": {
+      "label": "baseline-v0.20.0",
+      "vmm": "baseline-micropod-vmm",
+      "boot": {
+        "boot_ready_median_ms": 126.67,
+        "boot_ready_all_ms": [
+          127.98,
+          124.09,
+          120.35,
+          126.67,
+          127.51
+        ],
+        "boot_total_median_ms": 133.23,
+        "boot_mmio_exits_median": 36460
+      },
+      "idle": {
+        "idle_cpu_pct": 0.805,
+        "idle_user_ms_per_s": 2.12,
+        "idle_sys_ms_per_s": 5.92,
+        "idle_intr_wakeups_per_s": 422.2,
+        "idle_pkg_wakeups_per_s": 0.0,
+        "idle_phys_footprint_mib": 145.9
+      },
+      "io": {
+        "balloon": {
+          "alloc_256m_ms": 45.157,
+          "munmap_256m_ms": 6.561
+        },
+        "blk": {
+          "fsync_storm_count": 447,
+          "rand16k_qd1_iops": 43587.741479785735,
+          "rand16k_qd1_ms": 93.971375,
+          "rand16k_qd8_iops": 126529.09922154949,
+          "rand16k_qd8_ms": 32.372,
+          "rand16k_under_fsync_storm_iops": 20612.318200146063,
+          "rand16k_under_fsync_storm_ms": 198.716125,
+          "seq_write_64m_fsync_ms": 37.350875,
+          "seq_write_64m_mibs": 1713.4806078840188
+        },
+        "cpus": 4,
+        "egress": {
+          "dl_1stream_128m_mibs": 3697.6674968989428,
+          "dl_4stream_128m_mibs": 3266.649865537801,
+          "ul_1stream_128m_mibs": 3488.0988248159047
+        },
+        "virtiofs_extra": {
+          "file_count": 512,
+          "par8_bytes": 33554432,
+          "par8_read_ms": 47.282,
+          "seq_open_read_close_ms": 33.659,
+          "seq_open_read_close_us_per_file": 65.740234375,
+          "write_128x4k_ms": 17.156
+        },
+        "virtiofs_workspace": {
+          "file_count": 512,
+          "par8_bytes": 33554432,
+          "par8_read_ms": 42.143,
+          "seq_open_read_close_ms": 34.956,
+          "seq_open_read_close_us_per_file": 68.2734375,
+          "write_128x4k_ms": 17.975
+        },
+        "year": 1970,
+        "balloon_host_peak_mib": 449.5,
+        "balloon_host_reclaimed_mib": 213.4,
+        "vmm_summary": {
+          "mmio_exits": 103158,
+          "wfi_exits": 0,
+          "blk_read_ops": 12289,
+          "blk_write_ops": 767,
+          "blk_flush_ops": null
+        }
+      }
+    },
+    "step3_idle_irq": {
+      "label": "step3-zero-wakeups-irqs",
+      "vmm": "micropod-vmm",
+      "boot": {
+        "boot_ready_median_ms": 119.74,
+        "boot_ready_all_ms": [
+          127.62,
+          119.74,
+          117.69,
+          111.66,
+          129.16
+        ],
+        "boot_total_median_ms": 122.87,
+        "boot_mmio_exits_median": 36460
+      },
+      "idle": {
+        "idle_cpu_pct": 0.32,
+        "idle_user_ms_per_s": 0.95,
+        "idle_sys_ms_per_s": 2.26,
+        "idle_intr_wakeups_per_s": 25.2,
+        "idle_pkg_wakeups_per_s": 0.0,
+        "idle_phys_footprint_mib": 146.0
+      },
+      "io": {
+        "balloon": {
+          "alloc_256m_ms": 45.427,
+          "munmap_256m_ms": 4.454
+        },
+        "blk": {
+          "fsync_storm_count": 471,
+          "rand16k_qd1_iops": 44641.32839689175,
+          "rand16k_qd1_ms": 91.753542,
+          "rand16k_qd8_iops": 113482.77614887943,
+          "rand16k_qd8_ms": 36.093582999999995,
+          "rand16k_under_fsync_storm_iops": 24929.974373921825,
+          "rand16k_under_fsync_storm_ms": 164.300209,
+          "seq_write_64m_fsync_ms": 23.333292,
+          "seq_write_64m_mibs": 2742.86200164126
+        },
+        "cpus": 4,
+        "egress": {
+          "dl_1stream_128m_mibs": 3993.962252376291,
+          "dl_4stream_128m_mibs": 4310.3448275862065,
+          "ul_1stream_128m_mibs": 3634.8705513266586
+        },
+        "virtiofs_extra": {
+          "file_count": 512,
+          "par8_bytes": 33554432,
+          "par8_read_ms": 42.973,
+          "seq_open_read_close_ms": 32.561,
+          "seq_open_read_close_us_per_file": 63.595703125,
+          "write_128x4k_ms": 17.693
+        },
+        "virtiofs_workspace": {
+          "file_count": 512,
+          "par8_bytes": 33554432,
+          "par8_read_ms": 42.715,
+          "seq_open_read_close_ms": 33.242,
+          "seq_open_read_close_us_per_file": 64.92578125,
+          "write_128x4k_ms": 18.697
+        },
+        "year": 1970,
+        "balloon_host_peak_mib": 450.8,
+        "balloon_host_reclaimed_mib": 216.8,
+        "vmm_summary": {
+          "mmio_exits": 102033,
+          "wfi_exits": 0,
+          "blk_read_ops": 12289,
+          "blk_write_ops": 791,
+          "blk_flush_ops": null
+        }
+      }
+    },
+    "step4_hw_compat": {
+      "label": "step4-linux-vm-hw",
+      "vmm": "micropod-vmm",
+      "boot": {
+        "boot_ready_median_ms": 187.32,
+        "boot_ready_all_ms": [
+          224.75,
+          232.07,
+          187.32,
+          100.86,
+          101.44
+        ],
+        "boot_total_median_ms": 189.55,
+        "boot_mmio_exits_median": 236
+      },
+      "idle": {
+        "idle_cpu_pct": 0.437,
+        "idle_user_ms_per_s": 1.25,
+        "idle_sys_ms_per_s": 3.12,
+        "idle_intr_wakeups_per_s": 25.5,
+        "idle_pkg_wakeups_per_s": 0.0,
+        "idle_phys_footprint_mib": 114.6
+      },
+      "io": {
+        "balloon": {
+          "alloc_256m_ms": 47.857,
+          "munmap_256m_ms": 7.479
+        },
+        "blk": {
+          "fsync_storm_count": 323,
+          "rand16k_qd1_iops": 72104.79403756726,
+          "rand16k_qd1_ms": 56.806209,
+          "rand16k_qd8_iops": 106079.86819576377,
+          "rand16k_qd8_ms": 38.612415999999996,
+          "rand16k_under_fsync_storm_iops": 24759.486313680136,
+          "rand16k_under_fsync_storm_ms": 165.43154199999998,
+          "seq_write_64m_fsync_ms": 48.347666999999994,
+          "seq_write_64m_mibs": 1323.7453629355064
+        },
+        "cpu_hotplug_ok": true,
+        "cpus": 4,
+        "egress": {
+          "dl_1stream_128m_mibs": 3796.5672328900655,
+          "dl_4stream_128m_mibs": 2908.9311162157296,
+          "ul_1stream_128m_mibs": 3383.200296030026
+        },
+        "virtiofs_extra": {
+          "file_count": 512,
+          "par8_bytes": 33554432,
+          "par8_read_ms": 41.753,
+          "seq_open_read_close_ms": 17.647,
+          "seq_open_read_close_us_per_file": 34.466796875,
+          "write_128x4k_ms": 17.3
+        },
+        "virtiofs_workspace": {
+          "file_count": 512,
+          "par8_bytes": 33554432,
+          "par8_read_ms": 46.253,
+          "seq_open_read_close_ms": 41.567,
+          "seq_open_read_close_us_per_file": 81.185546875,
+          "write_128x4k_ms": 19.098
+        },
+        "year": 2026,
+        "balloon_host_peak_mib": 419.1,
+        "balloon_host_reclaimed_mib": 187.9,
+        "vmm_summary": {
+          "mmio_exits": 62339,
+          "wfi_exits": 0,
+          "blk_read_ops": 12289,
+          "blk_write_ops": 643,
+          "blk_flush_ops": null
+        }
+      }
+    },
+    "step5_4q_virtiofs_regression": {
+      "label": "step5-tuned",
+      "vmm": "micropod-vmm",
+      "boot": {
+        "boot_ready_median_ms": 98.36,
+        "boot_ready_all_ms": [
+          92.96,
+          96.12,
+          100.46,
+          98.36,
+          99.31
+        ],
+        "boot_total_median_ms": 100.57,
+        "boot_mmio_exits_median": 236
+      },
+      "idle": {
+        "idle_cpu_pct": 0.299,
+        "idle_user_ms_per_s": 0.87,
+        "idle_sys_ms_per_s": 2.12,
+        "idle_intr_wakeups_per_s": 29.5,
+        "idle_pkg_wakeups_per_s": 0.0,
+        "idle_phys_footprint_mib": 115.6
+      },
+      "io": {
+        "balloon": {
+          "alloc_256m_ms": 46.598,
+          "munmap_256m_ms": 4.467
+        },
+        "blk": {
+          "fsync_storm_count": 108,
+          "rand16k_qd1_iops": 36463.44890439488,
+          "rand16k_qd1_ms": 112.331667,
+          "rand16k_qd8_iops": 88998.73704795144,
+          "rand16k_qd8_ms": 46.023125,
+          "rand16k_under_fsync_storm_iops": 62628.21410525298,
+          "rand16k_under_fsync_storm_ms": 65.40183300000001,
+          "seq_write_64m_fsync_ms": 18.569667000000003,
+          "seq_write_64m_mibs": 3446.480758109448
+        },
+        "cpu_hotplug_ok": true,
+        "cpus": 4,
+        "egress": {
+          "dl_1stream_128m_mibs": 4811.261358617514,
+          "dl_4stream_128m_mibs": 6071.878422398855,
+          "ul_1stream_128m_mibs": 3436.1685517988453
+        },
+        "virtiofs_extra": {
+          "file_count": 512,
+          "par8_bytes": 33554432,
+          "par8_read_ms": 52.074,
+          "seq_open_read_close_ms": 37.354,
+          "seq_open_read_close_us_per_file": 72.95703125,
+          "write_128x4k_ms": 19.066
+        },
+        "virtiofs_workspace": {
+          "file_count": 512,
+          "par8_bytes": 33554432,
+          "par8_read_ms": 75.381,
+          "seq_open_read_close_ms": 43.454,
+          "seq_open_read_close_us_per_file": 84.87109375,
+          "write_128x4k_ms": 45.312
+        },
+        "year": 2026,
+        "balloon_host_peak_mib": 438.3,
+        "balloon_host_reclaimed_mib": 212.5,
+        "vmm_summary": {
+          "mmio_exits": 62155,
+          "wfi_exits": 0,
+          "blk_read_ops": 12289,
+          "blk_write_ops": 428,
+          "blk_flush_ops": null
+        }
+      }
+    }
+  },
+  "vmm_paired_ab": {
+    "pairs": 3,
+    "host_load1_during_pairs_1_2": 24.34,
+    "medians": {
+      "boot_ready_median_ms": {
+        "baseline": 131.36,
+        "optimized": 220.32
+      },
+      "boot_mmio_exits_median": {
+        "baseline": 36460,
+        "optimized": 236
+      },
+      "idle_cpu_pct": {
+        "baseline": 0.779,
+        "optimized": 0.482
+      },
+      "idle_intr_wakeups_per_s": {
+        "baseline": 423.5,
+        "optimized": 27.5
+      },
+      "idle_phys_footprint_mib": {
+        "baseline": 145.3,
+        "optimized": 115.7
+      },
+      "blk_rand16k_qd1_iops": {
+        "baseline": 40936.73442572383,
+        "optimized": 41625.20533009535
+      },
+      "blk_rand16k_qd8_iops": {
+        "baseline": 104109.89572184072,
+        "optimized": 108348.32292879061
+      },
+      "blk_fsync_storm_iops": {
+        "baseline": 21505.672738107663,
+        "optimized": 87894.40225744412
+      },
+      "blk_seq_write_64m_mibs": {
+        "baseline": 3854.3090452442884,
+        "optimized": 5988.350599588282
+      },
+      "net_dl_1stream_mibs": {
+        "baseline": 3763.571276306408,
+        "optimized": 7200.045270284637
+      },
+      "net_dl_4stream_mibs": {
+        "baseline": 3161.388226822294,
+        "optimized": 6802.3443854778025
+      },
+      "net_ul_1stream_mibs": {
+        "baseline": 4195.443145648873,
+        "optimized": 4110.100472369352
+      },
+      "vfs_ws_par8_read_ms": {
+        "baseline": 46.982,
+        "optimized": 41.024
+      },
+      "vfs_ws_seq_us_per_file": {
+        "baseline": 75.55859375,
+        "optimized": 71.1484375
+      },
+      "vfs_ws_write_128x4k_ms": {
+        "baseline": 19.827,
+        "optimized": 17.807
+      },
+      "vfs_extra_par8_read_ms": {
+        "baseline": 44.041,
+        "optimized": 43.027
+      },
+      "vfs_extra_seq_us_per_file": {
+        "baseline": 66.658203125,
+        "optimized": 69.83984375
+      },
+      "vfs_extra_write_128x4k_ms": {
+        "baseline": 17.041,
+        "optimized": 18.142
+      },
+      "balloon_munmap_256m_ms": {
+        "baseline": 6.794,
+        "optimized": 7.292
+      },
+      "balloon_host_reclaimed_mib": {
+        "baseline": 219.7,
+        "optimized": 200.7
+      },
+      "compat": {
+        "baseline_rtc_year": 1970,
+        "optimized_rtc_year": 2026,
+        "baseline_cpu_hotplug": "crashes_guest_rc3",
+        "optimized_cpu_hotplug": true
+      }
+    },
+    "samples": {
+      "baseline": [
+        {
+          "label": "A_base_0",
+          "vmm": "baseline-micropod-vmm",
+          "boot": {
+            "boot_ready_median_ms": 131.02,
+            "boot_ready_all_ms": [
+              142.11,
+              139.98,
+              131.02,
+              127.42,
+              126.41
+            ],
+            "boot_total_median_ms": 138.6,
+            "boot_mmio_exits_median": 36460
+          },
+          "idle": {
+            "idle_cpu_pct": 0.722,
+            "idle_user_ms_per_s": 1.87,
+            "idle_sys_ms_per_s": 5.35,
+            "idle_intr_wakeups_per_s": 425.3,
+            "idle_pkg_wakeups_per_s": 0.0,
+            "idle_phys_footprint_mib": 145.2
+          },
+          "io": {
+            "balloon": {
+              "alloc_256m_ms": 46.593,
+              "munmap_256m_ms": 7.931
+            },
+            "blk": {
+              "fsync_storm_count": 443,
+              "rand16k_qd1_iops": 40936.73442572383,
+              "rand16k_qd1_ms": 100.056833,
+              "rand16k_qd8_iops": 102662.64440975961,
+              "rand16k_qd8_ms": 39.897667,
+              "rand16k_under_fsync_storm_iops": 21505.672738107663,
+              "rand16k_under_fsync_storm_ms": 190.46137499999998,
+              "seq_write_64m_fsync_ms": 23.673667,
+              "seq_write_64m_mibs": 2703.425709249015
+            },
+            "cpus": 4,
+            "egress": {
+              "dl_1stream_128m_mibs": 2768.2309853457637,
+              "dl_4stream_128m_mibs": 2630.071684863989,
+              "ul_1stream_128m_mibs": 3862.2999543614947
+            },
+            "virtiofs_extra": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 44.041,
+              "seq_open_read_close_ms": 34.129,
+              "seq_open_read_close_us_per_file": 66.658203125,
+              "write_128x4k_ms": 17.297
+            },
+            "virtiofs_workspace": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 46.982,
+              "seq_open_read_close_ms": 39.654,
+              "seq_open_read_close_us_per_file": 77.44921875,
+              "write_128x4k_ms": 22.085
+            },
+            "year": 1970,
+            "balloon_host_peak_mib": 448.0,
+            "balloon_host_reclaimed_mib": 216.3,
+            "vmm_summary": {
+              "mmio_exits": 104172,
+              "wfi_exits": 0,
+              "blk_read_ops": 12289,
+              "blk_write_ops": 763,
+              "blk_flush_ops": null
+            }
+          }
+        },
+        {
+          "label": "A_base_1",
+          "vmm": "baseline-micropod-vmm",
+          "boot": {
+            "boot_ready_median_ms": 131.36,
+            "boot_ready_all_ms": [
+              264.5,
+              290.49,
+              127.96,
+              131.36,
+              117.59
+            ],
+            "boot_total_median_ms": 140.29,
+            "boot_mmio_exits_median": 36460
+          },
+          "idle": {
+            "idle_cpu_pct": 0.822,
+            "idle_user_ms_per_s": 2.07,
+            "idle_sys_ms_per_s": 6.15,
+            "idle_intr_wakeups_per_s": 423.5,
+            "idle_pkg_wakeups_per_s": 0.0,
+            "idle_phys_footprint_mib": 145.3
+          },
+          "io": {
+            "balloon": {
+              "alloc_256m_ms": 46.213,
+              "munmap_256m_ms": 6.794
+            },
+            "blk": {
+              "fsync_storm_count": 380,
+              "rand16k_qd1_iops": 43043.46512504647,
+              "rand16k_qd1_ms": 95.15962499999999,
+              "rand16k_qd8_iops": 118644.68148276886,
+              "rand16k_qd8_ms": 34.52325,
+              "rand16k_under_fsync_storm_iops": 25832.80475206048,
+              "rand16k_under_fsync_storm_ms": 158.55808299999998,
+              "seq_write_64m_fsync_ms": 16.604792,
+              "seq_write_64m_mibs": 3854.3090452442884
+            },
+            "cpus": 4,
+            "egress": {
+              "dl_1stream_128m_mibs": 3778.45367491814,
+              "dl_4stream_128m_mibs": 3161.388226822294,
+              "ul_1stream_128m_mibs": 4195.443145648873
+            },
+            "virtiofs_extra": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 43.767,
+              "seq_open_read_close_ms": 30.084,
+              "seq_open_read_close_us_per_file": 58.7578125,
+              "write_128x4k_ms": 16.75
+            },
+            "virtiofs_workspace": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 39.175,
+              "seq_open_read_close_ms": 36.431,
+              "seq_open_read_close_us_per_file": 71.154296875,
+              "write_128x4k_ms": 17.816
+            },
+            "year": 1970,
+            "balloon_host_peak_mib": 449.7,
+            "balloon_host_reclaimed_mib": 219.7,
+            "vmm_summary": {
+              "mmio_exits": 101755,
+              "wfi_exits": 0,
+              "blk_read_ops": 12289,
+              "blk_write_ops": 700,
+              "blk_flush_ops": null
+            }
+          }
+        },
+        {
+          "label": "A_base_2",
+          "vmm": "baseline-micropod-vmm",
+          "boot": {
+            "boot_ready_median_ms": 253.35,
+            "boot_ready_all_ms": [
+              269.03,
+              235.75,
+              247.3,
+              253.35,
+              347.42
+            ],
+            "boot_total_median_ms": 260.61,
+            "boot_mmio_exits_median": 36460
+          },
+          "idle": {
+            "idle_cpu_pct": 0.779,
+            "idle_user_ms_per_s": 2.2,
+            "idle_sys_ms_per_s": 5.6,
+            "idle_intr_wakeups_per_s": 422.9,
+            "idle_pkg_wakeups_per_s": 0.0,
+            "idle_phys_footprint_mib": 145.6
+          },
+          "io": {
+            "balloon": {
+              "alloc_256m_ms": 43.745,
+              "munmap_256m_ms": 6.68
+            },
+            "blk": {
+              "fsync_storm_count": 462,
+              "rand16k_qd1_iops": 40626.80937957575,
+              "rand16k_qd1_ms": 100.82012499999999,
+              "rand16k_qd8_iops": 104109.89572184072,
+              "rand16k_qd8_ms": 39.343042000000004,
+              "rand16k_under_fsync_storm_iops": 18910.04835787813,
+              "rand16k_under_fsync_storm_ms": 216.60441699999998,
+              "seq_write_64m_fsync_ms": 10.628459,
+              "seq_write_64m_mibs": 6021.56907224274
+            },
+            "cpus": 4,
+            "egress": {
+              "dl_1stream_128m_mibs": 3763.571276306408,
+              "dl_4stream_128m_mibs": 3521.679735583481,
+              "ul_1stream_128m_mibs": 4215.107749679767
+            },
+            "virtiofs_extra": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 48.426,
+              "seq_open_read_close_ms": 36.876,
+              "seq_open_read_close_us_per_file": 72.0234375,
+              "write_128x4k_ms": 17.041
+            },
+            "virtiofs_workspace": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 48.416,
+              "seq_open_read_close_ms": 38.686,
+              "seq_open_read_close_us_per_file": 75.55859375,
+              "write_128x4k_ms": 19.827
+            },
+            "year": 1970,
+            "balloon_host_peak_mib": 452.7,
+            "balloon_host_reclaimed_mib": 224.7,
+            "vmm_summary": {
+              "mmio_exits": 103427,
+              "wfi_exits": 0,
+              "blk_read_ops": 12289,
+              "blk_write_ops": 782,
+              "blk_flush_ops": null
+            }
+          }
+        }
+      ],
+      "optimized": [
+        {
+          "label": "B_opt_0",
+          "vmm": "micropod-vmm",
+          "boot": {
+            "boot_ready_median_ms": 98.87,
+            "boot_ready_all_ms": [
+              112.07,
+              99.88,
+              96.2,
+              88.56,
+              98.87
+            ],
+            "boot_total_median_ms": 101.46,
+            "boot_mmio_exits_median": 236
+          },
+          "idle": {
+            "idle_cpu_pct": 0.469,
+            "idle_user_ms_per_s": 1.3,
+            "idle_sys_ms_per_s": 3.39,
+            "idle_intr_wakeups_per_s": 25.0,
+            "idle_pkg_wakeups_per_s": 0.0,
+            "idle_phys_footprint_mib": 115.7
+          },
+          "io": {
+            "balloon": {
+              "alloc_256m_ms": 45.754,
+              "munmap_256m_ms": 7.562
+            },
+            "blk": {
+              "fsync_storm_count": 76,
+              "rand16k_qd1_iops": 41625.20533009535,
+              "rand16k_qd1_ms": 98.40191700000001,
+              "rand16k_qd8_iops": 106528.65103154117,
+              "rand16k_qd8_ms": 38.449749999999995,
+              "rand16k_under_fsync_storm_iops": 86133.12968680094,
+              "rand16k_under_fsync_storm_ms": 47.554292,
+              "seq_write_64m_fsync_ms": 16.435083,
+              "seq_write_64m_mibs": 3894.1087185260944
+            },
+            "cpu_hotplug_ok": true,
+            "cpus": 4,
+            "egress": {
+              "dl_1stream_128m_mibs": 6964.533223380765,
+              "dl_4stream_128m_mibs": 6437.201553357083,
+              "ul_1stream_128m_mibs": 4110.100472369352
+            },
+            "virtiofs_extra": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 45.983,
+              "seq_open_read_close_ms": 35.758,
+              "seq_open_read_close_us_per_file": 69.83984375,
+              "write_128x4k_ms": 19.584
+            },
+            "virtiofs_workspace": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 40.772,
+              "seq_open_read_close_ms": 36.428,
+              "seq_open_read_close_us_per_file": 71.1484375,
+              "write_128x4k_ms": 17.807
+            },
+            "year": 2026,
+            "balloon_host_peak_mib": 450.6,
+            "balloon_host_reclaimed_mib": 210.9,
+            "vmm_summary": {
+              "mmio_exits": 60039,
+              "wfi_exits": 0,
+              "blk_read_ops": 12289,
+              "blk_write_ops": 396,
+              "blk_flush_ops": null
+            }
+          }
+        },
+        {
+          "label": "B_opt_1",
+          "vmm": "micropod-vmm",
+          "boot": {
+            "boot_ready_median_ms": 220.32,
+            "boot_ready_all_ms": [
+              225.5,
+              210.98,
+              219.89,
+              228.47,
+              220.32
+            ],
+            "boot_total_median_ms": 223.27,
+            "boot_mmio_exits_median": 236
+          },
+          "idle": {
+            "idle_cpu_pct": 0.482,
+            "idle_user_ms_per_s": 1.56,
+            "idle_sys_ms_per_s": 3.25,
+            "idle_intr_wakeups_per_s": 28.2,
+            "idle_pkg_wakeups_per_s": 0.0,
+            "idle_phys_footprint_mib": 115.5
+          },
+          "io": {
+            "balloon": {
+              "alloc_256m_ms": 45.429,
+              "munmap_256m_ms": 7.292
+            },
+            "blk": {
+              "fsync_storm_count": 79,
+              "rand16k_qd1_iops": 80547.20815628582,
+              "rand16k_qd1_ms": 50.852166,
+              "rand16k_qd8_iops": 108348.32292879061,
+              "rand16k_qd8_ms": 37.803999999999995,
+              "rand16k_under_fsync_storm_iops": 88497.8218538414,
+              "rand16k_under_fsync_storm_ms": 46.283625,
+              "seq_write_64m_fsync_ms": 10.177541,
+              "seq_write_64m_mibs": 6288.355900506812
+            },
+            "cpu_hotplug_ok": true,
+            "cpus": 4,
+            "egress": {
+              "dl_1stream_128m_mibs": 7200.045270284637,
+              "dl_4stream_128m_mibs": 6802.3443854778025,
+              "ul_1stream_128m_mibs": 4371.746549633191
+            },
+            "virtiofs_extra": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 43.027,
+              "seq_open_read_close_ms": 16.828,
+              "seq_open_read_close_us_per_file": 32.8671875,
+              "write_128x4k_ms": 17.318
+            },
+            "virtiofs_workspace": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 41.024,
+              "seq_open_read_close_ms": 37.445,
+              "seq_open_read_close_us_per_file": 73.134765625,
+              "write_128x4k_ms": 17.77
+            },
+            "year": 2026,
+            "balloon_host_peak_mib": 442.8,
+            "balloon_host_reclaimed_mib": 200.7,
+            "vmm_summary": {
+              "mmio_exits": 59390,
+              "wfi_exits": 0,
+              "blk_read_ops": 12289,
+              "blk_write_ops": 399,
+              "blk_flush_ops": null
+            }
+          }
+        },
+        {
+          "label": "B_opt_2",
+          "vmm": "micropod-vmm",
+          "boot": {
+            "boot_ready_median_ms": 225.89,
+            "boot_ready_all_ms": [
+              98.58,
+              225.89,
+              230.71,
+              216.91,
+              244.73
+            ],
+            "boot_total_median_ms": 228.89,
+            "boot_mmio_exits_median": 236
+          },
+          "idle": {
+            "idle_cpu_pct": 0.614,
+            "idle_user_ms_per_s": 1.56,
+            "idle_sys_ms_per_s": 4.58,
+            "idle_intr_wakeups_per_s": 27.5,
+            "idle_pkg_wakeups_per_s": 0.0,
+            "idle_phys_footprint_mib": 115.7
+          },
+          "io": {
+            "balloon": {
+              "alloc_256m_ms": 46.613,
+              "munmap_256m_ms": 5.34
+            },
+            "blk": {
+              "fsync_storm_count": 88,
+              "rand16k_qd1_iops": 41295.45662163826,
+              "rand16k_qd1_ms": 99.18766699999999,
+              "rand16k_qd8_iops": 112967.78308310205,
+              "rand16k_qd8_ms": 36.258125,
+              "rand16k_under_fsync_storm_iops": 87894.40225744412,
+              "rand16k_under_fsync_storm_ms": 46.601375,
+              "seq_write_64m_fsync_ms": 10.687417,
+              "seq_write_64m_mibs": 5988.350599588282
+            },
+            "cpu_hotplug_ok": true,
+            "cpus": 4,
+            "egress": {
+              "dl_1stream_128m_mibs": 7354.454906475753,
+              "dl_4stream_128m_mibs": 6803.76067240291,
+              "ul_1stream_128m_mibs": 3132.4915953170325
+            },
+            "virtiofs_extra": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 41.268,
+              "seq_open_read_close_ms": 36.769,
+              "seq_open_read_close_us_per_file": 71.814453125,
+              "write_128x4k_ms": 18.142
+            },
+            "virtiofs_workspace": {
+              "file_count": 512,
+              "par8_bytes": 33554432,
+              "par8_read_ms": 43.579,
+              "seq_open_read_close_ms": 16.362,
+              "seq_open_read_close_us_per_file": 31.957031249999996,
+              "write_128x4k_ms": 19.128
+            },
+            "year": 2026,
+            "balloon_host_peak_mib": 430.3,
+            "balloon_host_reclaimed_mib": 190.3,
+            "vmm_summary": {
+              "mmio_exits": 59500,
+              "wfi_exits": 0,
+              "blk_read_ops": 12289,
+              "blk_write_ops": 408,
+              "blk_flush_ops": null
+            }
+          }
+        }
+      ]
+    }
+  },
+  "vmm_interleaved_boot_ab": {
+    "pairs": 5,
+    "host_load1": 24.34,
+    "baseline_all_ms": [
+      219.15,
+      199.48,
+      202.95,
+      278.42,
+      222.42
+    ],
+    "baseline_median_ms": 219.15,
+    "optimized_all_ms": [
+      183.57,
+      232.61,
+      158.21,
+      177.49,
+      187.31
+    ],
+    "optimized_median_ms": 183.57,
+    "faster_pairs": 4
+  },
+  "sandbox_paired_ab": {
+    "image": "docker.io/library/golang:1.27.4",
+    "command": [
+      "/bin/echo",
+      "ok"
+    ],
+    "quiet_3pairs": {
+      "captured_at": "2026-12-10T13:34:26+11:00",
+      "commit": "30af7093b",
+      "vz_runs_ms": [
+        345.3,
+        348.3,
+        351.9
+      ],
+      "vz_median_ms": 348.3,
+      "hvf_runs_ms": [
+        171.7,
+        175.3,
+        157.1
+      ],
+      "hvf_median_ms": 171.7,
+      "speedup": 2.03,
+      "faster_pairs": 3
+    },
+    "quiet_3pairs_earlier_run": {
+      "captured_at": "2026-12-10T13:33:55+11:00",
+      "commit": "30af7093b",
+      "vz_runs_ms": [
+        393.8,
+        381.4,
+        361.9
+      ],
+      "vz_median_ms": 381.4,
+      "hvf_runs_ms": [
+        205.4,
+        169.7,
+        171.9
+      ],
+      "hvf_median_ms": 171.9,
+      "speedup": 2.22,
+      "faster_pairs": 3
+    },
+    "loaded_5pairs": {
+      "captured_at": "2026-12-10T17:22:00+11:00",
+      "commit": "77356ad78",
+      "host_load1": 24.34,
+      "vz_runs_ms": [
+        879.7,
+        960.1,
+        1097.4,
+        689.4,
+        601.0
+      ],
+      "vz_median_ms": 879.7,
+      "hvf_runs_ms": [
+        601.0,
+        676.5,
+        633.6,
+        316.3,
+        361.7
+      ],
+      "hvf_median_ms": 601.0,
+      "speedup": 1.46,
+      "faster_pairs": 5
+    }
+  },
+  "linux_vm": {
+    "image": "docker.io/library/golang:1.27.4",
+    "disk_gib": 8,
+    "vcpus": 4,
+    "ram_mib": 2048,
+    "quiet_e2e": {
+      "captured_at": "2026-12-10T13:34:26+11:00",
+      "commit": "30af7093b",
+      "create_boot_cli_ms": 288.4,
+      "create_boot_internal_ms": 273,
+      "create_boot_earlier_cli_ms": 169.4,
+      "create_boot_earlier_internal_ms": 154,
+      "exec_runs_ms": [
+        16.7,
+        16.5,
+        16.2,
+        16.7,
+        17.0
+      ],
+      "exec_median_ms": 16.7,
+      "exec_min_ms": 16.2,
+      "snapshot_cow_ms": 26.6,
+      "clone_boot_cli_ms": 278.2,
+      "clone_boot_internal_ms": 263,
+      "stop_graceful_psci_ms": 80.1,
+      "cold_restart_cli_ms": 230.1
+    },
+    "loaded_with_idle_rusage": {
+      "captured_at": "2026-12-10T17:23:00+11:00",
+      "commit": "77356ad78",
+      "host_load1": 24.34,
+      "idle_window_s": 5.0,
+      "create_boot_ms": 329.9,
+      "exec_median_ms": 25.0,
+      "exec_min_ms": 23.6,
+      "idle_cpu_pct": 0.252,
+      "idle_wakeups_s": 20.6,
+      "idle_footprint_mib": 143.9,
+      "snapshot_ms": 31.4,
+      "clone_boot_ms": 464.8,
+      "stop_median_ms": 215.8,
+      "restart_median_ms": 1362.9
+    }
+  }
+}

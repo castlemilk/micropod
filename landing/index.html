@@ -122,12 +122,13 @@
       <div class="container">
         <div class="band-head">
           <h2>Core capabilities</h2>
-          <p>Shared Docker engine, isolated VM sandboxes, GitHub runners, and persistent caches in one binary.</p>
+          <p>Shared Docker engine, isolated VM sandboxes, persistent Linux VMs, GitHub runners, and persistent caches in one binary.</p>
         </div>
 
         <div class="tray" role="tablist" aria-label="Micropod core capabilities">
           <button class="key key--compact key--pressed" type="button" role="tab" aria-selected="true" aria-controls="panel-engine" id="tab-engine">Shared HVF engine</button>
           <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-sandbox" id="tab-sandbox">VM sandboxes</button>
+          <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-vms" id="tab-vms">Linux VMs</button>
           <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-runners" id="tab-runners">GitHub runners</button>
           <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-caches" id="tab-caches">15-tool caches</button>
         </div>
@@ -135,13 +136,13 @@
         <div class="switcher-panel" id="panel-engine" role="tabpanel" aria-labelledby="tab-engine">
           <div class="pillar-facts">
             <h3>Rust Hypervisor.framework VMM</h3>
-            <p>One shared Linux VM backs Docker CLI, Compose, BuildKit, and containerd with APFS snapshots, Virtio-FS notifications, and QEMU linux/amd64. From v0.14.3 it also runs stock kind, docker:dind, and <code>micropod kind</code> (tuned k3s with static CNI and zero-vsock image loading) where the machine’s owner allows privileged containers — and another job’s Docker socket can neither list nor remove a job’s cluster.</p>
+            <p>One shared Linux VM backs Docker CLI, Compose, BuildKit, and containerd with APFS snapshots, Virtio-FS notifications, 4-queue VirtioBlk, TSO4 eth0, and QEMU linux/amd64. From v0.14.3 it also runs stock kind, docker:dind, and <code>micropod kind</code> (tuned k3s with static CNI and zero-vsock image loading) where the machine’s owner allows privileged containers — and another job’s Docker socket can neither list nor remove a job’s cluster.</p>
             <ul class="fact-list">
-              <li><span class="fact-k">Cold boot</span><span class="fact-v">271 ms</span></li>
-              <li><span class="fact-k">1,000 live containers</span><span class="fact-v">7 MiB idle</span></li>
-              <li><span class="fact-k">Capacity RPC</span><span class="fact-v">0.2 ms</span></li>
+              <li><span class="fact-k">Cold Linux boot (VMM)</span><span class="fact-v">98.4 ms quiet (236 MMIO exits)</span></li>
+              <li><span class="fact-k">eth0 download / fsync IOPS</span><span class="fact-v">7.2 GiB/s (1.91x) / 87.9k (4.09x)</span></li>
+              <li><span class="fact-k">Idle wakeups / CPU</span><span class="fact-v">27.5/s (15.4x lower) / 0.30%</span></li>
+              <li><span class="fact-k">1,000 live containers</span><span class="fact-v">7 MiB idle, 0.2 ms capacity RPC</span></li>
               <li><span class="fact-k">micropod kind Ready (1 node)</span><span class="fact-v">12.7 s (8.8% idle CPU, 0.16 s delete)</span></li>
-              <li><span class="fact-k">Stock kind Ready, median of 11</span><span class="fact-v">25.2 s (OrbStack 29.9 s)</span></li>
             </ul>
             <a class="ledger-link" href="docs/#engine">Engine docs</a>
           </div>
@@ -158,21 +159,51 @@ cpu=0.8/16  mem_avail=44.2GiB  containers=1000  rpc=0.2ms</pre>
         <div class="switcher-panel" id="panel-sandbox" role="tabpanel" aria-labelledby="tab-sandbox" hidden>
           <div class="pillar-facts">
             <h3>Isolated VM sandboxes</h3>
-            <p>Run untrusted code or agents in dedicated micro-VMs with egress allowlists, host-side TLS secret substitution, and APFS CoW forks.</p>
+            <p>Run untrusted code or agents in dedicated micro-VMs. Standard runs default to Micropod’s HVF backend (2.03x faster than Apple VZ), with automatic fallback to Apple VZ for host-side TLS MITM egress, secret substitution, and rootless Docker.</p>
             <ul class="fact-list">
+              <li><span class="fact-k">Ephemeral HVF sandbox</span><span class="fact-v">171.7 ms (Apple VZ: 348.3 ms, 2.03x)</span></li>
               <li><span class="fact-k">APFS CoW fork</span><span class="fact-v">10.7 ms</span></li>
               <li><span class="fact-k">5-way parallel fan-out</span><span class="fact-v">184.7 ms</span></li>
-              <li><span class="fact-k">Secrets</span><span class="fact-v">Host MITM only</span></li>
+              <li><span class="fact-k">Secrets</span><span class="fact-v">Host MITM only (VZ fallback)</span></li>
             </ul>
             <a class="ledger-link" href="docs/#sandboxes">Sandbox docs</a>
           </div>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Fork a warm worker with scoped egress</span>
+<pre><span class="c-dim"># Ephemeral HVF sandbox (2.03x faster than Apple VZ)</span>
+$ micropod sandbox run golang:1.27.4 -- go test ./...
+<span class="c-ok">ready</span>  backend=hvf  171.7ms  rtc=2026  PASS
+
+<span class="c-dim"># Scoped egress + host-side TLS secret substitution</span>
 $ micropod sandbox run --allow-net \
     --allow-host api.github.com \
     --secret GITHUB_TOKEN=GH_TOKEN@api.github.com \
-    ghcr.io/org/agent:latest -- make test
-<span class="c-ok">forked</span>  cow=10.7ms  rss=124.7MiB  PASS</pre>
+    ghcr.io/org/agent:latest -- make test</pre>
+          </div>
+        </div>
+
+        <div class="switcher-panel" id="panel-vms" role="tabpanel" aria-labelledby="tab-vms" hidden>
+          <div class="pillar-facts">
+            <h3>Persistent HVF Linux VMs</h3>
+            <p>Create, exec into, snapshot, and clone standalone OCI-backed Linux VMs directly on <code>micropod-vmm</code> with VirtioConsole, PL031 RTC, PSCI vCPU hotplug, and APFS copy-on-write sparse ext4 disks — no systemd boot tax.</p>
+            <ul class="fact-list">
+              <li><span class="fact-k">Create + boot (4 vCPU, 2 GiB)</span><span class="fact-v">154 to 273 ms internal</span></li>
+              <li><span class="fact-k">Warm vm exec</span><span class="fact-v">16.7 ms CLI (~1 to 2 ms vsock)</span></li>
+              <li><span class="fact-k">APFS CoW snapshot</span><span class="fact-v">26.6 ms</span></li>
+              <li><span class="fact-k">Idle 2 GiB Debian VM</span><span class="fact-v">0.252% CPU, 20.6 wakeups/s, 143.9 MiB</span></li>
+            </ul>
+            <a class="ledger-link" href="docs/#linux-vms">Linux VM docs</a>
+          </div>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Boot a persistent Debian Linux VM and run commands over vsock</span>
+$ micropod vm create devbox golang:1.27.4 --disk 8
+<span class="c-ok">running</span>  devbox  4 vCPU  2 GiB  boot=154ms
+
+$ micropod vm exec devbox -- uname -rs
+Linux 7.3.5-micropod-cc
+
+<span class="c-dim"># Instant APFS CoW snapshot and writable clone</span>
+$ micropod vm snapshot devbox clean        <span class="c-dim"># 26.6 ms</span>
+$ micropod vm clone devbox devbox2 --snapshot clean</pre>
           </div>
         </div>
 
@@ -223,10 +254,63 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
       <div class="container">
         <div class="band-head">
           <h2>Measured on Apple Silicon</h2>
-          <p>Captured on Apple M5 Max (128 GB, macOS 26.5.1) against OrbStack 2.2.5. For kind, Docker Desktop and Colima were on par with Micropod. Full methodology and caveats live on the benchmarks page.</p>
+          <p>Captured on Apple M5 Max (128 GB, macOS 26.5.1) against OrbStack 2.2.5, Apple VZ, and Micropod v0.20.0. For kind, Docker Desktop and Colima were on par with Micropod. Full methodology, raw receipts, and caveats live on the benchmarks page.</p>
         </div>
 
         <div class="bar-ledger">
+          <div class="bar-row">
+            <div>
+              <span class="bar-name">Ephemeral Linux sandbox</span>
+              <span class="bar-sub">HVF vs Apple VZ, quiet median (n=3), lower wins</span>
+            </div>
+            <div class="bar-tracks">
+              <div class="bar-line">
+                <div class="bar-track"><div class="bar-fill" style="width: 49%"></div></div>
+                <span class="bar-val">171.7 ms</span>
+              </div>
+              <div class="bar-line">
+                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 100%"></div></div>
+                <span class="bar-val bar-val--ref">348.3 ms</span>
+              </div>
+            </div>
+            <span class="bar-delta">2.03×</span>
+          </div>
+
+          <div class="bar-row">
+            <div>
+              <span class="bar-name">VirtioBlk under fsync storm</span>
+              <span class="bar-sub">16K rand read IOPS vs v0.20.0 (MQ=4), higher wins</span>
+            </div>
+            <div class="bar-tracks">
+              <div class="bar-line">
+                <div class="bar-track"><div class="bar-fill" style="width: 100%"></div></div>
+                <span class="bar-val">87.9k IOPS</span>
+              </div>
+              <div class="bar-line">
+                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 24%"></div></div>
+                <span class="bar-val bar-val--ref">21.5k IOPS</span>
+              </div>
+            </div>
+            <span class="bar-delta">4.09×</span>
+          </div>
+
+          <div class="bar-row">
+            <div>
+              <span class="bar-name">eth0 TCP download</span>
+              <span class="bar-sub">1-stream 128 MiB vs v0.20.0 (GUEST_TSO4), higher wins</span>
+            </div>
+            <div class="bar-tracks">
+              <div class="bar-line">
+                <div class="bar-track"><div class="bar-fill" style="width: 100%"></div></div>
+                <span class="bar-val">7,200 MiB/s</span>
+              </div>
+              <div class="bar-line">
+                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 52%"></div></div>
+                <span class="bar-val bar-val--ref">3,764 MiB/s</span>
+              </div>
+            </div>
+            <span class="bar-delta">1.91×</span>
+          </div>
           <div class="bar-row">
             <div>
               <span class="bar-name">Virtio-FS readdir</span>
@@ -389,10 +473,15 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
       <div class="container">
         <div class="band-head">
           <h2>Benchmark notes</h2>
-          <p>Write-ups on the HVF engine, Virtio-FS, Testcontainers, caching, and kind.</p>
+          <p>Write-ups on the HVF VMM, Linux VMs, Virtio-FS, Testcontainers, caching, and kind.</p>
         </div>
 
         <div class="ledger">
+          <div class="ledger-row">
+            <h3><a class="ledger-link" href="blog/sub-100ms-linux-vms-and-vmm-optimizations/">Sub-100 ms Linux VMs, 7.2 GiB/s eth0, and 15x fewer idle wakeups</a></h3>
+            <p>154x fewer boot MMIO exits, 15.4x lower idle wakeups, 4.09x VirtioBlk IOPS under fsync storms, 2.03x faster HVF sandboxes than Apple VZ, persistent micropod vm Linux VMs, and the 4-queue VirtioFs mutex lesson.</p>
+            <div class="ledger-meta">2026-12-10</div>
+          </div>
           <div class="ledger-row">
             <h3><a class="ledger-link" href="blog/kind-and-docker-in-docker-on-a-shared-engine/">kind and docker-in-docker on a shared engine</a></h3>
             <p>Stock kind v0.32 and docker:dind against OrbStack, Docker Desktop and Colima, job isolation, plus micropod kind (12.7 s Ready, 8.8% idle CPU, 0.83 s zero-vsock image loads).</p>

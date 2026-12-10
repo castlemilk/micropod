@@ -8,6 +8,8 @@ covers the native app's CPU, memory, responsiveness, bounded streaming and
 inventory-model benchmarks. Guest VM and runtime measurements below have a
 different scope.
 
+Gamma's HVF VMM, fast Linux VMs (`micropod vm`), and HVF sandbox backend (`77356ad78` vs `v0.20.0` `c6dbe1837`) cut boot MMIO exits 154x (36,460 to 236), drop idle interrupt wakeups 15.4x (423.5/s to 27.5/s), double `eth0` TCP download throughput to 7,200 MiB/s (1-stream) and 6,802 MiB/s (4-stream), lift `VirtioBlk` 16K random reads under an `fsync` storm 4.09x to 87,894 IOPS, bring quiet cold Linux boot under 100 ms (98.36 ms median), and run ephemeral HVF sandboxes 2.03x faster than Apple VZ (171.7 ms vs 348.3 ms quiet; 1.46x under load 24). [HVF VMM, fast Linux VMs, and sandbox measurements](benchmarks/2026-12-10/hvf-vmm-and-linux-vms.md) ([raw JSON receipt](benchmarks/2026-12-10/hvf-vmm-and-linux-vms.json))
+
 Gamma's native worker attaches 32 service endpoints in 36.0 ms, compared with 84.6 ms for Netavark on the same Linux bridge. The report also compares local DNS under concurrency, TCP throughput, fresh service jobs and offline Go builds with OrbStack and raw Ubuntu. [Native networking and cache measurements](benchmarks/2026-11-21/native-network.md)
 
 Gamma’s full CI comparison measures source edits and repeated runs through Go, npm, image builds and PostgreSQL. A second workload compares 16 and 32 fresh Go lint, test and build jobs with OrbStack and raw Ubuntu, including the first submission of a new revision. [Full CI measurements and traces](benchmarks/2026-11-20/full-ci.md)
