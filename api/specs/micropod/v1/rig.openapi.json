@@ -3,7 +3,7 @@
   "info": {
     "title": "Micropod API \u00b7 RigService",
     "description": "## micropod.v1.RigService\n\nThe rootless rig: which execution mode new workloads use, the shared hvf\n machine's state and lifecycle, and its versioned payload (VMM, kernel,\n initrd, guest tools). The machine is the one MICROPOD_HVF_ROOT names for\n the API process. The REST routes under /v1/rig answer the same data.",
-    "version": "0.20.0",
+    "version": "0.21.0",
     "contact": {
       "name": "Micropod",
       "url": "https://github.com/castlemilk/micropod"
