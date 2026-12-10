@@ -22,6 +22,13 @@ public struct ComposePlan: Sendable, Equatable {
     public var composeName: String = ""
 }
 
+/// A parsed Compose file and the warnings loading it raised, in order.
+/// A warning names a variable, a file or a line number, never a value.
+public struct ComposeParseResult: Sendable {
+    public var spec: Micropod_V1_ComposeSpec
+    public var warnings: [String]
+}
+
 /// A Compose producer and its progress stream. Exposing the producer task
 /// lets callers propagate cancellation to the work that owns the plan.
 public struct ComposeExecution: Sendable {
@@ -190,12 +197,21 @@ public struct ComposeService: @preconcurrency ComposeServing {
     // MARK: - Parse
 
     public func parse(url: URL) async throws -> Micropod_V1_ComposeSpec {
+        try await parseWithWarnings(url: url).spec
+    }
+
+    /// Parses a Compose file, with the warnings loading it raised (a
+    /// variable nothing sets, a malformed `.env`), which docker compose
+    /// prints as WARN lines. `micropod compose` prints them on stderr; the
+    /// API returns them.
+    public func parseWithWarnings(url: URL) async throws -> ComposeParseResult {
         let data = try Data(contentsOf: url)
         guard let yaml = try Yams.load(yaml: String(data: data, encoding: .utf8) ?? "") as? [String: Any] else {
             throw MicropodError.message("Compose file is not a YAML mapping")
         }
         let baseURL = url.deletingLastPathComponent()
-        let env = try loadEnvironment(from: baseURL)
+        let warnings = ComposeWarnings()
+        let env = ComposeVariables(values: try loadEnvironment(from: baseURL, warnings: warnings), warnings: warnings)
 
         var spec = Micropod_V1_ComposeSpec()
         spec.path = url.path
@@ -260,13 +276,18 @@ public struct ComposeService: @preconcurrency ComposeServing {
                 spec.networks[name] = network
             }
         }
-        return spec
+        return ComposeParseResult(spec: spec, warnings: warnings.messages)
     }
 
     /// Loads interpolation variables, as Compose does: the process
     /// environment, then the project's `.env` for what the process does not
     /// set. `.env` is read with the env-file syntax `env_file` uses.
-    private func loadEnvironment(from baseURL: URL) throws -> [String: String] {
+    ///
+    /// For this release a `.env` that syntax rejects is a warning, not an
+    /// error: it is read line by line as before (`KEY=VALUE`, values as
+    /// written). A later release makes it an error, as docker compose does.
+    /// An `env_file` entry is an error already.
+    private func loadEnvironment(from baseURL: URL, warnings: ComposeWarnings) throws -> [String: String] {
         let process = ProcessInfo.processInfo.environment
         var env = process
         let envPath = baseURL.appendingPathComponent(".env").path
@@ -276,9 +297,12 @@ public struct ComposeService: @preconcurrency ComposeServing {
         var dotEnv = ComposeEnvironment()
         do {
             try ComposeEnvFile.load(
-                ComposeEnvFileEntry(path: envPath, required: false), into: &dotEnv, lookup: { process[$0] })
+                ComposeEnvFileEntry(path: envPath, required: false), into: &dotEnv, lookup: { process[$0] },
+                unset: warnings.unset)
         } catch let error as ComposeEnvFileError {
-            throw MicropodError.message("Compose project environment: \(error.message)")
+            warnings.add(
+                "\(error.message): read line by line as before; a later release refuses a malformed .env")
+            dotEnv = Self.legacyDotEnv(path: envPath)
         }
         for (key, value) in dotEnv.pairs where process[key] == nil {
             env[key] = value
@@ -286,19 +310,32 @@ public struct ComposeService: @preconcurrency ComposeServing {
         return env
     }
 
+    /// The `.env` reading of releases before env-file syntax: `KEY=VALUE`
+    /// lines, values as written, other lines skipped. Only for a `.env` the
+    /// env-file syntax rejects, and only until that becomes an error.
+    private static func legacyDotEnv(path: String) -> ComposeEnvironment {
+        var vars = ComposeEnvironment()
+        guard let contents = try? String(contentsOfFile: path, encoding: .utf8) else { return vars }
+        for line in contents.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let parts = trimmed.split(separator: "=", maxSplits: 1)
+            if parts.count == 2 { vars.set(String(parts[0]), String(parts[1])) }
+        }
+        return vars
+    }
+
     /// Compose interpolation of a Compose file value: `$VAR`, `${VAR}`,
     /// `${VAR:-default}`, `${VAR-default}`, `${VAR:+alt}`, `${VAR+alt}`,
     /// `${VAR:?err}`/`${VAR?err}` (the variable, or empty) and `$$` for `$`.
-    static func interpolate(_ value: String, env: [String: String]) -> String {
+    /// A plain `$VAR` nothing sets is a warning.
+    private func interpolate(_ value: String, env: ComposeVariables) -> String {
         // Not strict: nothing throws.
-        (try? ComposeInterpolation.substitute(value, strict: false, lookup: { env[$0] })) ?? value
+        (try? ComposeInterpolation.substitute(
+            value, strict: false, lookup: { env[$0] }, unset: env.warnings.unset)) ?? value
     }
 
-    private func interpolate(_ value: String, env: [String: String]) -> String {
-        Self.interpolate(value, env: env)
-    }
-
-    private func parseService(name: String, raw: [String: Any], baseURL: URL, env: [String: String]) throws
+    private func parseService(name: String, raw: [String: Any], baseURL: URL, env: ComposeVariables) throws
         -> Micropod_V1_ComposeServiceSpec
     {
         var service = Micropod_V1_ComposeServiceSpec()
@@ -470,7 +507,7 @@ public struct ComposeService: @preconcurrency ComposeServing {
     /// appeared at. A bare `KEY` in `environment` takes its value from the
     /// project environment; with none it stays bare and still overrides the
     /// env files, as in docker compose.
-    private func resolveEnvironment(raw: [String: Any], baseURL: URL, env: [String: String]) throws -> [String] {
+    private func resolveEnvironment(raw: [String: Any], baseURL: URL, env: ComposeVariables) throws -> [String] {
         var explicit: [(key: String, value: String?)] = []
         switch raw["environment"] {
         case let dict as [String: Any]:
@@ -504,7 +541,7 @@ public struct ComposeService: @preconcurrency ComposeServing {
             // the project environment, then the service's `environment`.
             let lookup: (String) -> String? = { env[$0] ?? explicitValues[$0] }
             for entry in entries {
-                try ComposeEnvFile.load(entry, into: &resolved, lookup: lookup)
+                try ComposeEnvFile.load(entry, into: &resolved, lookup: lookup, unset: env.warnings.unset)
             }
         }
         for (key, value) in explicit {

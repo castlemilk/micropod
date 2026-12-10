@@ -16,6 +16,16 @@ enum ComposeCommands {
         }
     }
 
+    /// Parses the Compose file and prints what loading it warned about on
+    /// stderr, as docker compose prints WARN lines.
+    static func parse(_ url: URL, _ services: Services) async throws -> Micropod_V1_ComposeSpec {
+        let parsed = try await services.compose.parseWithWarnings(url: url)
+        for warning in parsed.warnings {
+            fputs("warning: \(warning)\n", stderr)
+        }
+        return parsed.spec
+    }
+
     static func resolveSpecPath(_ pathArg: String?) -> URL {
         let raw = pathArg ?? "docker-compose.yml"
         let url = URL(fileURLWithPath: raw)
@@ -36,7 +46,7 @@ enum ComposeCommands {
             valueFlags: ["--profile", "--name"],
             commandName: "compose up")
         let specURL = resolveSpecPath(parsed.positionals.first)
-        let spec = try await services.compose.parse(url: specURL)
+        let spec = try await parse(specURL, services)
         let profiles = Set(parsed.values("--profile").flatMap { $0.split(separator: ",").map(String.init) })
         let plan = try services.compose.plan(spec: spec, enabledProfiles: profiles)
         guard !plan.steps.isEmpty else {
@@ -55,7 +65,7 @@ enum ComposeCommands {
         let parsed = try parseArgs(args, boolFlags: [], valueFlags: [], commandName: "compose down")
         var composeName = parsed.positionals.first ?? ""
         if composeName.isEmpty, parsed.positionals.isEmpty {
-            let spec = try await services.compose.parse(url: resolveSpecPath(nil))
+            let spec = try await parse(resolveSpecPath(nil), services)
             composeName = spec.name
         }
         guard !composeName.isEmpty else {
@@ -95,7 +105,7 @@ enum ComposeCommands {
             boolFlags: [],
             valueFlags: ["--profile"],
             commandName: "compose config")
-        let spec = try await services.compose.parse(url: resolveSpecPath(parsed.positionals.first))
+        let spec = try await parse(resolveSpecPath(parsed.positionals.first), services)
         let profiles = Set(parsed.values("--profile"))
         let plan = try services.compose.plan(spec: spec, enabledProfiles: profiles)
         print("compose name: \(plan.composeName)")

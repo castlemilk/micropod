@@ -682,3 +682,126 @@ extension ComposeServiceTests {
         XCTAssertEqual(spec.services[0].environment, ["SHELL_VALUE=from-shell"])
     }
 }
+
+// MARK: - env_file errors and warnings
+
+extension ComposeServiceTests {
+    /// A malformed env file fails with its path and line number, never with
+    /// a value: env files hold secrets, and the error reaches CI logs.
+    func testEnvFileErrorsCarryNoValues() async throws {
+        let secret = "hunter2-s3cret"
+        let cases: [(name: String, format: String, contents: String, want: String)] = [
+            (
+                "unexpected character", "", "OK=1\nBAD!KEY=\(secret)\n",
+                "line 2: unexpected character \"!\" in a variable name"
+            ),
+            (
+                "unterminated quote", "", "OK=1\nKEY=\"\(secret)\nMORE=\(secret)\n",
+                "line 2: unterminated quoted value of KEY"
+            ),
+            ("raw without a name", "raw", "OK=1\n=\(secret)\n", "line 2: no variable name"),
+            ("raw key with whitespace", "raw", "\(secret) \(secret)=x\n", "line 1: variable name contains whitespace"),
+            ("raw line without =", "raw", "OK=1\n\n\(secret) \(secret)\n", "line 3: variable name contains whitespace"),
+        ]
+        for testCase in cases {
+            let format = testCase.format.isEmpty ? "" : ", format: \(testCase.format)"
+            let message = try await parseError(
+                """
+                services:
+                  web:
+                    image: nginx
+                    env_file: [{path: app.env\(format)}]
+                """, files: ["app.env": testCase.contents])
+            XCTAssertFalse(
+                message.contains("hunter2") || message.contains("s3cret"),
+                "\(testCase.name): the error quotes the file's value: \(message)")
+            XCTAssertTrue(message.contains(testCase.want), "\(testCase.name): \(message)")
+            XCTAssertTrue(message.contains("/app.env"), "\(testCase.name): names the path: \(message)")
+        }
+    }
+
+    /// In single quotes `\'` is an escaped quote and other backslashes stay:
+    /// compose-go v2.17.0 and Compose's documentation (`VAR='Let\'s go!'` is
+    /// `Let's go!`).
+    func testSingleQuotedEscapedQuote() async throws {
+        let env = try await environment(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: app.env
+            """, files: ["app.env": #"QUOTE='it\'s'"# + "\n" + #"BACKSLASH='a\b\n'"# + "\n"])
+        XCTAssertEqual(env, ["QUOTE=it's", #"BACKSLASH=a\b\n"#])
+    }
+
+    /// Exactly `env_file: [{path: x, required: false, format: raw}]`: read
+    /// when the file is there, skipped when it is not.
+    func testEnvFileOptionalRawExactForm() async throws {
+        let yaml = """
+            services:
+              web:
+                image: nginx
+                env_file: [{path: x, required: false, format: raw}]
+            """
+        let present = try await environment(yaml, files: ["x": "RAW=\"kept\" $NOT\n"])
+        XCTAssertEqual(present, [#"RAW="kept" $NOT"#])
+        let absent = try await environment(yaml, files: [:])
+        XCTAssertEqual(absent, [])
+    }
+
+    /// A plain `$VAR` or `${VAR}` nothing sets is docker compose's warning,
+    /// once per name and naming the variable only; a default is not warned.
+    func testUnsetVariablesAreWarnings() async throws {
+        let url = try envFileFixture(
+            """
+            services:
+              web:
+                image: nginx:${MICROPOD_TEST_UNSET_TAG}
+                env_file: app.env
+                environment:
+                  AGAIN: $MICROPOD_TEST_UNSET_TAG
+                  DEFAULTED: ${MICROPOD_TEST_UNSET_DEFAULTED:-fallback}
+            """,
+            files: ["app.env": "FROM_FILE=\"$MICROPOD_TEST_UNSET_IN_FILE\"\nALT=${MICROPOD_TEST_UNSET_ALT:+x}\n"])
+        let parsed = try await makeService().parseWithWarnings(url: url)
+        XCTAssertEqual(
+            parsed.warnings,
+            [
+                "The \"MICROPOD_TEST_UNSET_TAG\" variable is not set. Defaulting to a blank string.",
+                "The \"MICROPOD_TEST_UNSET_IN_FILE\" variable is not set. Defaulting to a blank string.",
+            ])
+        XCTAssertEqual(parsed.spec.services[0].image, "nginx:")
+    }
+
+    /// For this release a `.env` the env-file syntax rejects is a warning
+    /// (path and line number, no value) and is read line by line as before;
+    /// an `env_file` entry with the same text is an error.
+    func testMalformedDotEnvIsAWarningReadAsBefore() async throws {
+        let dotEnv = "TAG=1.27\nBAD!KEY=hunter2-s3cret\nAFTER=\"yes\"\n"
+        let url = try envFileFixture(
+            """
+            services:
+              web:
+                image: nginx:${TAG}
+                environment:
+                  AFTER: ${AFTER}
+            """, files: [".env": dotEnv])
+        let parsed = try await makeService().parseWithWarnings(url: url)
+        XCTAssertEqual(parsed.spec.services[0].image, "nginx:1.27")
+        XCTAssertEqual(parsed.spec.services[0].environment, [#"AFTER="yes""#], "read as before: quotes kept")
+        XCTAssertEqual(parsed.warnings.count, 1, "\(parsed.warnings)")
+        let warning = parsed.warnings.first ?? ""
+        XCTAssertTrue(warning.contains("/.env: line 2: unexpected character \"!\" in a variable name"), warning)
+        XCTAssertTrue(warning.contains("a later release"), warning)
+        XCTAssertFalse(warning.contains("hunter2") || warning.contains("s3cret"), warning)
+
+        let message = try await parseError(
+            """
+            services:
+              web:
+                image: nginx
+                env_file: app.env
+            """, files: ["app.env": dotEnv])
+        XCTAssertTrue(message.contains("line 2: unexpected character"), message)
+    }
+}

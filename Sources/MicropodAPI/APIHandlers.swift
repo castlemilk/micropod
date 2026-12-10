@@ -986,7 +986,8 @@ final class APIHandlers: Sendable {
                 let path = payload["path"] as? String ?? ""
                 guard !path.isEmpty else { return .json(400, ["error": "path is required"]) }
                 let url = URL(fileURLWithPath: path)
-                let spec = try await compose.parse(url: url)
+                let parsed = try await compose.parseWithWarnings(url: url)
+                let spec = parsed.spec
                 let profiles = Set(
                     (payload["profiles"] as? String ?? "").split(separator: ",").map {
                         $0.trimmingCharacters(in: .whitespaces)
@@ -996,7 +997,7 @@ final class APIHandlers: Sendable {
                 for try await line in compose.up(plan: plan) {
                     progress.append(line)
                 }
-                return .json(200, ["name": spec.name, "progress": progress])
+                return .json(200, ["name": spec.name, "progress": progress, "warnings": parsed.warnings])
 
             case ("compose", .post) where segments.count == 3 && segments[2] == "down":
                 let payload = try decodeBody(request.body)

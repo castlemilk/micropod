@@ -621,13 +621,15 @@ actor MCPServer {
 
             case "compose_up":
                 let url = URL(fileURLWithPath: args.string("path"))
-                let spec = try await compose.parse(url: url)
-                let plan = try compose.plan(spec: spec, enabledProfiles: Set(args.list("profiles")))
+                let parsed = try await compose.parseWithWarnings(url: url)
+                let plan = try compose.plan(spec: parsed.spec, enabledProfiles: Set(args.list("profiles")))
                 var lastLine = ""
                 for try await line in await compose.up(plan: plan) {
                     lastLine = line
                 }
-                return toolResult(id, lastLine.isEmpty ? "Compose up complete" : "Compose up complete — \(lastLine)")
+                let done = lastLine.isEmpty ? "Compose up complete" : "Compose up complete — \(lastLine)"
+                return toolResult(
+                    id, (parsed.warnings.map { "warning: \($0)" } + [done]).joined(separator: "\n"))
 
             case "compose_down":
                 try await compose.down(composeName: args.string("name"))

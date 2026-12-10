@@ -1,10 +1,37 @@
 import Foundation
 
 /// An env-file or interpolation failure, without the service it belongs to:
-/// the Compose parser adds that when it reports it.
+/// the Compose parser adds that when it reports it. A message names a file,
+/// a line number, a variable name or a single character, and never a value
+/// or a line: env files hold secrets, and these messages reach CI logs.
 struct ComposeEnvFileError: Error, Equatable, Sendable {
     let message: String
     init(_ message: String) { self.message = message }
+}
+
+/// What loading a Compose file raised without failing, in the order it was
+/// raised, as docker compose prints WARN lines.
+final class ComposeWarnings {
+    private(set) var messages: [String] = []
+    private var unsetNames: Set<String> = []
+
+    func add(_ message: String) { messages.append(message) }
+
+    /// A plain `$NAME` or `${NAME}` that nothing sets: docker compose's
+    /// warning, once per name. It names the variable only.
+    func unset(_ name: String) {
+        guard unsetNames.insert(name).inserted else { return }
+        messages.append("The \"\(name)\" variable is not set. Defaulting to a blank string.")
+    }
+}
+
+/// The variables a Compose file is interpolated with, and where an unset
+/// one is reported.
+struct ComposeVariables {
+    let values: [String: String]
+    let warnings: ComposeWarnings
+
+    subscript(key: String) -> String? { values[key] }
 }
 
 /// One `env_file` entry of a Compose service. The short syntax (a path or a
@@ -90,11 +117,13 @@ enum ComposeEnvFile {
     /// Reads one entry into `vars`; a later file's value replaces an earlier
     /// one. `lookup` is what interpolation and a bare `KEY` see first (the
     /// project environment, then the service's `environment`); values the
-    /// env files already set come after it.
+    /// env files already set come after it. `unset` hears each `$NAME` that
+    /// none of them sets.
     static func load(
         _ entry: ComposeEnvFileEntry,
         into vars: inout ComposeEnvironment,
-        lookup: (String) -> String?
+        lookup: (String) -> String?,
+        unset: (String) -> Void = { _ in }
     ) throws {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: entry.path, isDirectory: &isDirectory) else {
@@ -114,7 +143,7 @@ enum ComposeEnvFile {
         }
         do {
             switch entry.format {
-            case "", ".env": try parseDotEnv(text, into: &vars, lookup: lookup)
+            case "", ".env": try parseDotEnv(text, into: &vars, lookup: lookup, unset: unset)
             case "raw": try parseRaw(text, into: &vars, lookup: lookup)
             default: throw ComposeEnvFileError("unsupported env_file format \"\(entry.format)\"")
             }
@@ -135,12 +164,13 @@ enum ComposeEnvFile {
     static func parseDotEnv(
         _ text: String,
         into vars: inout ComposeEnvironment,
-        lookup: (String) -> String?
+        lookup: (String) -> String?,
+        unset: (String) -> Void = { _ in }
     ) throws {
         var src = Array(text.unicodeScalars)
         if src.first == "\u{FEFF}" { src.removeFirst() }
         var parser = DotEnvParser(src: src)
-        try parser.parse(into: &vars, lookup: lookup)
+        try parser.parse(into: &vars, lookup: lookup, unset: unset)
     }
 
     private struct DotEnvParser {
@@ -149,7 +179,11 @@ enum ComposeEnvFile {
 
         init(src: [Unicode.Scalar]) { self.src = src }
 
-        mutating func parse(into vars: inout ComposeEnvironment, lookup: (String) -> String?) throws {
+        mutating func parse(
+            into vars: inout ComposeEnvironment,
+            lookup: (String) -> String?,
+            unset: (String) -> Void
+        ) throws {
             var position = 0
             while let start = statementStart(from: position) {
                 let located = try locateKey(from: start)
@@ -162,7 +196,7 @@ enum ComposeEnvFile {
                     position = located.rest
                     continue
                 }
-                let extracted = try extractValue(from: located.rest) { name in
+                let extracted = try extractValue(of: key, from: located.rest, unset: unset) { name in
                     lookup(name) ?? vars.value(name)
                 }
                 vars.set(key, extracted.value)
@@ -218,10 +252,9 @@ enum ComposeEnvFile {
                     break
                 default:
                     guard Self.isLetterOrNumber(scalar) else {
-                        let firstLine = src[begin...].prefix { $0 != "\n" }
+                        // Not the line: it may be a value (a secret).
                         throw ComposeEnvFileError(
-                            "line \(line): unexpected character \"\(Character(scalar))\" in variable name "
-                                + "\"\(scalarString(firstLine))\"")
+                            "line \(line): unexpected character \"\(Character(scalar))\" in a variable name")
                     }
                 }
                 index += 1
@@ -234,10 +267,14 @@ enum ComposeEnvFile {
             return (scalarString(key[...]), inherited, rest)
         }
 
-        /// The value at `start` and where the next statement starts.
-        private mutating func extractValue(from start: Int, lookup: (String) -> String?) throws
-            -> (value: String, rest: Int)
-        {
+        /// The value of `key` at `start` and where the next statement starts.
+        private mutating func extractValue(
+            of key: String,
+            from start: Int,
+            unset: (String) -> Void,
+            lookup: (String) -> String?
+        ) throws -> (value: String, rest: Int) {
+            let startLine = line
             guard start < src.count, src[start] == "\"" || src[start] == "'" else {
                 var end = start
                 while end < src.count, src[end] != "\n" { end += 1 }
@@ -250,7 +287,7 @@ enum ComposeEnvFile {
                 }
                 while let last = value.last, last.properties.isWhitespace { value.removeLast() }
                 let expanded = try ComposeInterpolation.substitute(
-                    scalarString(value[...]), strict: true, lookup: lookup)
+                    scalarString(value[...]), strict: true, lookup: lookup, unset: unset)
                 return (expanded, min(end + 1, src.count))
             }
 
@@ -281,15 +318,18 @@ enum ComposeEnvFile {
                     index += 1
                     continue
                 }
+                // Single quotes: the text as written, but for the escaped
+                // quotes above (`'Let\'s go!'` is `Let's go!`, in compose-go
+                // and in Compose's documentation).
                 var value = scalarString(chars[...])
                 if quote == "\"" {
                     value = try ComposeInterpolation.substitute(
-                        Self.expandEscapes(value), strict: true, lookup: lookup)
+                        Self.expandEscapes(value), strict: true, lookup: lookup, unset: unset)
                 }
                 return (value, index + 1)
             }
-            let firstLine = src[start...].prefix { $0 != "\n" }
-            throw ComposeEnvFileError("line \(line): unterminated quoted value \(scalarString(firstLine))")
+            // The line the value starts on, and the key: not the value.
+            throw ComposeEnvFileError("line \(startLine): unterminated quoted value of \(key)")
         }
 
         /// Double-quoted escapes: \a \b \f \n \r \t \v \" \\, `\$` as a
@@ -397,7 +437,7 @@ enum ComposeEnvFile {
         }
         // A final line break ends the last line; it does not start another.
         if lines.last?.isEmpty == true { lines.removeLast() }
-        for rawLine in lines {
+        for (number, rawLine) in zip(1..., lines) {
             let line = rawLine.drop { $0.properties.isWhitespace }
             if line.isEmpty || line.first == "#" { continue }
             let key: String
@@ -409,11 +449,13 @@ enum ComposeEnvFile {
                 key = scalarString(line)
                 value = nil
             }
+            // Neither names the line or the key: without an `=` the "key" is
+            // the whole line, which may be a value (a secret).
             if key.isEmpty {
-                throw ComposeEnvFileError("no variable name on line '\(scalarString(line))'")
+                throw ComposeEnvFileError("line \(number): no variable name")
             }
             if key.unicodeScalars.contains(where: { $0 == " " || $0 == "\t" }) {
-                throw ComposeEnvFileError("variable '\(key)' contains whitespaces")
+                throw ComposeEnvFileError("line \(number): variable name contains whitespace")
             }
             if let value {
                 vars.set(key, value)
@@ -454,7 +496,15 @@ enum ComposeEnvFile {
 enum ComposeInterpolation {
     /// `strict` makes `${VAR:?error}` and `${VAR?error}` throw when the
     /// variable is missing; otherwise they resolve to what the variable holds.
-    static func substitute(_ value: String, strict: Bool, lookup: (String) -> String?) throws -> String {
+    /// `unset` hears each plain `$VAR` or `${VAR}` that `lookup` has no value
+    /// for (docker compose warns about those; a default or `?` form is not
+    /// reported).
+    static func substitute(
+        _ value: String,
+        strict: Bool,
+        lookup: (String) -> String?,
+        unset: (String) -> Void = { _ in }
+    ) throws -> String {
         guard value.unicodeScalars.contains("$") else { return value }
         let scalars = Array(value.unicodeScalars)
         var out = String.UnicodeScalarView()
@@ -485,7 +535,7 @@ enum ComposeInterpolation {
                 }
                 if close < scalars.count {
                     let expression = scalarString(scalars[(index + 2)..<close])
-                    let resolved = try resolve(expression, strict: strict, lookup: lookup)
+                    let resolved = try resolve(expression, strict: strict, lookup: lookup, unset: unset)
                     out.append(contentsOf: resolved.unicodeScalars)
                     index = close + 1
                     continue
@@ -497,7 +547,7 @@ enum ComposeInterpolation {
                     end += 1
                 }
                 let name = scalarString(scalars[(index + 1)..<end])
-                out.append(contentsOf: (lookup(name) ?? "").unicodeScalars)
+                out.append(contentsOf: named(name, lookup: lookup, unset: unset).unicodeScalars)
                 index = end
                 continue
             }
@@ -507,13 +557,26 @@ enum ComposeInterpolation {
         return String(out)
     }
 
-    private static func resolve(_ expression: String, strict: Bool, lookup: (String) -> String?) throws -> String {
+    private static func named(_ name: String, lookup: (String) -> String?, unset: (String) -> Void) -> String {
+        guard let value = lookup(name) else {
+            unset(name)
+            return ""
+        }
+        return value
+    }
+
+    private static func resolve(
+        _ expression: String,
+        strict: Bool,
+        lookup: (String) -> String?,
+        unset: (String) -> Void
+    ) throws -> String {
         let scalars = Array(expression.unicodeScalars)
         let nameEnd = scalars.firstIndex { !(isNameStart($0) || ("0"..."9").contains($0)) } ?? scalars.count
         guard nameEnd > 0 else { return lookup(expression) ?? "" }
         let name = scalarString(scalars[..<nameEnd])
         var rest = scalars[nameEnd...]
-        if rest.isEmpty { return lookup(name) ?? "" }
+        if rest.isEmpty { return named(name, lookup: lookup, unset: unset) }
         let colon = rest.first == ":"
         if colon { rest = rest.dropFirst() }
         guard let operation = rest.first, operation == "-" || operation == "+" || operation == "?" else {
@@ -524,14 +587,15 @@ enum ComposeInterpolation {
         let present = colon ? (value?.isEmpty == false) : value != nil
         switch operation {
         case "-":
-            return present ? (value ?? "") : try substitute(argument, strict: strict, lookup: lookup)
+            return present
+                ? (value ?? "") : try substitute(argument, strict: strict, lookup: lookup, unset: unset)
         case "+":
-            return present ? try substitute(argument, strict: strict, lookup: lookup) : ""
+            return present ? try substitute(argument, strict: strict, lookup: lookup, unset: unset) : ""
         default:
             if present || !strict { return value ?? "" }
-            let message = try substitute(argument, strict: false, lookup: lookup)
+            // The message as written, not interpolated (as compose-go).
             throw ComposeEnvFileError(
-                "required variable \(name) is missing a value" + (message.isEmpty ? "" : ": \(message)"))
+                "required variable \(name) is missing a value" + (argument.isEmpty ? "" : ": \(argument)"))
         }
     }
 

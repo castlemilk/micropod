@@ -379,12 +379,18 @@ extension APIHandlers {
             case "ComposeUp":
                 let req = try decodeStreamRequest(Micropod_V1_ComposeUpRequest.self, body, binary: useBinaryProto)
                 try check(req)
-                let spec = try await compose.parse(url: URL(fileURLWithPath: req.path))
+                let parsed = try await compose.parseWithWarnings(url: URL(fileURLWithPath: req.path))
+                let spec = parsed.spec
                 let plan = try compose.plan(spec: spec, enabledProfiles: Set(req.profiles))
                 let name = spec.name
+                let warnings = parsed.warnings
                 let events = AsyncThrowingStream<Micropod_V1_ComposeUpEvent, Error> { cont in
                     Task {
                         do {
+                            // Loading's warnings lead the progress lines.
+                            for warning in warnings {
+                                cont.yield(.with { $0.line = "warning: \(warning)" })
+                            }
                             for try await line in compose.up(plan: plan) {
                                 cont.yield(.with { $0.line = line })
                             }
