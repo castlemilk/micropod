@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Five layers from Apple Silicon EL1 to multi-tenant CI</title>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #f9fafc;
+      color: #1b1f2e;
+      font-family: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
+      padding: 40px 28px;
+      line-height: 1.5;
+    }
+    .sheet { max-width: 960px; margin: 0 auto; }
+    .eyebrow {
+      font-family: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: #546076;
+      margin-bottom: 6px;
+    }
+    h1 {
+      font-family: 'Instrument Serif', Georgia, serif;
+      font-size: 28px;
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      color: #1b1f2e;
+      margin-bottom: 6px;
+    }
+    .sub {
+      font-size: 13px;
+      color: #4a5568;
+      margin-bottom: 20px;
+      max-width: 72ch;
+    }
+    .diagram-scroll {
+      overflow-x: auto;
+      border: 1px solid rgba(27,31,46,0.12);
+      border-radius: 6px;
+      background: #f9fafc;
+    }
+    .diagram-scroll svg {
+      display: block;
+      width: 100%;
+      min-width: 960px;
+      height: auto;
+    }
+  </style>
+</head>
+<body>
+  <main class="sheet">
+    <div class="eyebrow">MODELLING · ISOLATION LAYERS</div>
+    <h1>Five layers from Apple Silicon EL1 to multi-tenant CI</h1>
+    <p class="sub">Shared container engines, ephemeral HVF sandboxes, and persistent Linux VMs all ride the same Rust VMM and paravirtualised Virtio plane.</p>
+    <div class="diagram-scroll">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 472" width="960" height="472" role="img" aria-labelledby="layers-isolation-stack-title layers-isolation-stack-desc">
+  <title id="layers-isolation-stack-title">Micropod Five-Layer Virtualisation and Isolation Stack</title>
+  <desc id="layers-isolation-stack-desc">Stacked five-layer architecture from Apple Silicon Hypervisor.framework and APFS primitives up through micropod-vmm, the focal Virtio paravirtualisation plane, the three workload modes, and multi-tenant policy.</desc>
+  <defs>
+    <marker id="lyr-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#4a5568"/>
+    </marker>
+    <marker id="lyr-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#1d5fe0"/>
+    </marker>
+    <marker id="lyr-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#0f766e"/>
+    </marker>
+    <marker id="lyr-arrow-open" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polyline points="0 0, 8 3, 0 6" fill="none" stroke="#4a5568" stroke-width="1.2"/>
+    </marker>
+  </defs>
+  <rect width="100%" height="100%" fill="#f9fafc"/>
+
+  <!-- Left abstraction axis -->
+  <line x1="60" y1="388" x2="60" y2="48" stroke="#4a5568" stroke-width="1.2" marker-end="url(#lyr-arrow)"/>
+  <rect x="20" y="208" width="80" height="16" rx="2" fill="#f9fafc"/>
+  <text x="60" y="219" fill="#546076" font-size="7" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle" letter-spacing="0.12em">ABSTRACTION</text>
+
+  <!-- Five horizontal layers -->
+  <rect x="108" y="32" width="820" height="64" rx="6" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
+  <rect x="124" y="54" width="32" height="20" rx="2" fill="#f9fafc" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
+  <text x="140" y="67" fill="#546076" font-size="9" font-weight="600" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">L5</text>
+  <text x="172" y="69" fill="#1b1f2e" font-size="14" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif">Multi-Tenant Policy & Interfaces</text>
+  <text x="912" y="68" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="end">Per-family Docker sockets · scoped tags · 84 MCP tools · Cuttlefish drain</text>
+  <rect x="108" y="108" width="820" height="64" rx="6" fill="#f1f4f8" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
+  <rect x="124" y="130" width="32" height="20" rx="2" fill="#f9fafc" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
+  <text x="140" y="143" fill="#546076" font-size="9" font-weight="600" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">L4</text>
+  <text x="172" y="145" fill="#1b1f2e" font-size="14" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif">Three Workload Execution Modes</text>
+  <text x="912" y="144" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="end">Shared HVF Engine (1,000 pods) · HVF Sandbox (171.7 ms) · micropod vm (154 ms)</text>
+  <rect x="108" y="184" width="820" height="64" rx="6" fill="rgba(29,95,224,0.07)" stroke="#1d5fe0" stroke-width="1.5"/>
+  <rect x="124" y="206" width="32" height="20" rx="2" fill="#f9fafc" stroke="rgba(29,95,224,0.45)" stroke-width="0.8"/>
+  <text x="140" y="219" fill="#1d5fe0" font-size="9" font-weight="600" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">L3</text>
+  <text x="172" y="221" fill="#1b1f2e" font-size="14" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif">Paravirtualised Virtio Plane</text>
+  <text x="912" y="220" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="end">VirtioConsole hvc0 (236 exits) · 4Q VirtioBlk · TSO4 eth0 · 1Q VirtioFs · vsock</text>
+  <rect x="108" y="260" width="820" height="64" rx="6" fill="#f1f4f8" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
+  <rect x="124" y="282" width="32" height="20" rx="2" fill="#f9fafc" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
+  <text x="140" y="295" fill="#546076" font-size="9" font-weight="600" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">L2</text>
+  <text x="172" y="297" fill="#1b1f2e" font-size="14" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif">Rust VMM Core (micropod-vmm)</text>
+  <text x="912" y="296" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="end">Coalesced GICv3 · kqueue idle (27.5/s) · PL031 RTC · mincore(2) sparse RAM</text>
+  <rect x="108" y="336" width="820" height="64" rx="6" fill="#f9fafc" stroke="rgba(27,31,46,0.24)" stroke-width="1"/>
+  <rect x="124" y="358" width="32" height="20" rx="2" fill="#f9fafc" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
+  <text x="140" y="371" fill="#546076" font-size="9" font-weight="600" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="middle">L1</text>
+  <text x="172" y="373" fill="#1b1f2e" font-size="14" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, sans-serif">Apple Silicon & APFS Primitives</text>
+  <text x="912" y="372" fill="#4a5568" font-size="9" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" text-anchor="end">Hypervisor.framework EL1/EL0 · 16 KiB pages · clonefile(2) 10.7 ms CoW fork</text>
+
+  <!-- Horizontal bottom legend -->
+  <line x1="28" y1="428" x2="932" y2="428" stroke="rgba(27,31,46,0.12)" stroke-width="0.8"/>
+  <text x="28" y="449" fill="#546076" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace" letter-spacing="0.14em">LEGEND</text>
+  <rect x="112" y="440" width="16" height="12" rx="3" fill="rgba(29,95,224,0.07)" stroke="#1d5fe0" stroke-width="1.2"/>
+  <text x="136" y="449" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">Focal Virtio speed layer</text>
+  <line x1="308" y1="446" x2="328" y2="446" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="336" y="449" fill="#4a5568" font-size="8" font-family="'Geist Mono', ui-monospace, SFMono-Regular, monospace">One binary serves all 3 modes</text>
+</svg>
+    </div>
+  </main>
+</body>
+</html>

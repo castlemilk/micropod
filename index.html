@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Micropod | Linux containers on Apple Silicon</title>
-  <meta name="description" content="Manage Linux containers on an Apple Silicon Mac with Micropod. Check the macOS and Apple container CLI requirements and read the v0.12.6 release notes for manual installation." />
+  <title>Micropod | Sub-100 ms Linux VMs &amp; containers on Apple Silicon</title>
+  <meta name="description" content="One rootless Rust Hypervisor.framework VMM for Apple Silicon: shared Docker, Compose and BuildKit engine, 171.7 ms ephemeral sandboxes, persistent APFS-cloned Linux VMs, and 84 MCP tools." />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://castlemilk.github.io/micropod/" />
   <link rel="icon" type="image/png" href="icon.png" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://castlemilk.github.io/micropod/" />
-  <meta property="og:title" content="Micropod | Linux containers on Apple Silicon" />
-  <meta property="og:description" content="Manage Linux containers on an Apple Silicon Mac with Micropod. Check the macOS and Apple container CLI requirements and read the v0.12.6 release notes for manual installation." />
+  <meta property="og:title" content="Micropod | Sub-100 ms Linux VMs &amp; containers on Apple Silicon" />
+  <meta property="og:description" content="One native Rust Hypervisor.framework VMM driving shared containers, 171.7 ms sandboxes, persistent APFS-cloned Linux VMs, and multi-tenant CI rigs on macOS." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./site.css" />
 </head>
 <body>
@@ -27,146 +27,409 @@
         <span>Micropod</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
-        <a class="nav-mobile-hide" href="#features">Features</a>
+        <a class="nav-mobile-hide" href="#architecture">Architecture</a>
+        <a class="nav-mobile-hide" href="#features">Capabilities</a>
         <a href="benchmarks/">Benchmarks</a>
         <a href="docs/">Docs</a>
         <a class="nav-optional" href="api/">API</a>
         <a href="blog/">Blog</a>
-        <a class="nav-optional" href="#agents">Agents</a>
         <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
   </header>
 
   <main id="main">
-    <section class="hero field-band">
+    <!-- Hero Stage: Crisp copy + Interactive Anatomy VMM Governor Rig -->
+    <section class="hero field-band" data-enter>
       <div class="container hero-grid">
         <div class="hero-copy">
-          <h1>Linux containers on Apple Silicon</h1>
-          <p class="lead">Micropod v0.12.6 requires macOS 26 or later. To run containers, use Apple’s <code>container</code> CLI 1.2.x or later (tested with 1.3.1).</p>
-          <p class="muted">The stable updater lists this version as a notice only. Before a manual installation, stop Micropod workloads and quit the app.</p>
+          <a class="hero-notice" href="https://github.com/castlemilk/micropod/releases/latest" target="_blank" rel="noopener">
+            <span class="hero-dot" aria-hidden="true"></span>
+            <span>v0.21.0 · Signed &amp; notarized · macOS 26+ Apple Silicon</span>
+          </a>
+          <h1>Sub-100 ms Linux VMs &amp; containers on Apple Silicon</h1>
+          <p class="lead">One native Rust <code>Hypervisor.framework</code> VMM drives your shared Docker, Compose and BuildKit engine, 171.7 ms ephemeral sandboxes, and persistent APFS-cloned Linux VMs.</p>
+
           <div class="hero-actions">
-            <a class="key key--primary" href="https://github.com/castlemilk/micropod/releases/tag/v0.12.6">Read v0.12.6 release notes</a>
-            <a class="key" href="benchmarks/">Read benchmarks</a>
+            <a class="key key--primary" href="https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg">Download Micropod.dmg</a>
+            <a class="key" href="benchmarks/">Explore benchmarks</a>
           </div>
+
+          <div class="cmd-chip">
+            <code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash</code>
+            <button class="cmd-copy" type="button" data-copy="install-cmd">Copy</button>
+          </div>
+
+          <details class="expander expander--inline">
+            <summary>
+              <span class="expander-left">
+                <span class="expander-chev" aria-hidden="true">▸</span>
+                <span>Platform requirements, verification &amp; update channel</span>
+              </span>
+              <span class="expander-tag">macOS 26+ · arm64</span>
+            </summary>
+            <div class="expander-body">
+              <p>Requires an Apple Silicon Mac running macOS 26 or later. The release tarball bundles the signed <code>micropod-vmm</code> binary (with the hypervisor entitlement), Linux <code>7.3.5</code> kernel, initrd, and offline OCI tools — no Docker Desktop or external VM runtime required.</p>
+              <p>Installations verify the Ed25519-signed <code>release-manifest.json</code> and update through the <a href="appcast.xml">Sparkle stable feed</a>. Optional per-container Apple <code>container</code> CLI integration remains available via <code>micropod runtime enable apple</code>.</p>
+            </div>
+          </details>
         </div>
 
-        <aside class="graphite engine-pane" aria-label="Measured HVF engine telemetry on Apple M5 Max">
-          <div class="engine-bar">
-            <span class="engine-title">micropod-hvf</span>
-            <span class="engine-status">HVF + containerd 2.2</span>
+        <aside class="rig-card" id="vmm-rig" aria-label="Interactive isometric HVF VMM test bench">
+          <div class="rig-head">
+            <span class="rig-head-title">Fig 1 · HVF VMM Governor Rig</span>
+            <a href="diagrams/anatomy-vmm-rig.html" target="_blank" rel="noopener">Open full bench ↗</a>
           </div>
-          <div class="engine-kpis">
-            <div class="kpi-cell">
-              <span class="kpi-val">271 ms</span>
-              <span class="kpi-lbl">Cold boot</span>
-            </div>
-            <div class="kpi-cell">
-              <span class="kpi-val">10.7 ms</span>
-              <span class="kpi-lbl">CoW fork</span>
-            </div>
-            <div class="kpi-cell">
-              <span class="kpi-val">53/s</span>
-              <span class="kpi-lbl">Starts</span>
-            </div>
-            <div class="kpi-cell">
-              <span class="kpi-val">7 MiB</span>
-              <span class="kpi-lbl">Idle RAM</span>
+          <div class="rig-stage-wrap">
+            <div class="iso">
+              <div class="iso-stage" tabindex="0" role="slider" aria-label="HVF VMM test bench: hover or use arrow keys to sweep measured workload profiles" aria-valuemin="0" aria-valuemax="3" aria-valuenow="2">
+                <div data-iso-svg-host></div>
+              </div>
             </div>
           </div>
-          <table class="engine-table">
-            <thead>
-              <tr>
-                <th>Workload</th>
-                <th class="num">Measured</th>
-                <th class="num">vs OrbStack</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Virtio-FS readdir</td>
-                <td class="num">6.98 µs</td>
-                <td class="num highlight">11.1x</td>
-              </tr>
-              <tr>
-                <td>Postgres + Ryuk</td>
-                <td class="num">863 ms</td>
-                <td class="num highlight">3.22x</td>
-              </tr>
-              <tr>
-                <td>Full CI edit</td>
-                <td class="num">5.65 s</td>
-                <td class="num highlight">3.99x</td>
-              </tr>
-              <tr>
-                <td>Published TCP</td>
-                <td class="num">11.4 GiB/s</td>
-                <td class="num highlight">+51%</td>
-              </tr>
-              <tr>
-                <td>1,000 live pods</td>
-                <td class="num">0.7 s extra</td>
-                <td class="num highlight">0 errors</td>
-              </tr>
-            </tbody>
-          </table>
-          <div class="engine-foot">
-            <span>Apple M5 Max, 128 GB</span>
-            <span>Docker + Connect + 81 MCP tools</span>
+          <div class="rig-controls" role="group" aria-label="Select measured VMM workload">
+            <button class="rig-pill" type="button" data-rig-mode="0" aria-pressed="false">
+              <span>Fsync MQ=4</span>
+              <strong>87.9k IOPS</strong>
+            </button>
+            <button class="rig-pill" type="button" data-rig-mode="1" aria-pressed="false">
+              <span>eth0 TSO4</span>
+              <strong>7.2 GiB/s</strong>
+            </button>
+            <button class="rig-pill rig-pill--active" type="button" data-rig-mode="2" aria-pressed="true">
+              <span>Cold Boot</span>
+              <strong>98.4 ms</strong>
+            </button>
+            <button class="rig-pill" type="button" data-rig-mode="3" aria-pressed="false">
+              <span>Idle WFI</span>
+              <strong>27.5/s</strong>
+            </button>
+          </div>
+          <div class="rig-foot">
+            <span>Apple M5 Max · 16 KiB pages</span>
+            <span class="rig-readout" data-readout>hvc0 boot · 98.4 ms quiet · 236 MMIO exits (154×)</span>
           </div>
         </aside>
       </div>
     </section>
 
-    <section class="band" id="features">
+    <!-- Band 2: Interactive Performance Overview + Bklit-Style Charts -->
+    <section class="band" id="performance">
       <div class="container">
         <div class="band-head">
-          <h2>Core capabilities</h2>
-          <p>Shared Docker engine, isolated VM sandboxes, persistent Linux VMs, GitHub runners, and persistent caches in one binary.</p>
+          <h2>Measured on Apple Silicon</h2>
+          <p>Paired A/B runs on an Apple M5 Max comparing Micropod’s Rust HVF VMM against OrbStack 2.2.5, Apple VZ, and Micropod v0.20.0.</p>
+        </div>
+
+        <div class="figure-strip">
+          <div class="figure-cell">
+            <span class="figure-num">98.4 <span class="figure-unit">ms</span></span>
+            <span class="figure-cap">Quiet cold Linux 7.3.5 boot (236 MMIO exits)</span>
+          </div>
+          <div class="figure-cell">
+            <span class="figure-num">10.7 <span class="figure-unit">ms</span></span>
+            <span class="figure-cap">APFS CoW VM fork to Docker <code>/_ping</code></span>
+          </div>
+          <div class="figure-cell">
+            <span class="figure-num">11.1<span class="figure-unit">×</span></span>
+            <span class="figure-cap">Faster Virtio-FS <code>readdir</code> than OrbStack</span>
+          </div>
+          <div class="figure-cell">
+            <span class="figure-num">7.2 <span class="figure-unit">GiB/s</span></span>
+            <span class="figure-cap">1-stream <code>eth0</code> TCP download (<code>GUEST_TSO4</code>)</span>
+          </div>
+        </div>
+
+        <div class="bklit-grid" style="margin-top: var(--space-xl)">
+          <div class="bklit-card bklit-card--wide">
+            <div class="bklit-head">
+              <div>
+                <h3 class="bklit-title">VMM overhead eliminated (paired A/B vs v0.20.0)</h3>
+                <p class="bklit-sub">Inner Cobalt arc shows remaining fraction against the 100% baseline outer ring. Hover any gauge for exact before/after receipts.</p>
+              </div>
+            </div>
+            <div id="landing-rings"></div>
+          </div>
+
+          <div class="bklit-card">
+            <div class="bklit-head">
+              <div>
+                <h3 class="bklit-title">Containers, Virtio-FS &amp; Sandboxes</h3>
+                <p class="bklit-sub">Lower is faster · hover rows to isolate, click legend pills to filter.</p>
+              </div>
+              <div class="bklit-legend" id="landing-latency-legend"></div>
+            </div>
+            <div class="bklit-svg-wrap" id="landing-latency-chart"></div>
+          </div>
+
+          <div class="bklit-card">
+            <div class="bklit-head">
+              <div>
+                <h3 class="bklit-title">I/O &amp; Networking Throughput</h3>
+                <p class="bklit-sub">Higher is faster · paired M5 Max captures across disk and TCP.</p>
+              </div>
+              <div class="bklit-legend" id="landing-thru-legend"></div>
+            </div>
+            <div class="bklit-svg-wrap" id="landing-thru-chart"></div>
+          </div>
+        </div>
+
+        <details class="expander" style="margin-top: var(--space-lg)">
+          <summary>
+            <span class="expander-left">
+              <span class="expander-chev" aria-hidden="true">▸</span>
+              <span>Measurement methodology, host load &amp; honest caveats</span>
+            </span>
+            <span class="expander-tag">Apple M5 Max · 128 GB · macOS 26.5.1</span>
+          </summary>
+          <div class="expander-body">
+            <p>All December 10 VMM, sandbox, and persistent VM metrics were captured on Gamma (18-core Apple M5 Max, 128 GB RAM, macOS 26.5.1, Linux <code>7.3.5-micropod-cc</code> with 16 KiB pages) comparing <code>v0.20.0</code> (<code>c6dbe1837</code>) against <code>perf/vmm-linux-vms</code> (<code>77356ad78</code>), with raw JSON receipts in <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-10/hvf-vmm-and-linux-vms.json" target="_blank" rel="noopener">docs/benchmarks/2026-12-10/</a>.</p>
+            <p>Where workloads trade off: single-stream <code>eth0</code> upload stayed flat (-2.0%), default <code>VirtioFs</code> stays at 1 queue because 4 queues regressed parallel metadata walks by 79% under lock contention, <code>micropod sandbox</code> falls back to Apple VZ for host MITM TLS / <code>--rootless-docker</code>, and for stock <code>kind</code> Docker Desktop and Colima were within a second of Micropod. See all 10 caveats and every receipt on the <a href="benchmarks/">full benchmarks page</a>.</p>
+          </div>
+        </details>
+
+        <div class="hero-actions" style="margin-top: var(--space-lg)">
+          <a class="key" href="benchmarks/">Inspect all 9 benchmark suites</a>
+          <a class="ledger-link" href="https://github.com/castlemilk/micropod/blob/master/docs/performance.md" target="_blank" rel="noopener">Read docs/performance.md ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 3: Architecture & Inner-Workings Studio (4 verified diagram-design schematics) -->
+    <section class="band band--tinted" id="architecture">
+      <div class="container">
+        <div class="band-head">
+          <h2>Architecture &amp; inner workings</h2>
+          <p>Every subsystem from macOS host sockets and APFS through the Rust HVF VMM to Linux 7.3.5, drawn directly from the production datapath.</p>
+        </div>
+
+        <div class="arch-studio">
+          <div class="tray" role="tablist" aria-label="Architecture and modelling schematics">
+            <button class="key key--compact key--pressed" type="button" role="tab" aria-selected="true" aria-controls="arch-panel-hvf" data-arch-tab="arch-hvf-topology">HVF VMM Topology</button>
+            <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="arch-panel-layers" data-arch-tab="layers-isolation-stack">Isolation Stack</button>
+            <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="arch-panel-vfs" data-arch-tab="seq-virtiofs-coherence">Virtio-FS Coherence</button>
+            <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="arch-panel-cf" data-arch-tab="arch-cuttlefish-multitenant">Multi-Tenant CI &amp; Caches</button>
+          </div>
+
+          <div class="arch-panel" id="arch-panel-hvf" role="tabpanel">
+            <div class="arch-frame">
+              <div class="arch-frame-bar">
+                <span><strong>Architecture</strong> · macOS Host ↔ Rust HVF VMM ↔ Linux 7.3.5 Guest</span>
+                <a class="ledger-link" href="diagrams/arch-hvf-topology.html" target="_blank" rel="noopener">Open standalone SVG ↗</a>
+              </div>
+              <div class="arch-svg-host" data-diagram-slot="arch-hvf-topology"></div>
+            </div>
+            <div class="arch-notes">
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot"></span>Rust VMM Core</div>
+                <h3>Zero Virtualization.framework indirection</h3>
+                <p><code>micropod-vmm</code> talks straight to Apple’s <code>Hypervisor.framework</code>: coalesced GICv3 SPIs, batched <code>VirtioConsole hvc0</code> (236 boot exits vs 36,460 on PL011), ARM <code>PL031</code> RTC, and event-driven <code>kqueue</code> idle wait.</p>
+              </div>
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot arch-note-dot--teal"></span>Multi-Queue Datapath</div>
+                <h3>Parallel block + TSO4 networking</h3>
+                <p>4-queue <code>VirtioBlk</code> decouples random reads from <code>fsync</code> barriers (87.9k IOPS), while <code>GUEST_TSO4</code> + <code>MRG_RXBUF</code> pushes single-stream guest TCP downloads to 7,200 MiB/s.</p>
+              </div>
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot arch-note-dot--ink"></span>Guest Init &amp; Engine</div>
+                <h3>Direct to containerd &amp; vsock exec</h3>
+                <p><code>mp-hvf-init</code> boots straight into <code>containerd 2.2</code> + BuildKit or persistent VM exec mode with no systemd wait, zero-spool arm64 image loads, and 16.7 ms CLI exec.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="arch-panel" id="arch-panel-layers" role="tabpanel" hidden>
+            <div class="arch-frame">
+              <div class="arch-frame-bar">
+                <span><strong>Layer Stack</strong> · Five abstraction tiers from Apple Silicon EL1 to policy</span>
+                <a class="ledger-link" href="diagrams/layers-isolation-stack.html" target="_blank" rel="noopener">Open standalone SVG ↗</a>
+              </div>
+              <div class="arch-svg-host" data-diagram-slot="layers-isolation-stack"></div>
+            </div>
+            <div class="arch-notes">
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot"></span>L3 · Focal Plane</div>
+                <h3>One Virtio fabric across all workloads</h3>
+                <p>Whether you run 1,000 shared Docker containers, an ephemeral 171.7 ms sandbox, or a persistent Debian VM, every workload inherits the same Virtio-FS, 4Q block, and TSO4 network optimisations.</p>
+              </div>
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot arch-note-dot--teal"></span>L1–L2 · Silicon + VMM</div>
+                <h3>16 KiB host-matched pages</h3>
+                <p>Matching Linux’s 16 KiB page size to Apple Silicon halves page-table walks and aligns <code>mincore(2)</code> sparse RAM snapshots cleanly with APFS <code>clonefile(2)</code> extents.</p>
+              </div>
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot arch-note-dot--ink"></span>L5 · Clean Escape Hatch</div>
+                <h3>Automatic Apple VZ fallback</h3>
+                <p>When a sandbox requests host-side TLS MITM secret substitution or <code>--rootless-docker</code>, the control plane transparently routes that single run to Apple VZ.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="arch-panel" id="arch-panel-vfs" role="tabpanel" hidden>
+            <div class="arch-frame">
+              <div class="arch-frame-bar">
+                <span><strong>Sequence · ALT Coherence</strong> · Warm FUSE keep-cache vs live kqueue invalidation</span>
+                <a class="ledger-link" href="diagrams/seq-virtiofs-coherence.html" target="_blank" rel="noopener">Open standalone SVG ↗</a>
+              </div>
+              <div class="arch-svg-host" data-diagram-slot="seq-virtiofs-coherence"></div>
+            </div>
+            <div class="arch-notes">
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot"></span>Warm Path · 6.98 µs</div>
+                <h3>Linux page cache stays hot</h3>
+                <p><code>FOPEN_KEEP_CACHE</code> lets repeated <code>git status</code>, <code>go build</code>, and <code>readdir</code> calls resolve inside Linux memory without crossing the VM boundary — 11.1× faster than OrbStack.</p>
+              </div>
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot arch-note-dot--teal"></span>Host Edit · 1.33 ms</div>
+                <h3>Zero .fseventsd clutter</h3>
+                <p>Live <code>kqueue</code> and <code>FSEvents</code> watchers stream targeted <code>FUSE_NOTIFY_INVAL_INODE</code> packets on host edits and atomic renames (4/4 POSIX checks vs OrbStack’s 3/4).</p>
+              </div>
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot arch-note-dot--ink"></span>1-Queue Default</div>
+                <h3>Why 1Q beat 4Q by 79%</h3>
+                <p>Profiling proved 4 VirtioFs queues bounced <code>Mutex&lt;FsCore&gt;</code> cache lines on parallel metadata walks. Keeping 1 queue by default turned it into a −12.7% win (opt-in <code>N</code> via env).</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="arch-panel" id="arch-panel-cf" role="tabpanel" hidden>
+            <div class="arch-frame">
+              <div class="arch-frame-bar">
+                <span><strong>Multi-Tenant Rig</strong> · Scoped family sockets &amp; 15-tool CoW caches</span>
+                <a class="ledger-link" href="diagrams/arch-cuttlefish-multitenant.html" target="_blank" rel="noopener">Open standalone SVG ↗</a>
+              </div>
+              <div class="arch-svg-host" data-diagram-slot="arch-cuttlefish-multitenant"></div>
+            </div>
+            <div class="arch-notes">
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot"></span>Delegated Sockets</div>
+                <h3>0 of 2 neighbour visibility</h3>
+                <p>Each CI job gets its own family Docker socket: <code>docker ps -a</code> and <code>docker rm -f</code> cannot see or kill another job’s containers or <code>kind</code> nodes, and child resources reap automatically on exit.</p>
+              </div>
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot arch-note-dot--teal"></span>Volatile CoW PRs</div>
+                <h3>Untrusted forks never poison cache</h3>
+                <p>Trusted main-branch runs write directly to <code>caches.ext4</code> across 15 ecosystems; fork PRs mount sealed read-only lowerdirs under volatile <code>overlayfs</code> (0.35 s fresh Go job vs 4.88 s cold).</p>
+              </div>
+              <div class="arch-note">
+                <div class="arch-note-kicker"><span class="arch-note-dot arch-note-dot--ink"></span>Cuttlefish Upgrades</div>
+                <h3>Atomic drain &amp; swap</h3>
+                <p>Signed updates stage while jobs run, drain cleanly through Cuttlefish, and swap <code>Micropod.app</code> atomically via <code>renamex_np</code> with automatic health-gate rollback.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 4: Hairline Interactive Isometric APFS CoW Fork Explorer -->
+    <section class="band" id="cow-fork">
+      <div class="container">
+        <div class="band-head">
+          <h2>10.7 ms APFS copy-on-write forks</h2>
+          <p>Save only resident dirty pages with <code>mincore(2)</code>, clone the root disk with <code>clonefile(2)</code>, and resume warm workers in milliseconds.</p>
+        </div>
+
+        <div class="cow-split">
+          <div class="pillar-facts">
+            <h3>Shared snapshot base, isolated worker deltas</h3>
+            <p>Booting a fresh kernel for every CI job or sandbox burns seconds of CPU and duplicates hundreds of megabytes of page cache. Micropod saves a sparse memory image (<code>258.9 MiB</code> out of a 4 GiB VM in <code>166.3 ms</code>) and maps it copy-on-write into every forked worker.</p>
+            <ul class="fact-list">
+              <li><span class="fact-k">Serial APFS CoW fork</span><span class="fact-v">10.68 ms to Docker /_ping</span></li>
+              <li><span class="fact-k">5-way parallel fan-out</span><span class="fact-v">184.70 ms total wall (5/5)</span></li>
+              <li><span class="fact-k">Persistent VM snapshot</span><span class="fact-v">26.6 ms metadata-only clone</span></li>
+              <li><span class="fact-k">1,000 live containers</span><span class="fact-v">~7 MiB idle guest RAM each</span></li>
+            </ul>
+            <div class="graphite code-pane">
+<pre><span class="c-dim"># Instant APFS CoW snapshot and independent clone</span>
+$ micropod vm snapshot devbox clean
+<span class="c-ok">saved</span>   devbox@clean  26.6ms  apfs-clonefile
+
+$ micropod vm clone devbox worker-04 --snapshot clean
+<span class="c-ok">ready</span>   worker-04     4 vCPU  2 GiB  exec=16.7ms</pre>
+            </div>
+          </div>
+
+          <div class="hl-card" id="cow-fork-card">
+            <div class="hl-bar">
+              <span>cow-fork · hover slabs to inspect APFS CoW fan</span>
+              <span class="hl-read" data-hl-read>rest</span>
+            </div>
+            <div class="hl-stage-box">
+              <div data-hairline data-hairline-theme="light">
+                <svg viewBox="0 0 400 320" data-hl-svg role="img" aria-label="Isometric stack of seven APFS copy-on-write worker slabs above one shared base snapshot platen"></svg>
+              </div>
+            </div>
+            <div class="hl-controls">
+              <label class="hl-slider-group">
+                <span>Stagger</span>
+                <input type="range" min="0" max="100" value="50" data-hl-slider aria-label="Fork stagger delay in milliseconds" />
+                <span data-hl-slider-val>40 ms</span>
+              </label>
+              <div class="hl-actions">
+                <button class="key key--compact" type="button" data-hl-play aria-pressed="false">Play tour</button>
+                <a class="ledger-link" href="diagrams/hairline-cow-fork.html" target="_blank" rel="noopener">Standalone ↗</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Band 5: Core Capabilities Switcher -->
+    <section class="band band--tinted" id="features">
+      <div class="container">
+        <div class="band-head">
+          <h2>Five workloads, one binary</h2>
+          <p>Shared Docker engine, isolated VM sandboxes, persistent Linux VMs, GitHub runners, and 15-ecosystem caches without YAML boilerplate.</p>
         </div>
 
         <div class="tray" role="tablist" aria-label="Micropod core capabilities">
-          <button class="key key--compact key--pressed" type="button" role="tab" aria-selected="true" aria-controls="panel-engine" id="tab-engine">Shared HVF engine</button>
-          <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-sandbox" id="tab-sandbox">VM sandboxes</button>
-          <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-vms" id="tab-vms">Linux VMs</button>
-          <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-runners" id="tab-runners">GitHub runners</button>
-          <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-caches" id="tab-caches">15-tool caches</button>
+          <button class="key key--compact key--pressed" type="button" role="tab" aria-selected="true" aria-controls="panel-engine" id="tab-engine" data-cap-tab>Shared HVF engine</button>
+          <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-sandbox" id="tab-sandbox" data-cap-tab>VM sandboxes</button>
+          <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-vms" id="tab-vms" data-cap-tab>Linux VMs</button>
+          <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-runners" id="tab-runners" data-cap-tab>GitHub runners</button>
+          <button class="key key--compact" type="button" role="tab" aria-selected="false" aria-controls="panel-caches" id="tab-caches" data-cap-tab>15-tool caches</button>
         </div>
 
         <div class="switcher-panel" id="panel-engine" role="tabpanel" aria-labelledby="tab-engine">
           <div class="pillar-facts">
-            <h3>Rust Hypervisor.framework VMM</h3>
-            <p>One shared Linux VM backs Docker CLI, Compose, BuildKit, and containerd with APFS snapshots, Virtio-FS notifications, 4-queue VirtioBlk, TSO4 eth0, and QEMU linux/amd64. From v0.14.3 it also runs stock kind, docker:dind, and <code>micropod kind</code> (tuned k3s with static CNI and zero-vsock image loading) where the machine’s owner allows privileged containers — and another job’s Docker socket can neither list nor remove a job’s cluster.</p>
+            <h3>Rust Hypervisor.framework Docker engine</h3>
+            <p>One rootless Linux VM runs <code>containerd 2.2</code> and BuildKit with full Docker CLI, Compose, Testcontainers, stock <code>kind</code>, <code>docker:dind</code>, and <code>micropod kind</code> (tuned k3s with zero-vsock image loading).</p>
             <ul class="fact-list">
               <li><span class="fact-k">Cold Linux boot (VMM)</span><span class="fact-v">98.4 ms quiet (236 MMIO exits)</span></li>
-              <li><span class="fact-k">eth0 download / fsync IOPS</span><span class="fact-v">7.2 GiB/s (1.91x) / 87.9k (4.09x)</span></li>
-              <li><span class="fact-k">Idle wakeups / CPU</span><span class="fact-v">27.5/s (15.4x lower) / 0.30%</span></li>
-              <li><span class="fact-k">1,000 live containers</span><span class="fact-v">7 MiB idle, 0.2 ms capacity RPC</span></li>
+              <li><span class="fact-k">eth0 download / fsync IOPS</span><span class="fact-v">7.2 GiB/s (1.91×) / 87.9k (4.09×)</span></li>
+              <li><span class="fact-k">Idle wakeups / CPU</span><span class="fact-v">27.5/s (15.4× lower) / 0.30%</span></li>
+              <li><span class="fact-k">1,000 live containers</span><span class="fact-v">~7 MiB idle, 0.2 ms capacity RPC</span></li>
               <li><span class="fact-k">micropod kind Ready (1 node)</span><span class="fact-v">12.7 s (8.8% idle CPU, 0.16 s delete)</span></li>
             </ul>
-            <a class="ledger-link" href="docs/#engine">Engine docs</a>
+            <a class="ledger-link" href="docs/#engine">Engine documentation →</a>
           </div>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Boot shared engine and check capacity</span>
+<pre><span class="c-dim"># Boot shared HVF engine and inspect capacity</span>
 $ micropod machine start
 <span class="c-ok">ready</span>  hvf-default  271ms  docker=unix://~/.micropod/docker.sock
 
 $ micropod machine capacity
-cpu=0.8/16  mem_avail=44.2GiB  containers=1000  rpc=0.2ms</pre>
+cpu=0.8/16  mem_avail=44.2GiB  containers=1000  rpc=0.2ms
+
+<span class="c-dim"># Tuned k3s cluster with zero-vsock image load</span>
+$ micropod kind create ci-k3s
+<span class="c-ok">ready</span>  ci-k3s  12.7s  idle_cpu=8.8%  rss=409MiB</pre>
           </div>
         </div>
 
         <div class="switcher-panel" id="panel-sandbox" role="tabpanel" aria-labelledby="tab-sandbox" hidden>
           <div class="pillar-facts">
             <h3>Isolated VM sandboxes</h3>
-            <p>Run untrusted code or agents in dedicated micro-VMs. Standard runs default to Micropod’s HVF backend (2.03x faster than Apple VZ), with automatic fallback to Apple VZ for host-side TLS MITM egress, secret substitution, and rootless Docker.</p>
+            <p>Run untrusted code or AI agents in dedicated micro-VMs. Standard runs default to Micropod’s HVF backend (2.03× faster than Apple VZ), with automatic fallback to Apple VZ for host-side TLS MITM egress, secret substitution, and rootless Docker.</p>
             <ul class="fact-list">
-              <li><span class="fact-k">Ephemeral HVF sandbox</span><span class="fact-v">171.7 ms (Apple VZ: 348.3 ms, 2.03x)</span></li>
+              <li><span class="fact-k">Ephemeral HVF sandbox</span><span class="fact-v">171.7 ms (Apple VZ: 348.3 ms, 2.03×)</span></li>
               <li><span class="fact-k">APFS CoW fork</span><span class="fact-v">10.7 ms</span></li>
               <li><span class="fact-k">5-way parallel fan-out</span><span class="fact-v">184.7 ms</span></li>
-              <li><span class="fact-k">Secrets</span><span class="fact-v">Host MITM only (VZ fallback)</span></li>
+              <li><span class="fact-k">Host-side secrets</span><span class="fact-v">TLS MITM injection (auto VZ)</span></li>
             </ul>
-            <a class="ledger-link" href="docs/#sandboxes">Sandbox docs</a>
+            <a class="ledger-link" href="docs/#sandboxes">Sandbox documentation →</a>
           </div>
           <div class="graphite code-pane">
 <pre><span class="c-dim"># Ephemeral HVF sandbox (2.03x faster than Apple VZ)</span>
@@ -184,17 +447,17 @@ $ micropod sandbox run --allow-net \
         <div class="switcher-panel" id="panel-vms" role="tabpanel" aria-labelledby="tab-vms" hidden>
           <div class="pillar-facts">
             <h3>Persistent HVF Linux VMs</h3>
-            <p>Create, exec into, snapshot, and clone standalone OCI-backed Linux VMs directly on <code>micropod-vmm</code> with VirtioConsole, PL031 RTC, PSCI vCPU hotplug, and APFS copy-on-write sparse ext4 disks — no systemd boot tax.</p>
+            <p>Create, shell into, snapshot, and clone standalone OCI-backed Linux VMs directly on <code>micropod-vmm</code> with VirtioConsole, PL031 RTC, PSCI vCPU hotplug, and APFS copy-on-write sparse ext4 disks — no systemd boot tax.</p>
             <ul class="fact-list">
               <li><span class="fact-k">Create + boot (4 vCPU, 2 GiB)</span><span class="fact-v">154 to 273 ms internal</span></li>
               <li><span class="fact-k">Warm vm exec</span><span class="fact-v">16.7 ms CLI (~1 to 2 ms vsock)</span></li>
               <li><span class="fact-k">APFS CoW snapshot</span><span class="fact-v">26.6 ms</span></li>
-              <li><span class="fact-k">Idle 2 GiB Debian VM</span><span class="fact-v">0.252% CPU, 20.6 wakeups/s, 143.9 MiB</span></li>
+              <li><span class="fact-k">Idle 2 GiB Debian VM</span><span class="fact-v">0.252% CPU, 20.6/s, 143.9 MiB</span></li>
             </ul>
-            <a class="ledger-link" href="docs/#linux-vms">Linux VM docs</a>
+            <a class="ledger-link" href="docs/#linux-vms">Linux VM documentation →</a>
           </div>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Boot a persistent Debian Linux VM and run commands over vsock</span>
+<pre><span class="c-dim"># Boot a persistent Debian Linux VM and exec over vsock</span>
 $ micropod vm create devbox golang:1.27.4 --disk 8
 <span class="c-ok">running</span>  devbox  4 vCPU  2 GiB  boot=154ms
 
@@ -209,17 +472,18 @@ $ micropod vm clone devbox devbox2 --snapshot clean</pre>
 
         <div class="switcher-panel" id="panel-runners" role="tabpanel" aria-labelledby="tab-runners" hidden>
           <div class="pillar-facts">
-            <h3>Native GitHub runners</h3>
-            <p>Full Docker API support, Testcontainers with real Ryuk cleanup, delegated sockets, and Cuttlefish drain orchestration.</p>
+            <h3>Native GitHub runners &amp; Cuttlefish rigs</h3>
+            <p>Full Docker API support, Testcontainers with real Ryuk cleanup, delegated family sockets, and zero-downtime Cuttlefish drain orchestration.</p>
             <ul class="fact-list">
-              <li><span class="fact-k">8-client Testcontainers</span><span class="fact-v">957 ms (1.57x)</span></li>
-              <li><span class="fact-k">Postgres ready</span><span class="fact-v">863 ms (3.22x)</span></li>
-              <li><span class="fact-k">32 Go CI jobs</span><span class="fact-v">5.97 s (1.58x)</span></li>
+              <li><span class="fact-k">8-client Testcontainers</span><span class="fact-v">957 ms (1.57×)</span></li>
+              <li><span class="fact-k">Postgres 16 ready</span><span class="fact-v">863 ms (3.22×)</span></li>
+              <li><span class="fact-k">32 Go CI jobs</span><span class="fact-v">5.97 s (1.58×)</span></li>
+              <li><span class="fact-k">Cross-job container leak</span><span class="fact-v">0 of 2 visible</span></li>
             </ul>
-            <a class="ledger-link" href="docs/#runners">Runner setup</a>
+            <a class="ledger-link" href="docs/#runners">Runner setup guide →</a>
           </div>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Stage updates before draining runner jobs</span>
+<pre><span class="c-dim"># Stage signed updates before draining runner jobs</span>
 $ micropod machine link-socket
 $ micropod update stage
 $ micropod update apply --disruptive --already-drained
@@ -229,17 +493,17 @@ $ micropod update apply --disruptive --already-drained
 
         <div class="switcher-panel" id="panel-caches" role="tabpanel" aria-labelledby="tab-caches" hidden>
           <div class="pillar-facts">
-            <h3>15 ecosystems, zero YAML</h3>
-            <p>Persistent ext4 cache disk for Go, npm, pnpm, Yarn, pip, uv, Cargo, Bun, Maven, Gradle, sccache, and Playwright with ACLs and CoW PR views.</p>
+            <h3>15 ecosystems, zero CI YAML</h3>
+            <p>Persistent <code>caches.ext4</code> disk shared across Go, npm, pnpm, Yarn, pip, uv, Cargo, Bun, Maven, Gradle, sccache, and Playwright with POSIX default ACLs and volatile CoW pull-request views.</p>
             <ul class="fact-list">
-              <li><span class="fact-k">BuildKit warm rebuild</span><span class="fact-v">1.02 s (7.91x)</span></li>
-              <li><span class="fact-k">Full CI edit pass</span><span class="fact-v">5.65 s (3.99x)</span></li>
-              <li><span class="fact-k">Untrusted PRs</span><span class="fact-v">Overlayfs CoW</span></li>
+              <li><span class="fact-k">BuildKit warm rebuild</span><span class="fact-v">1.02 s (7.91×)</span></li>
+              <li><span class="fact-k">Full CI edit pass</span><span class="fact-v">5.65 s (3.99×)</span></li>
+              <li><span class="fact-k">Untrusted fork PRs</span><span class="fact-v">Volatile overlayfs CoW</span></li>
             </ul>
-            <a class="ledger-link" href="docs/#caches">Cache docs</a>
+            <a class="ledger-link" href="docs/#caches">Cache documentation →</a>
           </div>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Inspect live cache hit rates and budget</span>
+<pre><span class="c-dim"># Inspect live cache hit rates and storage budget</span>
 $ micropod cache status
 disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
   gomod   L0-verified  2.1 GiB
@@ -250,194 +514,18 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
       </div>
     </section>
 
-    <section class="band band--tinted" id="performance">
-      <div class="container">
-        <div class="band-head">
-          <h2>Measured on Apple Silicon</h2>
-          <p>Captured on Apple M5 Max (128 GB, macOS 26.5.1) against OrbStack 2.2.5, Apple VZ, and Micropod v0.20.0. For kind, Docker Desktop and Colima were on par with Micropod. Full methodology, raw receipts, and caveats live on the benchmarks page.</p>
-        </div>
-
-        <div class="bar-ledger">
-          <div class="bar-row">
-            <div>
-              <span class="bar-name">Ephemeral Linux sandbox</span>
-              <span class="bar-sub">HVF vs Apple VZ, quiet median (n=3), lower wins</span>
-            </div>
-            <div class="bar-tracks">
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill" style="width: 49%"></div></div>
-                <span class="bar-val">171.7 ms</span>
-              </div>
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 100%"></div></div>
-                <span class="bar-val bar-val--ref">348.3 ms</span>
-              </div>
-            </div>
-            <span class="bar-delta">2.03×</span>
-          </div>
-
-          <div class="bar-row">
-            <div>
-              <span class="bar-name">VirtioBlk under fsync storm</span>
-              <span class="bar-sub">16K rand read IOPS vs v0.20.0 (MQ=4), higher wins</span>
-            </div>
-            <div class="bar-tracks">
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill" style="width: 100%"></div></div>
-                <span class="bar-val">87.9k IOPS</span>
-              </div>
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 24%"></div></div>
-                <span class="bar-val bar-val--ref">21.5k IOPS</span>
-              </div>
-            </div>
-            <span class="bar-delta">4.09×</span>
-          </div>
-
-          <div class="bar-row">
-            <div>
-              <span class="bar-name">eth0 TCP download</span>
-              <span class="bar-sub">1-stream 128 MiB vs v0.20.0 (GUEST_TSO4), higher wins</span>
-            </div>
-            <div class="bar-tracks">
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill" style="width: 100%"></div></div>
-                <span class="bar-val">7,200 MiB/s</span>
-              </div>
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 52%"></div></div>
-                <span class="bar-val bar-val--ref">3,764 MiB/s</span>
-              </div>
-            </div>
-            <span class="bar-delta">1.91×</span>
-          </div>
-          <div class="bar-row">
-            <div>
-              <span class="bar-name">Virtio-FS readdir</span>
-              <span class="bar-sub">100 entries, lower wins</span>
-            </div>
-            <div class="bar-tracks">
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill" style="width: 9%"></div></div>
-                <span class="bar-val">6.98 µs</span>
-              </div>
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 100%"></div></div>
-                <span class="bar-val bar-val--ref">77.28 µs</span>
-              </div>
-            </div>
-            <span class="bar-delta">11.1x</span>
-          </div>
-
-          <div class="bar-row">
-            <div>
-              <span class="bar-name">Full CI source edit</span>
-              <span class="bar-sub">Go, npm, Postgres, lower wins</span>
-            </div>
-            <div class="bar-tracks">
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill" style="width: 25%"></div></div>
-                <span class="bar-val">5.65 s</span>
-              </div>
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 100%"></div></div>
-                <span class="bar-val bar-val--ref">22.55 s</span>
-              </div>
-            </div>
-            <span class="bar-delta">3.99x</span>
-          </div>
-
-          <div class="bar-row">
-            <div>
-              <span class="bar-name">Postgres Testcontainer</span>
-              <span class="bar-sub">Init SQL + Ryuk, lower wins</span>
-            </div>
-            <div class="bar-tracks">
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill" style="width: 31%"></div></div>
-                <span class="bar-val">863 ms</span>
-              </div>
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 100%"></div></div>
-                <span class="bar-val bar-val--ref">2,782 ms</span>
-              </div>
-            </div>
-            <span class="bar-delta">3.22x</span>
-          </div>
-
-          <div class="bar-row">
-            <div>
-              <span class="bar-name">Published TCP</span>
-              <span class="bar-sub">Mac to guest, higher wins</span>
-            </div>
-            <div class="bar-tracks">
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill" style="width: 100%"></div></div>
-                <span class="bar-val">11.4 GiB/s</span>
-              </div>
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 66%"></div></div>
-                <span class="bar-val bar-val--ref">7.56 GiB/s</span>
-              </div>
-            </div>
-            <span class="bar-delta">+51%</span>
-          </div>
-
-          <div class="bar-row">
-            <div>
-              <span class="bar-name">kind cluster to Ready</span>
-              <span class="bar-sub">1 node, stock kind median of 11 vs OrbStack; ahead 11/11</span>
-            </div>
-            <div class="bar-tracks">
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill" style="width: 84%"></div></div>
-                <span class="bar-val">25.2 s</span>
-              </div>
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 100%"></div></div>
-                <span class="bar-val bar-val--ref">29.9 s</span>
-              </div>
-            </div>
-            <span class="bar-delta">11/11</span>
-          </div>
-
-          <div class="bar-row">
-            <div>
-              <span class="bar-name">micropod kind to Ready</span>
-              <span class="bar-sub">1 node + default SA vs stock kind on c50af6850 (n=5); 0.83 s zero-vsock 150 MiB load</span>
-            </div>
-            <div class="bar-tracks">
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill" style="width: 49%"></div></div>
-                <span class="bar-val">12.7 s</span>
-              </div>
-              <div class="bar-line">
-                <div class="bar-track"><div class="bar-fill bar-fill--ref" style="width: 100%"></div></div>
-                <span class="bar-val bar-val--ref">25.9 s</span>
-              </div>
-            </div>
-            <span class="bar-delta">2.0×</span>
-          </div>
-        </div>
-
-        <div class="hero-actions" style="margin-top: var(--space-lg)">
-          <a class="key" href="benchmarks/">All benchmarks and caveats</a>
-          <a class="ledger-link" href="https://github.com/castlemilk/micropod/blob/master/docs/performance.md" target="_blank" rel="noopener">Raw methodology</a>
-        </div>
-      </div>
-    </section>
-
+    <!-- Band 6: Agent Skills, MCP Tools & Engineering Writing -->
     <section class="band" id="agents">
       <div class="container">
         <div class="band-head">
-          <h2>Agent skills, APIs, and updates</h2>
-          <p>Install four skills via npx, explore the MCP and Connect/REST APIs, and check the stable update feed.</p>
+          <h2>Agent skills, APIs &amp; updates</h2>
+          <p>Install four agent skills via npx, connect 84 MCP tools over stdio, and track signed Sparkle releases.</p>
         </div>
 
         <div class="ledger">
           <div class="ledger-row">
             <h3>Agent skills</h3>
-            <p>Setup, container tuning, cache audits with options reports, and core API workflows via npx.</p>
+            <p>Setup, container tuning, 15-tool cache audits with options reports, and core engine workflows across Claude Code, Cursor, Codex, and Antigravity.</p>
             <div class="ledger-meta">
               <a class="ledger-link" href="docs/#skills">Skills guide</a>
               <span> / </span>
@@ -446,19 +534,19 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
           </div>
 
           <div class="ledger-row">
-            <h3>81 MCP tools</h3>
-            <p>Connect Claude Code, Cursor, or Codex over stdio for containers, sandboxes, and cache diagnostics.</p>
+            <h3>84 MCP tools</h3>
+            <p>Drive containers, sandboxes, persistent VMs, shares, cache budgets, and live engine telemetry over binary Connect or stdio JSON-RPC.</p>
             <div class="ledger-meta">
               <a class="ledger-link" href="https://github.com/castlemilk/micropod/tree/master/plugins/micropod" target="_blank" rel="noopener">Plugin</a>
               <span> / </span>
-              <a class="ledger-link" href="api/">API reference</a>
+              <a class="ledger-link" href="api/">API explorer</a>
             </div>
           </div>
 
           <div class="ledger-row">
-            <h3>Stable update feed</h3>
-            <p>Each entry links to release notes or offers a signed download through the updater.</p>
-            <div class="ledger-meta"><a class="ledger-link" href="appcast.xml">View feed (XML)</a></div>
+            <h3>Signed update feed</h3>
+            <p>Hardware-qualified Sparkle appcast entries with Ed25519 signatures and automatic workload-preserving rollback.</p>
+            <div class="ledger-meta"><a class="ledger-link" href="appcast.xml">appcast.xml</a></div>
           </div>
         </div>
 
@@ -472,40 +560,40 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
     <section class="band band--tinted" id="writing">
       <div class="container">
         <div class="band-head">
-          <h2>Benchmark notes</h2>
-          <p>Write-ups on the HVF VMM, Linux VMs, Virtio-FS, Testcontainers, caching, and kind.</p>
+          <h2>Engineering notes</h2>
+          <p>Deep dives into the Rust HVF VMM, Linux VMs, Virtio-FS, Testcontainers, shared caches, and kind.</p>
         </div>
 
         <div class="ledger">
           <div class="ledger-row">
-            <h3><a class="ledger-link" href="blog/sub-100ms-linux-vms-and-vmm-optimizations/">Sub-100 ms Linux VMs, 7.2 GiB/s eth0, and 15x fewer idle wakeups</a></h3>
-            <p>154x fewer boot MMIO exits, 15.4x lower idle wakeups, 4.09x VirtioBlk IOPS under fsync storms, 2.03x faster HVF sandboxes than Apple VZ, persistent micropod vm Linux VMs, and the 4-queue VirtioFs mutex lesson.</p>
+            <h3><a class="ledger-link" href="blog/sub-100ms-linux-vms-and-vmm-optimizations/">Sub-100 ms Linux VMs, 7.2 GiB/s eth0, and 15× fewer idle wakeups</a></h3>
+            <p>154× fewer boot MMIO exits, 15.4× lower idle wakeups, 4.09× VirtioBlk IOPS under fsync storms, 2.03× faster HVF sandboxes than Apple VZ, persistent <code>micropod vm</code> Linux VMs, and the 4-queue VirtioFs mutex lesson.</p>
             <div class="ledger-meta">2026-12-10</div>
           </div>
           <div class="ledger-row">
             <h3><a class="ledger-link" href="blog/kind-and-docker-in-docker-on-a-shared-engine/">kind and docker-in-docker on a shared engine</a></h3>
-            <p>Stock kind v0.32 and docker:dind against OrbStack, Docker Desktop and Colima, job isolation, plus micropod kind (12.7 s Ready, 8.8% idle CPU, 0.83 s zero-vsock image loads).</p>
+            <p>Stock kind v0.32 and docker:dind against OrbStack, Docker Desktop and Colima, job isolation, plus <code>micropod kind</code> (12.7 s Ready, 8.8% idle CPU, 0.83 s zero-vsock image loads).</p>
             <div class="ledger-meta">2026-12-03</div>
           </div>
           <div class="ledger-row">
             <h3><a class="ledger-link" href="blog/hvf-engine-1000-containers/">1,000 live containers and 10.7 ms CoW forks</a></h3>
-            <p>Rust HVF VMM, containerd group commit, and CRI CPU weight tuning.</p>
+            <p>Rust HVF VMM, containerd group commit, sparse <code>mincore(2)</code> snapshots, and CRI CPU weight tuning.</p>
             <div class="ledger-meta">2026-11-30</div>
           </div>
           <div class="ledger-row">
             <h3><a class="ledger-link" href="blog/virtiofs-and-testcontainers-vs-orbstack/">Virtio-FS, Testcontainers, and networking vs OrbStack</a></h3>
-            <p>POSIX host-edit visibility, Postgres startup, published TCP, and measured caveats.</p>
+            <p>POSIX host-edit visibility, Postgres startup, 11.4 GiB/s published TCP, and measured caveats.</p>
             <div class="ledger-meta">2026-11-29</div>
           </div>
           <div class="ledger-row">
             <h3><a class="ledger-link" href="blog/crash-safe-shared-caches-15-ecosystems/">Crash-safe caches across 15 ecosystems</a></h3>
-            <p>Persistent caches.ext4, POSIX default ACLs, and volatile CoW PR isolation.</p>
+            <p>Persistent <code>caches.ext4</code>, POSIX default ACLs, and volatile CoW pull-request isolation.</p>
             <div class="ledger-meta">2026-11-28</div>
           </div>
           <div class="ledger-row">
-            <h3><a class="ledger-link" href="blog/micropod-vs-docker-measured/">Earlier Docker and optimization notes</a></h3>
-            <p>Archive posts: <a href="blog/micropod-vs-docker-measured/">Micropod vs Docker</a> and <a href="blog/micropod-optimizations/">Optimizations</a>.</p>
-            <div class="ledger-meta"><a class="ledger-link" href="blog/">All posts</a></div>
+            <h3><a class="ledger-link" href="blog/">Archive &amp; all benchmark write-ups</a></h3>
+            <p>Earlier measurements: <a href="blog/micropod-vs-docker-measured/">Micropod vs Docker</a>, <a href="blog/micropod-optimizations/">Optimizations</a>, and <a href="blog/micropod-k8s-microvm/">Kubernetes micro-VMs</a>.</p>
+            <div class="ledger-meta"><a class="ledger-link" href="blog/">All 9 posts →</a></div>
           </div>
         </div>
       </div>
@@ -524,37 +612,208 @@ disk=caches.ext4  used=6.4GiB/32GiB  clean_stop=ok  tools=15
         <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
       </div>
       <div class="mast-meta">
-        <span>Built by skunkworq.</span>
-        <span>macOS 26+ on Apple Silicon.</span>
+        <span>Apache-2.0 · Built by skunkworq.</span>
+        <span>Signed &amp; notarized for macOS 26+ on Apple Silicon.</span>
       </div>
     </div>
   </footer>
 
+  <script src="./diagrams/anatomy-vmm-rig-embed.js"></script>
+  <script src="./diagrams/hairline-cow-fork-embed.js"></script>
+  <script src="./diagrams/editorial-diagrams.js"></script>
+  <script src="./bench-charts.js"></script>
   <script>
     (function () {
-      var tabs = document.querySelectorAll('[role="tab"]');
-      var panels = document.querySelectorAll('[role="tabpanel"]');
-      tabs.forEach(function (tab) {
-        tab.addEventListener('click', function () {
-          var targetId = tab.getAttribute('aria-controls');
-          tabs.forEach(function (t) {
+      // 1. Mount Anatomy Hero VMM Governor Rig
+      if (window.mountMicropodVmmRig) {
+        window.mountMicropodVmmRig(document.getElementById("vmm-rig"));
+      }
+
+      // 2. Mount Hairline APFS CoW Fork Stack
+      if (window.mountMicropodCowFork) {
+        window.mountMicropodCowFork(document.getElementById("cow-fork-card"));
+      }
+
+      // 3. Inject verified diagram-design inline SVGs into Architecture Studio slots
+      if (window.MICROPOD_DIAGRAMS) {
+        document.querySelectorAll("[data-diagram-slot]").forEach(function (host) {
+          var key = host.getAttribute("data-diagram-slot");
+          if (window.MICROPOD_DIAGRAMS[key]) host.innerHTML = window.MICROPOD_DIAGRAMS[key];
+        });
+      }
+
+      // 4. Architecture Studio tabs
+      var archTabs = document.querySelectorAll("[data-arch-tab]");
+      archTabs.forEach(function (tab) {
+        tab.addEventListener("click", function () {
+          var targetId = tab.getAttribute("aria-controls");
+          archTabs.forEach(function (t) {
             var active = t === tab;
-            t.setAttribute('aria-selected', active ? 'true' : 'false');
-            t.classList.toggle('key--pressed', active);
-          });
-          panels.forEach(function (p) {
-            p.hidden = p.id !== targetId;
+            t.setAttribute("aria-selected", active ? "true" : "false");
+            t.classList.toggle("key--pressed", active);
+            var p = document.getElementById(t.getAttribute("aria-controls"));
+            if (p) p.hidden = !active;
           });
         });
       });
 
-      document.querySelectorAll('[data-copy]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var el = document.getElementById(btn.getAttribute('data-copy'));
+      // 5. Core capabilities tabs
+      var capTabs = document.querySelectorAll("[data-cap-tab]");
+      capTabs.forEach(function (tab) {
+        tab.addEventListener("click", function () {
+          capTabs.forEach(function (t) {
+            var active = t === tab;
+            t.setAttribute("aria-selected", active ? "true" : "false");
+            t.classList.toggle("key--pressed", active);
+            var p = document.getElementById(t.getAttribute("aria-controls"));
+            if (p) p.hidden = !active;
+          });
+        });
+      });
+
+      // 6. Mount interactive Bklit-style benchmark charts
+      if (window.MicropodCharts) {
+        window.MicropodCharts.renderMetricRings(document.getElementById("landing-rings"), [
+          {
+            label: "Boot MMIO Exits",
+            badge: "154×",
+            subBadge: "fewer",
+            before: 36460,
+            after: 236,
+            beforeText: "36,460",
+            afterText: "236",
+            note: "VirtioConsole (hvc0) batched descriptors vs PL011 byte-by-byte UART",
+          },
+          {
+            label: "Idle Host Wakeups",
+            badge: "15.4×",
+            subBadge: "lower",
+            before: 423.5,
+            after: 27.5,
+            beforeText: "423.5/s",
+            afterText: "27.5/s",
+            note: "Event-driven kqueue idle wait + coalesced GICv3 SPIs + EVENT_IDX",
+          },
+          {
+            label: "Quiet Idle Host CPU",
+            badge: "2.69×",
+            subBadge: "lower",
+            before: 0.805,
+            after: 0.299,
+            beforeText: "0.805%",
+            afterText: "0.299%",
+            note: "4 vCPU Linux 7.3.5 VM resting in WFI (persistent Debian VM: 0.252%)",
+          },
+          {
+            label: "Idle Host Footprint",
+            badge: "-20.4%",
+            subBadge: "RAM",
+            before: 145.3,
+            after: 115.7,
+            beforeText: "145.3 MiB",
+            afterText: "115.7 MiB",
+            color: "#0f766e",
+            note: "Zero-copy mmap kernel loading saves 29.6 MiB before first workload",
+          },
+        ]);
+
+        window.MicropodCharts.renderCompareBars(document.getElementById("landing-latency-chart"), {
+          ariaLabel: "Latency comparison: Micropod HVF vs OrbStack and Apple VZ",
+          legendEl: document.getElementById("landing-latency-legend"),
+          seriesA: { label: "Micropod HVF", color: "#1d5fe0" },
+          seriesB: { label: "OrbStack / Apple VZ", color: "#98a4b8" },
+          rows: [
+            {
+              label: "Virtio-FS readdir",
+              sub: "100 entries · vs OrbStack",
+              a: 6.98, b: 77.28, aText: "6.98 µs", bText: "77.28 µs",
+              bLabel: "OrbStack 2.2.5", delta: "11.1×",
+              detail: "Linux FUSE keep-cache + live kqueue invalidation",
+            },
+            {
+              label: "Full CI edit pass",
+              sub: "Go + npm + image + PG",
+              a: 5.65, b: 22.55, aText: "5.65 s", bText: "22.55 s",
+              bLabel: "OrbStack 2.2.5", delta: "3.99×",
+              detail: "15-ecosystem caches.ext4 + fast Virtio-FS",
+            },
+            {
+              label: "Postgres + Ryuk",
+              sub: "Virtio-FS SQL init",
+              a: 863, b: 2782, aText: "863 ms", bText: "2,782 ms",
+              bLabel: "OrbStack 2.2.5", delta: "3.22×",
+              detail: "Testcontainers-Go v0.40 + real Ryuk 0.13.0",
+            },
+            {
+              label: "Ephemeral sandbox",
+              sub: "golang:1.27.4 · vs VZ",
+              a: 171.7, b: 348.3, aText: "171.7 ms", bText: "348.3 ms",
+              bLabel: "Apple VZ", delta: "2.03×",
+              detail: "Quiet Gamma paired A/B (3/3 wins)",
+            },
+            {
+              label: "micropod kind Ready",
+              sub: "1-node k3s vs stock kind",
+              a: 12.72, b: 25.90, aText: "12.7 s", bText: "25.9 s",
+              bLabel: "Stock kind v0.32", delta: "2.04×",
+              detail: "Static CNI + tmpfs datastore + 0.83 s zero-vsock load",
+            },
+          ],
+        });
+
+        window.MicropodCharts.renderCompareBars(document.getElementById("landing-thru-chart"), {
+          ariaLabel: "Throughput comparison: Micropod HVF vs v0.20.0 and OrbStack",
+          legendEl: document.getElementById("landing-thru-legend"),
+          seriesA: { label: "Micropod HVF", color: "#1d5fe0" },
+          seriesB: { label: "v0.20.0 / OrbStack", color: "#98a4b8" },
+          rows: [
+            {
+              label: "VirtioBlk fsync storm",
+              sub: "16K rand read · MQ=4",
+              a: 87.894, b: 21.506, aText: "87.9k IOPS", bText: "21.5k IOPS",
+              bLabel: "Micropod v0.20.0", delta: "4.09×",
+              detail: "4-queue block threads keep reads moving during fsync",
+            },
+            {
+              label: "eth0 TCP (4 streams)",
+              sub: "128 MiB GUEST_TSO4",
+              a: 6802, b: 3161, aText: "6,802 MiB/s", bText: "3,161 MiB/s",
+              bLabel: "Micropod v0.20.0", delta: "2.15×",
+              detail: "3/3 paired wins on Gamma",
+            },
+            {
+              label: "eth0 TCP (1 stream)",
+              sub: "Peak 58.8 Gbps",
+              a: 7200, b: 3764, aText: "7,200 MiB/s", bText: "3,764 MiB/s",
+              bLabel: "Micropod v0.20.0", delta: "1.91×",
+              detail: "MRG_RXBUF + 64 KiB TSO4 guest segmentation",
+            },
+            {
+              label: "VirtioBlk seq write",
+              sub: "64 MiB + fsync",
+              a: 5988, b: 3854, aText: "5,988 MiB/s", bText: "3,854 MiB/s",
+              bLabel: "Micropod v0.20.0", delta: "1.55×",
+              detail: "Coalesced queue flushes + WRITE_ZEROES",
+            },
+            {
+              label: "Published TCP bulk",
+              sub: "Mac → guest · 32 streams",
+              a: 11420, b: 7559, aText: "11.4 GiB/s", bText: "7.56 GiB/s",
+              bLabel: "OrbStack 2.2.5", delta: "+51%",
+              detail: "11,768 MiB/s with 512 KiB send buffer (+56.5%)",
+            },
+          ],
+        });
+      }
+
+      // 7. Copy buttons
+      document.querySelectorAll("[data-copy]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var el = document.getElementById(btn.getAttribute("data-copy"));
           if (!el || !navigator.clipboard) return;
           navigator.clipboard.writeText(el.textContent.trim()).then(function () {
-            btn.textContent = 'Copied';
-            setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
+            btn.textContent = "Copied";
+            setTimeout(function () { btn.textContent = "Copy"; }, 1600);
           });
         });
       });
