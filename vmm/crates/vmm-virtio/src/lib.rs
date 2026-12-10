@@ -3,6 +3,7 @@
 //! Vsock (host<->guest Unix socket & port-broker mux), and Virtio-FS (FUSE).
 
 mod blk_flush;
+pub mod console;
 mod fs_watch;
 pub mod virtiofs;
 pub mod vsock;
@@ -685,6 +686,11 @@ pub trait VirtioBackend: Send {
         data.fill(0);
     }
     fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
+    /// Optional monotonic configuration-generation counter bumped by devices
+    /// whose config space changes dynamically (e.g. `VirtioConsole` resize).
+    fn config_generation(&self) -> u32 {
+        0
+    }
     /// Called once when the device is wired onto the MMIO bus with its IRQ line & guest RAM.
     fn attach(&mut self, _mem: Arc<GuestMemory>, _irq: IrqLine) {}
     /// Called whenever the guest updates negotiated driver features (or confirms FEATURES_OK).
@@ -784,7 +790,9 @@ impl VirtioMmioDevice {
             0x070 => self.status,
             // Virtio-MMIO v2: SHM_LEN_LOW/HIGH == ~0 indicates no shared memory region (e.g., no virtiofs DAX)
             0x0b0 | 0x0b4 | 0x0b8 | 0x0bc => 0xffff_ffff,
-            0x0fc => self.config_generation,
+            0x0fc => self
+                .config_generation
+                .wrapping_add(self.backend.config_generation()),
             _ => 0,
         };
         val as u64

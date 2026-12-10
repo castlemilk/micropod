@@ -7,18 +7,19 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
-use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hvf_sys::*;
 use vmm_fdt::{CacheTopology, VirtioMmioDesc, VmFdtConfig, build_arm64_fdt};
 use vmm_net::{NetConfig, NetMetrics, VirtioNetBridge};
+use vmm_virtio::console::{ConsoleHandle, VirtioConsole};
 use vmm_virtio::virtiofs::{FsMetrics, VirtioFs};
 use vmm_virtio::vsock::{ExposeListener, HostServiceHandler, VirtioVsock, VsockExposeSpec};
 use vmm_virtio::{
@@ -42,12 +43,17 @@ pub const RAM_BASE: u64 = 0x4000_0000;
 pub const UART_BASE: u64 = 0x0900_0000;
 pub const UART_SIZE: u64 = 0x1000;
 pub const UART_INTID: u32 = 33; // SPI 1
+pub const RTC_BASE: u64 = 0x0901_0000;
+pub const RTC_SIZE: u64 = 0x1000;
+pub const RTC_INTID: u32 = 34; // SPI 2
 pub const VIRTIO_MMIO_BASE: u64 = 0x0a00_0000;
 pub const VIRTIO_MMIO_STRIDE: u64 = 0x200;
 pub const VIRTIO_SPI_BASE_INTID: u32 = 48; // SPI 16+
 pub const VSOCK_PORT_BROKER: u32 = 2378;
 
 const PSCI_VERSION: u32 = 0x8400_0000;
+const PSCI_CPU_SUSPEND_32: u32 = 0x8400_0001;
+const PSCI_CPU_SUSPEND_64: u32 = 0xc400_0001;
 const PSCI_CPU_OFF: u32 = 0x8400_0002;
 const PSCI_CPU_ON_32: u32 = 0x8400_0003;
 const PSCI_CPU_ON_64: u32 = 0xc400_0003;
@@ -56,9 +62,12 @@ const PSCI_AFFINITY_INFO_64: u32 = 0xc400_0004;
 const PSCI_SYSTEM_OFF: u32 = 0x8400_0008;
 const PSCI_SYSTEM_RESET: u32 = 0x8400_0009;
 const PSCI_FEATURES: u32 = 0x8400_000a;
+const PSCI_SYSTEM_RESET2_32: u32 = 0x8400_0012;
+const PSCI_SYSTEM_RESET2_64: u32 = 0xc400_0012;
 const SMCCC_VERSION: u32 = 0x8000_0000;
 const SMCCC_ARCH_FEATURES: u32 = 0x8000_0001;
 const PSCI_RET_NOT_SUPPORTED: u64 = (-1i64) as u64;
+const PSCI_RET_DENIED: u64 = (-3i64) as u64;
 
 static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static SIGNAL_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -89,6 +98,267 @@ unsafe extern "C" {
     ) -> i32;
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
     fn getpid() -> i32;
+    fn arc4random_buf(buf: *mut std::ffi::c_void, nbytes: usize);
+}
+
+#[link(name = "z")]
+unsafe extern "C" {
+    fn gzdopen(fd: libc::c_int, mode: *const libc::c_char) -> *mut std::ffi::c_void;
+    fn gzread(file: *mut std::ffi::c_void, buf: *mut std::ffi::c_void, len: libc::c_uint) -> libc::c_int;
+    fn gzclose(file: *mut std::ffi::c_void) -> libc::c_int;
+}
+
+static WINCH_RESIZE: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_winch_signal(_sig: libc::c_int) {
+    WINCH_RESIZE.store(true, Ordering::Release);
+}
+
+fn query_terminal_size() -> (u16, u16) {
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    if unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0
+        && ws.ws_col > 0
+        && ws.ws_row > 0
+    {
+        (ws.ws_col, ws.ws_row)
+    } else {
+        (80, 24)
+    }
+}
+
+struct RawTermGuard {
+    orig: Option<libc::termios>,
+}
+
+impl RawTermGuard {
+    fn enter() -> Self {
+        if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 {
+            return Self { orig: None };
+        }
+        let mut orig: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut orig) } != 0 {
+            return Self { orig: None };
+        }
+        let mut raw = orig;
+        unsafe { libc::cfmakeraw(&mut raw) };
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
+            return Self { orig: None };
+        }
+        Self { orig: Some(orig) }
+    }
+}
+
+impl Drop for RawTermGuard {
+    fn drop(&mut self) {
+        if let Some(ref orig) = self.orig {
+            let _ = unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, orig) };
+        }
+    }
+}
+
+/// Prepared kernel image file (raw uncompressed ARM64 Image or gzip-compressed Image.gz)
+/// validated before VM creation so it can be streamed straight into GuestMemory with zero
+/// intermediate 30 MiB heap buffer.
+enum PreparedKernel {
+    Raw {
+        file: std::fs::File,
+        file_len: usize,
+        text_offset: u64,
+        image_size: u64,
+    },
+    Gzip {
+        path: PathBuf,
+        text_offset: u64,
+        image_size: u64,
+    },
+}
+
+fn prepare_kernel(path: &std::path::Path) -> Result<PreparedKernel, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("read kernel: {e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("stat kernel: {e}"))?
+        .len() as usize;
+    if file_len < 64 {
+        return Err("kernel Image too small".into());
+    }
+    let mut hdr = [0u8; 64];
+    file.read_exact(&mut hdr)
+        .map_err(|e| format!("read kernel header: {e}"))?;
+    if hdr[0] == 0x1f && hdr[1] == 0x8b {
+        // Gzip-compressed ARM64 kernel (Image.gz / vmlinuz): inspect uncompressed header first.
+        let dup_fd = file
+            .try_clone()
+            .map_err(|e| format!("clone kernel fd: {e}"))?
+            .into_raw_fd();
+        unsafe { libc::lseek(dup_fd, 0, libc::SEEK_SET) };
+        let mode = CString::new("rb").unwrap();
+        let gz = unsafe { gzdopen(dup_fd, mode.as_ptr()) };
+        if gz.is_null() {
+            unsafe { libc::close(dup_fd) };
+            return Err("gzdopen failed for compressed kernel".into());
+        }
+        let mut uncomp_hdr = [0u8; 64];
+        let n = unsafe { gzread(gz, uncomp_hdr.as_mut_ptr().cast(), 64) };
+        unsafe { gzclose(gz) };
+        if n < 64 {
+            return Err("compressed kernel Image too small".into());
+        }
+        let magic = u32::from_le_bytes(uncomp_hdr[56..60].try_into().unwrap());
+        if magic != 0x644d_5241 {
+            return Err(format!("invalid compressed ARM64 Image magic {magic:#x}"));
+        }
+        let text_offset = u64::from_le_bytes(uncomp_hdr[8..16].try_into().unwrap());
+        let image_size = u64::from_le_bytes(uncomp_hdr[16..24].try_into().unwrap());
+        return Ok(PreparedKernel::Gzip {
+            path: path.to_path_buf(),
+            text_offset,
+            image_size,
+        });
+    }
+    let magic = u32::from_le_bytes(hdr[56..60].try_into().unwrap());
+    if magic != 0x644d_5241 {
+        return Err(format!("invalid ARM64 Image magic {magic:#x}"));
+    }
+    let text_offset = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
+    let image_size = u64::from_le_bytes(hdr[16..24].try_into().unwrap()).max(file_len as u64);
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("rewind kernel: {e}"))?;
+    Ok(PreparedKernel::Raw {
+        file,
+        file_len,
+        text_offset,
+        image_size,
+    })
+}
+
+fn load_kernel_into_ram(
+    prepared: PreparedKernel,
+    mem: &GuestMemory,
+) -> Result<(u64, u64), String> {
+    match prepared {
+        PreparedKernel::Raw {
+            mut file,
+            file_len,
+            text_offset,
+            image_size,
+        } => {
+            let kipa = RAM_BASE + text_offset;
+            let dst = mem
+                .write_slice(kipa, file_len)
+                .ok_or("kernel exceeds guest RAM")?;
+            file.read_exact(dst)
+                .map_err(|e| format!("load kernel into RAM: {e}"))?;
+            Ok((kipa, image_size))
+        }
+        PreparedKernel::Gzip {
+            path,
+            text_offset,
+            image_size,
+        } => {
+            let kipa = RAM_BASE + text_offset;
+            let max_avail = mem
+                .ram_size()
+                .checked_sub(text_offset as usize)
+                .ok_or("kernel text_offset exceeds guest RAM")?;
+            let dst = mem
+                .write_slice(kipa, max_avail)
+                .ok_or("kernel exceeds guest RAM")?;
+            let file = std::fs::File::open(&path).map_err(|e| format!("reopen kernel: {e}"))?;
+            let fd = file.into_raw_fd();
+            let mode = CString::new("rb").unwrap();
+            let gz = unsafe { gzdopen(fd, mode.as_ptr()) };
+            if gz.is_null() {
+                unsafe { libc::close(fd) };
+                return Err("gzdopen failed while decompressing kernel".into());
+            }
+            let mut total = 0usize;
+            loop {
+                let rem = max_avail.saturating_sub(total);
+                if rem == 0 {
+                    unsafe { gzclose(gz) };
+                    return Err("decompressed kernel exceeds guest RAM".into());
+                }
+                let chunk = rem.min(1024 * 1024) as libc::c_uint;
+                let n = unsafe { gzread(gz, dst[total..].as_mut_ptr().cast(), chunk) };
+                if n < 0 {
+                    unsafe { gzclose(gz) };
+                    return Err("gzread failed while decompressing kernel".into());
+                }
+                if n == 0 {
+                    break;
+                }
+                total += n as usize;
+            }
+            unsafe { gzclose(gz) };
+            Ok((kipa, image_size.max(total as u64)))
+        }
+    }
+}
+
+/// ARM PrimeCell PL031 Real-Time Clock (`arm,pl031` at `RTC_BASE`).
+/// Gives unmodified Linux distros accurate host wall-clock time from boot.
+struct Pl031 {
+    offset_secs: i64,
+    mr: u32,
+    cr: u32,
+    imsc: u32,
+    ris: u32,
+}
+
+impl Pl031 {
+    fn new() -> Self {
+        Self {
+            offset_secs: 0,
+            mr: 0,
+            cr: 1, // RTC enabled
+            imsc: 0,
+            ris: 0,
+        }
+    }
+
+    #[inline]
+    fn host_unix_secs() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    }
+
+    fn read(&self, offset: u64) -> u64 {
+        match offset {
+            0x000 => Self::host_unix_secs().saturating_add(self.offset_secs).max(0) as u64,
+            0x004 => self.mr as u64,
+            0x008 => Self::host_unix_secs().saturating_add(self.offset_secs).max(0) as u64,
+            0x00c => self.cr as u64,
+            0x010 => self.imsc as u64,
+            0x014 => self.ris as u64,
+            0x018 => (self.ris & self.imsc) as u64,
+            // ARM PrimeCell PL031 peripheral & component IDs (0x00041031 / 0xb105f00d)
+            0xfe0 => 0x31,
+            0xfe4 => 0x10,
+            0xfe8 => 0x04,
+            0xfec => 0x00,
+            0xff0 => 0x0d,
+            0xff4 => 0xf0,
+            0xff8 => 0x05,
+            0xffc => 0xb1,
+            _ => 0,
+        }
+    }
+
+    fn write(&mut self, offset: u64, val: u64) {
+        let v = val as u32;
+        match offset {
+            0x004 => self.mr = v,
+            0x008 => {
+                self.offset_secs = (v as i64).saturating_sub(Self::host_unix_secs());
+            }
+            0x00c => self.cr = v & 1,
+            0x010 => self.imsc = v & 1,
+            0x01c => self.ris &= !v,
+            _ => {}
+        }
+    }
 }
 
 fn sysctl_u64(name: &str) -> Option<u64> {
@@ -198,15 +468,8 @@ pub fn host_phys_footprint_bytes() -> (u64, u64) {
 /// Longest console line scanned for the guest status marker.
 const CONSOLE_LINE_MAX: usize = 512;
 
-struct Pl011 {
-    rx: VecDeque<u8>,
-    imsc: u32,
-    ris: u32,
-    irq_asserted: bool,
-    cr: u32,
-    lcr_h: u32,
-    ibrd: u32,
-    fbrd: u32,
+/// Shared console output sink fed by both PL011 (`ttyAMA0`) and Virtio-Console (`hvc0`).
+struct ConsoleSink {
     echo_stdout: bool,
     console_log: Option<io::BufWriter<std::fs::File>>,
     captured: Vec<u8>,
@@ -220,7 +483,7 @@ struct Pl011 {
     tracer: Arc<telemetry::Tracer>,
 }
 
-impl Pl011 {
+impl ConsoleSink {
     fn new(
         t0: Instant,
         boot_start_unix_ns: u64,
@@ -229,14 +492,6 @@ impl Pl011 {
         tracer: Arc<telemetry::Tracer>,
     ) -> Self {
         Self {
-            rx: VecDeque::new(),
-            imsc: 0,
-            ris: 0x20,
-            irq_asserted: false,
-            cr: 0x0301,
-            lcr_h: 0,
-            ibrd: 0,
-            fbrd: 0,
             echo_stdout,
             console_log: console_log.map(io::BufWriter::new),
             captured: Vec::with_capacity(64 * 1024),
@@ -250,10 +505,6 @@ impl Pl011 {
         }
     }
 
-    /// Track console lines over the VM's whole life (the capture buffer is
-    /// bounded) so a failure the guest reports late is still seen. The run's
-    /// exit code honours it only if the guest resets soon after (see
-    /// [`exit::guest_status_window`]).
     fn scan_line(&mut self, b: u8) {
         if b == b'\n' {
             if let Some(status) = exit::parse_guest_status(&self.line) {
@@ -263,6 +514,102 @@ impl Pl011 {
         } else if self.line.len() < CONSOLE_LINE_MAX {
             self.line.push(b);
         }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if self.first_tx_ms.is_none() {
+            let ms = self.t0.elapsed().as_secs_f64() * 1000.0;
+            self.first_tx_ms = Some(ms);
+            if self.tracer.is_enabled() {
+                self.tracer.record_span(
+                    "vmm.boot.to_first_uart",
+                    None,
+                    self.boot_start_unix_ns,
+                    telemetry::now_unix_ns(),
+                    vec![("milestone".into(), "first_uart_tx".into())],
+                    true,
+                );
+            }
+        }
+        let has_nl = bytes.contains(&b'\n');
+        if self.echo_stdout {
+            let mut out = std::io::stdout();
+            let _ = out.write_all(bytes);
+            if has_nl || bytes.len() > 1 {
+                let _ = out.flush();
+            }
+        }
+        if let Some(log) = self.console_log.as_mut() {
+            let _ = log.write_all(bytes);
+            if has_nl {
+                let _ = log.flush();
+            }
+        }
+        for &b in bytes {
+            self.scan_line(b);
+            if self.captured.len() < 256 * 1024 {
+                self.captured.push(b);
+                if self.init_ms.is_none() && self.captured.ends_with(b"MICROPOD_VMM_INIT_READY") {
+                    let ms = self.t0.elapsed().as_secs_f64() * 1000.0;
+                    self.init_ms = Some(ms);
+                    if self.tracer.is_enabled() {
+                        self.tracer.record_span(
+                            "vmm.boot.to_init_ready",
+                            None,
+                            self.boot_start_unix_ns,
+                            telemetry::now_unix_ns(),
+                            vec![("milestone".into(), "init_ready".into())],
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Pl011 {
+    rx: VecDeque<u8>,
+    imsc: u32,
+    ris: u32,
+    irq_asserted: bool,
+    cr: u32,
+    lcr_h: u32,
+    ibrd: u32,
+    fbrd: u32,
+    sink: Arc<Mutex<ConsoleSink>>,
+}
+
+impl Pl011 {
+    fn new(sink: Arc<Mutex<ConsoleSink>>) -> Self {
+        Self {
+            rx: VecDeque::new(),
+            imsc: 0,
+            ris: 0x20,
+            irq_asserted: false,
+            cr: 0x0301,
+            lcr_h: 0,
+            ibrd: 0,
+            fbrd: 0,
+            sink,
+        }
+    }
+
+    fn inject_rx(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        for &b in bytes {
+            if self.rx.len() >= 4096 {
+                self.rx.pop_front();
+            }
+            self.rx.push_back(b);
+        }
+        self.ris |= 0x10; // RXIS
+        self.update_irq();
     }
 
     fn update_irq(&mut self) {
@@ -314,50 +661,7 @@ impl Pl011 {
         match offset {
             0x000 => {
                 let b = (v & 0xff) as u8;
-                if self.first_tx_ms.is_none() {
-                    let ms = self.t0.elapsed().as_secs_f64() * 1000.0;
-                    self.first_tx_ms = Some(ms);
-                    if self.tracer.is_enabled() {
-                        self.tracer.record_span(
-                            "vmm.boot.to_first_uart",
-                            None,
-                            self.boot_start_unix_ns,
-                            telemetry::now_unix_ns(),
-                            vec![("milestone".into(), "first_uart_tx".into())],
-                            true,
-                        );
-                    }
-                }
-                if self.echo_stdout {
-                    let _ = std::io::stdout().write_all(&[b]);
-                    if b == b'\n' {
-                        let _ = std::io::stdout().flush();
-                    }
-                }
-                if let Some(log) = self.console_log.as_mut() {
-                    let _ = log.write_all(&[b]);
-                    if b == b'\n' {
-                        let _ = log.flush();
-                    }
-                }
-                self.scan_line(b);
-                if self.captured.len() < 256 * 1024 {
-                    self.captured.push(b);
-                }
-                if self.init_ms.is_none() && self.captured.ends_with(b"MICROPOD_VMM_INIT_READY") {
-                    let ms = self.t0.elapsed().as_secs_f64() * 1000.0;
-                    self.init_ms = Some(ms);
-                    if self.tracer.is_enabled() {
-                        self.tracer.record_span(
-                            "vmm.boot.to_init_ready",
-                            None,
-                            self.boot_start_unix_ns,
-                            telemetry::now_unix_ns(),
-                            vec![("milestone".into(), "init_ready".into())],
-                            true,
-                        );
-                    }
-                }
+                self.sink.lock().unwrap().write_bytes(&[b]);
                 self.ris |= 0x20;
                 self.update_irq();
             }
@@ -469,6 +773,8 @@ struct SnapshotSync {
 
 struct SharedState {
     uart: Mutex<Pl011>,
+    rtc: Mutex<Pl031>,
+    console_sink: Arc<Mutex<ConsoleSink>>,
     virtio: Vec<Mutex<VirtioMmioDevice>>,
     /// Per-slot IRQ lines kept outside `Mutex<VirtioMmioDevice>` so guest
     /// `InterruptStatus` (0x060) and `InterruptACK` (0x064) never contend with
@@ -590,6 +896,12 @@ pub struct VmConfig {
     pub vsock_exposes: Vec<VsockExposeSpec>,
     pub shares: Vec<ShareSpec>,
     pub echo_console: bool,
+    /// Attach Virtio-Console (`hvc0`, Device ID 3) for fast batched console I/O
+    /// and interactive terminal resizing (auto-matched on snapshot restore).
+    pub enable_console: bool,
+    /// Forward host stdin (with raw TTY mode + SIGWINCH resize when on a terminal)
+    /// into the guest's `hvc0` and `ttyAMA0` consoles.
+    pub interactive_console: bool,
     pub timeout_secs: u64,
     pub snapshot_trigger: Option<PathBuf>,
     pub snapshot_out: Option<PathBuf>,
@@ -765,25 +1077,23 @@ pub fn run_vm_with_parent(
     }
     let ram_size = checked_ram_size(memory_mib)?;
 
-    let (kernel_bytes, text_offset, image_size, initrd_bytes) = if restore_snap.is_none() {
+    let (prepared_kernel, prepared_initrd) = if restore_snap.is_none() {
         let _sp = tracer.start_span("vmm.boot.read_images", setup_parent.clone());
-        let kb = std::fs::read(&cfg.kernel_path).map_err(|e| format!("read kernel: {e}"))?;
-        if kb.len() < 64 {
-            return Err("kernel Image too small".into());
-        }
-        let magic = u32::from_le_bytes(kb[56..60].try_into().unwrap());
-        if magic != 0x644d_5241 {
-            return Err(format!("invalid ARM64 Image magic {magic:#x}"));
-        }
-        let toff = u64::from_le_bytes(kb[8..16].try_into().unwrap());
-        let isz = u64::from_le_bytes(kb[16..24].try_into().unwrap()).max(kb.len() as u64);
-        let ib = match &cfg.initrd_path {
-            Some(p) => Some(std::fs::read(p).map_err(|e| format!("read initrd: {e}"))?),
+        let pk = prepare_kernel(&cfg.kernel_path)?;
+        let pi = match &cfg.initrd_path {
+            Some(p) => {
+                let f = std::fs::File::open(p).map_err(|e| format!("read initrd: {e}"))?;
+                let len = f
+                    .metadata()
+                    .map_err(|e| format!("stat initrd: {e}"))?
+                    .len() as usize;
+                Some((f, len))
+            }
             None => None,
         };
-        (kb, toff, isz, ib)
+        (Some(pk), pi)
     } else {
-        (Vec::new(), 0, 0, None)
+        (None, None)
     };
 
     verify_expected_parent(expected_parent_pid)?;
@@ -988,24 +1298,20 @@ pub fn run_vm_with_parent(
         let mem =
             Arc::new(unsafe { GuestMemory::new_guest_ram(ram_ptr.cast(), RAM_BASE, ram_size) });
 
-        // 4. Cold-boot only: load kernel Image + optional initrd
-        let (kernel_ipa, initrd_range, mut next_ipa) = if restore_snap.is_none() {
+        // 4. Cold-boot only: zero-copy stream kernel Image(.gz) + optional initrd directly into RAM
+        let (kernel_ipa, initrd_range, mut next_ipa) = if let Some(pk) = prepared_kernel {
             let _sp = tracer.start_span("vmm.boot.kernel_load", setup_parent.clone());
-            let kipa = RAM_BASE + text_offset;
-            {
-                let dst = mem
-                    .write_slice(kipa, kernel_bytes.len())
-                    .ok_or("kernel exceeds guest RAM")?;
-                dst.copy_from_slice(&kernel_bytes);
-            }
+            let (kipa, image_size) = load_kernel_into_ram(pk, &mem)?;
             let mut nipa = align_up(kipa + image_size + (4 << 20), 16 * 1024);
-            let ir = if let Some(ref rd) = initrd_bytes {
+            let ir = if let Some((mut rd_file, rd_len)) = prepared_initrd {
                 let start = nipa;
-                let end = start + rd.len() as u64;
+                let end = start + rd_len as u64;
                 let dst = mem
-                    .write_slice(start, rd.len())
+                    .write_slice(start, rd_len)
                     .ok_or("initrd exceeds guest RAM")?;
-                dst.copy_from_slice(rd);
+                rd_file
+                    .read_exact(dst)
+                    .map_err(|e| format!("load initrd into RAM: {e}"))?;
                 nipa = align_up(end + (1 << 20), 2 << 20);
                 Some((start, end))
             } else {
@@ -1016,6 +1322,14 @@ pub fn run_vm_with_parent(
         } else {
             (0, None, 0)
         };
+
+        let console_sink = Arc::new(Mutex::new(ConsoleSink::new(
+            t0,
+            boot_start_unix_ns,
+            cfg.echo_console,
+            console_log,
+            tracer.clone(),
+        )));
 
         // 5. Attach Virtio-MMIO v2 devices
         let virtio_span = tracer.start_span(
@@ -1119,6 +1433,31 @@ pub fn run_vm_with_parent(
             let vsock = VirtioVsock::new(vsock_listeners, vsock_services);
             push_dev(Box::new(vsock));
         }
+        // Attach Virtio-Console (`hvc0`, Device ID 3) at the end of the slot list
+        // (on restore, match whether the saved snapshot had Device ID 3 so older snapshots restore cleanly).
+        let attach_console = match &restore_snap {
+            Some((_, snap)) => snap.devices.iter().any(|d| d.device_id == 3),
+            None => cfg.enable_console,
+        };
+        let console_handle: Option<ConsoleHandle> = if attach_console {
+            let (cols, rows) = if cfg.interactive_console {
+                query_terminal_size()
+            } else {
+                (80, 24)
+            };
+            let sink_c = console_sink.clone();
+            let (vcons, handle) = VirtioConsole::new(
+                cols,
+                rows,
+                Arc::new(move |bytes| {
+                    sink_c.lock().unwrap().write_bytes(bytes);
+                }),
+            );
+            push_dev(Box::new(vcons));
+            Some(handle)
+        } else {
+            None
+        };
 
         drop(virtio_span);
 
@@ -1142,6 +1481,8 @@ pub fn run_vm_with_parent(
             0u64
         } else {
             let (cache_topo, timer_freq_hz) = host_cache_topology();
+            let mut rng_seed = vec![0u8; 64];
+            unsafe { arc4random_buf(rng_seed.as_mut_ptr().cast(), rng_seed.len()) };
             let dtb = build_arm64_fdt(&VmFdtConfig {
                 num_vcpus,
                 ram_base: RAM_BASE,
@@ -1153,6 +1494,10 @@ pub fn run_vm_with_parent(
                 uart_base: UART_BASE,
                 uart_size: UART_SIZE,
                 uart_spi: UART_INTID - 32,
+                rtc_base: RTC_BASE,
+                rtc_size: RTC_SIZE,
+                rtc_spi: RTC_INTID - 32,
+                rng_seed,
                 vtimer_ppi: vtimer_intid - 16,
                 ptimer_ppi: ptimer_intid - 16,
                 timer_freq_hz,
@@ -1184,13 +1529,7 @@ pub fn run_vm_with_parent(
 
         // 6. Launch all vCPU threads behind a startup barrier so GICv3 topology is final
         let is_restore = restore_snap.is_some();
-        let mut pl011 = Pl011::new(
-            t0,
-            boot_start_unix_ns,
-            cfg.echo_console,
-            console_log,
-            tracer.clone(),
-        );
+        let mut pl011 = Pl011::new(console_sink.clone());
         if let Some((_, ref snap)) = restore_snap {
             pl011.restore(&snap.pl011);
         }
@@ -1208,6 +1547,8 @@ pub fn run_vm_with_parent(
         }
         let shared = Arc::new(SharedState {
             uart: Mutex::new(pl011),
+            rtc: Mutex::new(Pl031::new()),
+            console_sink,
             virtio: virtio_devs,
             virtio_irqs,
             shutdown: AtomicBool::new(false),
@@ -1586,6 +1927,68 @@ pub fn run_vm_with_parent(
             handle: Some(watchdog),
         };
 
+        // Optional interactive stdin + SIGWINCH forwarder into Virtio-Console & PL011.
+        let _raw_term_guard = if cfg.interactive_console {
+            WINCH_RESIZE.store(false, Ordering::Release);
+            unsafe {
+                libc::signal(
+                    libc::SIGWINCH,
+                    handle_winch_signal as *const () as libc::sighandler_t,
+                );
+            }
+            let guard = RawTermGuard::enter();
+            let in_shared = shared.clone();
+            let in_console = console_handle.clone();
+            let _ = thread::Builder::new().name("vmm-console-in".into()).spawn(move || {
+                let mut buf = [0u8; 4096];
+                let mut pfd = libc::pollfd {
+                    fd: libc::STDIN_FILENO,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                while !in_shared.shutdown.load(Ordering::Relaxed) {
+                    if WINCH_RESIZE.swap(false, Ordering::AcqRel)
+                        && let Some(ref ch) = in_console
+                    {
+                        let (cols, rows) = query_terminal_size();
+                        ch.resize(cols, rows);
+                    }
+                    let prc = unsafe { libc::poll(&mut pfd, 1, 100) };
+                    if prc < 0 {
+                        let err = io::Error::last_os_error();
+                        if err.kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
+                    if prc == 0 {
+                        continue;
+                    }
+                    if (pfd.revents & libc::POLLIN) != 0 {
+                        let n = unsafe {
+                            libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len())
+                        };
+                        if n > 0 {
+                            let slice = &buf[..n as usize];
+                            if let Some(ref ch) = in_console {
+                                ch.inject_input(slice);
+                            } else {
+                                in_shared.uart.lock().unwrap().inject_rx(slice);
+                            }
+                        } else if n == 0 {
+                            break;
+                        }
+                    } else if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
+                    {
+                        break;
+                    }
+                }
+            });
+            Some(guard)
+        } else {
+            None
+        };
+
         let restore_mach_now = unsafe { mach_absolute_time() };
         let restore_snap_arc = restore_snap.map(|(_, s)| Arc::new(s));
 
@@ -1672,20 +2075,20 @@ pub fn run_vm_with_parent(
         let wfi_exits = shared.wfi_exits.load(Ordering::Relaxed);
         let status_window = exit::guest_status_window(shutdown_timeout);
         let (boot_to_first_uart_ms, boot_to_init_ms, console_output, guest_failure) = {
-            let mut uart = shared.uart.lock().unwrap();
-            if let Some(log) = uart.console_log.as_mut() {
+            let mut sink = shared.console_sink.lock().unwrap();
+            if let Some(log) = sink.console_log.as_mut() {
                 let _ = log.flush();
             }
             // Only a reset shortly after the marker is the failure it announced.
-            let guest_failure = uart
+            let guest_failure = sink
                 .guest_failure
                 .as_ref()
                 .filter(|(_, seen)| exit_reason == "reboot" && seen.elapsed() <= status_window)
                 .map(|(status, _)| status.clone());
             (
-                uart.first_tx_ms,
-                uart.init_ms,
-                String::from_utf8_lossy(&uart.captured).into_owned(),
+                sink.first_tx_ms,
+                sink.init_ms,
+                String::from_utf8_lossy(&sink.captured).into_owned(),
                 guest_failure,
             )
         };
@@ -1942,6 +2345,10 @@ fn run_vcpu_thread(
         "set MPIDR_EL1",
     )
     .map_err(|e| e.to_string())?;
+    // Capture architectural cold-reset EL1 state so secondary vCPUs re-onlined
+    // via PSCI_CPU_ON after PSCI_CPU_OFF re-enter Linux with MMU disabled.
+    let mut reset_sctlr = 0u64;
+    let _ = unsafe { hv_vcpu_get_sys_reg(vcpu, hv_sys_reg_t::HV_SYS_REG_SCTLR_EL1, &mut reset_sctlr) };
 
     if let Some(ref snap) = restore_snap {
         let vsnap = snap
@@ -2045,10 +2452,55 @@ fn run_vcpu_thread(
                     match ec {
                         0x01 => {
                             shared.wfi_exits.fetch_add(1, Ordering::Relaxed);
+                            if (esr & 1) != 0 {
+                                // WFE: yield briefly so spinlock waiters don't burn a P-core.
+                                std::thread::yield_now();
+                            }
                             advance_pc(vcpu)?;
                         }
                         0x16 | 0x17 => {
-                            handle_psci(vcpu, ec, num_vcpus, shared)?;
+                            match handle_psci(vcpu, cpu_id, ec, num_vcpus, shared)? {
+                                PsciOutcome::Continue => {}
+                                PsciOutcome::Shutdown => break,
+                                PsciOutcome::CpuOff => {
+                                    // Secondary vCPU offlined via PSCI_CPU_OFF: park until re-onlined
+                                    // by PSCI_CPU_ON or VM shutdown (supports Linux CPU hotplug/kexec!).
+                                    let (mu, cv) = &shared.secondary_starts[cpu_id as usize];
+                                    let mut st = mu.lock().unwrap();
+                                    if st.started {
+                                        st.started = false;
+                                        shared.vcpus_online.fetch_sub(1, Ordering::AcqRel);
+                                    }
+                                    while !st.started && !shared.shutdown.load(Ordering::SeqCst) {
+                                        st = cv.wait(st).unwrap();
+                                    }
+                                    if shared.shutdown.load(Ordering::SeqCst) {
+                                        break;
+                                    }
+                                    let (entry_pc, x0) = (st.entry, st.context_id);
+                                    drop(st);
+                                    unsafe {
+                                        // PSCI_CPU_ON requires MMU disabled (cold-reset SCTLR_EL1).
+                                        let _ = hv_vcpu_set_sys_reg(
+                                            vcpu,
+                                            hv_sys_reg_t::HV_SYS_REG_SCTLR_EL1,
+                                            reset_sctlr,
+                                        );
+                                        check(
+                                            hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_CPSR, 0x3c5),
+                                            "set CPSR",
+                                        )?;
+                                        check(
+                                            hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_PC, entry_pc),
+                                            "set PC",
+                                        )?;
+                                        check(hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X0, x0), "set X0")?;
+                                        check(hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X1, 0), "set X1")?;
+                                        check(hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X2, 0), "set X2")?;
+                                        check(hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X3, 0), "set X3")?;
+                                    }
+                                }
+                            }
                             if shared.shutdown.load(Ordering::Relaxed) {
                                 break;
                             }
@@ -2108,12 +2560,20 @@ fn advance_pc(vcpu: hv_vcpu_t) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PsciOutcome {
+    Continue,
+    CpuOff,
+    Shutdown,
+}
+
 fn handle_psci(
     vcpu: hv_vcpu_t,
+    cpu_id: u32,
     ec: u64,
     num_vcpus: u32,
     shared: &SharedState,
-) -> Result<(), String> {
+) -> Result<PsciOutcome, String> {
     let mut x0 = 0u64;
     let mut x1 = 0u64;
     let mut x2 = 0u64;
@@ -2125,6 +2585,7 @@ fn handle_psci(
         let _ = hv_vcpu_get_reg(vcpu, hv_reg_t::HV_REG_X3, &mut x3);
     }
     let fn_id = x0 as u32;
+    let mut outcome = PsciOutcome::Continue;
     let ret: u64 = match fn_id {
         PSCI_VERSION => 0x0001_0000,
         SMCCC_VERSION => 0x0001_0001,
@@ -2134,6 +2595,8 @@ fn handle_psci(
         },
         PSCI_FEATURES => match x1 as u32 {
             PSCI_VERSION
+            | PSCI_CPU_SUSPEND_32
+            | PSCI_CPU_SUSPEND_64
             | PSCI_CPU_OFF
             | PSCI_CPU_ON_32
             | PSCI_CPU_ON_64
@@ -2141,9 +2604,12 @@ fn handle_psci(
             | PSCI_AFFINITY_INFO_64
             | PSCI_SYSTEM_OFF
             | PSCI_SYSTEM_RESET
+            | PSCI_SYSTEM_RESET2_32
+            | PSCI_SYSTEM_RESET2_64
             | PSCI_FEATURES => 0,
             _ => PSCI_RET_NOT_SUPPORTED,
         },
+        PSCI_CPU_SUSPEND_32 | PSCI_CPU_SUSPEND_64 => 0,
         PSCI_CPU_ON_32 | PSCI_CPU_ON_64 => {
             let target = (x1 & 0xff) as u32;
             if target > 0 && target < num_vcpus {
@@ -2155,7 +2621,7 @@ fn handle_psci(
                     st.entry = x2;
                     st.context_id = x3;
                     st.started = true;
-                    shared.vcpus_online.fetch_add(1, Ordering::Relaxed);
+                    shared.vcpus_online.fetch_add(1, Ordering::AcqRel);
                     cv.notify_all();
                     0
                 }
@@ -2176,23 +2642,29 @@ fn handle_psci(
         }
         PSCI_SYSTEM_OFF => {
             shared.request_shutdown("poweroff");
+            outcome = PsciOutcome::Shutdown;
             0
         }
-        PSCI_SYSTEM_RESET => {
+        PSCI_SYSTEM_RESET | PSCI_SYSTEM_RESET2_32 | PSCI_SYSTEM_RESET2_64 => {
             shared.request_shutdown("reboot");
+            outcome = PsciOutcome::Shutdown;
             0
         }
         PSCI_CPU_OFF => {
-            shared.request_shutdown("cpu_off");
-            0
+            if cpu_id == 0 {
+                PSCI_RET_DENIED
+            } else {
+                outcome = PsciOutcome::CpuOff;
+                0
+            }
         }
         _ => PSCI_RET_NOT_SUPPORTED,
     };
     let _ = unsafe { hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X0, ret) };
-    if ec == 0x17 {
+    if ec == 0x17 && outcome != PsciOutcome::CpuOff {
         advance_pc(vcpu)?;
     }
-    Ok(())
+    Ok(outcome)
 }
 
 fn handle_mmio(vcpu: hv_vcpu_t, esr: u64, ipa: u64, shared: &SharedState) -> Result<(), String> {
@@ -2214,6 +2686,8 @@ fn handle_mmio(vcpu: hv_vcpu_t, esr: u64, ipa: u64, shared: &SharedState) -> Res
         }
         if (UART_BASE..UART_BASE + UART_SIZE).contains(&ipa) {
             shared.uart.lock().unwrap().write(ipa - UART_BASE, val);
+        } else if (RTC_BASE..RTC_BASE + RTC_SIZE).contains(&ipa) {
+            shared.rtc.lock().unwrap().write(ipa - RTC_BASE, val);
         } else if ipa >= VIRTIO_MMIO_BASE {
             let rel = ipa - VIRTIO_MMIO_BASE;
             let slot = (rel / VIRTIO_MMIO_STRIDE) as usize;
@@ -2230,6 +2704,8 @@ fn handle_mmio(vcpu: hv_vcpu_t, esr: u64, ipa: u64, shared: &SharedState) -> Res
     } else {
         let mut val = if (UART_BASE..UART_BASE + UART_SIZE).contains(&ipa) {
             shared.uart.lock().unwrap().read(ipa - UART_BASE)
+        } else if (RTC_BASE..RTC_BASE + RTC_SIZE).contains(&ipa) {
+            shared.rtc.lock().unwrap().read(ipa - RTC_BASE)
         } else if ipa >= VIRTIO_MMIO_BASE {
             let rel = ipa - VIRTIO_MMIO_BASE;
             let slot = (rel / VIRTIO_MMIO_STRIDE) as usize;
@@ -2310,6 +2786,8 @@ mod vcpu_lifecycle_tests {
             cmdline: String::new(),
             timeout_secs: 0,
             echo_console: false,
+            enable_console: true,
+            interactive_console: false,
             enable_balloon: false,
             enable_net: false,
             enable_published_net: false,
@@ -2379,6 +2857,8 @@ mod vcpu_lifecycle_tests {
                 cmdline: String::new(),
                 timeout_secs: 0,
                 echo_console: false,
+                enable_console: true,
+                interactive_console: false,
                 enable_balloon: false,
                 enable_net: false,
                 enable_published_net: false,
@@ -2398,6 +2878,20 @@ mod vcpu_lifecycle_tests {
             };
             assert_eq!(run_vm(config).err().as_deref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn pl031_rtc_reports_host_epoch_and_honors_load_offset() {
+        let mut rtc = Pl031::new();
+        assert_eq!(rtc.read(0xfe0), 0x31);
+        assert_eq!(rtc.read(0xfe4), 0x10);
+        assert_eq!(rtc.read(0xfe8), 0x04);
+        assert_eq!(rtc.read(0xff0), 0x0d);
+        let now = rtc.read(0x000);
+        assert!(now > 1_700_000_000, "PL031 should report current Unix epoch, got {now}");
+        rtc.write(0x008, now + 3600);
+        let shifted = rtc.read(0x000);
+        assert!(shifted >= now + 3599 && shifted <= now + 3602);
     }
 
     #[test]

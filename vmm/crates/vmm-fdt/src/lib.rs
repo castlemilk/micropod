@@ -188,6 +188,10 @@ pub struct VmFdtConfig {
     pub uart_base: u64,
     pub uart_size: u64,
     pub uart_spi: u32,   // 0-based SPI (intid - 32)
+    pub rtc_base: u64,   // 0 disables the PL031 RTC node
+    pub rtc_size: u64,
+    pub rtc_spi: u32,    // 0-based SPI (intid - 32)
+    pub rng_seed: Vec<u8>,
     pub vtimer_ppi: u32, // 0-based PPI (intid - 16), usually 11 (intid 27)
     pub ptimer_ppi: u32, // 0-based PPI (intid - 16), usually 14 (intid 30)
     pub timer_freq_hz: u32,
@@ -214,6 +218,9 @@ pub fn build_arm64_fdt(cfg: &VmFdtConfig) -> Vec<u8> {
     b.begin_node("chosen");
     b.prop_str("bootargs", &cfg.cmdline);
     b.prop_str("stdout-path", &format!("/pl011@{:x}", cfg.uart_base));
+    if !cfg.rng_seed.is_empty() {
+        b.prop_raw("rng-seed", &cfg.rng_seed);
+    }
     if let Some((start, end)) = cfg.initrd {
         b.prop_u64("linux,initrd-start", start);
         b.prop_u64("linux,initrd-end", end);
@@ -342,6 +349,17 @@ pub fn build_arm64_fdt(cfg: &VmFdtConfig) -> Vec<u8> {
     b.prop_str_list("clock-names", &["uartclk", "apb_pclk"]);
     b.end_node();
 
+    // /pl031 (ARM PrimeCell PL031 Real-Time Clock — gives unmodified distros wall-clock time)
+    if cfg.rtc_base != 0 && cfg.rtc_size != 0 {
+        b.begin_node(&format!("pl031@{:x}", cfg.rtc_base));
+        b.prop_str_list("compatible", &["arm,pl031", "arm,primecell"]);
+        b.prop_u64_list("reg", &[cfg.rtc_base, cfg.rtc_size]);
+        b.prop_u32_list("interrupts", &[0, cfg.rtc_spi, 4]); // SPI, level-high
+        b.prop_u32_list("clocks", &[PHANDLE_CLK]);
+        b.prop_str_list("clock-names", &["apb_pclk"]);
+        b.end_node();
+    }
+
     // Virtio-MMIO v2 devices
     for dev in &cfg.virtio_mmio {
         b.begin_node(&format!("virtio_mmio@{:x}", dev.base));
@@ -373,6 +391,10 @@ mod tests {
             uart_base: 0x0900_0000,
             uart_size: 0x1000,
             uart_spi: 1,
+            rtc_base: 0x0901_0000,
+            rtc_size: 0x1000,
+            rtc_spi: 2,
+            rng_seed: vec![0x42; 64],
             vtimer_ppi: 11,
             ptimer_ppi: 14,
             timer_freq_hz: 24_000_000,
