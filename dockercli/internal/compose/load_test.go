@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/mattn/go-shellwords"
 )
 
@@ -115,6 +117,33 @@ func TestComposeRefusesRemoteIncludesAndExtends(t *testing.T) {
 // env_file's long syntax with `format: raw` loads as docker compose loads
 // it: raw values verbatim, a later file over an earlier one, a missing
 // optional file skipped, and environment over all of them.
+// With no -f, a directory's Compose file is found by docker compose's
+// names in its order (compose-go's cli.DefaultFileNames). micropod compose
+// searches the same list (defaultFileNames in
+// Sources/MicropodCLI/ComposeCommands.swift): both tools pick the same file.
+func TestComposeDefaultFileNames(t *testing.T) {
+	want := []string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"}
+	if !slices.Equal(cli.DefaultFileNames, want) {
+		t.Fatalf("cli.DefaultFileNames = %v, want %v (keep micropod compose's list the same)", cli.DefaultFileNames, want)
+	}
+	for _, files := range [][]string{want, want[1:], want[2:], want[3:]} {
+		dir := t.TempDir()
+		for _, name := range files {
+			body := "name: " + strings.NewReplacer(".", "-").Replace(name) + "\nservices:\n  web:\n    image: busybox:1.36.1\n"
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, err := Load(context.Background(), Options{ProjectDir: dir, Env: []string{"PWD=" + dir}}, nil)
+		if err != nil {
+			t.Fatalf("%v: %v", files, err)
+		}
+		if got := filepath.Base(p.ComposeFiles[0]); got != files[0] {
+			t.Errorf("with %v present, loaded %s, want %s", files, got, files[0])
+		}
+	}
+}
+
 func TestComposeEnvFileRawFormat(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{

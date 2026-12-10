@@ -255,8 +255,13 @@ struct MicropodCLI {
           registry ls|login|logout           registry credentials
 
         Stacks & system:
-          compose up <file> [--profile p,…]  dependency-ordered compose up with readiness probes
-          compose down <name> / compose ps <name>
+          compose up [file|dir] [--profile p,…] [--runtime r]
+                                             start a stack on the default engine (or r): on the hvf
+                                             machine through Micropod's docker compose, on Apple's
+                                             runtime with readiness probes; a directory (default: this
+                                             one) is searched for compose.yaml, compose.yml,
+                                             docker-compose.yml, docker-compose.yaml
+          compose down [name] / compose ps <name>
           df [--json]                        disk usage by category
           share mount|list|inspect|sync|gc   synchronized file shares
           build-cache stats|inspect        content-addressed build contexts
