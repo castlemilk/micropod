@@ -4,6 +4,24 @@ import XCTest
 
 @testable import MicropodCore
 
+/// The clock a scripted launch runs on: it stands still except when the
+/// launcher sleeps between polls, which moves it on by exactly that sleep.
+/// Every time a scripted app keys off (when it exits, appears, answers or
+/// lets go of a lock) is then a point on the launcher's own timeline, so a
+/// busy machine cannot make the launcher miss a state it is scripted to see.
+private final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = ContinuousClock.now
+
+    var now: ContinuousClock.Instant { lock.withLock { current } }
+
+    func sleep(_ duration: Duration) async throws {
+        try Task.checkCancellation()
+        lock.withLock { current = current.advanced(by: duration) }
+        await Task.yield()
+    }
+}
+
 /// An app whose launches are scripted: each `open` starts a process that
 /// behaves as the next entry, seen through a fake process table, control
 /// socket and output log.
@@ -28,11 +46,13 @@ private final class ScriptedApp: @unchecked Sendable {
     private var launched: [(start: ContinuousClock.Instant, behaviour: Behaviour, pid: Int32)] = []
     let main: String
     let log: URL
+    let clock: ManualClock
 
-    init(main: String, log: URL, script: [Behaviour]) {
+    init(main: String, log: URL, script: [Behaviour], clock: ManualClock) {
         self.main = main
         self.log = log
         self.script = script
+        self.clock = clock
     }
 
     var opens: Int { lock.withLock { launched.count } }
@@ -42,7 +62,7 @@ private final class ScriptedApp: @unchecked Sendable {
     func open(_ app: URL, _ output: URL?) async -> (status: Int32, output: String) {
         let behaviour: Behaviour = lock.withLock {
             let next = script.isEmpty ? .neverRuns : script.removeFirst()
-            launched.append((.now, next, Int32(1000 + launched.count)))
+            launched.append((clock.now, next, Int32(1000 + launched.count)))
             logs.append(output)
             return next
         }
@@ -65,10 +85,10 @@ private final class ScriptedApp: @unchecked Sendable {
 
     private func alive(_ launch: (start: ContinuousClock.Instant, behaviour: Behaviour, pid: Int32)) -> Bool {
         switch launch.behaviour {
-        case .exits(let after, _): ContinuousClock.now - launch.start < after
+        case .exits(let after, _): clock.now - launch.start < after
         case .hangs, .answers: true
         case .neverRuns: false
-        case .late(let appears, _): ContinuousClock.now - launch.start >= appears
+        case .late(let appears, _): clock.now - launch.start >= appears
         }
     }
 
@@ -93,8 +113,8 @@ private final class ScriptedApp: @unchecked Sendable {
         lock.withLock {
             launched.contains {
                 switch $0.behaviour {
-                case .answers(let after): ContinuousClock.now - $0.start >= after
-                case .late(_, let answers): alive($0) && ContinuousClock.now - $0.start >= answers
+                case .answers(let after): clock.now - $0.start >= after
+                case .late(_, let answers): alive($0) && clock.now - $0.start >= answers
                 default: false
                 }
             }
@@ -105,6 +125,8 @@ private final class ScriptedApp: @unchecked Sendable {
 final class RigAppLaunchTests: XCTestCase {
     private var home: URL!
     private var app: URL!
+    /// Every launcher of a test, and its scripted app, run on this clock.
+    private let clock = ManualClock()
 
     override func setUpWithError() throws {
         home = FileManager.default.temporaryDirectory.appendingPathComponent("mp-launch-" + UUID().uuidString.prefix(8))
@@ -126,13 +148,16 @@ final class RigAppLaunchTests: XCTestCase {
         }
     ) -> (RigAppProcesses, ScriptedApp) {
         let log = home.appendingPathComponent("app.log")
-        let scripted = ScriptedApp(main: RigAppProcesses.mainExecutable(app), log: log, script: script)
+        let scripted = ScriptedApp(
+            main: RigAppProcesses.mainExecutable(app), log: log, script: script, clock: clock)
         var processes = RigAppProcesses(outputLog: log, home: home)
         processes.open = { await scripted.open($0, $1) }
         processes.processTable = { scripted.table() }
         processes.socketAccepts = { scripted.accepts($0) }
         processes.instanceLock = lock
         processes.quarantined = { _ in false }
+        processes.now = { [clock] in clock.now }
+        processes.sleep = { [clock] in try await clock.sleep($0) }
         processes.readyTimeout = .milliseconds(600)
         processes.appearTimeout = .milliseconds(300)
         processes.lockTimeout = .milliseconds(300)
@@ -205,16 +230,16 @@ final class RigAppLaunchTests: XCTestCase {
     /// after readyTimeout, and not launched again (it still runs).
     func testAnAppThatNeverOpensItsSocketIsReportedAfterTheBound() async throws {
         let (processes, scripted) = launcher([.hangs(said: "micropod: waiting for the store")])
-        let start = ContinuousClock.now
+        let start = clock.now
         let failureFound = await failure { try await processes.launch(app, controlSocket: socket, budget: .seconds(5)) }
         let failure = try XCTUnwrap(failureFound)
-        // At least readyTimeout (0.6 s); a busy runner polls a little past it.
+        // At least readyTimeout (0.6 s) on the launcher's clock.
         XCTAssertGreaterThanOrEqual(
             try seconds(in: failure.reported, #"ran (\d+\.\d) s without opening its control socket"#), 0.6)
         assertReportable(failure.reported)
         XCTAssertTrue(failure.detail.contains("it wrote: micropod: waiting for the store"), failure.detail)
         XCTAssertFalse(failure.reported.contains("Launched again"), failure.reported)
-        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, .milliseconds(600))
+        XCTAssertGreaterThanOrEqual(clock.now - start, .milliseconds(600))
         XCTAssertEqual(scripted.opens, 1)
     }
 
@@ -223,25 +248,30 @@ final class RigAppLaunchTests: XCTestCase {
     func testALaunchKeepsToItsBudget() async throws {
         var (processes, scripted) = launcher([.hangs(said: nil)])
         processes.readyTimeout = .seconds(30)
-        let start = ContinuousClock.now
+        let start = clock.now
         let failureFound = await failure {
             try await processes.launch(app, controlSocket: socket, budget: .milliseconds(400))
         }
         let failure = try XCTUnwrap(failureFound)
-        XCTAssertLessThan(ContinuousClock.now - start, .seconds(2))
+        // On the launcher's clock: a launch that waited out readyTimeout
+        // instead of its budget would have taken 30 s.
+        XCTAssertLessThan(clock.now - start, .seconds(2))
         XCTAssertTrue(failure.reported.contains("without opening its control socket"), failure.reported)
         XCTAssertEqual(scripted.opens, 1)
     }
 
     private func slowLauncher(_ script: [ScriptedApp.Behaviour]) -> (RigAppProcesses, ScriptedApp) {
         let log = home.appendingPathComponent("app.log")
-        let scripted = ScriptedApp(main: RigAppProcesses.mainExecutable(app), log: log, script: script)
+        let scripted = ScriptedApp(
+            main: RigAppProcesses.mainExecutable(app), log: log, script: script, clock: clock)
         var processes = RigAppProcesses(outputLog: log, home: home)
         processes.open = { await scripted.open($0, $1) }
         processes.processTable = { scripted.table() }
         processes.socketAccepts = { scripted.accepts($0) }
         processes.instanceLock = { scripted.lockState($0) }
         processes.quarantined = { _ in false }
+        processes.now = { [clock] in clock.now }
+        processes.sleep = { [clock] in try await clock.sleep($0) }
         processes.readyTimeout = .milliseconds(2000)
         processes.appearTimeout = .milliseconds(300)
         processes.lockTimeout = .milliseconds(2000)
@@ -346,10 +376,13 @@ final class RigAppLaunchTests: XCTestCase {
     /// held on, names the holder on this Mac and launches nothing (that
     /// launch would only show the holder and exit).
     func testALaunchWaitsForTheStoppedAppsSingleInstanceLock() async throws {
-        let releasedAt = ContinuousClock.now + .milliseconds(100)
+        // Released 0.1 s into the launch on the launcher's own clock. (On the
+        // wall clock a launch that started late on a loaded machine found
+        // the lock already free, and so had nothing to wait for.)
+        let releasedAt = clock.now + .milliseconds(100)
         let (waiting, scripted) = launcher(
             [.answers(after: .milliseconds(20))],
-            lock: { _ in ContinuousClock.now < releasedAt ? .held(pid: 4242) : .free })
+            lock: { [clock] _ in clock.now < releasedAt ? .held(pid: 4242) : .free })
         let happened = try await waiting.launch(app, controlSocket: socket, budget: .seconds(5))
         XCTAssertTrue(happened.contains("for the stopped app's single-instance lock"), happened)
         XCTAssertEqual(scripted.opens, 1)

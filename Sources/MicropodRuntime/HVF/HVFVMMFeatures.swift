@@ -31,12 +31,20 @@ public enum HVFVMMFeatures {
     /// connections to this Mac's own addresses unless told `allow`.
     public static func hostReach(vmm: URL) -> HVFVMMFlagSupport { support(for: HVFHostReachPlan.flag, vmm: vmm) }
 
+    /// How long `--help` has to answer when the caller names no timeout
+    /// (the supervisor, `machine status`). Tests that ask stand-in scripts
+    /// through those callers lengthen it: on a loaded machine starting a
+    /// script can take longer than this, and a stand-in that has not
+    /// answered in time is reported as not answering.
+    static let defaultTimeout = Mutex<Duration>(.seconds(5))
+
     /// Whether `vmm` takes `flag`. A definite answer is kept for that file:
     /// the same path, device, inode, size and modification time are not
     /// asked again (a relaunch, each `machine status` of a long-lived
     /// process). An activation moves `current` to another directory, and so
-    /// to another file.
-    public static func support(for flag: String, vmm: URL, timeout: Duration = .seconds(5)) -> HVFVMMFlagSupport {
+    /// to another file. `timeout` defaults to `defaultTimeout`.
+    public static func support(for flag: String, vmm: URL, timeout: Duration? = nil) -> HVFVMMFlagSupport {
+        let timeout = timeout ?? defaultTimeout.withLock { $0 }
         let path = HVFMachineLayout.canonicalPath(vmm.path)
         var info = stat()
         guard stat(path, &info) == 0 else {

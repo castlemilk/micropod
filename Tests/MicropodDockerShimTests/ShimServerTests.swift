@@ -197,7 +197,7 @@ final class ShimServerTests: XCTestCase {
         try client.writeRaw(
             Data("POST /exec/\(execID)/start HTTP/1.1\r\nHost: docker\r\nContent-Length: 2\r\n\r\n{}".utf8))
         let terminator = Data("\r\n\r\n".utf8)
-        let data = try client.readUntil(timeout: 15) { raw in
+        let data = try client.readUntil(timeout: RawHTTPClient.responseCeiling) { raw in
             guard let headEnd = raw.range(of: terminator) else { return false }
             return decodeFrame(Data(raw[headEnd.upperBound...])) != nil
         }
@@ -245,7 +245,7 @@ final class ShimServerTests: XCTestCase {
 
         // Wait for the 200 head — the subscription baseline is settled then
         // (real clients also gate on the status line before proceeding).
-        _ = try eventsClient.readUntil(timeout: 15) {
+        _ = try eventsClient.readUntil(timeout: RawHTTPClient.responseCeiling) {
             String(decoding: $0, as: UTF8.self).contains("200")
         }
         // Give the hub a moment to settle before creating (avoids a tight
@@ -253,7 +253,7 @@ final class ShimServerTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.4)
         _ = try createContainer("evented", labels: ["events-test": "1"])
 
-        let data = try eventsClient.readUntil(timeout: 15) {
+        let data = try eventsClient.readUntil(timeout: RawHTTPClient.responseCeiling) {
             String(decoding: $0, as: UTF8.self).contains("\"create\"")
         }
         XCTAssertTrue(
@@ -456,9 +456,14 @@ final class ShimServerTests: XCTestCase {
         XCTAssertTrue(
             String(decoding: response.body, as: UTF8.self).contains("mock log line 1"),
             "buffered output must still flush")
+        // Without the death watch the follow lasts as long as the hanging
+        // mock's follower, which ends on its own after 60 s. The watch ends
+        // it one inspect and a 2 s drain after the request; half the
+        // follower's life leaves a loaded machine room for that inspect.
+        let followerLifetime: TimeInterval = 60
         XCTAssertLessThan(
-            wall, 12,
-            "follow ended after \(wall)s; without the death watch it hangs until client timeout (15s)")
+            wall, followerLifetime / 2,
+            "follow ended after \(wall)s; without the death watch it lasts the follower's \(followerLifetime)s")
     }
 
     func testHealthcheckReportedAsStarting() throws {
@@ -481,7 +486,8 @@ final class ShimServerTests: XCTestCase {
             "health-warm", healthcheck: ["Test": ["CMD", "true"], "Interval": 100_000_000])
         let client = shim.raw()
         XCTAssertEqual(try client.request("POST", "/containers/\(id)/start").status, 204)
-        let deadline = Date().addingTimeInterval(15)
+        // A liveness bound: the loop ends at the first healthy inspect.
+        let deadline = Date().addingTimeInterval(RawHTTPClient.responseCeiling)
         var status = ""
         while Date() < deadline {
             let inspect =
@@ -538,14 +544,14 @@ final class ShimServerTests: XCTestCase {
         try client.connectForHijack()
         // No Connection header: server defaults to keep-alive.
         try client.writeRaw(Data("GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n".utf8))
-        let first = try client.readUntil(timeout: 10) {
+        let first = try client.readUntil(timeout: RawHTTPClient.responseCeiling) {
             String(decoding: $0, as: UTF8.self).contains("OK")
         }
         XCTAssertTrue(String(decoding: first, as: UTF8.self).contains("200"))
 
         // Second request on the same connection must still work.
         try client.writeRaw(Data("GET /version HTTP/1.1\r\nHost: docker\r\n\r\n".utf8))
-        let second = try client.readUntil(timeout: 10) {
+        let second = try client.readUntil(timeout: RawHTTPClient.responseCeiling) {
             String(decoding: $0, as: UTF8.self).contains("27.3.1")
         }
         XCTAssertTrue(
@@ -555,7 +561,7 @@ final class ShimServerTests: XCTestCase {
         // Explicit close is honored.
         try client.writeRaw(
             Data("GET /_ping HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n".utf8))
-        let final = try client.readUntilClose(timeout: 10)
+        let final = try client.readUntilClose(timeout: RawHTTPClient.responseCeiling)
         XCTAssertTrue(String(decoding: final, as: UTF8.self).contains("200"))
         client.close()
     }
@@ -568,7 +574,7 @@ final class ShimServerTests: XCTestCase {
         let version = "GET /version HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n"
         try client.writeRaw(Data((ping + ping + version).utf8))
 
-        let all = try client.readUntilClose(timeout: 15)
+        let all = try client.readUntilClose(timeout: RawHTTPClient.responseCeiling)
         let text = String(decoding: all, as: UTF8.self)
         XCTAssertEqual(
             text.components(separatedBy: "HTTP/1.1 200 OK").count - 1, 3,
@@ -595,14 +601,14 @@ final class ShimServerTests: XCTestCase {
             Data(
                 "POST /containers/create?name=slow-body HTTP/1.1\r\nHost: docker\r\nContent-Length: \(body.count)\r\nExpect: 100-continue\r\n\r\n"
                     .utf8))
-        let interim = try client.readUntil(timeout: 5) {
+        let interim = try client.readUntil(timeout: RawHTTPClient.responseCeiling) {
             String(decoding: $0, as: UTF8.self).contains("100 Continue")
         }
         XCTAssertTrue(
             String(decoding: interim, as: UTF8.self).contains("100 Continue"),
             "no interim response: \(String(decoding: interim.prefix(120), as: UTF8.self))")
         try client.writeRaw(body)
-        let rest = try client.readUntil(timeout: 15) { data in
+        let rest = try client.readUntil(timeout: RawHTTPClient.responseCeiling) { data in
             data.range(of: Data("\r\n\r\n".utf8)) != nil
         }
         // Drop the interim response bytes before the real head.
@@ -627,7 +633,7 @@ final class ShimServerTests: XCTestCase {
             "POST /containers/create?name=chunky HTTP/1.1\r\nHost: docker\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
             + chunk(bodyJSON) + "0\r\n\r\n"
         try client.writeRaw(Data(request.utf8))
-        let all = try client.readUntil(timeout: 15) { data in
+        let all = try client.readUntil(timeout: RawHTTPClient.responseCeiling) { data in
             (try? RawHTTPClient.parseResponse(data))?.status != nil
         }
         let response = try RawHTTPClient.parseResponse(all)
@@ -643,11 +649,16 @@ final class ShimServerTests: XCTestCase {
         let id = try createContainer("fast-stop")
         let client = shim.raw()
         XCTAssertEqual(try client.request("POST", "/containers/\(id)/start").status, 204)
+        // A ten-minute grace, five times the client's wait: a shim that
+        // waited it out cannot answer in time, while one that does not wait
+        // answers within the wait however busy the machine is (a 10 s grace
+        // against a 3 s bound could not tell the two apart on a loaded rig).
+        let grace = 600
+        XCTAssertGreaterThan(TimeInterval(grace), RawHTTPClient.responseCeiling * 2)
         let started = Date()
-        let response = try client.request("POST", "/containers/\(id)/stop?t=10")
-        XCTAssertEqual(response.status, 204)
+        let response = try? client.request("POST", "/containers/\(id)/stop?t=\(grace)")
         let elapsed = Date().timeIntervalSince(started)
-        XCTAssertLessThan(elapsed, 3.0, "stop burned the 10s grace: \(elapsed)s")
+        XCTAssertEqual(response?.status, 204, "stop answered no 204 in \(elapsed)s: it waits out the \(grace)s grace")
 
         // rm right after early-returned stop must not race (awaits drain).
         XCTAssertEqual(try client.request("DELETE", "/containers/\(id)?force=true").status, 204)
@@ -660,7 +671,9 @@ final class ShimServerTests: XCTestCase {
         XCTAssertEqual(try client.request("POST", "/containers/\(id)/stop?t=1").status, 204)
 
         // Supervisor should bring it back within a poll + backoff window.
-        let deadline = Date().addingTimeInterval(15)
+        // A liveness bound: the loop ends at the first running inspect (on a
+        // loaded rig a single stop through the mock CLI has taken 15 s).
+        let deadline = Date().addingTimeInterval(RawHTTPClient.responseCeiling)
         var runningAgain = false
         while Date() < deadline {
             let inspect = try client.request("GET", "/containers/\(id)/json")
