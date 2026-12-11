@@ -166,3 +166,25 @@ func TestStartScriptEndsWhenAnyServingProcessDies(t *testing.T) {
 		t.Fatalf("a stop's SIGTERM ended the serving start.sh with %v after %v, want status 0 at once", err, took.Round(time.Millisecond))
 	}
 }
+
+// start.sh's exit, which a machine's stop begins with, signals the engine
+// before containerd: the engine learns of the stop (beginMachineStop) before
+// containerd's going away can end a container's wait, so it records every
+// exit from then on as the machine's, and the next start restarts the
+// container by its policy (docker_restart_linux.go).
+func TestStartScriptStopsTheEngineBeforeContainerd(t *testing.T) {
+	b, err := os.ReadFile("../../ci/runner/start.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kills := regexp.MustCompile(`(?m)^\s*cleanup='kill ([^']*)'$`).FindAllStringSubmatch(string(b), -1)
+	if len(kills) == 0 {
+		t.Fatal("start.sh no longer sets the kill its exit runs")
+	}
+	for _, kill := range kills {
+		engine, containerd := strings.Index(kill[1], `"$api"`), strings.Index(kill[1], `"$engine"`)
+		if engine < 0 || containerd < 0 || engine > containerd {
+			t.Errorf("start.sh's exit does not signal the engine ($api) before containerd ($engine): kill %s", kill[1])
+		}
+	}
+}

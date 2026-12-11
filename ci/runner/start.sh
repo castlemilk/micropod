@@ -306,7 +306,10 @@ if [ -n "$start_boost" ]; then export MICROPOD_START_BOOST_MS="$start_boost"; fi
 engine=$!
 service=
 api=
-cleanup='kill "$engine" ${service:+"$service"} ${api:+"$api"} 2>/dev/null'
+# The Docker engine ($api) first: it learns of the machine's stop before
+# containerd's going away can end a container's wait, so it records every
+# exit from then on as the machine's (guest/runner/docker_restart_linux.go).
+cleanup='kill ${api:+"$api"} "$engine" ${service:+"$service"} 2>/dev/null'
 trap 'exit 0' TERM INT
 # The engine starts beside containerd and waits for its CRI itself (every
 # 5 ms, for up to a minute), then recovers interrupted jobs and containers,
@@ -354,7 +357,7 @@ if [ -x /run/mp-hvf-init ]; then
     # immediate microsecond exit detection (including SIGKILL/OOM).
     /run/mp-hvf-init --watch-pids "$engine" "$service" "$api" &
     watcher=$!
-    cleanup='kill "$watcher" "$engine" ${service:+"$service"} ${api:+"$api"} 2>/dev/null'
+    cleanup='kill ${api:+"$api"} "$watcher" "$engine" ${service:+"$service"} 2>/dev/null'
     wait "$watcher" || true
 else
     while kill -0 "$engine" 2>/dev/null && kill -0 "$service" 2>/dev/null && kill -0 "$api" 2>/dev/null; do
