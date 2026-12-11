@@ -197,6 +197,10 @@ type dockerEngine struct {
 	// whose anonymous volumes go once every container is back
 	// (dropRecoveredAutoRemoveVolumes).
 	autoRemovedAtRecovery []*dockerContainer
+	// interruptedAtRecovery are the containers recover found running when
+	// the machine stopped, whose restart policy may start them again once
+	// the socket is open (restartInterrupted).
+	interruptedAtRecovery []*dockerContainer
 	lifecycle             trace.Tracer
 	buildkitSocket        string
 	// sysctls is the kernel settings' baseline privileged containers'
@@ -577,11 +581,15 @@ func (s *dockerEngine) recover(ctx context.Context) error {
 		}
 		if c.busy() {
 			// The node reconciles all owned pods before this socket opens. The exit
-			// of an interrupted process is unknown and must never become success.
-			c.Phase = "dead"
-			c.RuntimeID = ""
-			c.Exit = -1
-			c.Failure = "worker restarted before it recorded the process exit"
+			// of an interrupted process is unknown and must never become success:
+			// it is exited with 255, and its restart policy may start it again
+			// once the socket is open (restartInterrupted).
+			c.markInterrupted(time.Now().UTC())
+			if err := c.save(); err != nil {
+				return err
+			}
+			s.interruptedAtRecovery = append(s.interruptedAtRecovery, c)
+		} else if c.recoverLegacyInterrupted() {
 			if err := c.save(); err != nil {
 				return err
 			}
@@ -827,6 +835,12 @@ func serveEngine(ctx context.Context, n node) error {
 	if len(repull) > 0 {
 		go n.repullPinnedImages(ctx, repull)
 	}
+	// The containers the machine's stop interrupted start again by their
+	// restart policies in the background: the socket's readiness waits for
+	// none of them (restartInterrupted).
+	interrupted := s.interruptedAtRecovery
+	s.interruptedAtRecovery = nil
+	go s.restartInterrupted(ctx, interrupted, s.restartAtEngineStart)
 	// Every request on this socket is the host's (cacheOrigin): only guest
 	// init's vsock bridge reaches it. In the rootless engine the socket is
 	// also bound into the job's containers (dockerSocketMount), which have
