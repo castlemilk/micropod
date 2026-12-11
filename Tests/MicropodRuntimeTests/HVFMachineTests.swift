@@ -204,11 +204,13 @@ final class HVFMachineTests: XCTestCase {
                 "--disk", "\(root.path)/disk.ext4", "--share", "oci-tools:\(root.path)/tools:ro",
                 "--share", "mp-config:\(root.path)/run/guest-config",
                 "--vsock-expose", "\(root.path)/run/docker.sock:2375",
-                "--vsock-expose", "\(root.path)/run/buildkit.sock:2377", "--published-net",
+                "--vsock-expose", "\(root.path)/run/buildkit.sock:2377",
+                "--vsock-expose", "\(root.path)/run/depproxy.sock:2381", "--published-net",
                 "--cpus", "4", "--memory-mib", "4096", "--cmdline-append", "mp.config=1",
                 "--cmdline-append", "loglevel=6",
                 "--cmdline-append", "psi=1",
                 "--cmdline-append", "micropod.ci_sysctls=perf",
+                "--cmdline-append", "micropod.ci_cc=cubic",
                 "--cmdline-append", "swiotlb=noforce",
                 "--cmdline-append", "workqueue.power_efficient=1",
                 "--cmdline-append", "rcupdate.rcu_expedited=1",
@@ -276,7 +278,7 @@ final class HVFMachineTests: XCTestCase {
         XCTAssertTrue(joined.contains("--disk|\(root.path)/disk.ext4|--cache-disk|\(root.path)/caches.ext4|"))
         let appended =
             "--cmdline-append|mp.config=1|--cmdline-append|mp.cache_disk=1|--cmdline-append|loglevel=6|--cmdline-append|psi=1|"
-            + "--cmdline-append|micropod.ci_sysctls=perf|--cmdline-append|swiotlb=noforce|"
+            + "--cmdline-append|micropod.ci_sysctls=perf|--cmdline-append|micropod.ci_cc=cubic|--cmdline-append|swiotlb=noforce|"
             + "--cmdline-append|workqueue.power_efficient=1|--cmdline-append|rcupdate.rcu_expedited=1|"
             + "--cmdline-append|loglevel=4"
         XCTAssertTrue(
@@ -296,7 +298,7 @@ final class HVFMachineTests: XCTestCase {
         XCTAssertEqual(
             try appended(HVFMachineConfig(workspace: nil)),
             [
-                "mp.config=1", "loglevel=6", "psi=1", "micropod.ci_sysctls=perf",
+                "mp.config=1", "loglevel=6", "psi=1", "micropod.ci_sysctls=perf", "micropod.ci_cc=cubic",
                 "swiotlb=noforce", "workqueue.power_efficient=1", "rcupdate.rcu_expedited=1",
             ])
         let verbose = try appended(HVFMachineConfig(workspace: nil, kernelArguments: ["loglevel=8"]))
@@ -335,7 +337,7 @@ final class HVFMachineTests: XCTestCase {
         XCTAssertTrue(
             joined.contains(
                 "--cmdline-append|mp.config=1|--cmdline-append|loglevel=6|--cmdline-append|psi=1|"
-                    + "--cmdline-append|micropod.ci_sysctls=perf|--cmdline-append|swiotlb=noforce|"
+                    + "--cmdline-append|micropod.ci_sysctls=perf|--cmdline-append|micropod.ci_cc=cubic|--cmdline-append|swiotlb=noforce|"
                     + "--cmdline-append|workqueue.power_efficient=1|--cmdline-append|rcupdate.rcu_expedited=1|"
                     + "--cmdline-append|mp.mtu=1500|--cmdline-append|loglevel=4"),
             "the config share's boot argument comes first, so a configured one can override it")
@@ -1801,6 +1803,7 @@ extension HVFMachineTests {
               "tools" : [
                 "gomod",
                 "gobuild",
+                "golangcilint",
                 "npm",
                 "pnpm",
                 "yarn",
@@ -1855,7 +1858,7 @@ extension HVFMachineTests {
             appended,
             [
                 "mp.config=1", "loglevel=6", "psi=1",
-                "micropod.ci_sysctls=perf", "swiotlb=noforce",
+                "micropod.ci_sysctls=perf", "micropod.ci_cc=cubic", "swiotlb=noforce",
                 "workqueue.power_efficient=1", "rcupdate.rcu_expedited=1",
             ])
     }

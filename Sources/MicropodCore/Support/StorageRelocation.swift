@@ -260,13 +260,90 @@ extension StorageLocation {
         return type == S_IFDIR || type == S_IFREG || type == S_IFLNK
     }
 
+    /// Computes the SHA-256 of `path` using `SEEK_DATA`/`SEEK_HOLE` so sparse
+    /// disk images (e.g. 100 GiB `caches.ext4` with 2 GiB allocated) stream
+    /// zero buffers in memory across APFS holes instead of reading gigabytes of
+    /// zeroes from disk. Produces the exact same SHA-256 as reading sequentially.
     private static func digest(_ path: String, _ meter: inout HashMeter) throws -> Data {
-        let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
-        defer { try? file.close() }
+        let fd = Darwin.open(path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        defer { Darwin.close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        let fileSize = st.st_size
         var hash = SHA256()
-        while let chunk = try file.read(upToCount: 4 << 20), !chunk.isEmpty {
-            hash.update(data: chunk)
-            meter.add(chunk.count)
+        if fileSize == 0 {
+            return Data(hash.finalize())
+        }
+        let chunkSize = 4 << 20
+        var buf = [UInt8](repeating: 0, count: chunkSize)
+        let zeroChunkSize = 256 << 10
+        let zeroBuf = [UInt8](repeating: 0, count: zeroChunkSize)
+        var offset: off_t = 0
+        while offset < fileSize {
+            let dataStart = lseek(fd, offset, SEEK_DATA)
+            if dataStart < 0 {
+                if errno == ENXIO {
+                    // Remainder of file is a sparse hole.
+                    var holeRem = fileSize - offset
+                    while holeRem > 0 {
+                        let n = Int(min(holeRem, off_t(zeroChunkSize)))
+                        zeroBuf.withUnsafeBytes {
+                            hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[0..<n]))
+                        }
+                        meter.add(n)
+                        holeRem -= off_t(n)
+                    }
+                    break
+                }
+                // Filesystem does not support SEEK_DATA; fall back to sequential read.
+                if lseek(fd, offset, SEEK_SET) < 0 {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                while offset < fileSize {
+                    let n = buf.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress!, chunkSize) }
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                    if n == 0 { break }
+                    buf.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
+                    meter.add(n)
+                    offset += off_t(n)
+                }
+                break
+            }
+            if dataStart > offset {
+                var holeRem = dataStart - offset
+                while holeRem > 0 {
+                    let n = Int(min(holeRem, off_t(zeroChunkSize)))
+                    zeroBuf.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
+                    meter.add(n)
+                    holeRem -= off_t(n)
+                }
+                offset = dataStart
+            }
+            let holeStart = lseek(fd, offset, SEEK_HOLE)
+            let dataEnd = (holeStart > offset) ? min(holeStart, fileSize) : fileSize
+            if lseek(fd, offset, SEEK_SET) < 0 {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            while offset < dataEnd {
+                let want = Int(min(dataEnd - offset, off_t(chunkSize)))
+                let n = buf.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress!, want) }
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                if n == 0 { break }
+                buf.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
+                meter.add(n)
+                offset += off_t(n)
+            }
         }
         return Data(hash.finalize())
     }

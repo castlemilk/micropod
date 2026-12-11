@@ -194,16 +194,49 @@ func applyVMPerfSysctls() {
 		{"/proc/sys/vm/compaction_proactiveness", "0\n"},
 		{"/proc/sys/vm/watermark_boost_factor", "0\n"},
 		{"/proc/sys/vm/overcommit_memory", "1\n"},
+		{"/proc/sys/vm/dirty_background_ratio", "5\n"},
+		{"/proc/sys/vm/dirty_ratio", "15\n"},
+		{"/proc/sys/vm/dirty_expire_centisecs", "1500\n"},
 		{"/proc/sys/kernel/sched_rt_runtime_us", "1000000\n"},
 		{"/proc/sys/kernel/pid_max", "4194304\n"},
+		{"/proc/sys/kernel/task_delayacct", "1\n"},
+		{"/proc/sys/kernel/unprivileged_bpf_disabled", "1\n"},
 		{"/proc/sys/fs/inotify/max_user_instances", "8192\n"},
 		{"/proc/sys/fs/inotify/max_user_watches", "1048576\n"},
 		{"/proc/sys/vm/max_map_count", "262144\n"},
 		{"/proc/sys/net/core/rmem_max", "7500000\n"},
 		{"/proc/sys/net/core/wmem_max", "7500000\n"},
+		{"/proc/sys/net/core/somaxconn", "4096\n"},
+		{"/proc/sys/net/core/netdev_max_backlog", "8192\n"},
+		{"/proc/sys/net/ipv4/tcp_rmem", "4096 262144 7500000\n"},
+		{"/proc/sys/net/ipv4/tcp_wmem", "4096 262144 7500000\n"},
+		{"/proc/sys/net/ipv4/tcp_limit_output_bytes", "2097152\n"},
+		{"/proc/sys/net/ipv4/tcp_slow_start_after_idle", "0\n"},
+		{"/proc/sys/net/ipv4/tcp_tw_reuse", "1\n"},
+		{"/proc/sys/net/ipv4/tcp_fastopen", "3\n"},
+		{"/proc/sys/net/ipv4/tcp_notsent_lowat", "131072\n"},
+		{"/proc/sys/net/ipv4/tcp_fin_timeout", "15\n"},
+		{"/sys/kernel/mm/lru_gen/enabled", "y\n"},
 	}
 	for _, kv := range sysctls {
 		_ = os.WriteFile(kv[0], []byte(kv[1]), 0644)
+	}
+	// Tune virtio_blk multi-queue knobs on all vd* disks.
+	if entries, err := os.ReadDir("/sys/block"); err == nil {
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), "vd") {
+				continue
+			}
+			q := "/sys/block/" + e.Name() + "/queue/"
+			_ = os.WriteFile(q+"rq_affinity", []byte("2\n"), 0644)
+			_ = os.WriteFile(q+"add_random", []byte("0\n"), 0644)
+			_ = os.WriteFile(q+"nr_requests", []byte("256\n"), 0644)
+			if e.Name() == "vdb" {
+				_ = os.WriteFile(q+"read_ahead_kb", []byte("512\n"), 0644)
+			} else {
+				_ = os.WriteFile(q+"read_ahead_kb", []byte("256\n"), 0644)
+			}
+		}
 	}
 }
 

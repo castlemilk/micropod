@@ -334,7 +334,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
 
     /// The guest engine's cache kinds, in its table order.
     public static let toolKinds = [
-        "gomod", "gobuild", "npm", "pnpm", "yarn", "yarnberry", "pip", "uv", "cargo", "corepack",
+        "gomod", "gobuild", "golangcilint", "npm", "pnpm", "yarn", "yarnberry", "pip", "uv", "cargo", "corepack",
         "maven", "gradle", "bun", "sccache", "playwright",
     ]
     /// The kinds `sharedL0` shares across projects in scope `global`: the

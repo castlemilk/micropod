@@ -8,9 +8,10 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::vsock::scatter_two_slices;
 use crate::{
     DescBuf, GuestMemory, IrqLine, VIRTIO_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC, VirtQueue,
-    VirtioBackend, scatter_writable,
+    VirtioBackend,
 };
 
 const VIRTIO_CONSOLE_F_SIZE: u64 = 1 << 0;
@@ -57,13 +58,11 @@ impl ConsoleRxState {
                 continue;
             }
             let take = cap.min(self.pending.len());
-            let mut chunk = Vec::with_capacity(take);
-            for _ in 0..take {
-                if let Some(b) = self.pending.pop_front() {
-                    chunk.push(b);
-                }
-            }
-            let written = scatter_writable(&self.desc_scratch, mem, &chunk);
+            let (s1, s2) = self.pending.as_slices();
+            let n1 = take.min(s1.len());
+            let n2 = take - n1;
+            let written = scatter_two_slices(&self.desc_scratch, mem, &s1[..n1], &s2[..n2]);
+            self.pending.drain(..written as usize);
             rxq.push_used(mem, head, written);
             pushed = true;
         }
@@ -71,11 +70,9 @@ impl ConsoleRxState {
     }
 
     fn raise_irq_if_wanted(&mut self) {
-        if let (Some(mem), Some(rxq), Some(irq)) = (
-            self.mem.as_ref(),
-            self.rx_queue.as_mut(),
-            self.irq.as_ref(),
-        ) && rxq.guest_wants_irq_mut(mem)
+        if let (Some(mem), Some(rxq), Some(irq)) =
+            (self.mem.as_ref(), self.rx_queue.as_mut(), self.irq.as_ref())
+            && rxq.guest_wants_irq_mut(mem)
         {
             irq.raise_used_buffer();
         }

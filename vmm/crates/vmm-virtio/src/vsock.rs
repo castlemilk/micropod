@@ -258,15 +258,36 @@ fn kq_ctl(kq: RawFd, fd: RawFd, filter: i16, flags: u16, udata: usize) {
     }
 }
 
+const VSOCK_UNIX_SOCK_BUF: libc::c_int = 256 * 1024;
+
 #[inline]
 fn set_nosigpipe(fd: RawFd) {
     let one: libc::c_int = 1;
+    // Raise AF_UNIX send/recv buffers from macOS's 8 KiB default to 256 KiB
+    // (matching BUF_ALLOC = 256 KiB and MAX_PKT_PAYLOAD = 64 KiB) so large
+    // Docker/BuildKit/vm-exec vsock writes complete in one syscall without
+    // hitting WouldBlock and bouncing through to_host_buf + EVFILT_WRITE.
+    let buf_sz: libc::c_int = VSOCK_UNIX_SOCK_BUF;
     unsafe {
         libc::setsockopt(
             fd,
             libc::SOL_SOCKET,
             libc::SO_NOSIGPIPE,
             (&one as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&buf_sz as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVBUF,
+            (&buf_sz as *const libc::c_int).cast(),
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
         );
     }
@@ -288,7 +309,12 @@ fn host_peer_closed_read(fd: RawFd) -> bool {
 }
 
 #[inline]
-fn scatter_two_slices(bufs: &[DescBuf], mem: &GuestMemory, mut a: &[u8], mut b: &[u8]) -> u32 {
+pub(crate) fn scatter_two_slices(
+    bufs: &[DescBuf],
+    mem: &GuestMemory,
+    mut a: &[u8],
+    mut b: &[u8],
+) -> u32 {
     let mut written = 0u32;
     for d in bufs {
         if !d.is_write {
@@ -542,11 +568,9 @@ impl MuxInner {
 
     #[inline]
     fn raise_irq_if_wanted(&mut self) {
-        if let (Some(mem), Some(rxq), Some(irq)) = (
-            self.mem.as_ref(),
-            self.rx_queue.as_mut(),
-            self.irq.as_ref(),
-        ) && rxq.guest_wants_irq_mut(mem)
+        if let (Some(mem), Some(rxq), Some(irq)) =
+            (self.mem.as_ref(), self.rx_queue.as_mut(), self.irq.as_ref())
+            && rxq.guest_wants_irq_mut(mem)
         {
             irq.raise_used_buffer();
         }
@@ -1155,6 +1179,7 @@ impl VirtioVsock {
                 {
                     let fd = a.into_raw_fd();
                     set_nosigpipe(fd);
+                    set_nosigpipe(b.as_raw_fd());
                     let mut conn = Conn::new(hdr.dst_port, hdr.src_port, fd, true);
                     conn.peer_buf_alloc = hdr.buf_alloc;
                     conn.peer_fwd_cnt = hdr.fwd_cnt;
@@ -1542,8 +1567,13 @@ impl VirtioBackend for VirtioVsock {
                 let mut had_tx = false;
                 let mut pushed_rx = false;
                 let mut wake_reactor = false;
+                let mut tx_used = [(0u16, 0u32); 64];
                 loop {
-                    while let Some(head) = queues[1].pop_into(mem, &mut self.tx_desc_scratch) {
+                    let mut n_used = 0usize;
+                    while n_used < tx_used.len() {
+                        let Some(head) = queues[1].pop_into(mem, &mut self.tx_desc_scratch) else {
+                            break;
+                        };
                         let (prx, wake) = Self::handle_tx_chain(
                             &mut g,
                             &self.tx_desc_scratch,
@@ -1552,8 +1582,15 @@ impl VirtioBackend for VirtioVsock {
                         );
                         pushed_rx |= prx;
                         wake_reactor |= wake;
-                        queues[1].push_used(mem, head, 0);
+                        tx_used[n_used] = (head, 0);
+                        n_used += 1;
                         had_tx = true;
+                    }
+                    if n_used > 0 {
+                        queues[1].push_used_batch(mem, &tx_used[..n_used]);
+                        if n_used == tx_used.len() {
+                            continue;
+                        }
                     }
                     queues[1].arm_notify(mem);
                     if !queues[1].has_avail(mem) {

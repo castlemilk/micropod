@@ -1370,15 +1370,22 @@ fn handle_limit() -> usize {
         .clamp(64, MAX_OPEN_HANDLES)
 }
 
-/// The path the host gives an open directory now (`F_GETPATH`).
+/// The path the host gives an open directory now (`F_GETPATH`), borrowing `buf`
+/// on the stack (zero heap allocations).
 #[cfg(target_vendor = "apple")]
-fn fd_path(fd: RawFd) -> Option<Vec<u8>> {
-    let mut buf = [0u8; libc::PATH_MAX as usize];
+fn fd_path_buf(fd: RawFd, buf: &mut [u8; libc::PATH_MAX as usize]) -> Option<&[u8]> {
     if unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) } != 0 {
         return None;
     }
     let len = buf.iter().position(|&b| b == 0)?;
-    Some(buf[..len].to_vec())
+    Some(&buf[..len])
+}
+
+/// The path the host gives an open directory now (`F_GETPATH`).
+#[cfg(target_vendor = "apple")]
+fn fd_path(fd: RawFd) -> Option<Vec<u8>> {
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    fd_path_buf(fd, &mut buf).map(|s| s.to_vec())
 }
 
 fn path_within(path: &[u8], root: &[u8]) -> bool {
@@ -1508,6 +1515,10 @@ struct FsCore {
     /// moves the directory out of the share.
     dir_fds: HashMap<u64, CachedDir>,
     open_files: HashMap<u64, OpenFile>,
+    /// Secondary index `nodeid -> Vec<fh>` so vnode notifications and
+    /// unlinked-node `getattr`/`setattr` stay O(1) instead of scanning all
+    /// open file handles.
+    open_files_by_ino: HashMap<u64, Vec<u64>>,
     open_dirs: HashMap<u64, OpenDir>,
     /// Multi-chunk directory listings when `FUSE_NO_OPENDIR_SUPPORT` (`fh == 0`) is active.
     no_opendir_listings: HashMap<u64, DirListing>,
@@ -1628,6 +1639,12 @@ struct FsWatchers {
 
 struct FsShared {
     core: Mutex<FsCore>,
+    /// Canonical host root path (immutable after init), cached outside `core`
+    /// so FSEvents callbacks can filter excluded/noise paths lock-free.
+    root_path: Vec<u8>,
+    /// Host path prefixes excluded from FSEvents invalidation (e.g. `~/Library`,
+    /// `~/.micropod`, `~/.Trash`, `~/.cache` when sharing `$HOME`).
+    excluded_prefixes: Vec<Vec<u8>>,
     metrics: Arc<FsMetrics>,
     workspace_metrics: Option<Arc<FsMetrics>>,
     queues: Vec<(Mutex<FsSingleQueueState>, Condvar)>,
@@ -1637,6 +1654,45 @@ struct FsShared {
     ro_cache_flusher_active: AtomicBool,
     paused: AtomicBool,
     shutdown: AtomicBool,
+}
+
+/// Computes host subdirectories under `$HOME` that should be excluded from
+/// `FSEventStream` watching when sharing `$HOME` (or an ancestor of it).
+/// macOS desktop daemons constantly write to `~/Library`, `~/.micropod`,
+/// `~/.Trash`, and `~/.cache`; excluding them stops `fseventsd` firehoses and
+/// prevents `KernelDropped` -> `FUSE_NOTIFY_INC_EPOCH` cache flushes.
+fn fsevents_exclusions_for_root(root_path: &[u8]) -> Vec<Vec<u8>> {
+    let Ok(home_str) = std::env::var("HOME") else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(&home_str)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(home_str));
+    let home_bytes = home.as_os_str().as_encoded_bytes();
+    let home_trimmed = home_bytes.strip_suffix(b"/").unwrap_or(home_bytes);
+    let root_trimmed = root_path.strip_suffix(b"/").unwrap_or(root_path);
+    // Only apply $HOME exclusions when root IS $HOME or an ancestor of $HOME.
+    let covers_home = root_trimmed == home_trimmed
+        || (home_trimmed.starts_with(root_trimmed)
+            && (root_trimmed == b"" || home_trimmed.get(root_trimmed.len()) == Some(&b'/')));
+    if !covers_home {
+        return Vec::new();
+    }
+    ["Library", ".micropod", ".Trash", ".cache"]
+        .into_iter()
+        .map(|sub| {
+            let mut p = Vec::with_capacity(home_trimmed.len() + 1 + sub.len());
+            p.extend_from_slice(home_trimmed);
+            p.push(b'/');
+            p.extend_from_slice(sub.as_bytes());
+            p
+        })
+        .collect()
+}
+
+#[inline]
+fn path_matches_prefix(path: &[u8], prefix: &[u8]) -> bool {
+    path == prefix || (path.starts_with(prefix) && path.get(prefix.len()) == Some(&b'/'))
 }
 
 pub struct VirtioFs {
@@ -1653,7 +1709,10 @@ impl VirtioFs {
     fn resume_notifications(&self) {
         let ready = self.shared.notify.lock().unwrap().resume();
         if ready && let Err(err) = self.shared.start_watchers() {
-            eprintln!("[virtiofs-{}] notifications unavailable: {err}", self.tag_name);
+            eprintln!(
+                "[virtiofs-{}] notifications unavailable: {err}",
+                self.tag_name
+            );
         }
     }
 
@@ -1688,7 +1747,14 @@ impl VirtioFs {
                 })?,
         };
         let offer_notify = if !read_only {
-            if tag == "workspace" {
+            if tag == "mp-config" {
+                false
+            } else if tag.starts_with("sbx-") {
+                // Short-lived ephemeral sandbox mounts do not need a macOS
+                // FSEventStream + GCD queue unless explicitly opted in.
+                std::env::var_os("MICROPOD_VIRTIOFS_SANDBOX_NOTIFY").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+            } else if tag == "workspace" {
                 match std::env::var_os("MICROPOD_VIRTIOFS_WORKSPACE_NOTIFY").as_deref() {
                     None => true,
                     Some(value) if value == "0" => false,
@@ -1768,6 +1834,8 @@ impl VirtioFs {
     ) -> std::io::Result<Self> {
         let workspace_metrics = (tag == "workspace" && !read_only).then(|| metrics.clone());
         let core = FsCore::new(tag, &root, read_only, metrics.clone())?;
+        let root_path = core.root_path.clone();
+        let excluded_prefixes = fsevents_exclusions_for_root(&root_path);
         let mut tag_bytes = [0u8; 36];
         let src = tag.as_bytes();
         let n = src.len().min(36);
@@ -1798,6 +1866,8 @@ impl VirtioFs {
             offer_notify,
             shared: Arc::new(FsShared {
                 core: Mutex::new(core),
+                root_path,
+                excluded_prefixes,
                 metrics,
                 workspace_metrics,
                 queues,
@@ -1927,6 +1997,7 @@ impl FsCore {
             kin_more: HashMap::new(),
             dir_fds: HashMap::new(),
             open_files: HashMap::new(),
+            open_files_by_ino: HashMap::new(),
             open_dirs: HashMap::new(),
             no_opendir_listings: HashMap::new(),
             mutable_ro_cache: HashMap::new(),
@@ -2242,6 +2313,7 @@ impl FsCore {
             }
         }
         self.open_files.clear();
+        self.open_files_by_ino.clear();
         self.open_dirs.clear();
         self.clear_mutable_ro_cache();
         self.no_opendir_listings.clear();
@@ -2312,7 +2384,8 @@ impl FsCore {
             let old_names: Vec<CString> = match self.nodes.get(&other) {
                 Some(n) => n
                     .links()
-                    .filter_map(|(p, nm)| (p == parent).then(|| nm.to_owned()))
+                    .filter(|&(p, _)| p == parent)
+                    .map(|(_, nm)| nm.to_owned())
                     .collect(),
                 None => continue,
             };
@@ -2711,18 +2784,19 @@ impl FsCore {
     /// Whether the directory open at `fd` lies inside the share root now.
     #[cfg(target_vendor = "apple")]
     fn fd_within_share(&mut self, fd: RawFd) -> bool {
-        let Some(path) = fd_path(fd) else {
+        let mut buf = [0u8; libc::PATH_MAX as usize];
+        let Some(path) = fd_path_buf(fd, &mut buf) else {
             // Longer than F_GETPATH serves: climb `..` to the root instead.
             return self.fd_within_share_by_parents(fd);
         };
-        if path_within(&path, &self.root_path) {
+        if path_within(path, &self.root_path) {
             return true;
         }
         // The root itself may have been renamed: compare with where it is now.
         match fd_path(self.root_fd.as_raw_fd()) {
             Some(root) if root != self.root_path => {
                 self.root_path = root;
-                path_within(&path, &self.root_path)
+                path_within(path, &self.root_path)
             }
             _ => false,
         }
@@ -2902,6 +2976,11 @@ impl FsCore {
         if stale { LINUX_ESTALE } else { errno }
     }
 
+    fn open_file_for_node(&self, nodeid: u64) -> Option<&OpenFile> {
+        let fhs = self.open_files_by_ino.get(&nodeid)?;
+        fhs.iter().find_map(|fh| self.open_files.get(fh))
+    }
+
     fn node_stat(&mut self, nodeid: u64, body: &[u8]) -> Result<FuseStat, i32> {
         if !self.read_only
             && body.len() >= 16
@@ -2917,7 +2996,7 @@ impl FsCore {
         }
         let by_path = self.stat_node(nodeid);
         if matches!(by_path, Err(LINUX_ENOENT | LINUX_ESTALE)) {
-            if let Some(open) = self.open_files.values().find(|open| open.nodeid == nodeid) {
+            if let Some(open) = self.open_file_for_node(nodeid) {
                 return fstat_fd(open.file.as_raw_fd());
             }
             // A read-only node the host replaced, still read through its descriptor.
@@ -2982,11 +3061,7 @@ impl FsCore {
                 .ok_or(LINUX_EBADF)?;
             Some(open.file.clone())
         } else if !self.nodes.contains_key(&nodeid) {
-            let open = self
-                .open_files
-                .values()
-                .find(|f| f.nodeid == nodeid)
-                .ok_or(LINUX_ESTALE)?;
+            let open = self.open_file_for_node(nodeid).ok_or(LINUX_ESTALE)?;
             Some(open.file.clone())
         } else {
             None
@@ -3477,6 +3552,7 @@ impl FsCore {
                 append,
             },
         );
+        self.open_files_by_ino.entry(nodeid).or_default().push(fh);
         self.metrics.open_handles.fetch_add(1, Ordering::Relaxed);
         fh
     }
@@ -4225,6 +4301,12 @@ impl FsCore {
                 if body.len() >= 8 {
                     let fh = u64::from_le_bytes(body[0..8].try_into().unwrap());
                     if let Some(open) = self.open_files.remove(&fh) {
+                        if let Some(fhs) = self.open_files_by_ino.get_mut(&open.nodeid) {
+                            fhs.retain(|&h| h != fh);
+                            if fhs.is_empty() {
+                                self.open_files_by_ino.remove(&open.nodeid);
+                            }
+                        }
                         if Arc::strong_count(&open.file) == 1
                             && let Some(ref kq) = self.kq_watcher
                         {
@@ -4711,7 +4793,8 @@ impl FsCore {
                     Ok(f) => f,
                     Err(e) => return self.write_err(unique, e),
                 };
-                let rc = unsafe { libc::lseek(file.as_raw_fd(), offset as libc::off_t, host_whence) };
+                let rc =
+                    unsafe { libc::lseek(file.as_raw_fd(), offset as libc::off_t, host_whence) };
                 if rc < 0 {
                     return self.write_err(unique, last_os_errno_linux());
                 }
@@ -5362,7 +5445,9 @@ impl FsShared {
         }
 
         // Fast path 3: LOCK-FREE FUSE_FSYNC / FUSE_FSYNCDIR (never holds FsCore across fsync!)
-        if (opcode == FUSE_FSYNC || opcode == FUSE_FSYNCDIR) && total_readable == 56 && hdr_copied == 56
+        if (opcode == FUSE_FSYNC || opcode == FUSE_FSYNCDIR)
+            && total_readable == 56
+            && hdr_copied == 56
         {
             let hdr_len = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as usize;
             let fh = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
@@ -5470,9 +5555,17 @@ impl FsShared {
             shared_kq.handle_vnode_event(ev)
         })?);
         let shared_fse = self.clone();
-        let fsevents = FseEventsWatcher::start(&root_path, move |batch| {
-            shared_fse.handle_fsevents_batch(batch);
-        })?;
+        let ignore_self = !cfg!(test)
+            && std::env::var_os("MICROPOD_VIRTIOFS_FSEVENTS_IGNORE_SELF").as_deref()
+                != Some(std::ffi::OsStr::new("0"));
+        let fsevents = FseEventsWatcher::start_with_options(
+            &root_path,
+            &self.excluded_prefixes,
+            ignore_self,
+            move |batch| {
+                shared_fse.handle_fsevents_batch(batch);
+            },
+        )?;
 
         let mut core = self.core.lock().unwrap();
         // Hold the file owners while registering their descriptors.
@@ -5578,9 +5671,13 @@ impl FsShared {
             let mut out = Vec::new();
             // Suppress echo of guest's own write when fstat matches last_guest_sig.
             let current_sig = core
-                .open_files
-                .values()
-                .find(|o| o.nodeid == ev.nodeid && o.identity == ev.identity)
+                .open_files_by_ino
+                .get(&ev.nodeid)
+                .and_then(|fhs| {
+                    fhs.iter()
+                        .filter_map(|fh| core.open_files.get(fh))
+                        .find(|o| o.identity == ev.identity)
+                })
                 .and_then(|o| fstat_fd(o.file.as_raw_fd()).ok())
                 .map(|st| content_sig(&st));
             let mut suppress_self = false;
@@ -5602,7 +5699,39 @@ impl FsShared {
     }
 
     fn handle_fsevents_batch(&self, batch: &[(&[u8], u32)]) {
-        if self.shutdown.load(Ordering::Acquire) {
+        if self.shutdown.load(Ordering::Acquire) || batch.is_empty() {
+            return;
+        }
+        // Pre-filter macOS metadata noise and excluded prefixes BEFORE taking
+        // `self.core.lock()` so noisy desktop activity (Spotlight, Finder
+        // .DS_Store, ~/Library, ~/.micropod) causes zero FsCore lock contention.
+        let mut need_epoch = false;
+        let mut relevant: Vec<(&[u8], u32)> = Vec::new();
+        for &(path, flags) in batch {
+            #[cfg(target_vendor = "apple")]
+            if flags & crate::fs_watch::FSEVENT_FLAG_RESCAN != 0 {
+                need_epoch = true;
+                break;
+            }
+            if crate::fs_watch::is_macos_metadata_noise(path) {
+                continue;
+            }
+            if self
+                .excluded_prefixes
+                .iter()
+                .any(|ex| path_matches_prefix(path, ex))
+            {
+                continue;
+            }
+            let root_len = self.root_path.len();
+            if path != self.root_path.as_slice()
+                && (!path.starts_with(&self.root_path) || path.get(root_len) != Some(&b'/'))
+            {
+                continue;
+            }
+            relevant.push((path, flags));
+        }
+        if !need_epoch && relevant.is_empty() {
             return;
         }
         let msgs = {
@@ -5611,11 +5740,8 @@ impl FsShared {
                 return;
             }
             let mut out = Vec::new();
-            let mut need_epoch = false;
-            for &(path, flags) in batch {
-                #[cfg(target_vendor = "apple")]
-                if flags & crate::fs_watch::FSEVENT_FLAG_RESCAN != 0 {
-                    need_epoch = true;
+            for &(path, flags) in &relevant {
+                if need_epoch {
                     break;
                 }
                 if path == core.root_path.as_slice() {
@@ -5623,9 +5749,6 @@ impl FsShared {
                     continue;
                 }
                 let root_len = core.root_path.len();
-                if !path.starts_with(&core.root_path) || path.get(root_len) != Some(&b'/') {
-                    continue;
-                }
                 let rel = &path[root_len + 1..];
                 let parts: Vec<&[u8]> = rel
                     .split(|&b| b == b'/')
@@ -5832,8 +5955,12 @@ fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
 
         q.set_no_notify(&mem, true);
         let mut last_activity = Instant::now();
-        let adaptive_spin = Duration::from_micros(150);
+        // Use a short 15 us spin after a single isolated FUSE op (e.g. periodic
+        // host-config stat on an idle VM) and ramp to 150 us once a wake sees
+        // back-to-back requests, keeping burst throughput while cutting idle P-core burn.
+        let mut wake_ops: u32 = 0;
         let mut spin_iters: u32 = 0;
+        let mut used_batch = [(0u16, 0u32); 32];
 
         loop {
             if shared.shutdown.load(Ordering::Acquire) || shared.paused.load(Ordering::Acquire) {
@@ -5842,17 +5969,19 @@ fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
             }
             if q.has_avail(&mem) {
                 let old_used = q.next_used;
-                let mut used_any = false;
+                let mut used_count = 0usize;
                 for _ in 0..32 {
                     let Some(head) = q.pop_into(&mem, &mut desc_buf) else {
                         break;
                     };
                     let written =
                         shared.handle_fuse_chain_parallel(&desc_buf, &mem, &mut req_scratch);
-                    q.push_used(&mem, head, written);
-                    used_any = true;
+                    used_batch[used_count] = (head, written);
+                    used_count += 1;
                 }
-                if used_any {
+                if used_count > 0 {
+                    q.push_used_batch(&mem, &used_batch[..used_count]);
+                    wake_ops = wake_ops.saturating_add(used_count as u32);
                     let want_irq =
                         q.next_used != old_used && q.guest_wants_irq_since(&mem, old_used);
                     if let Some(metrics) = &shared.workspace_metrics {
@@ -5874,9 +6003,23 @@ fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
                 }
             }
 
+            let adaptive_spin = if wake_ops >= 2 {
+                Duration::from_micros(35)
+            } else {
+                Duration::from_micros(10)
+            };
             spin_iters = spin_iters.wrapping_add(1);
-            if (spin_iters & 63) != 0 || last_activity.elapsed() < adaptive_spin {
+            if (spin_iters & 15) != 0 {
                 std::hint::spin_loop();
+                continue;
+            }
+            let elapsed = last_activity.elapsed();
+            if elapsed < adaptive_spin {
+                if elapsed >= Duration::from_micros(15) {
+                    std::thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
                 continue;
             }
 
@@ -6965,10 +7108,7 @@ mod tests {
         }
 
         let assert_fallback = || {
-            assert_eq!(
-                shared.notify_vq_idx.load(Ordering::Acquire),
-                NOTIFY_VQ_IDX
-            );
+            assert_eq!(shared.notify_vq_idx.load(Ordering::Acquire), NOTIFY_VQ_IDX);
             assert!(shared.watchers.lock().unwrap().is_none());
             let mut core = shared.core.lock().unwrap();
             assert!(core.notify_negotiated);
@@ -7317,7 +7457,7 @@ mod tests {
         // in another directory.
         let x2 = link_in(&mut fsys, x, d1, b"z").unwrap();
         assert_eq!(x2, x);
-        core(&mut fsys).retire(d1);
+        core(&fsys).retire(d1);
         assert!(core(&fsys).nodes.contains_key(&x));
         assert_eq!(lookup_in(&mut fsys, d2, b"y"), Ok(x));
         assert_eq!(core(&fsys).extra_link_count, 0);
@@ -7624,7 +7764,8 @@ mod tests {
                 },
             ];
             assert_eq!(
-                fsys.shared.handle_fuse_chain_parallel(&bufs, &mem, &mut scratch),
+                fsys.shared
+                    .handle_fuse_chain_parallel(&bufs, &mem, &mut scratch),
                 144
             );
             assert_eq!(errno(mem.read_slice(256, 16).unwrap()), 0);
@@ -9640,14 +9781,20 @@ mod tests {
         ls[16..20].copy_from_slice(&2u32.to_le_bytes()); // SEEK_END
         let rep = request(&mut fsys, FUSE_LSEEK, id, &ls);
         assert_eq!(errno(&rep), 0);
-        assert_eq!(u64::from_le_bytes(rep[16..24].try_into().unwrap()), 64 * 1024);
+        assert_eq!(
+            u64::from_le_bytes(rep[16..24].try_into().unwrap()),
+            64 * 1024
+        );
 
         ls[8..16].copy_from_slice(&0i64.to_le_bytes());
         ls[16..20].copy_from_slice(&4u32.to_le_bytes()); // Linux SEEK_HOLE
         let rep = request(&mut fsys, FUSE_LSEEK, id, &ls);
         assert_eq!(errno(&rep), 0);
         let hole_off = u64::from_le_bytes(rep[16..24].try_into().unwrap());
-        assert!(hole_off == 4096 || hole_off == 64 * 1024, "hole_off={hole_off}");
+        assert!(
+            hole_off == 4096 || hole_off == 64 * 1024,
+            "hole_off={hole_off}"
+        );
 
         // FUSE_STATX: returns full 288-byte fuse_statx_out with exact size 64 KiB
         let mut sx = [0u8; 24];

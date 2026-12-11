@@ -910,8 +910,6 @@ const statsDiskTick = 10 * time.Second
 
 // runDisk measures writable layers and volumes until ctx ends.
 func (cs *containerStats) runDisk(ctx context.Context) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	tick := time.NewTicker(statsDiskTick)
 	defer tick.Stop()
 	for {
@@ -938,6 +936,10 @@ type statsDiskJob struct {
 // the job's and are left out), each at most every diskInterval and every
 // statsDiskDutyFactor times its last measurement's duration.
 func (cs *containerStats) diskPass(ctx context.Context, now time.Time, pol statsPolicy) {
+	// Lock OS thread only during the active pass so threadCPU() stays accurate
+	// without pinning an idle OS thread across 10s sleep intervals.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	start, cpuStart := time.Now(), threadCPU()
 	s := cs.engine
 	var jobs []statsDiskJob

@@ -96,7 +96,7 @@ pub struct Tracer {
     trace_id: String,
     span_seq: AtomicU64,
     ring: Mutex<VecDeque<TraceSpan>>,
-    pending_export: Mutex<Vec<TraceSpan>>,
+    pending_export: (Mutex<Vec<TraceSpan>>, Condvar),
     total_recorded: AtomicU64,
     total_exported: AtomicU64,
 }
@@ -118,7 +118,7 @@ impl Tracer {
             trace_id,
             span_seq: AtomicU64::new(1),
             ring: Mutex::new(VecDeque::with_capacity(64)),
-            pending_export: Mutex::new(Vec::new()),
+            pending_export: (Mutex::new(Vec::new()), Condvar::new()),
             total_recorded: AtomicU64::new(0),
             total_exported: AtomicU64::new(0),
         }
@@ -204,11 +204,12 @@ impl Tracer {
             }
             ring.push_back(span.clone());
         }
-        if let Ok(mut pending) = self.pending_export.lock() {
+        if let Ok(mut pending) = self.pending_export.0.lock() {
             if pending.len() >= MAX_BUFFERED_SPANS {
                 pending.remove(0);
             }
             pending.push(span);
+            self.pending_export.1.notify_one();
         }
     }
 
@@ -221,16 +222,62 @@ impl Tracer {
 
     pub fn drain_pending(&self) -> Vec<TraceSpan> {
         self.pending_export
+            .0
             .lock()
             .map(|mut p| std::mem::take(&mut *p))
             .unwrap_or_default()
+    }
+
+    /// Block until at least one span is queued or `stop` becomes true (0 idle
+    /// wakeups), then coalesce bursts for up to `coalesce` before draining so
+    /// concurrent spans ship in a single OTLP HTTP batch.
+    pub fn wait_and_drain_pending(&self, stop: &AtomicBool, coalesce: Duration) -> Vec<TraceSpan> {
+        let mut guard = self
+            .pending_export
+            .0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        while guard.is_empty() && !stop.load(Ordering::Relaxed) {
+            guard = self
+                .pending_export
+                .1
+                .wait(guard)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+        if !guard.is_empty() && !stop.load(Ordering::Relaxed) && !coalesce.is_zero() {
+            let deadline = Instant::now() + coalesce;
+            while !stop.load(Ordering::Relaxed) && guard.len() < MAX_BUFFERED_SPANS {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (g, res) = self
+                    .pending_export
+                    .1
+                    .wait_timeout(guard, rem)
+                    .unwrap_or_else(|poison| poison.into_inner());
+                guard = g;
+                if res.timed_out() {
+                    break;
+                }
+            }
+        }
+        std::mem::take(&mut *guard)
+    }
+
+    pub fn notify_export_waiters(&self) {
+        let _guard = self
+            .pending_export
+            .0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        self.pending_export.1.notify_all();
     }
 
     pub fn clear(&self) {
         if let Ok(mut r) = self.ring.lock() {
             r.clear();
         }
-        if let Ok(mut p) = self.pending_export.lock() {
+        if let Ok(mut p) = self.pending_export.0.lock() {
             p.clear();
         }
     }
@@ -291,6 +338,47 @@ impl Drop for SpanGuard {
     }
 }
 
+/// Per-vCPU exit counters padded to an Apple Silicon 128-byte cache line so
+/// concurrent vCPU threads never bounce atomic cache lines on MMIO/WFI exits.
+#[repr(align(128))]
+#[derive(Default)]
+pub struct VcpuExitCounters {
+    pub mmio: AtomicU64,
+    pub wfi: AtomicU64,
+    pub vtimer: AtomicU64,
+    pub psci: AtomicU64,
+    pub sysreg: AtomicU64,
+    pub balloon_fault: AtomicU64,
+    pub canceled: AtomicU64,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct VcpuExitTotals {
+    pub mmio: u64,
+    pub wfi: u64,
+    pub vtimer: u64,
+    pub psci: u64,
+    pub sysreg: u64,
+    pub balloon_fault: u64,
+    pub canceled: u64,
+}
+
+impl VcpuExitCounters {
+    pub fn sum(slice: &[Self]) -> VcpuExitTotals {
+        let mut t = VcpuExitTotals::default();
+        for c in slice {
+            t.mmio += c.mmio.load(Ordering::Relaxed);
+            t.wfi += c.wfi.load(Ordering::Relaxed);
+            t.vtimer += c.vtimer.load(Ordering::Relaxed);
+            t.psci += c.psci.load(Ordering::Relaxed);
+            t.sysreg += c.sysreg.load(Ordering::Relaxed);
+            t.balloon_fault += c.balloon_fault.load(Ordering::Relaxed);
+            t.canceled += c.canceled.load(Ordering::Relaxed);
+        }
+        t
+    }
+}
+
 pub struct TelemetrySource {
     pub pid: i32,
     pub t0: Instant,
@@ -298,8 +386,7 @@ pub struct TelemetrySource {
     pub num_vcpus: u32,
     pub memory_mib: usize,
     pub vcpus_online: Arc<AtomicU32>,
-    pub mmio_exits: Arc<AtomicU64>,
-    pub wfi_exits: Arc<AtomicU64>,
+    pub vcpu_exits: Arc<Vec<VcpuExitCounters>>,
     pub shutting_down: Arc<AtomicBool>,
     pub guest_ctrl: Arc<GuestControl>,
     pub blk: Arc<BlkMetrics>,
@@ -397,6 +484,11 @@ pub struct TelemetrySnapshot {
     pub egress_host_network_refused: u64,
     pub mmio_exits: u64,
     pub wfi_exits: u64,
+    pub vtimer_exits: u64,
+    pub psci_exits: u64,
+    pub sysreg_exits: u64,
+    pub balloon_fault_exits: u64,
+    pub canceled_exits: u64,
     pub timestamp_unix_ns: u64,
 }
 
@@ -437,6 +529,14 @@ fn open_fds() -> (u64, u64) {
 
 impl TelemetrySource {
     pub fn sample(&self) -> TelemetrySnapshot {
+        self.sample_inner(true)
+    }
+
+    fn sample_light(&self) -> TelemetrySnapshot {
+        self.sample_inner(false)
+    }
+
+    fn sample_inner(&self, include_expensive: bool) -> TelemetrySnapshot {
         let (phys_b, peak_b) = host_phys_footprint_bytes();
         let ch = self.guest_ctrl.health();
         let state = if self.shutting_down.load(Ordering::Relaxed) {
@@ -447,7 +547,12 @@ impl TelemetrySource {
         let timestamp_unix_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64);
-        let (open_fds, open_fds_limit) = open_fds();
+        let (open_fds, open_fds_limit) = if include_expensive {
+            open_fds()
+        } else {
+            (0, 0)
+        };
+        let exits = VcpuExitCounters::sum(&self.vcpu_exits);
         TelemetrySnapshot {
             pid: self.pid,
             state,
@@ -473,18 +578,21 @@ impl TelemetrySource {
             blk_flush_sync_usec_max: self.blk.flush_sync_usec_max.load(Ordering::Relaxed),
             blk_discard_ops: self.blk.discard_ops.load(Ordering::Relaxed),
             blk_discarded_bytes: self.blk.discarded_bytes.load(Ordering::Relaxed),
-            disks: self
-                .disks
-                .iter()
-                .filter_map(|(name, file)| {
-                    let md = file.metadata().ok()?;
-                    Some(DiskUsage {
-                        name,
-                        size_bytes: md.len(),
-                        allocated_bytes: md.blocks().saturating_mul(512),
+            disks: if include_expensive {
+                self.disks
+                    .iter()
+                    .filter_map(|(name, file)| {
+                        let md = file.metadata().ok()?;
+                        Some(DiskUsage {
+                            name,
+                            size_bytes: md.len(),
+                            allocated_bytes: md.blocks().saturating_mul(512),
+                        })
                     })
-                })
-                .collect(),
+                    .collect()
+            } else {
+                Vec::new()
+            },
             blk_read_sizes: self
                 .blk
                 .read_sizes
@@ -538,8 +646,13 @@ impl TelemetrySource {
                 .net
                 .egress_host_network_refused
                 .load(Ordering::Relaxed),
-            mmio_exits: self.mmio_exits.load(Ordering::Relaxed),
-            wfi_exits: self.wfi_exits.load(Ordering::Relaxed),
+            mmio_exits: exits.mmio,
+            wfi_exits: exits.wfi,
+            vtimer_exits: exits.vtimer,
+            psci_exits: exits.psci,
+            sysreg_exits: exits.sysreg,
+            balloon_fault_exits: exits.balloon_fault,
+            canceled_exits: exits.canceled,
             timestamp_unix_ns,
         }
     }
@@ -900,14 +1013,19 @@ impl TelemetrySource {
         ));
         out.push_str("# HELP micropod_vmm_vcpu_exits_total Hypervisor vCPU exits.\n");
         out.push_str("# TYPE micropod_vmm_vcpu_exits_total counter\n");
-        out.push_str(&format!(
-            "micropod_vmm_vcpu_exits_total{{reason=\"mmio\"}} {}\n",
-            s.mmio_exits
-        ));
-        out.push_str(&format!(
-            "micropod_vmm_vcpu_exits_total{{reason=\"wfi\"}} {}\n",
-            s.wfi_exits
-        ));
+        for (reason, val) in [
+            ("mmio", s.mmio_exits),
+            ("wfi", s.wfi_exits),
+            ("vtimer", s.vtimer_exits),
+            ("psci", s.psci_exits),
+            ("sysreg", s.sysreg_exits),
+            ("balloon_fault", s.balloon_fault_exits),
+            ("canceled", s.canceled_exits),
+        ] {
+            out.push_str(&format!(
+                "micropod_vmm_vcpu_exits_total{{reason=\"{reason}\"}} {val}\n"
+            ));
+        }
         out.push_str(
             "# HELP micropod_vmm_tracing_enabled 1 when on-demand VMM tracing is active.\n",
         );
@@ -928,7 +1046,7 @@ impl TelemetrySource {
     }
 
     pub fn render_health_json(&self) -> String {
-        let s = self.sample();
+        let s = self.sample_light();
         format!(
             "{{\"pid\":{},\"state\":\"{}\",\"uptime_ms\":{:.1},\"ipa_granule\":\"{}\",\
              \"num_vcpus\":{},\"vcpus_online\":{},\"memory_mib\":{},\
@@ -948,7 +1066,8 @@ impl TelemetrySource {
              \"published_last_refusal_unix_secs\":{},\
              \"open_fds\":{},\"open_fds_limit\":{},\
              \"egress_host_refused\":{},\"egress_gateway_refused\":{},\"egress_host_network_refused\":{},\
-             \"mmio_exits\":{},\"wfi_exits\":{},\"tracing_enabled\":{},\"sampled_unix_secs\":{}}}\n",
+             \"mmio_exits\":{},\"wfi_exits\":{},\"vtimer_exits\":{},\"psci_exits\":{},\"sysreg_exits\":{},\"balloon_fault_exits\":{},\"canceled_exits\":{},\
+             \"tracing_enabled\":{},\"sampled_unix_secs\":{}}}\n",
             s.pid,
             s.state,
             s.uptime_secs * 1000.0,
@@ -1000,6 +1119,11 @@ impl TelemetrySource {
             s.egress_host_network_refused,
             s.mmio_exits,
             s.wfi_exits,
+            s.vtimer_exits,
+            s.psci_exits,
+            s.sysreg_exits,
+            s.balloon_fault_exits,
+            s.canceled_exits,
             self.tracer.is_enabled(),
             s.timestamp_unix_ns / 1_000_000_000,
         )
@@ -1175,6 +1299,15 @@ impl TelemetrySource {
                 "micropod.vmm.published.conns",
                 "{connection}",
                 s.published_conns,
+            ),
+            sum_int("micropod.vmm.vcpu.mmio_exits", "{exit}", s.mmio_exits),
+            sum_int("micropod.vmm.vcpu.wfi_exits", "{exit}", s.wfi_exits),
+            sum_int("micropod.vmm.vcpu.vtimer_exits", "{exit}", s.vtimer_exits),
+            sum_int("micropod.vmm.vcpu.psci_exits", "{exit}", s.psci_exits),
+            sum_int(
+                "micropod.vmm.vcpu.balloon_fault_exits",
+                "{exit}",
+                s.balloon_fault_exits,
             ),
         ]
         .join(",");
@@ -1574,6 +1707,7 @@ fn wake_listener_kqueue(kq_fd: libc::c_int) {
 pub struct TelemetryServer {
     stop: Arc<AtomicBool>,
     stop_wait: Arc<(Mutex<bool>, Condvar)>,
+    tracer: Arc<Tracer>,
     wake_kqs: Vec<Arc<OwnedFd>>,
     socket: Option<TelemetrySocket>,
     handles: Vec<thread::JoinHandle<()>>,
@@ -1584,6 +1718,7 @@ impl TelemetryServer {
         let mut server = Self {
             stop: Arc::new(AtomicBool::new(false)),
             stop_wait: Arc::new((Mutex::new(false), Condvar::new())),
+            tracer: source.tracer.clone(),
             wake_kqs: Vec::new(),
             socket: None,
             handles: Vec::new(),
@@ -1768,14 +1903,12 @@ impl TelemetryServer {
                 )
             })?;
             let stop_c = server.stop.clone();
-            let stop_wait = server.stop_wait.clone();
             let src_c = source.clone();
             server.handles.push(
                 thread::Builder::new()
                     .name("vmm-telemetry-traces".into())
                     .spawn(move || {
-                        let mut flush = |timeout| {
-                            let batch = src_c.tracer.drain_pending();
+                        let mut push_batch = |batch: Vec<TraceSpan>, timeout| {
                             if !batch.is_empty() {
                                 let count = batch.len() as u64;
                                 let payload = src_c.render_otlp_traces_json_for(&batch);
@@ -1785,18 +1918,16 @@ impl TelemetryServer {
                             }
                         };
                         while !stop_c.load(Ordering::Relaxed) {
-                            flush(OTLP_REQUEST_TIMEOUT);
-                            let g = stop_wait.0.lock().unwrap();
-                            if *g {
-                                break;
+                            let batch = src_c
+                                .tracer
+                                .wait_and_drain_pending(&stop_c, Duration::from_millis(50));
+                            if !batch.is_empty() {
+                                push_batch(batch, OTLP_REQUEST_TIMEOUT);
                             }
-                            let _ = stop_wait
-                                .1
-                                .wait_timeout(g, Duration::from_millis(200))
-                                .unwrap();
                         }
                         // Try to send the remaining spans within the shutdown budget.
-                        flush(OTLP_FINAL_FLUSH_TIMEOUT);
+                        let rem = src_c.tracer.drain_pending();
+                        push_batch(rem, OTLP_FINAL_FLUSH_TIMEOUT);
                     })
                     .map_err(|e| format!("spawn trace exporter: {e}"))?,
             );
@@ -1822,6 +1953,7 @@ impl Drop for TelemetryServer {
             *g = true;
             self.stop_wait.1.notify_all();
         }
+        self.tracer.notify_export_waiters();
         for kq in &self.wake_kqs {
             wake_listener_kqueue(kq.as_raw_fd());
         }
@@ -1866,6 +1998,9 @@ mod tests {
         fs.requests.store(99, Ordering::Relaxed);
         fs.nodes.store(7, Ordering::Relaxed);
         fs.nodes_peak.store(11, Ordering::Relaxed);
+        let vc = VcpuExitCounters::default();
+        vc.mmio.store(100, Ordering::Relaxed);
+        vc.wfi.store(50, Ordering::Relaxed);
         Arc::new(TelemetrySource {
             pid: 1234,
             t0: Instant::now(),
@@ -1873,8 +2008,7 @@ mod tests {
             num_vcpus: 4,
             memory_mib: 4096,
             vcpus_online: Arc::new(AtomicU32::new(4)),
-            mmio_exits: Arc::new(AtomicU64::new(100)),
-            wfi_exits: Arc::new(AtomicU64::new(50)),
+            vcpu_exits: Arc::new(vec![vc]),
             shutting_down: Arc::new(AtomicBool::new(false)),
             guest_ctrl: Arc::new(GuestControl::new()),
             blk,

@@ -130,21 +130,22 @@ type cacheLiveTrimRule struct {
 // build that uses it, keeps an index of its own, or runs from it, so it loses
 // entries only while nothing holds it.
 var cacheLiveTrimRules = map[string]cacheLiveTrimRule{
-	"gobuild":    {true, "Go's build cache reads a missing entry as a miss and refreshes the mtime of each entry it uses (at most hourly), and Go itself trims entries unused for days while other go commands use the store, so entries unused for the idle age go while it is in use"},
-	"sccache":    {false, "sccache's server keeps the store's index in memory and caps the store itself (SCCACHE_CACHE_SIZE, 10 GiB by default); files removed under a running server are not read as misses"},
-	"gomod":      {false, "Go's module cache is source a running build reads in place, and nothing records when a module was last used"},
-	"npm":        {false, "npm reads content through its index while an install runs; content removed under it fails the install"},
-	"pnpm":       {false, "pnpm links or copies files out of its store while an install runs"},
-	"yarn":       {false, "yarn reads and writes its cache in place during an install"},
-	"yarnberry":  {false, "yarn reads package archives from its cache in place during an install"},
-	"pip":        {false, "pip reads wheels and HTTP responses from its cache in place during an install"},
-	"uv":         {false, "uv keeps its own locks and indexes over its cache and reads it in place"},
-	"cargo":      {false, "cargo reads crates and extracted sources in place during a build"},
-	"corepack":   {false, "corepack runs package managers from its store"},
-	"maven":      {false, "maven reads its local repository in place during a build"},
-	"gradle":     {false, "gradle reads its module cache in place during a build"},
-	"bun":        {false, "bun links or copies files out of its cache during an install"},
-	"playwright": {false, "running browsers execute from the store"},
+	"gobuild":      {true, "Go's build cache reads a missing entry as a miss and refreshes the mtime of each entry it uses (at most hourly), and Go itself trims entries unused for days while other go commands use the store, so entries unused for the idle age go while it is in use"},
+	"golangcilint": {false, "golangci-lint reads analysis facts and build artifacts across linter passes during a run; its sharded store is partially trimmed entry-by-entry once idle"},
+	"sccache":      {false, "sccache's server keeps the store's index in memory and caps the store itself (SCCACHE_CACHE_SIZE, 10 GiB by default); files removed under a running server are not read as misses"},
+	"gomod":        {false, "Go's module cache is source a running build reads in place, and nothing records when a module was last used"},
+	"npm":          {false, "npm reads content through its index while an install runs; content removed under it fails the install"},
+	"pnpm":         {false, "pnpm links or copies files out of its store while an install runs"},
+	"yarn":         {false, "yarn reads and writes its cache in place during an install"},
+	"yarnberry":    {false, "yarn reads package archives from its cache in place during an install"},
+	"pip":          {false, "pip reads wheels and HTTP responses from its cache in place during an install"},
+	"uv":           {false, "uv keeps its own locks and indexes over its cache and reads it in place"},
+	"cargo":        {false, "cargo reads crates and extracted sources in place during a build"},
+	"corepack":     {false, "corepack runs package managers from its store"},
+	"maven":        {false, "maven reads its local repository in place during a build"},
+	"gradle":       {false, "gradle reads its module cache in place during a build"},
+	"bun":          {false, "bun links or copies files out of its cache during an install"},
+	"playwright":   {false, "running browsers execute from the store"},
 }
 
 // liveTrimRule is the rule of kind (not live-trimmable when unknown).

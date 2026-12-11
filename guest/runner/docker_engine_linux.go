@@ -240,8 +240,18 @@ type dockerEngine struct {
 	// pass could free, what is pinned), and janitorClock when the janitor
 	// runs next and whether a pass runs now (caches_pressure_linux.go).
 	cacheMeasured cacheMeasure
-	janitorClock  janitorClock
-	node          node
+	// cacheInspectFlight coalesces concurrent HTTP GET /micropod/caches?stats=1
+	// walks into a single traversal and serves a short 3s memoized snapshot so
+	// parallel/periodic scrapers never stampede disk I/O.
+	cacheInspectFlight struct {
+		mu         sync.Mutex
+		call       *cacheInspectCall
+		cachedSnap cacheInspection
+		cachedAt   time.Time
+		cachedRoot string
+	}
+	janitorClock janitorClock
+	node         node
 	// imageLock guards the engine's image names: uses and transfers share
 	// it, a drop holds it alone (image_lock.go).
 	imageLock    imageLock
@@ -791,6 +801,23 @@ func serveEngine(ctx context.Context, n node) error {
 		discardDirtyCaches()
 		go cacheDirty.run(ctx)
 		go s.runCacheJanitor(ctx)
+		if cacheDiskUnavailable() == "" {
+			pol := s.cachePolicy.get()
+			goUp := firstProxyURL(pol.GoProxy)
+			if strings.Contains(goUp, "127.0.0.1:7677") || strings.Contains(goUp, "10.42.0.2:7677") {
+				goUp = ""
+			}
+			npmUp := pol.NpmRegistry
+			if strings.Contains(npmUp, "127.0.0.1:7677") || strings.Contains(npmUp, "10.42.0.2:7677") {
+				npmUp = ""
+			}
+			dp := newDepProxyServer(cacheRoot, goUp, npmUp, "")
+			if err := dp.start(ctx); err != nil {
+				log.Printf("depproxy start: %v", err)
+			} else {
+				builtinDepproxy = dp
+			}
+		}
 		sealedSeed = newSealedSeeder(s)
 		go sealedSeed.run(ctx)
 	}

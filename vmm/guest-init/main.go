@@ -77,6 +77,7 @@ const (
 	portBuildkit  = 2377
 	portBroker    = 2378
 	portCtrl      = 2379
+	portDepProxy  = 2381
 )
 
 type sockaddrVM struct {
@@ -217,16 +218,41 @@ func bridgeVsockToUnix(guestPort uint32, unixPath string) {
 			continue
 		}
 		go func(vsockFD int) {
-			defer syscall.Close(vsockFD)
+			// Integrate AF_VSOCK with Go's epoll netpoller so concurrent
+			// bridged streams do not each pin two dedicated OS threads.
+			if err := syscall.SetNonblock(vsockFD, true); err != nil {
+				defer syscall.Close(vsockFD)
+				uconn := dialEngineSocket(unixPath, engineDialBudget, engineDialInterval, systemDialClock{})
+				if uconn == nil {
+					return
+				}
+				defer uconn.Close()
+				vs := fdRW{fd: vsockFD}
+				done := make(chan struct{})
+				go func() {
+					_, err := copyPooled(uconn, vs)
+					if err != nil || vsockPeerClosedBoth(vsockFD) {
+						_ = uconn.Close()
+					} else {
+						_ = uconn.CloseWrite()
+					}
+					close(done)
+				}()
+				_, _ = copyPooled(vs, uconn)
+				_ = syscall.Shutdown(vsockFD, syscall.SHUT_WR)
+				<-done
+				return
+			}
+			vf := os.NewFile(uintptr(vsockFD), "vsock")
+			defer vf.Close()
 			uconn := dialEngineSocket(unixPath, engineDialBudget, engineDialInterval, systemDialClock{})
 			if uconn == nil {
 				return
 			}
 			defer uconn.Close()
-			vs := fdRW{fd: vsockFD}
 			done := make(chan struct{})
 			go func() {
-				_, err := copyPooled(uconn, vs)
+				_, err := copyPooled(uconn, vf)
 				if err != nil || vsockPeerClosedBoth(vsockFD) {
 					_ = uconn.Close()
 				} else {
@@ -234,7 +260,7 @@ func bridgeVsockToUnix(guestPort uint32, unixPath string) {
 				}
 				close(done)
 			}()
-			_, _ = copyPooled(vs, uconn)
+			_, _ = copyPooled(vf, uconn)
 			_ = syscall.Shutdown(vsockFD, syscall.SHUT_WR)
 			<-done
 		}(cfd)
@@ -540,6 +566,10 @@ func stage1SwitchRoot() {
 	if err := os.WriteFile("/newroot/run/mp-hvf-init", selfBytes, 0755); err != nil {
 		fatalReset(fmt.Errorf("write /newroot/run/mp-hvf-init: %w", err))
 	}
+	// Free the initramfs tmpfs copy of /init (~3-4 MiB) before pivoting root
+	// (like switch_root(8)) so those RAM pages return to the guest kernel and
+	// macOS phys_footprint instead of staying pinned for the VM's lifetime.
+	_ = os.Remove("/init")
 	// Move virtual filesystems onto /newroot
 	_ = os.MkdirAll("/newroot/proc", 0755)
 	_ = os.MkdirAll("/newroot/sys", 0755)
@@ -647,7 +677,7 @@ func stage2Supervise() {
 	// and create /sys/fs/cgroup/worker so start.sh runs in a clean cgroup namespace (no kthreads).
 	_ = os.MkdirAll("/sys/fs/cgroup/init", 0755)
 	_ = os.WriteFile("/sys/fs/cgroup/init/cgroup.procs", []byte("1\n"), 0644)
-	for _, ctrl := range []string{"+cpu", "+memory", "+pids", "+cpuset"} {
+	for _, ctrl := range []string{"+cpu", "+memory", "+pids", "+cpuset", "+io"} {
 		_ = os.WriteFile("/sys/fs/cgroup/cgroup.subtree_control", []byte(ctrl+"\n"), 0644)
 	}
 	_ = os.MkdirAll("/sys/fs/cgroup/worker", 0755)
@@ -669,6 +699,7 @@ func stage2Supervise() {
 	go bridgeVsockToUnix(portDocker, "/var/lib/micropod/docker.sock")
 	go bridgeVsockToUnix(portOCI, "/var/lib/micropod/oci.sock")
 	go bridgeVsockToUnix(portBuildkit, "/var/lib/micropod/buildkit.sock")
+	go bridgeVsockToUnix(portDepProxy, "/var/lib/micropod/depproxy.sock")
 
 	// Zombie reaper
 	sigCh := make(chan os.Signal, 8)

@@ -47,17 +47,18 @@ func useFitrim(t *testing.T, per uint64, err error) *[]fitrimCall {
 	return &calls
 }
 
-// The janitor's reclaim is opted in with the kernel argument
-// mp.cache_reclaim=auto, and off without it.
+// The janitor's reclaim is enabled by default (multi-queue virtio-blk) and can
+// be opted out with mp.cache_reclaim=off.
 func TestJanitorReclaimIsOptIn(t *testing.T) {
 	for cmdline, want := range map[string]bool{
 		"console=hvc0 mp.cache_reclaim=auto quiet": true,
 		"console=hvc0 mp.cache_reclaim=off":        false,
-		"console=hvc0":                             false,
-		"mp.cache_reclaim=on":                      false,
+		"console=hvc0 mp.cache_reclaim=0":          false,
+		"console=hvc0":                             true,
+		"mp.cache_reclaim=on":                      true,
 	} {
 		if got := cmdlineReclaimAuto(cmdline); got != want {
-			t.Errorf("%q: %v", cmdline, got)
+			t.Errorf("%q: %v (want %v)", cmdline, got, want)
 		}
 	}
 	r := newLiveRig(t, 64*mib, 4*mib, `{}`)
@@ -67,7 +68,7 @@ func TestJanitorReclaimIsOptIn(t *testing.T) {
 	r.eng.janitorReclaim(context.Background(), nil)
 	janitorReclaims.Wait()
 	if len(*calls) != 0 {
-		t.Fatalf("a reclaim without the opt-in: %+v", *calls)
+		t.Fatalf("a reclaim when opted out: %+v", *calls)
 	}
 }
 

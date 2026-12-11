@@ -109,8 +109,17 @@ final class CacheManagementTests: XCTestCase {
         let src = root.appendingPathComponent("source/.npm")
         try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
         let file = src.appendingPathComponent("package.bin")
-        var data = Data(repeating: 0x11, count: 256 * 1024)
-        data.append(Data(repeating: 0x22, count: 4096))
+        // Use incompressible pseudo-random bytes so LZ4 transcoding stores the
+        // full ~260 KiB and the cap test genuinely exercises eviction pressure.
+        var rng: UInt64 = 0x9E37_79B9_7F4A_7C15
+        var bytes = [UInt8](repeating: 0, count: 256 * 1024 + 4096)
+        for i in 0..<bytes.count {
+            rng ^= rng >> 12
+            rng ^= rng << 25
+            rng ^= rng >> 27
+            bytes[i] = UInt8(truncatingIfNeeded: rng &* 0x2545_F491_4F6C_DD1D >> 56)
+        }
+        let data = Data(bytes)
         try data.write(to: file)
         let daemon = try SharedFSDaemon(
             cacheRoot: root.appendingPathComponent("cache"), cacheMaxBytes: UInt64(data.count))

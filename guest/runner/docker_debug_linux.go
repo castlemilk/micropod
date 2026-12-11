@@ -35,12 +35,18 @@ const containerdDebugSocket = "/run/containerd/debug.sock"
 
 func init() { extraRoutes = append(extraRoutes, debugRoutes) }
 
-func debugRoutes(_ *dockerEngine, w http.ResponseWriter, r *http.Request, method, path string) (bool, error) {
+func debugRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request, method, path string) (bool, error) {
 	if rest, ok := strings.CutPrefix(path, "micropod/debug/pprof"); ok {
 		return true, servePprof(w, r, method, rest)
 	}
 	if rest, ok := strings.CutPrefix(path, "micropod/debug/containerd/pprof"); ok && method == http.MethodGet {
 		return true, proxyContainerdPprof(w, r, rest)
+	}
+	if path == "micropod/debug/ebpf/capabilities" {
+		return true, s.handleEBPFCapabilities(w, r)
+	}
+	if path == "micropod/debug/ebpf/capture" {
+		return true, s.handleEBPFCapture(w, r)
 	}
 	return false, nil
 }

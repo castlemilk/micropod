@@ -224,7 +224,7 @@ fn main() {
     let mut num_vcpus: u32 = 4;
     let mut memory_mib: usize = 512;
     let mut cmdline = String::from(
-        "console=hvc0 quiet rcupdate.rcu_expedited=1 \
+        "console=hvc0 quiet psi=1 rcupdate.rcu_expedited=1 \
          cgroup.memory=nokmem,nosocket slab_min_order=2 swiotlb=noforce \
          workqueue.power_efficient=1 panic=-1",
     );

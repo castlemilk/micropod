@@ -63,9 +63,10 @@ var (
 	reclaimMinExtent uint64 = 1 << 20
 )
 
-// cacheReclaimAuto is whether the janitor reclaims by itself: the kernel
-// argument mp.cache_reclaim=auto (machine.json kernelArguments); off
-// otherwise. Read once (tests set it).
+// cacheReclaimAuto is whether the janitor automatically runs bounded FITRIM
+// after freeing reclaimTrigger bytes. Enabled by default now that VirtioBlk
+// uses 4 parallel I/O queues (BLK_DEFAULT_QUEUES = 4) and bounded 1 MiB minlen
+// extents; pass mp.cache_reclaim=off on the kernel cmdline to opt out.
 var cacheReclaimAuto = func() bool {
 	raw, _ := os.ReadFile("/proc/cmdline")
 	return cmdlineReclaimAuto(string(raw))
@@ -74,10 +75,10 @@ var cacheReclaimAuto = func() bool {
 func cmdlineReclaimAuto(cmdline string) bool {
 	for _, f := range strings.Fields(cmdline) {
 		if v, ok := strings.CutPrefix(f, "mp.cache_reclaim="); ok {
-			return v == "auto"
+			return v != "off" && v != "0" && v != "false"
 		}
 	}
-	return false
+	return true
 }
 
 // fitrimDisk discards the free extents of at least minlen bytes in [start,
@@ -257,6 +258,41 @@ func (s *dockerEngine) janitorReclaim(ctx context.Context, done func(uint64)) {
 		if done != nil {
 			done(n)
 		}
+	}()
+}
+
+// osDiskReclaim tracks cumulative bytes freed on the OS disk (engineRoot) by
+// image/container/volume/build prunes so bounded async FITRIM punches sparse
+// holes back to APFS once >= 64 MiB is freed.
+var osDiskReclaim = &reclaimer{next: map[string]uint64{}}
+
+const osDiskReclaimTrigger uint64 = 64 << 20
+
+// noteOSDiskFreed records bytes reclaimed on engineRoot (disk.ext4) and
+// schedules a non-blocking, idle-priority bounded FITRIM (1 MiB minlen) once
+// cumulative reclaimed bytes reach osDiskReclaimTrigger.
+func (s *dockerEngine) noteOSDiskFreed(freed uint64) {
+	if !cacheReclaimAuto || freed == 0 {
+		return
+	}
+	osDiskReclaim.noteFreed(freed)
+	osDiskReclaim.mu.Lock()
+	_, unfinished := osDiskReclaim.next[engineRoot]
+	due := (osDiskReclaim.since.Load() >= osDiskReclaimTrigger || unfinished) && (osDiskReclaim.last.IsZero() || time.Since(osDiskReclaim.last) >= reclaimMinGap)
+	osDiskReclaim.mu.Unlock()
+	if !due {
+		return
+	}
+	janitorReclaims.Add(1)
+	go func() {
+		defer janitorReclaims.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), reclaimBudget)
+		defer cancel()
+		res, err := osDiskReclaim.reclaim(ctx, []diskReclaim{{Disk: "os", Path: engineRoot}}, reclaimBudget, true)
+		if err != nil {
+			return
+		}
+		s.recordReclaim("prune", res)
 	}()
 }
 

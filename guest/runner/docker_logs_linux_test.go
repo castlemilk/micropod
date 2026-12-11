@@ -17,6 +17,7 @@ func TestDockerLoggingDriverRejectsUnsupportedOptions(t *testing.T) {
 		`{"Image":"a"}`,
 		`{"Image":"a","HostConfig":{"LogConfig":{"Type":"","Config":{}}}}`,
 		`{"Image":"a","HostConfig":{"LogConfig":{"Type":"json-file","Config":null}}}`,
+		`{"Image":"a","HostConfig":{"LogConfig":{"Type":"json-file","Config":{"max-size":"32m","max-file":"3"}}}}`,
 	} {
 		cfg, err := parseDockerConfig([]byte(raw))
 		if err != nil || cfg.HostConfig.LogConfig.Type != dockerDefaultLogDriver || cfg.HostConfig.LogConfig.Config == nil {
@@ -26,7 +27,8 @@ func TestDockerLoggingDriverRejectsUnsupportedOptions(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{`{"Type":"none"}`, `driver "none"`},
 		{`{"Type":"local"}`, `driver "local"`},
-		{`{"Type":"json-file","Config":{"max-size":"32m"}}`, `log option "max-size"`},
+		{`{"Type":"json-file","Config":{"max-size":"bogus"}}`, `log option "max-size"`},
+		{`{"Type":"json-file","Config":{"max-file":"0"}}`, `log option "max-file"`},
 		{`{"Config":{"mode":"non-blocking"}}`, `log option "mode"`},
 		{`{"Config":{"compress":""}}`, `log option "compress"`},
 		{`{"Other":false}`, `configuration field "Other"`},

@@ -18,7 +18,8 @@ import Foundation
 public final class ChunkStore: @unchecked Sendable {
     public let root: URL
     public let blockSize: Int
-    /// Store LZ4 frames for eligible blocks. Env `MICROPOD_SHAREDFS_TRANSCODE=1`.
+    /// Store LZ4 frames for eligible blocks. Defaults to enabled; set
+    /// `MICROPOD_SHAREDFS_TRANSCODE=0` to disable.
     public let transcodeEnabled: Bool
 
     /// Minimum block size worth transcoding (Cloudflare's 4 KiB rule: below
@@ -37,7 +38,14 @@ public final class ChunkStore: @unchecked Sendable {
     /// Equals stored size for identity/plain chunks.
     private var contentSizes: [String: UInt64] = [:]
     private var atimes: [String: Date] = [:]
+    private var diskAtimes: [String: Date] = [:]
     private var refCounts: [String: Int] = [:]
+
+    /// Minimum interval between persisting chunk atime updates to disk via
+    /// `setAttributes(.modificationDate)`. In-memory `atimes` always updates
+    /// immediately; debouncing disk mtime writes avoids APFS metadata write
+    /// storms and fseventsd churn during read-heavy cache probes.
+    private static let diskAtimePersistInterval: TimeInterval = 15 * 60
 
     /// Synchronous indexed size — sum of chunk file sizes via metadata, no filesystem `du`.
     public var indexedSize: UInt64 {
@@ -76,7 +84,8 @@ public final class ChunkStore: @unchecked Sendable {
         if let transcodeEnabled {
             self.transcodeEnabled = transcodeEnabled
         } else {
-            self.transcodeEnabled = ProcessInfo.processInfo.environment["MICROPOD_SHAREDFS_TRANSCODE"] == "1"
+            let env = ProcessInfo.processInfo.environment["MICROPOD_SHAREDFS_TRANSCODE"]?.lowercased()
+            self.transcodeEnabled = env != "0" && env != "false" && env != "off"
         }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         rebuildIndex()
@@ -111,6 +120,7 @@ public final class ChunkStore: @unchecked Sendable {
         self.sizes = newSizes
         self.contentSizes = newContent
         self.atimes = newAtimes
+        self.diskAtimes = newAtimes
         self._indexedSize = total
         // refCounts start at 0; daemon increments for pinned views.
         lock.unlock()
@@ -220,18 +230,31 @@ public final class ChunkStore: @unchecked Sendable {
                 let payload = transcodeEncode(block) ?? block
                 try payload.write(to: path, options: .atomic)
                 let stored = UInt64(payload.count)
+                let now = Date()
                 lock.lock()
                 sizes[hash.value] = stored
                 contentSizes[hash.value] = UInt64(block.count)
-                atimes[hash.value] = Date()
+                atimes[hash.value] = now
+                diskAtimes[hash.value] = now
                 _indexedSize += stored
                 lock.unlock()
                 // Persist atime via mtime for rebuild after restart.
-                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path.path)
+                try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: path.path)
             } else {
-                // Bump atime for LRU on dedup hit.
+                // Bump atime for LRU on dedup hit; debounce APFS mtime persistence.
+                let now = Date()
+                var shouldPersist = false
                 lock.lock()
-                atimes[hash.value] = Date()
+                atimes[hash.value] = now
+                if let lastDisk = diskAtimes[hash.value] {
+                    if now.timeIntervalSince(lastDisk) >= Self.diskAtimePersistInterval {
+                        diskAtimes[hash.value] = now
+                        shouldPersist = true
+                    }
+                } else {
+                    diskAtimes[hash.value] = now
+                    shouldPersist = true
+                }
                 // Ensure size is tracked if rebuild missed it.
                 if sizes[hash.value] == nil {
                     let attrs = try? FileManager.default.attributesOfItem(atPath: path.path)
@@ -240,7 +263,9 @@ public final class ChunkStore: @unchecked Sendable {
                     _indexedSize += size
                 }
                 lock.unlock()
-                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path.path)
+                if shouldPersist {
+                    try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: path.path)
+                }
             }
             hashes.append(hash)
             offset = end
@@ -290,16 +315,29 @@ public final class ChunkStore: @unchecked Sendable {
                     let payload = self.transcodeEncode(block) ?? block
                     try payload.write(to: path, options: .atomic)
                     let stored = UInt64(payload.count)
+                    let now = Date()
                     self.lock.lock()
                     self.sizes[hash.value] = stored
                     self.contentSizes[hash.value] = UInt64(block.count)
-                    self.atimes[hash.value] = Date()
+                    self.atimes[hash.value] = now
+                    self.diskAtimes[hash.value] = now
                     self._indexedSize += stored
                     self.lock.unlock()
-                    try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path.path)
+                    try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: path.path)
                 } else {
+                    let now = Date()
+                    var shouldPersist = false
                     self.lock.lock()
-                    self.atimes[hash.value] = Date()
+                    self.atimes[hash.value] = now
+                    if let lastDisk = self.diskAtimes[hash.value] {
+                        if now.timeIntervalSince(lastDisk) >= Self.diskAtimePersistInterval {
+                            self.diskAtimes[hash.value] = now
+                            shouldPersist = true
+                        }
+                    } else {
+                        self.diskAtimes[hash.value] = now
+                        shouldPersist = true
+                    }
                     if self.sizes[hash.value] == nil {
                         let attrs = try? FileManager.default.attributesOfItem(atPath: path.path)
                         let size = (attrs?[.size] as? UInt64) ?? UInt64(block.count)
@@ -307,7 +345,9 @@ public final class ChunkStore: @unchecked Sendable {
                         self._indexedSize += size
                     }
                     self.lock.unlock()
-                    try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path.path)
+                    if shouldPersist {
+                        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: path.path)
+                    }
                 }
                 hashes.append(hash)
             } catch {
@@ -327,13 +367,25 @@ public final class ChunkStore: @unchecked Sendable {
         FileManager.default.fileExists(atPath: chunkPath(hash).path)
     }
 
-    /// Global Has — content-addressed existence check. Updates atime for LRU.
+    /// Global Has — content-addressed existence check. Updates atime for LRU
+    /// and debounces on-disk mtime persistence.
     @discardableResult
     public func has(_ hash: ChunkHash) -> Bool {
         let exists = FileManager.default.fileExists(atPath: chunkPath(hash).path)
         if exists {
+            let now = Date()
+            var shouldPersist = false
             lock.lock()
-            atimes[hash.value] = Date()
+            atimes[hash.value] = now
+            if let lastDisk = diskAtimes[hash.value] {
+                if now.timeIntervalSince(lastDisk) >= Self.diskAtimePersistInterval {
+                    diskAtimes[hash.value] = now
+                    shouldPersist = true
+                }
+            } else {
+                diskAtimes[hash.value] = now
+                shouldPersist = true
+            }
             // Ensure size tracked if missing (e.g., after external file creation)
             if sizes[hash.value] == nil {
                 let path = chunkPath(hash)
@@ -345,7 +397,9 @@ public final class ChunkStore: @unchecked Sendable {
                 }
             }
             lock.unlock()
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: chunkPath(hash).path)
+            if shouldPersist {
+                try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: chunkPath(hash).path)
+            }
         }
         return exists
     }
@@ -362,15 +416,43 @@ public final class ChunkStore: @unchecked Sendable {
     public func setAtime(_ hash: ChunkHash, _ date: Date) {
         lock.lock()
         atimes[hash.value] = date
+        diskAtimes[hash.value] = date
         lock.unlock()
         try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: chunkPath(hash).path)
     }
 
     public func touch(_ hash: ChunkHash) {
+        let now = Date()
         lock.lock()
-        atimes[hash.value] = Date()
+        atimes[hash.value] = now
+        diskAtimes[hash.value] = now
         lock.unlock()
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: chunkPath(hash).path)
+        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: chunkPath(hash).path)
+    }
+
+    public struct ChunkMetadata: Sendable {
+        public let hash: ChunkHash
+        public let atime: Date
+        public let size: UInt64
+        public let refCount: Int
+    }
+
+    /// Atomic snapshot of all chunk metadata in a single lock acquisition for
+    /// O(N log N) single-pass GC eviction.
+    public func snapshotMetadata() -> [ChunkMetadata] {
+        lock.lock()
+        defer { lock.unlock() }
+        var out: [ChunkMetadata] = []
+        out.reserveCapacity(sizes.count)
+        for (key, size) in sizes {
+            out.append(
+                ChunkMetadata(
+                    hash: ChunkHash(unchecked: key),
+                    atime: atimes[key] ?? Date.distantPast,
+                    size: size,
+                    refCount: refCounts[key] ?? 0))
+        }
+        return out
     }
 
     public func chunkSize(_ hash: ChunkHash) -> UInt64? {
@@ -428,6 +510,7 @@ public final class ChunkStore: @unchecked Sendable {
                 _indexedSize = _indexedSize >= removedSize ? _indexedSize - removedSize : 0
             }
             atimes.removeValue(forKey: hash.value)
+            diskAtimes.removeValue(forKey: hash.value)
             contentSizes.removeValue(forKey: hash.value)
             // Do not clear refCount here; caller manages pinning.
             lock.unlock()

@@ -30,7 +30,7 @@ public enum ContainerCacheOptions {
     /// Names a tool list may use: the group `go` (gomod + gobuild) and the
     /// guest engine's cache kinds.
     public static let tools = [
-        "go", "gomod", "gobuild", "npm", "pnpm", "yarn", "yarnberry", "pip", "uv", "cargo", "corepack",
+        "go", "gomod", "gobuild", "golangcilint", "npm", "pnpm", "yarn", "yarnberry", "pip", "uv", "cargo", "corepack",
         "maven", "gradle", "bun", "sccache", "playwright",
     ]
 

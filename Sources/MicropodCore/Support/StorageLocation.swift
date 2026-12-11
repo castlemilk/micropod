@@ -26,7 +26,9 @@ public enum StorageLocation {
     /// `~/.micropod` subdirectories that move with the setting: the large,
     /// regenerable data. Sockets, config and the API daemon's binaries stay
     /// on the internal disk.
-    public static let movedMicropodDirectories = ["hvf", "sandbox", "native", "k8s", "builds", "backup", "loads"]
+    public static let movedMicropodDirectories = [
+        "hvf", "vms", "sandbox", "native", "k8s", "builds", "backup", "loads", "runner", "ci",
+    ]
 
     /// Suffix of a tree moved aside by a relocation, kept until the user
     /// removes it (`removeOldData`).
@@ -98,6 +100,12 @@ public enum StorageLocation {
 
     static func saveConfig(_ config: Config, _ paths: Paths) throws {
         try FileManager.default.createDirectory(at: paths.micropodHome, withIntermediateDirectories: true)
+        StorageExclusion.excludeStandardDirectories(home: paths.home)
+        if let root = config.root {
+            let rootURL = URL(fileURLWithPath: root, isDirectory: true)
+            StorageExclusion.excludeFromBackup(rootURL)
+            StorageExclusion.excludeExternalVolumeFromSpotlight(rootURL)
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(config).write(to: paths.configFile, options: .atomic)

@@ -102,6 +102,7 @@ public enum HVFMachineInstaller {
         let writing = try layout.holdAgainstRelocation("machine install")
         defer { writing?.release() }
         try refuseWhileRunning(layout)
+        StorageExclusion.excludeFromBackup(layout.root)
         let fm = FileManager.default
         guard let installing = try HVFFileLock.acquire(layout.installLock, wait: .zero) else {
             throw MicropodError.message(
@@ -474,7 +475,9 @@ public enum HVFMachineInstaller {
         }
         progress("decompressing \(source.lastPathComponent) into \(destination.lastPathComponent)…")
         unlink(destination.path)
-        let result = try run(zstd.path, ["-d", "-f", "-q", "-o", destination.path, source.path])
+        // Pass --sparse so zeroed regions of the 4 GiB base disk remain APFS
+        // sparse holes (~20 MiB allocated on disk instead of 4 GiB).
+        let result = try run(zstd.path, ["-d", "-f", "-q", "--sparse", "-o", destination.path, source.path])
         guard result.status == 0 else {
             try? FileManager.default.removeItem(at: destination)
             throw MicropodError.message(

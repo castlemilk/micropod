@@ -15,7 +15,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -45,10 +45,13 @@ const UDATA_ROUTE_TAG: usize = 0x4000_0000;
 const EGRESS_MAX_TCP_FLOWS: usize = 2048;
 const EGRESS_MAX_UDP_FLOWS: usize = 512;
 const EGRESS_MAX_ICMP_FLOWS: usize = 64;
-const EGRESS_RCV_WND: usize = 1024 * 1024;
-const EGRESS_TX_INFLIGHT: usize = 1024 * 1024;
-const EGRESS_ACK_COALESCE: usize = 128 * 1024;
-const EGRESS_SOCK_BUF: libc::c_int = 1024 * 1024;
+const EGRESS_RCV_WND: usize = 2 * 1024 * 1024;
+const EGRESS_TX_INFLIGHT: usize = 2 * 1024 * 1024;
+const EGRESS_ACK_COALESCE: usize = 256 * 1024;
+const EGRESS_SOCK_BUF: libc::c_int = 2 * 1024 * 1024;
+const EGRESS_SHRINK_THRESHOLD: usize = 64 * 1024;
+const EGRESS_MAX_COALESCE_IOVS: usize = 64;
+const EGRESS_MAX_COALESCE_BYTES: usize = 512 * 1024;
 
 /// Where egress connects a guest connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,6 +468,96 @@ enum EgressTcpState {
     FinWait,
 }
 
+/// Contiguous Host->Guest TCP send buffer that reads directly from the socket
+/// via `libc::read` into `Vec` spare capacity (eliminating the intermediate
+/// scratch copy) and yields a single contiguous slice for zero-copy VirtQueue RX.
+struct EgressTxBuf {
+    buf: Vec<u8>,
+    head: usize,
+}
+
+impl EgressTxBuf {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            head: 0,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.buf.len() - self.head
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.head == self.buf.len()
+    }
+
+    #[inline]
+    fn slice_from(&self, off: usize) -> &[u8] {
+        &self.buf[self.head + off..]
+    }
+
+    fn drain_front(&mut self, n: usize) {
+        let take = n.min(self.len());
+        self.head += take;
+        if self.head == self.buf.len() {
+            self.buf.clear();
+            self.head = 0;
+        }
+    }
+
+    fn shrink_idle(&mut self) {
+        if self.head == self.buf.len() {
+            self.buf.clear();
+            self.head = 0;
+            if self.buf.capacity() > EGRESS_SHRINK_THRESHOLD {
+                self.buf.shrink_to(EGRESS_SHRINK_THRESHOLD);
+            }
+        }
+    }
+
+    fn maybe_compact(&mut self, min_tail: usize) {
+        if self.head == 0 {
+            return;
+        }
+        if self.head == self.buf.len() {
+            self.buf.clear();
+            self.head = 0;
+            return;
+        }
+        let live = self.buf.len() - self.head;
+        let max_buf = EGRESS_TX_INFLIGHT * 2;
+        if self.head >= live || self.buf.len().saturating_add(min_tail) > max_buf {
+            self.buf.copy_within(self.head.., 0);
+            self.buf.truncate(live);
+            self.head = 0;
+        }
+    }
+
+    fn read_direct(&mut self, fd: RawFd, max_bytes: usize) -> isize {
+        if max_bytes == 0 {
+            return 0;
+        }
+        let want = max_bytes.min(256 * 1024);
+        self.maybe_compact(want);
+        if self.buf.capacity() - self.buf.len() < want {
+            self.buf.reserve(want);
+        }
+        let old_len = self.buf.len();
+        let spare = self.buf.spare_capacity_mut();
+        let cap = want.min(spare.len());
+        let rc = unsafe { libc::read(fd, spare.as_mut_ptr().cast(), cap) };
+        if rc > 0 {
+            unsafe {
+                self.buf.set_len(old_len + rc as usize);
+            }
+        }
+        rc
+    }
+}
+
 struct EgressTcpFlow {
     id: usize,
     key: TcpFlowKey,
@@ -480,7 +573,7 @@ struct EgressTcpFlow {
     last_adv_wnd: usize,
     bytes_since_ack: usize,
     pending_to_host: VecDeque<u8>,
-    tx_unacked: VecDeque<u8>,
+    tx_unacked: EgressTxBuf,
     tx_unsent_off: usize,
     host_readable: bool,
     host_writable: bool,
@@ -567,7 +660,7 @@ impl Drop for EgressIcmpFlow {
 }
 
 struct EgressTable {
-    tcp_by_id: HashMap<usize, EgressTcpFlow>,
+    tcp_by_id: HashMap<usize, (TcpFlowKey, Arc<Mutex<EgressTcpFlow>>)>,
     tcp_by_key: HashMap<TcpFlowKey, usize>,
     udp_by_id: HashMap<usize, EgressUdpFlow>,
     udp_by_key: HashMap<UdpFlowKey, usize>,
@@ -595,9 +688,18 @@ impl EgressTable {
         id
     }
 
+    fn get_tcp(&self, id: usize) -> Option<Arc<Mutex<EgressTcpFlow>>> {
+        self.tcp_by_id.get(&id).map(|(_, f)| f.clone())
+    }
+
+    fn get_tcp_by_key(&self, key: &TcpFlowKey) -> Option<(usize, Arc<Mutex<EgressTcpFlow>>)> {
+        let &id = self.tcp_by_key.get(key)?;
+        self.tcp_by_id.get(&id).map(|(_, f)| (id, f.clone()))
+    }
+
     fn remove_tcp(&mut self, id: usize) {
-        if let Some(f) = self.tcp_by_id.remove(&id) {
-            self.tcp_by_key.remove(&f.key);
+        if let Some((key, _)) = self.tcp_by_id.remove(&id) {
+            self.tcp_by_key.remove(&key);
         }
     }
 
@@ -634,6 +736,13 @@ struct EgressShared {
     next_iss: AtomicU32,
     guest_tso4: AtomicBool,
     mrg_rxbuf: AtomicBool,
+    rx_ready_init: AtomicBool,
+    rx_backpressured: AtomicBool,
+    rx_has_overflow: AtomicBool,
+    pump_wake_pending: AtomicBool,
+    io_running: AtomicBool,
+    fast_sweep_needed: AtomicBool,
+    active_flows: AtomicUsize,
     metrics: Arc<NetMetrics>,
     paused: AtomicBool,
     shutdown: AtomicBool,
@@ -734,14 +843,69 @@ impl EgressShared {
         } else {
             vhdr[0] = VIRTIO_NET_HDR_F_DATA_VALID;
         }
-        rx.send_parts_with_vhdr(
+        let pushed = rx.send_parts_with_vhdr(
             vhdr,
             &hdr[..hlen],
             payload_a,
             payload_b,
             priority,
             &self.metrics,
-        )
+        );
+        if rx.has_overflow() {
+            self.rx_has_overflow.store(true, Ordering::Release);
+        }
+        pushed
+    }
+
+    /// Direct RX ring injection for bulk TCP segments without allocating in
+    /// `overflow_norm` when the guest RX ring is momentarily dry.
+    #[allow(clippy::too_many_arguments)]
+    fn try_send_tcp_no_overflow(
+        &self,
+        key: TcpFlowKey,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        window: u16,
+        payload: &[u8],
+        gso_mss: Option<u16>,
+    ) -> (bool, bool) {
+        let mut hdr = [0u8; 64];
+        let is_gso = gso_mss.is_some() && !payload.is_empty();
+        let mut rx = self.rx.lock().unwrap();
+        let ip_id = rx.next_ip_id();
+        let hlen = encode_egress_tcp_headers(
+            &self.cfg,
+            ip_id,
+            key.remote_ip,
+            key.remote_port,
+            key.guest_ip,
+            key.guest_port,
+            seq,
+            ack,
+            flags,
+            window,
+            payload.len(),
+            None,
+            is_gso,
+            &mut hdr,
+        );
+        let mut vhdr = [0u8; VIRTIO_NET_HDR_LEN];
+        if let Some(mss) = gso_mss {
+            vhdr[0] = VIRTIO_NET_HDR_F_NEEDS_CSUM;
+            vhdr[1] = VIRTIO_NET_HDR_GSO_TCPV4;
+            vhdr[2..4].copy_from_slice(&(hlen as u16).to_le_bytes());
+            vhdr[4..6].copy_from_slice(&mss.to_le_bytes());
+            vhdr[6..8].copy_from_slice(&34u16.to_le_bytes());
+            vhdr[8..10].copy_from_slice(&16u16.to_le_bytes());
+        } else {
+            vhdr[0] = VIRTIO_NET_HDR_F_DATA_VALID;
+        }
+        let (sent_this, any_pushed) =
+            rx.try_send_parts_no_overflow(vhdr, &hdr[..hlen], payload, &[], &self.metrics);
+        self.rx_has_overflow
+            .store(rx.has_overflow(), Ordering::Release);
+        (sent_this, any_pushed)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -788,8 +952,9 @@ impl EgressShared {
     }
 
     /// Transmit unsent bytes in `flow.tx_unacked` up to `snd_wnd` directly into guest RX
-    /// descriptors (zero intermediate copy), coalescing up to 60 KiB `GUEST_TSO4` super-frames
-    /// when `VIRTIO_NET_F_GUEST_TSO4` + `VIRTIO_NET_F_MRG_RXBUF` are negotiated.
+    /// descriptors (zero intermediate copy, zero overflow heap allocation), coalescing up to
+    /// 60 KiB `GUEST_TSO4` super-frames when `VIRTIO_NET_F_GUEST_TSO4` + `VIRTIO_NET_F_MRG_RXBUF`
+    /// are negotiated.
     fn flush_tcp_to_guest(&self, flow: &mut EgressTcpFlow) -> bool {
         let mut any = false;
         let wnd = flow.encoded_rcv_wnd();
@@ -800,6 +965,7 @@ impl EgressShared {
         } else {
             flow.peer_mss.min(9000)
         };
+        let mut now_cached: Option<Instant> = None;
 
         while flow.tx_unsent_off < flow.tx_unacked.len() {
             let in_flight = flow.snd_nxt.wrapping_sub(flow.snd_una) as usize;
@@ -812,45 +978,54 @@ impl EgressShared {
             if seg_len == 0 {
                 break;
             }
-            let (s1, s2) = flow.tx_unacked.as_slices();
-            let off = flow.tx_unsent_off;
-            let (pa, pb): (&[u8], &[u8]) = if off < s1.len() {
-                let first = (s1.len() - off).min(seg_len);
-                let second = seg_len - first;
-                (&s1[off..off + first], &s2[..second])
-            } else {
-                let off2 = off - s1.len();
-                (&s2[off2..off2 + seg_len], &[])
-            };
-
+            let payload = &flow.tx_unacked.slice_from(flow.tx_unsent_off)[..seg_len];
             let is_last = flow.tx_unsent_off + seg_len >= flow.tx_unacked.len();
             let flags = TCP_ACK | if is_last { TCP_PSH } else { 0 };
             let seq = flow.snd_nxt;
-            flow.snd_nxt = flow.snd_nxt.wrapping_add(seg_len as u32);
-            flow.tx_unsent_off += seg_len;
-            flow.last_tx = Instant::now();
-            flow.last_activity = flow.last_tx;
-            flow.bytes_since_ack = 0;
-            flow.last_adv_wnd = flow.rcv_wnd_bytes();
-
             let gso_mss = if use_gso && seg_len > flow.peer_mss {
                 Some(flow.peer_mss.min(u16::MAX as usize) as u16)
             } else {
                 None
             };
 
-            any |= self.send_tcp_slices(
+            let (mut sent_this, mut pushed_any) = self.try_send_tcp_no_overflow(
                 flow.key,
                 seq,
                 flow.rcv_nxt,
                 flags,
                 wnd,
-                pa,
-                pb,
-                None,
+                payload,
                 gso_mss,
-                false,
             );
+            any |= pushed_any;
+            if !sent_this {
+                // Publish backpressure with SeqCst and re-attempt once so a
+                // concurrent guest RX refill kick cannot miss the flag.
+                self.rx_backpressured.store(true, Ordering::SeqCst);
+                let (retry_sent, retry_pushed) = self.try_send_tcp_no_overflow(
+                    flow.key,
+                    seq,
+                    flow.rcv_nxt,
+                    flags,
+                    wnd,
+                    payload,
+                    gso_mss,
+                );
+                sent_this = retry_sent;
+                pushed_any = retry_pushed;
+                any |= pushed_any;
+                if !sent_this {
+                    break;
+                }
+            }
+
+            let now = *now_cached.get_or_insert_with(Instant::now);
+            flow.snd_nxt = flow.snd_nxt.wrapping_add(seg_len as u32);
+            flow.tx_unsent_off += seg_len;
+            flow.last_tx = now;
+            flow.last_activity = now;
+            flow.bytes_since_ack = 0;
+            flow.last_adv_wnd = flow.rcv_wnd_bytes();
         }
 
         if flow.host_fin_queued
@@ -859,10 +1034,11 @@ impl EgressShared {
         {
             flow.host_fin_sent = true;
             flow.state = EgressTcpState::FinWait;
-            flow.fin_time = Some(Instant::now());
+            let now = *now_cached.get_or_insert_with(Instant::now);
+            flow.fin_time = Some(now);
             let seq = flow.snd_nxt;
             flow.snd_nxt = flow.snd_nxt.wrapping_add(1);
-            flow.last_tx = Instant::now();
+            flow.last_tx = now;
             any |= self.send_tcp(
                 flow.key,
                 seq,
@@ -877,22 +1053,20 @@ impl EgressShared {
         any
     }
 
-    fn pump_tcp_from_host(&self, flow: &mut EgressTcpFlow, scratch: &mut [u8]) -> (bool, bool) {
+    fn pump_tcp_from_host(&self, flow: &mut EgressTcpFlow, _scratch: &mut [u8]) -> (bool, bool) {
         if flow.state != EgressTcpState::Established {
             return (false, false);
         }
         let mut abort = false;
+        let mut read_any = false;
         while flow.host_readable && !flow.host_fin_queued && flow.fd >= 0 {
             let avail = EGRESS_TX_INFLIGHT.saturating_sub(flow.tx_unacked.len());
             if avail == 0 {
                 break;
             }
-            let cap = avail.min(scratch.len());
-            let rc = unsafe { libc::read(flow.fd, scratch.as_mut_ptr().cast(), cap) };
+            let rc = flow.tx_unacked.read_direct(flow.fd, avail);
             if rc > 0 {
-                let n = rc as usize;
-                flow.tx_unacked.extend(&scratch[..n]);
-                flow.last_activity = Instant::now();
+                read_any = true;
             } else if rc == 0 {
                 flow.host_fin_queued = true;
                 flow.host_readable = false;
@@ -909,6 +1083,10 @@ impl EgressShared {
                 abort = true;
                 break;
             }
+        }
+        if read_any {
+            flow.last_activity = Instant::now();
+            self.fast_sweep_needed.store(true, Ordering::Release);
         }
         let pushed = self.flush_tcp_to_guest(flow);
         (pushed, abort)
@@ -953,15 +1131,20 @@ impl EgressShared {
             }
         }
 
-        if flow.pending_to_host.is_empty() && flow.write_ev_armed {
+        if flow.pending_to_host.is_empty() {
+            if flow.pending_to_host.capacity() > EGRESS_SHRINK_THRESHOLD {
+                flow.pending_to_host.shrink_to(EGRESS_SHRINK_THRESHOLD);
+            }
+            flow.write_ev_armed = false;
+        } else if !flow.write_ev_armed && flow.fd >= 0 {
             kq_ctl(
                 self.kq_fd.as_raw_fd(),
                 flow.fd,
                 libc::EVFILT_WRITE,
-                libc::EV_DISABLE,
+                libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
                 UDATA_TCP_TAG | flow.id,
             );
-            flow.write_ev_armed = false;
+            flow.write_ev_armed = true;
         }
         if flow.guest_fin && flow.pending_to_host.is_empty() && flow.fd >= 0 {
             unsafe { libc::shutdown(flow.fd, libc::SHUT_WR) };
@@ -970,8 +1153,7 @@ impl EgressShared {
         let mut pushed = false;
         if drained > 0 {
             let new_wnd = flow.rcv_wnd_bytes();
-            if new_wnd >= flow.last_adv_wnd + EGRESS_ACK_COALESCE
-                || flow.pending_to_host.is_empty()
+            if new_wnd >= flow.last_adv_wnd + EGRESS_ACK_COALESCE || flow.pending_to_host.is_empty()
             {
                 flow.last_adv_wnd = new_wnd;
                 flow.bytes_since_ack = 0;
@@ -990,12 +1172,16 @@ impl EgressShared {
         (pushed, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_tx_chain(
         &self,
         bufs: &[DescBuf],
         mem: &GuestMemory,
         total_len: usize,
         scratch: &mut [u8],
+        burst_now: Instant,
+        pending_tx: &mut PendingTxBatch,
+        pending_acks: &mut Vec<Arc<Mutex<EgressTcpFlow>>>,
     ) -> bool {
         if total_len <= VIRTIO_NET_HDR_LEN + 14 {
             return false;
@@ -1024,11 +1210,12 @@ impl EgressShared {
 
         // 1. ARP responder for 10.42.0.1
         if ethertype == 0x0806 {
+            let flushed = pending_tx.flush(self, burst_now, pending_acks);
             if let Some(rep) = build_arp_reply_for_request(&self.cfg, eth) {
                 let mut rx = self.rx.lock().unwrap();
-                return rx.send_parts(&rep, &[], true, &self.metrics);
+                return flushed | rx.send_parts(&rep, &[], true, &self.metrics);
             }
-            return false;
+            return flushed;
         }
 
         if ethertype != 0x0800 || eth.len() < 34 {
@@ -1046,14 +1233,35 @@ impl EgressShared {
 
         match proto {
             6 => self.handle_tcp_tx(
-                bufs, mem, total_len, &hdr, eth, l4_off, ihl, ip_tot_len, src_ip, dst_ip, scratch,
+                bufs,
+                mem,
+                total_len,
+                &hdr,
+                eth,
+                l4_off,
+                ihl,
+                ip_tot_len,
+                src_ip,
+                dst_ip,
+                scratch,
+                burst_now,
+                pending_tx,
+                pending_acks,
             ),
-            17 => self.handle_udp_tx(
-                bufs, mem, total_len, l4_off, ihl, ip_tot_len, src_ip, dst_ip,
-            ),
-            1 => self.handle_icmp_tx(
-                bufs, mem, total_len, l4_off, ihl, ip_tot_len, src_ip, dst_ip,
-            ),
+            17 => {
+                let flushed = pending_tx.flush(self, burst_now, pending_acks);
+                flushed
+                    | self.handle_udp_tx(
+                        bufs, mem, total_len, l4_off, ihl, ip_tot_len, src_ip, dst_ip,
+                    )
+            }
+            1 => {
+                let flushed = pending_tx.flush(self, burst_now, pending_acks);
+                flushed
+                    | self.handle_icmp_tx(
+                        bufs, mem, total_len, l4_off, ihl, ip_tot_len, src_ip, dst_ip,
+                    )
+            }
             _ => false,
         }
     }
@@ -1072,6 +1280,9 @@ impl EgressShared {
         src_ip: Ipv4Addr,
         dst_ip: Ipv4Addr,
         scratch: &mut [u8],
+        burst_now: Instant,
+        pending_tx: &mut PendingTxBatch,
+        pending_acks: &mut Vec<Arc<Mutex<EgressTcpFlow>>>,
     ) -> bool {
         if eth.len() < tcp_off + 20 {
             return false;
@@ -1103,6 +1314,18 @@ impl EgressShared {
             remote_port,
         };
 
+        // Fast-path cross-chain writev coalescing: consecutive in-order bulk
+        // segments for the same TCP flow accumulate GuestMemory iovecs up to
+        // 64 iovecs / 512 KiB before issuing a single libc::writev syscall.
+        if (flags & (TCP_SYN | TCP_RST | TCP_FIN)) == 0
+            && payload_len >= 8192
+            && pending_tx.matches(&key, seg_seq, seg_ack)
+            && pending_tx.try_append(bufs, mem, hdr_total_in_chain, payload_len)
+        {
+            return false;
+        }
+        let mut need_irq = pending_tx.flush(self, burst_now, pending_acks);
+
         // New outbound TCP connection (SYN without ACK)
         if (flags & (TCP_SYN | TCP_ACK)) == TCP_SYN {
             let target = match resolve_egress_tcp_target(
@@ -1115,7 +1338,24 @@ impl EgressShared {
                 Ok(target) => target,
                 Err(why) => {
                     self.note_refusal(why, "tcp", dst_ip, remote_port);
-                    return self.send_tcp(
+                    return need_irq
+                        | self.send_tcp(
+                            key,
+                            0,
+                            seg_seq.wrapping_add(1),
+                            TCP_RST | TCP_ACK,
+                            0,
+                            &[],
+                            None,
+                            true,
+                        );
+                }
+            };
+            // The kernel's route, before any SYN leaves: a network only this
+            // Mac reaches (a VM bridge, a VPN) or the Mac itself.
+            if self.route_refused(target, remote_port) {
+                return need_irq
+                    | self.send_tcp(
                         key,
                         0,
                         seg_seq.wrapping_add(1),
@@ -1125,73 +1365,62 @@ impl EgressShared {
                         None,
                         true,
                     );
-                }
-            };
-            // The kernel's route, before any SYN leaves: a network only this
-            // Mac reaches (a VM bridge, a VPN) or the Mac itself.
-            if self.route_refused(target, remote_port) {
-                return self.send_tcp(
-                    key,
-                    0,
-                    seg_seq.wrapping_add(1),
-                    TCP_RST | TCP_ACK,
-                    0,
-                    &[],
-                    None,
-                    true,
-                );
             }
             let connect_ip = target.ip();
 
-            let mut table = self.table.lock().unwrap();
-            if let Some(&existing_id) = table.tcp_by_key.get(&key) {
-                // Retransmitted SYN while Connecting/SynRcvd
-                if let Some(f) = table.tcp_by_id.get(&existing_id) {
+            // Check existing flow or flow limit without holding table across syscalls.
+            {
+                let table = self.table.lock().unwrap();
+                if let Some((_, existing)) = table.get_tcp_by_key(&key) {
+                    drop(table);
+                    let f = existing.lock().unwrap();
                     if f.state == EgressTcpState::SynRcvd {
                         let mss = self.cfg.mtu.saturating_sub(40).max(536);
                         let (sn, rn, wnd) = (f.snd_una, f.rcv_nxt, f.encoded_rcv_wnd());
-                        drop(table);
-                        return self.send_tcp(
+                        drop(f);
+                        return need_irq
+                            | self.send_tcp(
+                                key,
+                                sn,
+                                rn,
+                                TCP_SYN | TCP_ACK,
+                                wnd,
+                                &[],
+                                Some(mss),
+                                true,
+                            );
+                    }
+                    return need_irq;
+                }
+                if table.tcp_by_id.len() >= EGRESS_MAX_TCP_FLOWS {
+                    drop(table);
+                    return need_irq
+                        | self.send_tcp(
                             key,
-                            sn,
-                            rn,
-                            TCP_SYN | TCP_ACK,
-                            wnd,
+                            0,
+                            seg_seq.wrapping_add(1),
+                            TCP_RST | TCP_ACK,
+                            0,
                             &[],
-                            Some(mss),
+                            None,
                             true,
                         );
-                    }
-                    return false;
                 }
-            }
-            if table.tcp_by_id.len() >= EGRESS_MAX_TCP_FLOWS {
-                drop(table);
-                return self.send_tcp(
-                    key,
-                    0,
-                    seg_seq.wrapping_add(1),
-                    TCP_RST | TCP_ACK,
-                    0,
-                    &[],
-                    None,
-                    true,
-                );
             }
 
             let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
             if fd < 0 {
-                drop(table);
-                return self.send_tcp(
-                    key,
-                    0,
-                    seg_seq.wrapping_add(1),
-                    TCP_RST | TCP_ACK,
-                    0,
-                    &[],
-                    None,
-                    true,
-                );
+                return need_irq
+                    | self.send_tcp(
+                        key,
+                        0,
+                        seg_seq.wrapping_add(1),
+                        TCP_RST | TCP_ACK,
+                        0,
+                        &[],
+                        None,
+                        true,
+                    );
             }
             unsafe {
                 let fl = libc::fcntl(fd, libc::F_GETFL, 0);
@@ -1252,17 +1481,17 @@ impl EgressShared {
                     false
                 } else {
                     unsafe { libc::close(fd) };
-                    drop(table);
-                    return self.send_tcp(
-                        key,
-                        0,
-                        seg_seq.wrapping_add(1),
-                        TCP_RST | TCP_ACK,
-                        0,
-                        &[],
-                        None,
-                        true,
-                    );
+                    return need_irq
+                        | self.send_tcp(
+                            key,
+                            0,
+                            seg_seq.wrapping_add(1),
+                            TCP_RST | TCP_ACK,
+                            0,
+                            &[],
+                            None,
+                            true,
+                        );
                 }
             };
             // Behind the route check (a route that changed in between): an
@@ -1272,23 +1501,21 @@ impl EgressShared {
             // no byte reaches the service.
             if self.connected_to_host(fd, target, "tcp", remote_port) {
                 abort_close(fd);
-                drop(table);
-                return self.send_tcp(
-                    key,
-                    0,
-                    seg_seq.wrapping_add(1),
-                    TCP_RST | TCP_ACK,
-                    0,
-                    &[],
-                    None,
-                    true,
-                );
+                return need_irq
+                    | self.send_tcp(
+                        key,
+                        0,
+                        seg_seq.wrapping_add(1),
+                        TCP_RST | TCP_ACK,
+                        0,
+                        &[],
+                        None,
+                        true,
+                    );
             }
 
             let (mss, p_ws, has_ws) = parse_tcp_syn_options(&eth[tcp_off + 20..tcp_off + thl]);
-            let id = table.alloc_id();
             let iss = self.next_iss.fetch_add(65537, Ordering::Relaxed);
-            let now = Instant::now();
             let host_ws = if has_ws { HOST_WS_SHIFT } else { 0 };
             let peer_ws = if has_ws { p_ws } else { 0 };
             let state = if connected_now {
@@ -1296,37 +1523,50 @@ impl EgressShared {
             } else {
                 EgressTcpState::Connecting
             };
-            let flow = EgressTcpFlow {
-                id,
-                key,
-                fd,
-                state,
-                snd_una: iss,
-                snd_nxt: iss.wrapping_add(1),
-                snd_wnd: seg_wnd as u32,
-                peer_mss: mss.min((self.cfg.mtu as usize).saturating_sub(40)).max(536),
-                peer_ws,
-                host_ws,
-                rcv_nxt: seg_seq.wrapping_add(1),
-                last_adv_wnd: EGRESS_RCV_WND,
-                bytes_since_ack: 0,
-                pending_to_host: VecDeque::new(),
-                tx_unacked: VecDeque::new(),
-                tx_unsent_off: 0,
-                host_readable: false,
-                host_writable: connected_now,
-                write_ev_armed: !connected_now,
-                host_fin_queued: false,
-                host_fin_sent: false,
-                guest_fin: false,
-                created: now,
-                last_activity: now,
-                last_tx: now,
-                fin_time: None,
+            let (id, wnd) = {
+                let mut table = self.table.lock().unwrap();
+                if table.tcp_by_key.contains_key(&key)
+                    || table.tcp_by_id.len() >= EGRESS_MAX_TCP_FLOWS
+                {
+                    unsafe { libc::close(fd) };
+                    return need_irq;
+                }
+                let id = table.alloc_id();
+                let flow = EgressTcpFlow {
+                    id,
+                    key,
+                    fd,
+                    state,
+                    snd_una: iss,
+                    snd_nxt: iss.wrapping_add(1),
+                    snd_wnd: seg_wnd as u32,
+                    peer_mss: mss.min((self.cfg.mtu as usize).saturating_sub(40)).max(536),
+                    peer_ws,
+                    host_ws,
+                    rcv_nxt: seg_seq.wrapping_add(1),
+                    last_adv_wnd: EGRESS_RCV_WND,
+                    bytes_since_ack: 0,
+                    pending_to_host: VecDeque::new(),
+                    tx_unacked: EgressTxBuf::new(),
+                    tx_unsent_off: 0,
+                    host_readable: false,
+                    host_writable: connected_now,
+                    write_ev_armed: !connected_now,
+                    host_fin_queued: false,
+                    host_fin_sent: false,
+                    guest_fin: false,
+                    created: burst_now,
+                    last_activity: burst_now,
+                    last_tx: burst_now,
+                    fin_time: None,
+                };
+                let wnd = flow.encoded_rcv_wnd();
+                table.tcp_by_key.insert(key, id);
+                table
+                    .tcp_by_id
+                    .insert(id, (key, Arc::new(Mutex::new(flow))));
+                (id, wnd)
             };
-            let wnd = flow.encoded_rcv_wnd();
-            table.tcp_by_key.insert(key, id);
-            table.tcp_by_id.insert(id, flow);
             if connected_now {
                 kq_ctl(
                     self.kq_fd.as_raw_fd(),
@@ -1335,52 +1575,58 @@ impl EgressShared {
                     libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
                     UDATA_TCP_TAG | id,
                 );
-                drop(table);
+                self.fast_sweep_needed.store(true, Ordering::Release);
+                self.active_flows.fetch_add(1, Ordering::Relaxed);
                 trigger_kq_event(self.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
                 let adv_mss = self.cfg.mtu.saturating_sub(40).max(536);
-                return self.send_tcp(
-                    key,
-                    iss,
-                    seg_seq.wrapping_add(1),
-                    TCP_SYN | TCP_ACK,
-                    wnd,
-                    &[],
-                    Some(adv_mss),
-                    true,
-                );
+                return need_irq
+                    | self.send_tcp(
+                        key,
+                        iss,
+                        seg_seq.wrapping_add(1),
+                        TCP_SYN | TCP_ACK,
+                        wnd,
+                        &[],
+                        Some(adv_mss),
+                        true,
+                    );
             } else {
                 kq_ctl(
                     self.kq_fd.as_raw_fd(),
                     fd,
                     libc::EVFILT_WRITE,
-                    libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+                    libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
                     UDATA_TCP_TAG | id,
                 );
-                drop(table);
+                self.fast_sweep_needed.store(true, Ordering::Release);
+                self.active_flows.fetch_add(1, Ordering::Relaxed);
                 trigger_kq_event(self.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
-                return false;
+                return need_irq;
             }
         }
 
-        let mut table = self.table.lock().unwrap();
-        let Some(&id) = table.tcp_by_key.get(&key) else {
-            drop(table);
+        let found = {
+            let table = self.table.lock().unwrap();
+            table.get_tcp_by_key(&key)
+        };
+        let Some((id, flow_arc)) = found else {
             if (flags & TCP_RST) == 0 && (flags & TCP_ACK) != 0 {
-                return self.send_tcp(key, seg_ack, 0, TCP_RST, 0, &[], None, true);
+                return need_irq | self.send_tcp(key, seg_ack, 0, TCP_RST, 0, &[], None, true);
             }
-            return false;
+            return need_irq;
         };
 
         if (flags & TCP_RST) != 0 {
-            table.remove_tcp(id);
-            return false;
+            flow_arc.lock().unwrap().close_fd();
+            self.table.lock().unwrap().remove_tcp(id);
+            return need_irq;
         }
 
-        let Some(flow) = table.tcp_by_id.get_mut(&id) else {
-            return false;
-        };
-        flow.last_activity = Instant::now();
-        let mut need_irq = false;
+        let mut flow = flow_arc.lock().unwrap();
+        if flow.fd < 0 {
+            return need_irq;
+        }
+        flow.last_activity = burst_now;
 
         if flow.state == EgressTcpState::SynRcvd
             && (flags & TCP_ACK) != 0
@@ -1390,35 +1636,80 @@ impl EgressShared {
             flow.snd_wnd = (seg_wnd as u32) << flow.peer_ws;
             flow.state = EgressTcpState::Established;
             flow.host_readable = true;
-            let (p, abort) = self.pump_tcp_from_host(flow, scratch);
+            let (p, abort) = self.pump_tcp_from_host(&mut flow, scratch);
             need_irq |= p;
             if abort {
                 let (k, sn, rn) = (flow.key, flow.snd_nxt, flow.rcv_nxt);
-                table.remove_tcp(id);
-                drop(table);
-                return self.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
+                flow.close_fd();
+                drop(flow);
+                self.table.lock().unwrap().remove_tcp(id);
+                return need_irq | self.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
             }
         } else if (flags & TCP_ACK) != 0 && flow.state != EgressTcpState::Connecting {
+            let old_wnd = flow.snd_wnd;
             flow.snd_wnd = (seg_wnd as u32) << flow.peer_ws;
             let acked = seg_ack.wrapping_sub(flow.snd_una) as i32;
+            let wnd_opened = flow.snd_wnd > old_wnd;
             if acked > 0 {
                 let data_acked = (acked as usize).min(flow.tx_unacked.len());
                 if data_acked > 0 {
-                    flow.tx_unacked.drain(..data_acked);
+                    flow.tx_unacked.drain_front(data_acked);
                     flow.tx_unsent_off = flow.tx_unsent_off.saturating_sub(data_acked);
                 }
                 flow.snd_una = seg_ack;
-                if flow.tx_unsent_off < flow.tx_unacked.len() || flow.host_readable {
-                    let (p, abort) = self.pump_tcp_from_host(flow, scratch);
+            }
+            if (acked > 0 || wnd_opened)
+                && (flow.tx_unsent_off < flow.tx_unacked.len() || flow.host_readable)
+            {
+                if self.io_running.load(Ordering::Relaxed) {
+                    // Hand Host->Guest socket reads to `vmm-net-egress` IO thread so
+                    // `vmm-net-egress-tx` never blocks Guest->Host `writev` or fights
+                    // over `flow.lock()` during `libc::read()`.
+                    if flow.tx_unsent_off < flow.tx_unacked.len() {
+                        need_irq |= self.flush_tcp_to_guest(&mut flow);
+                    }
+                    if flow.host_readable
+                        && flow.tx_unacked.len() < EGRESS_TX_INFLIGHT
+                        && !self.pump_wake_pending.swap(true, Ordering::AcqRel)
+                    {
+                        trigger_kq_event(self.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
+                    }
+                } else {
+                    let (p, abort) = self.pump_tcp_from_host(&mut flow, scratch);
                     need_irq |= p;
                     if abort {
                         let (k, sn, rn) = (flow.key, flow.snd_nxt, flow.rcv_nxt);
-                        table.remove_tcp(id);
-                        drop(table);
-                        return self.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
+                        flow.close_fd();
+                        drop(flow);
+                        self.table.lock().unwrap().remove_tcp(id);
+                        return need_irq
+                            | self.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
                     }
                 }
             }
+        }
+
+        // Start a coalesced TX writev batch for large in-order bulk segments so
+        // adjacent 64 KiB TSO segments merge into a single libc::writev syscall.
+        if (flags & (TCP_SYN | TCP_RST | TCP_FIN)) == 0
+            && payload_len >= 8192
+            && flow.state == EgressTcpState::Established
+            && flow.pending_to_host.is_empty()
+            && flow.fd >= 0
+            && seg_seq == flow.rcv_nxt
+            && pending_tx.start(
+                id,
+                key,
+                flow_arc.clone(),
+                seg_seq,
+                seg_ack,
+                bufs,
+                mem,
+                hdr_total_in_chain,
+                payload_len,
+            )
+        {
+            return need_irq;
         }
 
         let mut send_ack = false;
@@ -1440,7 +1731,7 @@ impl EgressShared {
                         let mut iovs = [libc::iovec {
                             iov_base: std::ptr::null_mut(),
                             iov_len: 0,
-                        }; 32];
+                        }; EGRESS_MAX_COALESCE_IOVS];
                         let mut niov = 0usize;
                         let mut to_skip = skip_total;
                         let mut collected = 0usize;
@@ -1518,11 +1809,17 @@ impl EgressShared {
                     if !abort {
                         flow.rcv_nxt = flow.rcv_nxt.wrapping_add(new_bytes as u32);
                         flow.bytes_since_ack += new_bytes;
+                        // Linux sets TCP_PSH on every 64 KiB TSO segment; gate
+                        // immediate PSH ACK to small (<8 KiB) interactive/tail
+                        // writes and flush any remaining pending ACKs when the
+                        // TX ring drains dry.
                         if flow.bytes_since_ack >= EGRESS_ACK_COALESCE
                             || flow.rcv_wnd_bytes() == 0
-                            || (flags & TCP_PSH) != 0
+                            || ((flags & TCP_PSH) != 0 && payload_len < 8192)
                         {
                             send_ack = true;
+                        } else if !pending_acks.iter().any(|p| Arc::ptr_eq(p, &flow_arc)) {
+                            pending_acks.push(flow_arc.clone());
                         }
                     }
                 }
@@ -1531,9 +1828,10 @@ impl EgressShared {
 
         if abort {
             let (k, sn, rn) = (flow.key, flow.snd_nxt, flow.rcv_nxt);
-            table.remove_tcp(id);
-            drop(table);
-            return self.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
+            flow.close_fd();
+            drop(flow);
+            self.table.lock().unwrap().remove_tcp(id);
+            return need_irq | self.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
         }
 
         if arm_write && !flow.write_ev_armed && flow.fd >= 0 {
@@ -1541,7 +1839,7 @@ impl EgressShared {
                 self.kq_fd.as_raw_fd(),
                 flow.fd,
                 libc::EVFILT_WRITE,
-                libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+                libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
                 UDATA_TCP_TAG | id,
             );
             flow.write_ev_armed = true;
@@ -1574,13 +1872,15 @@ impl EgressShared {
             );
         }
 
-        if flow.guest_fin
+        let remove_done = flow.guest_fin
             && flow.host_fin_sent
             && flow.pending_to_host.is_empty()
             && flow.tx_unacked.is_empty()
-            && flow.snd_una == flow.snd_nxt
-        {
-            table.remove_tcp(id);
+            && flow.snd_una == flow.snd_nxt;
+        if remove_done {
+            flow.close_fd();
+            drop(flow);
+            self.table.lock().unwrap().remove_tcp(id);
         }
 
         need_irq
@@ -1883,6 +2183,7 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
+    shared.io_running.store(true, Ordering::Release);
     let kq = shared.kq_fd.as_raw_fd();
     let mut scratch = vec![0u8; 128 * 1024];
     let mut events = [libc::kevent {
@@ -1899,35 +2200,28 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
         if shared.shutdown.load(Ordering::Relaxed) {
             break;
         }
-        {
+        if shared.rx_has_overflow.load(Ordering::Acquire) {
             let mut rx = shared.rx.lock().unwrap();
-            if rx.drain_overflow(&shared.metrics) {
+            let pushed = rx.drain_overflow(&shared.metrics);
+            shared
+                .rx_has_overflow
+                .store(rx.has_overflow(), Ordering::Release);
+            if pushed {
                 rx.raise_irq();
             }
         }
 
-        let wait_timeout: Option<Duration> = {
-            let table = shared.table.lock().unwrap();
-            let any_fast = table.tcp_by_id.values().any(|f| {
-                f.state == EgressTcpState::Connecting
-                    || f.state == EgressTcpState::SynRcvd
-                    || !f.tx_unacked.is_empty()
-                    || f.fin_time.is_some()
-            });
-            if any_fast {
-                Some(Duration::from_millis(50))
-            } else if !table.tcp_by_id.is_empty()
-                || !table.udp_by_id.is_empty()
-                || !table.icmp_by_id.is_empty()
-            {
-                Some(Duration::from_secs(1))
-            } else if shared.host.refuses() {
-                // Idle with host-addr refusal: route socket wakes immediately on
-                // network changes; periodic fallback refresh only every 5 s (0.2/s).
-                Some(crate::host_addrs::PERIODIC_REFRESH)
-            } else {
-                None
-            }
+        // Lock-free kevent timeout selection (eliminates per-kevent all-flow mutex walk).
+        let wait_timeout: Option<Duration> = if shared.fast_sweep_needed.load(Ordering::Acquire) {
+            Some(Duration::from_millis(50))
+        } else if shared.active_flows.load(Ordering::Acquire) > 0 {
+            Some(Duration::from_secs(1))
+        } else if shared.host.refuses() {
+            // Idle with host-addr refusal: route socket wakes immediately on
+            // network changes; periodic fallback refresh only every 5 s (0.2/s).
+            Some(crate::host_addrs::PERIODIC_REFRESH)
+        } else {
+            None
         };
         let ts = wait_timeout.map(|d| libc::timespec {
             tv_sec: d.as_secs() as libc::time_t,
@@ -1949,7 +2243,6 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
 
         let mut need_irq = false;
         if n > 0 {
-            let mut table = shared.table.lock().unwrap();
             for ev in &events[..n as usize] {
                 let udata = ev.udata as usize;
                 let tag = udata & 0xf000_0000;
@@ -1960,10 +2253,16 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                     continue;
                 }
                 if tag == UDATA_TCP_TAG {
-                    let Some(flow) = table.tcp_by_id.get_mut(&id) else {
+                    let flow_arc = { shared.table.lock().unwrap().get_tcp(id) };
+                    let Some(flow_arc) = flow_arc else {
                         continue;
                     };
+                    let mut flow = flow_arc.lock().unwrap();
+                    if flow.fd < 0 {
+                        continue;
+                    }
                     if flow.state == EgressTcpState::Connecting && ev.filter == libc::EVFILT_WRITE {
+                        flow.write_ev_armed = false;
                         let mut so_err: libc::c_int = 0;
                         let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
                         let grc = unsafe {
@@ -1978,10 +2277,8 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                         if grc == 0 && so_err == 0 {
                             flow.state = EgressTcpState::SynRcvd;
                             flow.host_writable = true;
-                            flow.write_ev_armed = false;
                             flow.last_tx = Instant::now();
                             flow.last_activity = flow.last_tx;
-                            kq_ctl(kq, flow.fd, libc::EVFILT_WRITE, libc::EV_DISABLE, udata);
                             kq_ctl(
                                 kq,
                                 flow.fd,
@@ -2002,7 +2299,9 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                             );
                         } else {
                             let (k, rn) = (flow.key, flow.rcv_nxt);
-                            table.remove_tcp(id);
+                            flow.close_fd();
+                            drop(flow);
+                            shared.table.lock().unwrap().remove_tcp(id);
                             need_irq |=
                                 shared.send_tcp(k, 0, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
                         }
@@ -2012,18 +2311,22 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                     let mut abort = false;
                     if ev.filter == libc::EVFILT_READ {
                         flow.host_readable = true;
-                        let (p, a) = shared.pump_tcp_from_host(flow, &mut scratch);
+                        let (p, a) = shared.pump_tcp_from_host(&mut flow, &mut scratch);
                         need_irq |= p;
                         abort |= a;
                     } else if ev.filter == libc::EVFILT_WRITE {
+                        // EV_ONESHOT automatically disarmed the filter in kqueue.
+                        flow.write_ev_armed = false;
                         flow.host_writable = true;
-                        let (p, a) = shared.drain_pending_to_host(flow);
+                        let (p, a) = shared.drain_pending_to_host(&mut flow);
                         need_irq |= p;
                         abort |= a;
                     }
                     if abort {
                         let (k, sn, rn) = (flow.key, flow.snd_nxt, flow.rcv_nxt);
-                        table.remove_tcp(id);
+                        flow.close_fd();
+                        drop(flow);
+                        shared.table.lock().unwrap().remove_tcp(id);
                         need_irq |=
                             shared.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
                     } else if flow.guest_fin
@@ -2032,9 +2335,12 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                         && flow.tx_unacked.is_empty()
                         && flow.snd_una == flow.snd_nxt
                     {
-                        table.remove_tcp(id);
+                        flow.close_fd();
+                        drop(flow);
+                        shared.table.lock().unwrap().remove_tcp(id);
                     }
                 } else if tag == UDATA_UDP_TAG {
+                    let mut table = shared.table.lock().unwrap();
                     let Some(flow) = table.udp_by_id.get_mut(&id) else {
                         continue;
                     };
@@ -2051,6 +2357,7 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                         }
                     }
                 } else if tag == UDATA_ICMP_TAG {
+                    let mut table = shared.table.lock().unwrap();
                     let Some(flow) = table.icmp_by_id.get_mut(&id) else {
                         continue;
                     };
@@ -2096,23 +2403,82 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
             }
         }
 
+        // Wake from guest RX refill or TX ACK pump hint: drain backpressured flows
+        // directly from `EgressTcpFlow::tx_unacked` (0 overflow copies, 0 vCPU lock wait).
+        if shared.pump_wake_pending.swap(false, Ordering::AcqRel) {
+            let tcp_snapshot: Vec<(usize, Arc<Mutex<EgressTcpFlow>>)> = {
+                let table = shared.table.lock().unwrap();
+                table
+                    .tcp_by_id
+                    .iter()
+                    .map(|(&id, (_, f))| (id, f.clone()))
+                    .collect()
+            };
+            for (id, flow_arc) in tcp_snapshot {
+                let mut flow = flow_arc.lock().unwrap();
+                if flow.fd < 0 || flow.state != EgressTcpState::Established {
+                    continue;
+                }
+                if flow.tx_unsent_off < flow.tx_unacked.len()
+                    || (flow.host_readable && flow.tx_unacked.len() < EGRESS_TX_INFLIGHT)
+                {
+                    let (p, abort) = shared.pump_tcp_from_host(&mut flow, &mut scratch);
+                    need_irq |= p;
+                    if abort {
+                        let (k, sn, rn) = (flow.key, flow.snd_nxt, flow.rcv_nxt);
+                        flow.close_fd();
+                        drop(flow);
+                        shared.table.lock().unwrap().remove_tcp(id);
+                        need_irq |=
+                            shared.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
+                    }
+                }
+            }
+        }
+
         // Periodic timer sweep: TCP retransmits, connect timeouts, UDP/ICMP NAT GC
         if last_sweep.elapsed() >= Duration::from_millis(50) {
             last_sweep = Instant::now();
             // A routing notification may be lost; the snapshot is read again
             // every host_addrs::PERIODIC_REFRESH regardless.
             shared.host.refresh_if_due();
-            let mut table = shared.table.lock().unwrap();
+            let (tcp_snapshot, total_flows) = {
+                let table = shared.table.lock().unwrap();
+                let snap: Vec<(usize, Arc<Mutex<EgressTcpFlow>>)> = table
+                    .tcp_by_id
+                    .iter()
+                    .map(|(&id, (_, f))| (id, f.clone()))
+                    .collect();
+                let tot = snap.len() + table.udp_by_id.len() + table.icmp_by_id.len();
+                (snap, tot)
+            };
+            shared.active_flows.store(total_flows, Ordering::Release);
+            let mut any_fast_sweep = false;
             let mut dead_tcp = Vec::new();
-            for (&id, flow) in table.tcp_by_id.iter_mut() {
+            for (id, flow_arc) in tcp_snapshot {
+                let mut flow = flow_arc.lock().unwrap();
+                if flow.fd < 0 {
+                    dead_tcp.push((id, None));
+                    continue;
+                }
+                if flow.state == EgressTcpState::Connecting
+                    || flow.state == EgressTcpState::SynRcvd
+                    || !flow.tx_unacked.is_empty()
+                    || flow.fin_time.is_some()
+                {
+                    any_fast_sweep = true;
+                }
                 if flow.state == EgressTcpState::Connecting
                     && flow.created.elapsed() >= Duration::from_secs(15)
                 {
-                    dead_tcp.push((id, Some((flow.key, 0, flow.rcv_nxt))));
+                    let rst = (flow.key, 0, flow.rcv_nxt);
+                    flow.close_fd();
+                    dead_tcp.push((id, Some(rst)));
                 } else if flow.state == EgressTcpState::SynRcvd
                     && flow.last_tx.elapsed() >= Duration::from_millis(500)
                 {
                     if flow.created.elapsed() >= Duration::from_secs(10) {
+                        flow.close_fd();
                         dead_tcp.push((id, None));
                     } else {
                         flow.last_tx = Instant::now();
@@ -2133,21 +2499,42 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
                 {
                     flow.tx_unsent_off = 0;
                     flow.snd_nxt = flow.snd_una;
-                    need_irq |= shared.flush_tcp_to_guest(flow);
+                    need_irq |= shared.flush_tcp_to_guest(&mut flow);
                 } else if let Some(ft) = flow.fin_time {
                     if ft.elapsed() >= Duration::from_secs(2) {
+                        flow.close_fd();
                         dead_tcp.push((id, None));
                     }
                 } else if flow.last_activity.elapsed() >= Duration::from_secs(300) {
+                    flow.close_fd();
                     dead_tcp.push((id, None));
+                } else if flow.tx_unacked.is_empty()
+                    && flow.last_activity.elapsed() >= Duration::from_secs(1)
+                {
+                    flow.tx_unacked.shrink_idle();
                 }
             }
-            for (id, rst) in dead_tcp {
-                table.remove_tcp(id);
-                if let Some((k, sn, rn)) = rst {
-                    need_irq |= shared.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
+            if !dead_tcp.is_empty() {
+                let mut table = shared.table.lock().unwrap();
+                for (id, _) in &dead_tcp {
+                    table.remove_tcp(*id);
+                }
+                shared.active_flows.store(
+                    table.tcp_by_id.len() + table.udp_by_id.len() + table.icmp_by_id.len(),
+                    Ordering::Release,
+                );
+                drop(table);
+                for (_, rst) in dead_tcp {
+                    if let Some((k, sn, rn)) = rst {
+                        need_irq |=
+                            shared.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
+                    }
                 }
             }
+            shared
+                .fast_sweep_needed
+                .store(any_fast_sweep, Ordering::Release);
+            let mut table = shared.table.lock().unwrap();
 
             let mut dns_timed_out = false;
             let mut dead_udp = Vec::new();
@@ -2192,9 +2579,256 @@ fn run_egress_io_loop(shared: Arc<EgressShared>) {
     }
 }
 
+/// Accumulates contiguous in-order guest TX payload slices for a single TCP
+/// flow across consecutive virtqueue descriptor chains so up to 64 iovecs /
+/// 512 KiB are flushed to the Darwin socket in a single `libc::writev` syscall.
+/// Always flushed BEFORE `push_used_batch` returns descriptors to the guest.
+struct PendingTxBatch {
+    flow_id: usize,
+    key: TcpFlowKey,
+    flow: Option<Arc<Mutex<EgressTcpFlow>>>,
+    next_seq: u32,
+    last_ack: u32,
+    iovs: [libc::iovec; EGRESS_MAX_COALESCE_IOVS],
+    niov: usize,
+    total_bytes: usize,
+}
+
+impl PendingTxBatch {
+    fn new() -> Self {
+        Self {
+            flow_id: 0,
+            key: TcpFlowKey {
+                guest_ip: Ipv4Addr::UNSPECIFIED,
+                guest_port: 0,
+                remote_ip: Ipv4Addr::UNSPECIFIED,
+                remote_port: 0,
+            },
+            flow: None,
+            next_seq: 0,
+            last_ack: 0,
+            iovs: [libc::iovec {
+                iov_base: std::ptr::null_mut(),
+                iov_len: 0,
+            }; EGRESS_MAX_COALESCE_IOVS],
+            niov: 0,
+            total_bytes: 0,
+        }
+    }
+
+    #[inline]
+    fn matches(&self, key: &TcpFlowKey, seg_seq: u32, seg_ack: u32) -> bool {
+        self.flow.is_some()
+            && self.key == *key
+            && seg_seq == self.next_seq
+            && seg_ack == self.last_ack
+    }
+
+    fn collect_iovs(
+        &mut self,
+        bufs: &[DescBuf],
+        mem: &GuestMemory,
+        skip_total: usize,
+        payload_len: usize,
+    ) -> bool {
+        if self.total_bytes + payload_len > EGRESS_MAX_COALESCE_BYTES {
+            return false;
+        }
+        let start_niov = self.niov;
+        let mut to_skip = skip_total;
+        let mut collected = 0usize;
+        for b in bufs {
+            if b.is_write {
+                continue;
+            }
+            let blen = b.len as usize;
+            if to_skip >= blen {
+                to_skip -= blen;
+                continue;
+            }
+            let Some(s) = mem.read_slice(b.addr, blen) else {
+                self.niov = start_niov;
+                return false;
+            };
+            let slice = &s[to_skip..];
+            to_skip = 0;
+            let take = slice.len().min(payload_len - collected);
+            if take > 0 {
+                if self.niov >= EGRESS_MAX_COALESCE_IOVS {
+                    self.niov = start_niov;
+                    return false;
+                }
+                self.iovs[self.niov] = libc::iovec {
+                    iov_base: slice.as_ptr() as *mut libc::c_void,
+                    iov_len: take,
+                };
+                self.niov += 1;
+                collected += take;
+                if collected >= payload_len {
+                    break;
+                }
+            }
+        }
+        if collected != payload_len {
+            self.niov = start_niov;
+            return false;
+        }
+        self.total_bytes += payload_len;
+        self.next_seq = self.next_seq.wrapping_add(payload_len as u32);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start(
+        &mut self,
+        flow_id: usize,
+        key: TcpFlowKey,
+        flow: Arc<Mutex<EgressTcpFlow>>,
+        seg_seq: u32,
+        seg_ack: u32,
+        bufs: &[DescBuf],
+        mem: &GuestMemory,
+        skip_total: usize,
+        payload_len: usize,
+    ) -> bool {
+        self.niov = 0;
+        self.total_bytes = 0;
+        self.next_seq = seg_seq;
+        if !self.collect_iovs(bufs, mem, skip_total, payload_len) {
+            return false;
+        }
+        self.flow_id = flow_id;
+        self.key = key;
+        self.flow = Some(flow);
+        self.last_ack = seg_ack;
+        true
+    }
+
+    fn try_append(
+        &mut self,
+        bufs: &[DescBuf],
+        mem: &GuestMemory,
+        skip_total: usize,
+        payload_len: usize,
+    ) -> bool {
+        self.collect_iovs(bufs, mem, skip_total, payload_len)
+    }
+
+    fn flush(
+        &mut self,
+        shared: &EgressShared,
+        burst_now: Instant,
+        pending_acks: &mut Vec<Arc<Mutex<EgressTcpFlow>>>,
+    ) -> bool {
+        let Some(flow_arc) = self.flow.take() else {
+            return false;
+        };
+        let total = self.total_bytes;
+        let niov = self.niov;
+        let flow_id = self.flow_id;
+        self.niov = 0;
+        self.total_bytes = 0;
+        if total == 0 || niov == 0 {
+            return false;
+        }
+
+        let mut flow = flow_arc.lock().unwrap();
+        if flow.fd < 0 || flow.state != EgressTcpState::Established {
+            return false;
+        }
+        flow.last_activity = burst_now;
+
+        let mut written = 0usize;
+        let mut arm_write = false;
+        let mut abort = false;
+
+        if flow.pending_to_host.is_empty() {
+            loop {
+                let rc = unsafe { libc::writev(flow.fd, self.iovs.as_ptr(), niov as libc::c_int) };
+                if rc >= 0 {
+                    written = rc as usize;
+                    break;
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if err.kind() == std::io::ErrorKind::WouldBlock {
+                    flow.host_writable = false;
+                    arm_write = true;
+                    break;
+                }
+                abort = true;
+                break;
+            }
+        } else {
+            arm_write = true;
+        }
+
+        if abort {
+            let (k, sn, rn) = (flow.key, flow.snd_nxt, flow.rcv_nxt);
+            flow.close_fd();
+            drop(flow);
+            shared.table.lock().unwrap().remove_tcp(flow_id);
+            return shared.send_tcp(k, sn, rn, TCP_RST | TCP_ACK, 0, &[], None, true);
+        }
+
+        if written < total {
+            let mut skip = written;
+            flow.pending_to_host.reserve(total - written);
+            for iov in &self.iovs[..niov] {
+                if skip >= iov.iov_len {
+                    skip -= iov.iov_len;
+                    continue;
+                }
+                let ptr = unsafe { (iov.iov_base as *const u8).add(skip) };
+                let len = iov.iov_len - skip;
+                skip = 0;
+                let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+                flow.pending_to_host.extend(slice);
+            }
+            flow.host_writable = false;
+            arm_write = true;
+        }
+
+        flow.rcv_nxt = flow.rcv_nxt.wrapping_add(total as u32);
+        flow.bytes_since_ack += total;
+
+        if arm_write && !flow.write_ev_armed && flow.fd >= 0 {
+            kq_ctl(
+                shared.kq_fd.as_raw_fd(),
+                flow.fd,
+                libc::EVFILT_WRITE,
+                libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
+                UDATA_TCP_TAG | flow_id,
+            );
+            flow.write_ev_armed = true;
+        }
+
+        if flow.bytes_since_ack >= EGRESS_ACK_COALESCE || flow.rcv_wnd_bytes() == 0 {
+            flow.bytes_since_ack = 0;
+            flow.last_adv_wnd = flow.rcv_wnd_bytes();
+            return shared.send_tcp(
+                flow.key,
+                flow.snd_nxt,
+                flow.rcv_nxt,
+                TCP_ACK,
+                flow.encoded_rcv_wnd(),
+                &[],
+                None,
+                true,
+            );
+        }
+        if !pending_acks.iter().any(|p| Arc::ptr_eq(p, &flow_arc)) {
+            pending_acks.push(flow_arc.clone());
+        }
+        false
+    }
+}
+
 /// Dedicated async TX drainer for `eth0` (`vmm-net-egress-tx`):
-/// offloads socket setup, `writev`, and TCP ACK/data pumping off the vCPU thread,
-/// using `VRING_USED_F_NO_NOTIFY` / `EVENT_IDX` with 0 idle wakeups/s.
+/// offloads socket setup, coalesced `writev`, and TCP ACK/data pumping off the
+/// vCPU thread, using `VRING_USED_F_NO_NOTIFY` / `EVENT_IDX` with 0 idle wakeups/s.
 fn run_egress_tx_loop(shared: Arc<EgressShared>) {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
@@ -2202,6 +2836,9 @@ fn run_egress_tx_loop(shared: Arc<EgressShared>) {
     let mut q_local: Option<VirtQueue> = None;
     let mut desc_buf: Vec<DescBuf> = Vec::with_capacity(64);
     let mut scratch = vec![0u8; 128 * 1024];
+    let mut pending_tx = PendingTxBatch::new();
+    let mut pending_acks: Vec<Arc<Mutex<EgressTcpFlow>>> = Vec::with_capacity(8);
+    let mut used_batch = [(0u16, 0u32); 64];
 
     loop {
         if shared.shutdown.load(Ordering::Relaxed) {
@@ -2267,8 +2904,11 @@ fn run_egress_tx_loop(shared: Arc<EgressShared>) {
 
         loop {
             let old_used = q.next_used;
-            let mut used_tx = false;
+            let mut used_count = 0usize;
+            let mut batch_pkts = 0u64;
+            let mut batch_bytes = 0u64;
             let mut need_rx_irq = false;
+            let burst_now = Instant::now();
             for _ in 0..64 {
                 let Some(head) = q.pop_into(&mem, &mut desc_buf) else {
                     break;
@@ -2279,24 +2919,64 @@ fn run_egress_tx_loop(shared: Arc<EgressShared>) {
                     .map(|b| b.len as usize)
                     .sum();
                 if total > VIRTIO_NET_HDR_LEN {
-                    shared.metrics.tx_packets.fetch_add(1, Ordering::Relaxed);
-                    shared
-                        .metrics
-                        .tx_bytes
-                        .fetch_add((total - VIRTIO_NET_HDR_LEN) as u64, Ordering::Relaxed);
-                    need_rx_irq |= shared.handle_tx_chain(&desc_buf, &mem, total, &mut scratch);
+                    batch_pkts += 1;
+                    batch_bytes += (total - VIRTIO_NET_HDR_LEN) as u64;
+                    need_rx_irq |= shared.handle_tx_chain(
+                        &desc_buf,
+                        &mem,
+                        total,
+                        &mut scratch,
+                        burst_now,
+                        &mut pending_tx,
+                        &mut pending_acks,
+                    );
                 }
-                q.push_used(&mem, head, 0);
-                used_tx = true;
+                used_batch[used_count] = (head, 0);
+                used_count += 1;
+            }
+            // Flush any coalesced writev BEFORE returning descriptors to the guest
+            // so guest buffers stay immutable until writev completes.
+            need_rx_irq |= pending_tx.flush(&shared, burst_now, &mut pending_acks);
+            if batch_pkts > 0 {
+                shared
+                    .metrics
+                    .tx_packets
+                    .fetch_add(batch_pkts, Ordering::Relaxed);
+                shared
+                    .metrics
+                    .tx_bytes
+                    .fetch_add(batch_bytes, Ordering::Relaxed);
+            }
+            // When the TX ring drained dry (< 64 frames), flush any pending
+            // coalesced ACKs immediately so short/tail transfers never hit delayed-ACK.
+            if used_count < 64 && !pending_acks.is_empty() {
+                for flow_arc in pending_acks.drain(..) {
+                    let mut flow = flow_arc.lock().unwrap();
+                    if flow.fd >= 0 && flow.bytes_since_ack > 0 {
+                        flow.bytes_since_ack = 0;
+                        flow.last_adv_wnd = flow.rcv_wnd_bytes();
+                        need_rx_irq |= shared.send_tcp(
+                            flow.key,
+                            flow.snd_nxt,
+                            flow.rcv_nxt,
+                            TCP_ACK,
+                            flow.encoded_rcv_wnd(),
+                            &[],
+                            None,
+                            true,
+                        );
+                    }
+                }
             }
             if need_rx_irq {
                 shared.rx.lock().unwrap().raise_irq();
             }
-            if used_tx {
+            if used_count > 0 {
+                q.push_used_batch(&mem, &used_batch[..used_count]);
                 if q.guest_wants_irq_since(&mem, old_used) {
                     irq.raise_used_buffer();
                 }
-                last_activity = Instant::now();
+                last_activity = burst_now;
                 continue;
             }
 
@@ -2369,6 +3049,13 @@ impl VirtioNetEgress {
             next_iss: AtomicU32::new(0x4200_1000),
             guest_tso4: AtomicBool::new(false),
             mrg_rxbuf: AtomicBool::new(false),
+            rx_ready_init: AtomicBool::new(false),
+            rx_backpressured: AtomicBool::new(false),
+            rx_has_overflow: AtomicBool::new(false),
+            pump_wake_pending: AtomicBool::new(false),
+            io_running: AtomicBool::new(false),
+            fast_sweep_needed: AtomicBool::new(false),
+            active_flows: AtomicUsize::new(0),
             metrics,
             paused: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
@@ -2458,6 +3145,7 @@ impl VirtioBackend for VirtioNetEgress {
     fn queue_ready(&mut self, q_idx: usize, q: &VirtQueue) {
         if q_idx == 0 {
             self.shared.rx.lock().unwrap().rx_queue = Some(q.clone());
+            self.shared.rx_ready_init.store(true, Ordering::Release);
             self.ensure_io_started();
             trigger_kq_event(self.shared.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
         } else if q_idx == 1 {
@@ -2492,6 +3180,9 @@ impl VirtioBackend for VirtioNetEgress {
         rx.overflow_prio.clear();
         rx.overflow_norm.clear();
         drop(rx);
+        self.shared.rx_ready_init.store(false, Ordering::Release);
+        self.shared.rx_backpressured.store(false, Ordering::Release);
+        self.shared.rx_has_overflow.store(false, Ordering::Release);
         self.shared.paused.store(false, Ordering::Release);
     }
     fn snapshot_pause(&mut self, queues: &mut [VirtQueue], mem: &GuestMemory) -> Vec<u8> {
@@ -2544,20 +3235,22 @@ impl VirtioBackend for VirtioNetEgress {
             self.queue_ready(1, txq);
         }
     }
-    fn handle_queue(&mut self, q_idx: usize, queues: &mut [VirtQueue], mem: &GuestMemory) -> bool {
+    fn handle_queue(&mut self, q_idx: usize, queues: &mut [VirtQueue], _mem: &GuestMemory) -> bool {
         if q_idx == 0 {
-            let mut rx = self.shared.rx.lock().unwrap();
-            if let Some(ref mut rxq) = rx.rx_queue {
-                rxq.ready = queues[0].ready;
-                rxq.size = queues[0].size;
-                rxq.desc_addr = queues[0].desc_addr;
-                rxq.avail_addr = queues[0].avail_addr;
-                rxq.used_addr = queues[0].used_addr;
-            } else {
+            if !self.shared.rx_ready_init.load(Ordering::Acquire) {
+                let mut rx = self.shared.rx.lock().unwrap();
                 rx.rx_queue = Some(queues[0].clone());
+                self.shared.rx_ready_init.store(true, Ordering::Release);
             }
-            let pushed = rx.drain_overflow(&self.shared.metrics);
-            return pushed && rx.rx_queue.as_mut().is_some_and(|q| q.guest_wants_irq_mut(mem));
+            // Offload RX refill pumping & overflow draining to `vmm-net-egress`
+            // so the guest vCPU MMIO exit never locks `rx` or runs `memmove` inline.
+            if (self.shared.rx_backpressured.swap(false, Ordering::SeqCst)
+                || self.shared.rx_has_overflow.load(Ordering::Acquire))
+                && !self.shared.pump_wake_pending.swap(true, Ordering::AcqRel)
+            {
+                trigger_kq_event(self.shared.kq_fd.as_raw_fd(), EGRESS_WAKE_IDENT);
+            }
+            return false;
         }
         if q_idx == 1 {
             {
@@ -2789,9 +3482,37 @@ mod tests {
                 len: frame.len() as u32,
                 is_write: false,
             }];
-            self.egress
-                .shared
-                .handle_tx_chain(&bufs, &mem, frame.len(), &mut self.scratch)
+            let now = Instant::now();
+            let mut pending_tx = PendingTxBatch::new();
+            let mut pending_acks = Vec::new();
+            let mut need_irq = self.egress.shared.handle_tx_chain(
+                &bufs,
+                &mem,
+                frame.len(),
+                &mut self.scratch,
+                now,
+                &mut pending_tx,
+                &mut pending_acks,
+            );
+            need_irq |= pending_tx.flush(&self.egress.shared, now, &mut pending_acks);
+            for flow_arc in pending_acks.drain(..) {
+                let mut flow = flow_arc.lock().unwrap();
+                if flow.fd >= 0 && flow.bytes_since_ack > 0 {
+                    flow.bytes_since_ack = 0;
+                    flow.last_adv_wnd = flow.rcv_wnd_bytes();
+                    need_irq |= self.egress.shared.send_tcp(
+                        flow.key,
+                        flow.snd_nxt,
+                        flow.rcv_nxt,
+                        TCP_ACK,
+                        flow.encoded_rcv_wnd(),
+                        &[],
+                        None,
+                        true,
+                    );
+                }
+            }
+            need_irq
         }
 
         /// (source IP, TCP flags) of every frame queued for the guest.

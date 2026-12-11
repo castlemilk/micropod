@@ -11,7 +11,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -104,7 +104,11 @@ unsafe extern "C" {
 #[link(name = "z")]
 unsafe extern "C" {
     fn gzdopen(fd: libc::c_int, mode: *const libc::c_char) -> *mut std::ffi::c_void;
-    fn gzread(file: *mut std::ffi::c_void, buf: *mut std::ffi::c_void, len: libc::c_uint) -> libc::c_int;
+    fn gzread(
+        file: *mut std::ffi::c_void,
+        buf: *mut std::ffi::c_void,
+        len: libc::c_uint,
+    ) -> libc::c_int;
     fn gzclose(file: *mut std::ffi::c_void) -> libc::c_int;
 }
 
@@ -232,10 +236,7 @@ fn prepare_kernel(path: &std::path::Path) -> Result<PreparedKernel, String> {
     })
 }
 
-fn load_kernel_into_ram(
-    prepared: PreparedKernel,
-    mem: &GuestMemory,
-) -> Result<(u64, u64), String> {
+fn load_kernel_into_ram(prepared: PreparedKernel, mem: &GuestMemory) -> Result<(u64, u64), String> {
     match prepared {
         PreparedKernel::Raw {
             mut file,
@@ -326,9 +327,13 @@ impl Pl031 {
 
     fn read(&self, offset: u64) -> u64 {
         match offset {
-            0x000 => Self::host_unix_secs().saturating_add(self.offset_secs).max(0) as u64,
+            0x000 => Self::host_unix_secs()
+                .saturating_add(self.offset_secs)
+                .max(0) as u64,
             0x004 => self.mr as u64,
-            0x008 => Self::host_unix_secs().saturating_add(self.offset_secs).max(0) as u64,
+            0x008 => Self::host_unix_secs()
+                .saturating_add(self.offset_secs)
+                .max(0) as u64,
             0x00c => self.cr as u64,
             0x010 => self.imsc as u64,
             0x014 => self.ris as u64,
@@ -788,8 +793,7 @@ struct SharedState {
     parent_lost: AtomicBool,
     vcpu_handles: Mutex<Vec<hv_vcpu_t>>,
     vcpus_online: Arc<AtomicU32>,
-    mmio_exits: Arc<AtomicU64>,
-    wfi_exits: Arc<AtomicU64>,
+    vcpu_exits: Arc<Vec<telemetry::VcpuExitCounters>>,
     secondary_starts: Vec<(Mutex<SecondaryStart>, Condvar)>,
     startup: VcpuBarrier,
     restored: VcpuBarrier,
@@ -1083,10 +1087,7 @@ pub fn run_vm_with_parent(
         let pi = match &cfg.initrd_path {
             Some(p) => {
                 let f = std::fs::File::open(p).map_err(|e| format!("read initrd: {e}"))?;
-                let len = f
-                    .metadata()
-                    .map_err(|e| format!("stat initrd: {e}"))?
-                    .len() as usize;
+                let len = f.metadata().map_err(|e| format!("stat initrd: {e}"))?.len() as usize;
                 Some((f, len))
             }
             None => None,
@@ -1600,8 +1601,11 @@ pub fn run_vm_with_parent(
             parent_lost: AtomicBool::new(false),
             vcpu_handles: Mutex::new(Vec::with_capacity(num_vcpus as usize)),
             vcpus_online: Arc::new(AtomicU32::new(if is_restore { num_vcpus } else { 1 })),
-            mmio_exits: Arc::new(AtomicU64::new(0)),
-            wfi_exits: Arc::new(AtomicU64::new(0)),
+            vcpu_exits: Arc::new(
+                (0..num_vcpus as usize)
+                    .map(|_| telemetry::VcpuExitCounters::default())
+                    .collect(),
+            ),
             secondary_starts,
             startup: VcpuBarrier::new(num_vcpus as usize),
             restored: VcpuBarrier::new(num_vcpus as usize),
@@ -1635,8 +1639,7 @@ pub fn run_vm_with_parent(
             num_vcpus,
             memory_mib,
             vcpus_online: shared.vcpus_online.clone(),
-            mmio_exits: shared.mmio_exits.clone(),
-            wfi_exits: shared.wfi_exits.clone(),
+            vcpu_exits: shared.vcpu_exits.clone(),
             shutting_down: shared.shutting_down.clone(),
             guest_ctrl: guest_ctrl.clone(),
             blk: blk_metrics.clone(),
@@ -1740,7 +1743,8 @@ pub fn run_vm_with_parent(
                     && let Some(parent) = trig.parent()
                     && let Ok(cpath) = CString::new(parent.as_os_str().as_encoded_bytes())
                 {
-                    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
+                    let fd =
+                        unsafe { libc::open(cpath.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
                     if fd >= 0 {
                         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
                         if let Some(ref kq_fd) = kq {
@@ -1770,7 +1774,8 @@ pub fn run_vm_with_parent(
                 } else {
                     None
                 };
-                let snap_needs_poll = has_snap_out && snap_trigger.is_some() && _snap_dir_fd.is_none();
+                let snap_needs_poll =
+                    has_snap_out && snap_trigger.is_some() && _snap_dir_fd.is_none();
 
                 let deadline = if timeout_secs > 0 {
                     Some(Instant::now() + Duration::from_secs(timeout_secs))
@@ -1981,51 +1986,54 @@ pub fn run_vm_with_parent(
             let guard = RawTermGuard::enter();
             let in_shared = shared.clone();
             let in_console = console_handle.clone();
-            let _ = thread::Builder::new().name("vmm-console-in".into()).spawn(move || {
-                let mut buf = [0u8; 4096];
-                let mut pfd = libc::pollfd {
-                    fd: libc::STDIN_FILENO,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                while !in_shared.shutdown.load(Ordering::Relaxed) {
-                    if WINCH_RESIZE.swap(false, Ordering::AcqRel)
-                        && let Some(ref ch) = in_console
-                    {
-                        let (cols, rows) = query_terminal_size();
-                        ch.resize(cols, rows);
-                    }
-                    let prc = unsafe { libc::poll(&mut pfd, 1, 100) };
-                    if prc < 0 {
-                        let err = io::Error::last_os_error();
-                        if err.kind() == io::ErrorKind::Interrupted {
-                            continue;
+            let _ = thread::Builder::new()
+                .name("vmm-console-in".into())
+                .spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let mut pfd = libc::pollfd {
+                        fd: libc::STDIN_FILENO,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    while !in_shared.shutdown.load(Ordering::Relaxed) {
+                        if WINCH_RESIZE.swap(false, Ordering::AcqRel)
+                            && let Some(ref ch) = in_console
+                        {
+                            let (cols, rows) = query_terminal_size();
+                            ch.resize(cols, rows);
                         }
-                        break;
-                    }
-                    if prc == 0 {
-                        continue;
-                    }
-                    if (pfd.revents & libc::POLLIN) != 0 {
-                        let n = unsafe {
-                            libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len())
-                        };
-                        if n > 0 {
-                            let slice = &buf[..n as usize];
-                            if let Some(ref ch) = in_console {
-                                ch.inject_input(slice);
-                            } else {
-                                in_shared.uart.lock().unwrap().inject_rx(slice);
+                        let prc = unsafe { libc::poll(&mut pfd, 1, 100) };
+                        if prc < 0 {
+                            let err = io::Error::last_os_error();
+                            if err.kind() == io::ErrorKind::Interrupted {
+                                continue;
                             }
-                        } else if n == 0 {
                             break;
                         }
-                    } else if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
-                    {
-                        break;
+                        if prc == 0 {
+                            continue;
+                        }
+                        if (pfd.revents & libc::POLLIN) != 0 {
+                            let n = unsafe {
+                                libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len())
+                            };
+                            if n > 0 {
+                                let slice = &buf[..n as usize];
+                                if let Some(ref ch) = in_console {
+                                    ch.inject_input(slice);
+                                } else {
+                                    in_shared.uart.lock().unwrap().inject_rx(slice);
+                                }
+                            } else if n == 0 {
+                                break;
+                            }
+                        } else if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL))
+                            != 0
+                        {
+                            break;
+                        }
                     }
-                }
-            });
+                });
             Some(guard)
         } else {
             None
@@ -2113,8 +2121,9 @@ pub fn run_vm_with_parent(
         let (phys_b, peak_b) = host_phys_footprint_bytes();
         let exit_reason = shared.exit_reason.lock().unwrap().clone();
         let vcpus_started = shared.vcpus_online.load(Ordering::Relaxed);
-        let mmio_exits = shared.mmio_exits.load(Ordering::Relaxed);
-        let wfi_exits = shared.wfi_exits.load(Ordering::Relaxed);
+        let exits = telemetry::VcpuExitCounters::sum(&shared.vcpu_exits);
+        let mmio_exits = exits.mmio;
+        let wfi_exits = exits.wfi;
         let status_window = exit::guest_status_window(shutdown_timeout);
         let (boot_to_first_uart_ms, boot_to_init_ms, console_output, guest_failure) = {
             let mut sink = shared.console_sink.lock().unwrap();
@@ -2390,7 +2399,8 @@ fn run_vcpu_thread(
     // Capture architectural cold-reset EL1 state so secondary vCPUs re-onlined
     // via PSCI_CPU_ON after PSCI_CPU_OFF re-enter Linux with MMU disabled.
     let mut reset_sctlr = 0u64;
-    let _ = unsafe { hv_vcpu_get_sys_reg(vcpu, hv_sys_reg_t::HV_SYS_REG_SCTLR_EL1, &mut reset_sctlr) };
+    let _ =
+        unsafe { hv_vcpu_get_sys_reg(vcpu, hv_sys_reg_t::HV_SYS_REG_SCTLR_EL1, &mut reset_sctlr) };
 
     if let Some(ref snap) = restore_snap {
         let vsnap = snap
@@ -2460,6 +2470,7 @@ fn run_vcpu_thread(
             }
         }
 
+        let vc = &shared.vcpu_exits[cpu_id as usize];
         loop {
             if shared.shutdown.load(Ordering::Relaxed) {
                 break;
@@ -2475,6 +2486,7 @@ fn run_vcpu_thread(
             let exit = unsafe { *exit_ptr };
             match exit.reason {
                 hv_exit_reason_t::HV_EXIT_REASON_CANCELED => {
+                    vc.canceled.fetch_add(1, Ordering::Relaxed);
                     if shared.shutdown.load(Ordering::Relaxed) {
                         break;
                     }
@@ -2486,6 +2498,7 @@ fn run_vcpu_thread(
                     }
                 }
                 hv_exit_reason_t::HV_EXIT_REASON_VTIMER_ACTIVATED => {
+                    vc.vtimer.fetch_add(1, Ordering::Relaxed);
                     let _ = unsafe { hv_vcpu_set_vtimer_mask(vcpu, false) };
                 }
                 hv_exit_reason_t::HV_EXIT_REASON_EXCEPTION => {
@@ -2493,7 +2506,7 @@ fn run_vcpu_thread(
                     let ec = (esr >> 26) & 0x3f;
                     match ec {
                         0x01 => {
-                            shared.wfi_exits.fetch_add(1, Ordering::Relaxed);
+                            vc.wfi.fetch_add(1, Ordering::Relaxed);
                             if (esr & 1) != 0 {
                                 // WFE: yield briefly so spinlock waiters don't burn a P-core.
                                 std::thread::yield_now();
@@ -2501,6 +2514,7 @@ fn run_vcpu_thread(
                             advance_pc(vcpu)?;
                         }
                         0x16 | 0x17 => {
+                            vc.psci.fetch_add(1, Ordering::Relaxed);
                             match handle_psci(vcpu, cpu_id, ec, num_vcpus, shared)? {
                                 PsciOutcome::Continue => {}
                                 PsciOutcome::Shutdown => break,
@@ -2536,10 +2550,22 @@ fn run_vcpu_thread(
                                             hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_PC, entry_pc),
                                             "set PC",
                                         )?;
-                                        check(hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X0, x0), "set X0")?;
-                                        check(hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X1, 0), "set X1")?;
-                                        check(hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X2, 0), "set X2")?;
-                                        check(hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X3, 0), "set X3")?;
+                                        check(
+                                            hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X0, x0),
+                                            "set X0",
+                                        )?;
+                                        check(
+                                            hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X1, 0),
+                                            "set X1",
+                                        )?;
+                                        check(
+                                            hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X2, 0),
+                                            "set X2",
+                                        )?;
+                                        check(
+                                            hv_vcpu_set_reg(vcpu, hv_reg_t::HV_REG_X3, 0),
+                                            "set X3",
+                                        )?;
                                     }
                                 }
                             }
@@ -2553,13 +2579,15 @@ fn run_vcpu_thread(
                             // The guest touched RAM while the balloon had it
                             // out of the stage-2 mapping for a moment
                             // (GuestMemory::reclaim): run the access again.
+                            vc.balloon_fault.fetch_add(1, Ordering::Relaxed);
                             std::thread::yield_now();
                         }
                         0x24 => {
-                            shared.mmio_exits.fetch_add(1, Ordering::Relaxed);
+                            vc.mmio.fetch_add(1, Ordering::Relaxed);
                             handle_mmio(vcpu, esr, exit.exception.physical_address, shared)?;
                         }
                         0x18 => {
+                            vc.sysreg.fetch_add(1, Ordering::Relaxed);
                             let is_read = (esr & 1) != 0;
                             let rt = ((esr >> 5) & 0x1f) as u32;
                             if is_read && let Some(reg) = hv_reg_t::gpr(rt) {
@@ -2932,7 +2960,10 @@ mod vcpu_lifecycle_tests {
         assert_eq!(rtc.read(0xfe8), 0x04);
         assert_eq!(rtc.read(0xff0), 0x0d);
         let now = rtc.read(0x000);
-        assert!(now > 1_700_000_000, "PL031 should report current Unix epoch, got {now}");
+        assert!(
+            now > 1_700_000_000,
+            "PL031 should report current Unix epoch, got {now}"
+        );
         rtc.write(0x008, now + 3600);
         let shifted = rtc.read(0x000);
         assert!(shifted >= now + 3599 && shifted <= now + 3602);

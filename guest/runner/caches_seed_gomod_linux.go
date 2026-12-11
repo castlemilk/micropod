@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -319,7 +320,67 @@ func listBeneath(dir *os.File, limit int) []string {
 // the seed compiles nothing but what `go list` resolves from checksum-verified
 // module source for those paths, so a path a hostile reader planted costs a
 // little seed time and nothing else.
-func seedPackagesFromUpper(upper string, requires []modRequire, budget int64) []string {
+const (
+	// seedScanChunkSize streams Go archive (-d) files in 64 KiB chunks instead
+	// of allocating a 64 MiB buffer per reader exit.
+	seedScanChunkSize = 64 << 10
+	// seedScanOverlap keeps enough trailing bytes across chunk boundaries that
+	// no "<module>@<version>/<path>.go" match (bounded to 512B lookbehind +
+	// 512B lookahead in scanModuleFiles) can ever be split across chunks.
+	seedScanOverlap = 2048
+)
+
+var seedScanBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, seedScanOverlap+seedScanChunkSize)
+		return &b
+	},
+}
+
+// scanArchiveStream scans an open Go build archive file for module package
+// paths using a pooled sliding window, advancing budget by bytes read.
+func scanArchiveStream(f *os.File, fileSize int64, budget *int64, byVersion map[string][]string, found map[string]bool) {
+	bp := seedScanBufPool.Get().(*[]byte)
+	defer seedScanBufPool.Put(bp)
+	buf := *bp
+	limit := min(fileSize, *budget)
+	if limit < 8 {
+		return
+	}
+	var hdr [8]byte
+	n, err := io.ReadFull(f, hdr[:])
+	*budget -= int64(n)
+	if err != nil || n < 8 || !bytes.Equal(hdr[:], []byte("!<arch>\n")) {
+		return
+	}
+	rem := limit - int64(n)
+	carry := 0
+	for rem > 0 {
+		want := min(int64(len(buf)-carry), rem)
+		m, rerr := f.Read(buf[carry : carry+int(want)])
+		if m > 0 {
+			*budget -= int64(m)
+			rem -= int64(m)
+			total := carry + m
+			scanModuleFiles(buf[:total], byVersion, found)
+			if total > seedScanOverlap {
+				copy(buf[:seedScanOverlap], buf[total-seedScanOverlap:total])
+				carry = seedScanOverlap
+			} else {
+				carry = total
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+}
+
+// seedPackagesFromUpper scans the <hex>-d archives in a reader's upper
+// directory for required module packages. When abortOverBudget is true, it
+// returns (nil, false) as soon as the total archive size exceeds budget,
+// avoiding a separate size-summing pass over all 256 shards.
+func seedPackagesFromUpperBounded(upper string, requires []modRequire, budget int64, abortOverBudget bool) ([]string, bool) {
 	byVersion := map[string][]string{} // version -> module paths
 	for _, r := range requires {
 		byVersion[r.Version] = append(byVersion[r.Version], r.Path)
@@ -330,13 +391,14 @@ func seedPackagesFromUpper(upper string, requires []modRequire, budget int64) []
 	found := map[string]bool{}
 	top, err := openDirNoFollowPath(upper)
 	if err != nil {
-		return nil
+		return nil, !abortOverBudget
 	}
 	defer top.Close()
 	shards, _ := readDirFd(top)
-	buf := make([]byte, 64<<20)
+	var seenBytes int64
+	limit := budget
 	for _, shard := range shards {
-		if !sealedShardName.MatchString(shard) || budget <= 0 {
+		if !sealedShardName.MatchString(shard) || (!abortOverBudget && budget <= 0) {
 			continue
 		}
 		dir, err := openDirNoFollow(int(top.Fd()), shard, filepath.Join(upper, shard))
@@ -345,7 +407,7 @@ func seedPackagesFromUpper(upper string, requires []modRequire, budget int64) []
 		}
 		names, _ := readDirFd(dir)
 		for _, n := range names {
-			if !strings.HasSuffix(n, "-d") || budget <= 0 {
+			if !strings.HasSuffix(n, "-d") || (!abortOverBudget && budget <= 0) {
 				continue
 			}
 			fd, err := unix.Openat(int(dir.Fd()), n, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -353,18 +415,25 @@ func seedPackagesFromUpper(upper string, requires []modRequire, budget int64) []
 				continue
 			}
 			var st unix.Stat_t
-			if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size < 8 {
+			if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+				unix.Close(fd)
+				continue
+			}
+			if abortOverBudget {
+				seenBytes += st.Size
+				if seenBytes > limit {
+					unix.Close(fd)
+					dir.Close()
+					return nil, false
+				}
+			}
+			if st.Size < 8 {
 				unix.Close(fd)
 				continue
 			}
 			f := os.NewFile(uintptr(fd), n)
-			m, _ := io.ReadFull(f, buf[:min(int64(len(buf)), st.Size)])
+			scanArchiveStream(f, st.Size, &budget, byVersion, found)
 			f.Close()
-			budget -= int64(m)
-			if m < 8 || !bytes.Equal(buf[:8], []byte("!<arch>\n")) {
-				continue
-			}
-			scanModuleFiles(buf[:m], byVersion, found)
 		}
 		dir.Close()
 	}
@@ -375,27 +444,25 @@ func seedPackagesFromUpper(upper string, requires []modRequire, budget int64) []
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, true
+}
+
+func seedPackagesFromUpper(upper string, requires []modRequire, budget int64) []string {
+	pkgs, _ := seedPackagesFromUpperBounded(upper, requires, budget, false)
+	return pkgs
 }
 
 // seedFirstLookBytes bounds the look a reader's exit takes at its upper.
 const seedFirstLookBytes = 8 << 20
 
-// seedPackagesFirstLook is seedPackagesFromUpper within seedFirstLookBytes;
-// complete is false when the upper holds more archive bytes than that.
+// seedPackagesFirstLook is seedPackagesFromUpper within seedFirstLookBytes in
+// a single shard pass; complete is false when the upper holds more archive
+// bytes than that.
 func seedPackagesFirstLook(upper string, requires []modRequire) ([]string, bool) {
 	if upper == "" {
 		return nil, false
 	}
-	total := int64(0)
-	_ = filepathWalkArchives(upper, func(size int64) bool {
-		total += size
-		return total <= seedFirstLookBytes
-	})
-	if total > seedFirstLookBytes {
-		return nil, false
-	}
-	return seedPackagesFromUpper(upper, requires, seedFirstLookBytes), true
+	return seedPackagesFromUpperBounded(upper, requires, seedFirstLookBytes, true)
 }
 
 // filepathWalkArchives calls each with the size of every <hex>-d file of an

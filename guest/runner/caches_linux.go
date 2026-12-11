@@ -645,6 +645,24 @@ var cacheTable = []*cacheTool{
 		},
 		// Go creates all 256 two-hex shard directories when it opens a cache.
 		Markers: func(p string) []cacheMarker { return []cacheMarker{{path.Join(p, "00"), false}} }},
+	// golangci-lint stores analysis/build artifacts in a Go-compatible 00..ff
+	// sharded cache under GOLANGCI_LINT_CACHE. Keep it L1 (scope-isolated) and
+	// presence-gated on `golangci-lint` or `go` so non-Go containers receive
+	// zero extra env vars while Go CI jobs that install golangci-lint at
+	// runtime still get a warm persistent cache.
+	{Kind: "golangcilint", Layer: cacheLayerL1, Mode: "env", EnvKey: "GOLANGCI_LINT_CACHE",
+		DefaultPath: func(x toolCtx) string {
+			if v := firstEnv(x, false, "GOLANGCI_LINT_CACHE"); v != "" {
+				return v
+			}
+			return path.Join(x.cacheHome(), "golangci-lint")
+		},
+		Markers: func(p string) []cacheMarker {
+			return []cacheMarker{{path.Join(p, "00"), false}}
+		},
+		Presence: func(x toolCtx, f *imageFacts) bool {
+			return f.Binaries["golangci-lint"] || f.Binaries["go"]
+		}},
 	{Kind: "npm", Layer: cacheLayerL0, Global: true, Mode: "env", EnvKey: "npm_config_cache", Fold: true,
 		DefaultPath: func(x toolCtx) string {
 			if v := firstEnv(x, true, "npm_config_cache"); v != "" {
@@ -659,10 +677,14 @@ var cacheTable = []*cacheTool{
 	// silent); revisit when npm 12 ships.
 	{Kind: "pnpm", Layer: cacheLayerL0, Global: true, Mode: "env", EnvKey: "pnpm_config_store_dir", AltKeys: []string{"npm_config_store_dir"}, Fold: true,
 		Extra: func(pol cachePolicy, value string) [][2]string {
+			// The project's workspace is on overlayfs/virtiofs while the cache
+			// store lives on caches.ext4; hardlinking across filesystems fails
+			// with EXDEV on every file before pnpm falls back to copy.
+			extras := [][2]string{{"pnpm_config_package_import_method", "copy"}}
 			if pol.PnpmLegacyEnv {
-				return [][2]string{{"npm_config_store_dir", value}}
+				extras = append(extras, [2]string{"npm_config_store_dir", value})
 			}
-			return nil
+			return extras
 		},
 		DefaultPath: func(x toolCtx) string {
 			if v := firstEnv(x, true, "pnpm_config_store_dir", "npm_config_store_dir"); v != "" {
@@ -1348,7 +1370,8 @@ func cacheRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request, method
 	switch {
 	case p == "micropod/caches" && method == "GET":
 		includeStats := r.URL.Query().Get("stats") != "0"
-		snap := s.inspectCaches(includeStats)
+		fresh := r.URL.Query().Get("fresh") == "1"
+		snap := s.inspectCachesShared(includeStats, fresh)
 		if snap.Pressure != nil {
 			p := snap.Pressure.forViewer(viewerOf(r.Context()))
 			snap.Pressure = &p
@@ -1365,6 +1388,9 @@ func cacheRoutes(s *dockerEngine, w http.ResponseWriter, r *http.Request, method
 			buckets = n
 		}
 		writeJSON(w, 200, sampleCacheDedupe(buckets))
+		return true, nil
+	case p == "micropod/caches/proxy/stats" && method == "GET":
+		writeJSON(w, 200, builtinDepproxy.stats())
 		return true, nil
 	case p == "micropod/caches/sealed/hash" && method == "GET":
 		// The host's: a content hash of every generation on disk, to show
@@ -1912,6 +1938,10 @@ func decideCachesFor(pol cachePolicy, spec dockerConfig, facts imageFacts, req c
 			skip(skipNotInstalled, def)
 			continue
 		}
+		if t.Mode == "env" && !forced[t.Kind] && t.Presence != nil && !t.Presence(x, &facts) {
+			skip(skipNotInstalled, def)
+			continue
+		}
 		useScope := t.Mode == "env" && !imageSet
 		if useScope && reserved {
 			skip(skipReserved, def)
@@ -2031,12 +2061,29 @@ func decideCachesFor(pol cachePolicy, spec dockerConfig, facts imageFacts, req c
 func (req cacheRequest) decideProxy(pol cachePolicy, plan *cachePlan, spec dockerConfig, kind string, merged []string, facts *imageFacts, home string) string {
 	workDir := spec.WorkingDir
 	var key, list, probe string
+	goProxyVal := pol.GoProxy
+	npmRegVal := pol.NpmRegistry
+	// When no external proxy is configured and the built-in caches.ext4-backed
+	// depproxy is running inside the guest, wire containers to it automatically
+	// (zero VM exits; reads directly from existing gomod/npm stores).
+	if builtinDepproxy != nil && builtinDepproxy.running.Load() {
+		hostIP := "10.42.0.2"
+		if spec.HostConfig.NetworkMode == "host" || spec.HostConfig.NetworkMode == "" {
+			hostIP = "127.0.0.1"
+		}
+		if goProxyVal == "" {
+			goProxyVal = fmt.Sprintf("http://%s:%d/go", hostIP, depProxyListenPort)
+		}
+		if npmRegVal == "" {
+			npmRegVal = fmt.Sprintf("http://%s:%d/npm", hostIP, depProxyListenPort)
+		}
+	}
 	switch {
-	case kind == "gomod" && pol.GoProxy != "":
-		key, list = "GOPROXY", goProxyWithDirect(pol.GoProxy)
-		probe = firstProxyURL(pol.GoProxy)
-	case (kind == "npm" || kind == "pnpm") && pol.NpmRegistry != "":
-		key, list, probe = "npm_config_registry", pol.NpmRegistry, pol.NpmRegistry
+	case kind == "gomod" && goProxyVal != "":
+		key, list = "GOPROXY", goProxyWithDirect(goProxyVal)
+		probe = firstProxyURL(goProxyVal)
+	case (kind == "npm" || kind == "pnpm") && npmRegVal != "":
+		key, list, probe = "npm_config_registry", npmRegVal, npmRegVal
 		// One decision for both npm and pnpm.
 		for _, other := range []string{"npm", "pnpm"} {
 			if why, done := plan.Proxy[other]; done && other != kind {

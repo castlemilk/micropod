@@ -139,11 +139,43 @@ configure_sysctls() (
     apply_sysctl vm/compaction_proactiveness 0
     apply_sysctl vm/watermark_boost_factor 0
     apply_sysctl vm/overcommit_memory 1
+    apply_sysctl vm/dirty_background_ratio 5
+    apply_sysctl vm/dirty_ratio 15
+    apply_sysctl vm/dirty_expire_centisecs 1500
     apply_sysctl kernel/sched_rt_runtime_us 1000000
     apply_sysctl kernel/pid_max 4194304
+    apply_sysctl kernel/task_delayacct 1
+    apply_sysctl kernel/unprivileged_bpf_disabled 1
     apply_sysctl net/core/rmem_max 7500000
     apply_sysctl net/core/wmem_max 7500000
+    apply_sysctl net/core/somaxconn 4096
+    apply_sysctl net/core/netdev_max_backlog 8192
+    apply_sysctl net/ipv4/tcp_rmem "4096 262144 7500000"
+    apply_sysctl net/ipv4/tcp_wmem "4096 262144 7500000"
+    apply_sysctl net/ipv4/tcp_limit_output_bytes 2097152
+    apply_sysctl net/ipv4/tcp_slow_start_after_idle 0
+    apply_sysctl net/ipv4/tcp_tw_reuse 1
+    apply_sysctl net/ipv4/tcp_fastopen 3
+    apply_sysctl net/ipv4/tcp_notsent_lowat 131072
+    apply_sysctl net/ipv4/tcp_fin_timeout 15
     apply_sysctl net/netfilter/nf_conntrack_max 327680
+    # Enable built-in Multi-Gen LRU (CONFIG_LRU_GEN=y) for faster page reclaim
+    # under container build & cache pressure.
+    if [ -w /sys/kernel/mm/lru_gen/enabled ]; then
+        printf 'y\n' >/sys/kernel/mm/lru_gen/enabled 2>/dev/null || true
+    fi
+    # Tune virtio_blk multi-queue request queues (vda OS disk, vdb caches disk).
+    for qdir in /sys/block/vd*/queue; do
+        [ -d "$qdir" ] || continue
+        [ -w "$qdir/rq_affinity" ] && printf '2\n' >"$qdir/rq_affinity" 2>/dev/null || true
+        [ -w "$qdir/add_random" ] && printf '0\n' >"$qdir/add_random" 2>/dev/null || true
+        [ -w "$qdir/nr_requests" ] && printf '256\n' >"$qdir/nr_requests" 2>/dev/null || true
+        if [ "$qdir" = "/sys/block/vdb/queue" ]; then
+            [ -w "$qdir/read_ahead_kb" ] && printf '512\n' >"$qdir/read_ahead_kb" 2>/dev/null || true
+        else
+            [ -w "$qdir/read_ahead_kb" ] && printf '256\n' >"$qdir/read_ahead_kb" 2>/dev/null || true
+        fi
+    done
     cc=$(cmdline_get_last_val micropod.ci_cc)
     case "$cc" in
         '') ;;
@@ -282,6 +314,9 @@ done
 if [ "${MICROPOD_ENGINE_API:-}" = 1 ] && grep -qw cpuset "$cg/cgroup.controllers"; then
     echo +cpuset > "$cg/cgroup.subtree_control" || echo "Container CPU placement is unavailable" >&2
 fi
+if grep -qw io "$cg/cgroup.controllers"; then
+    echo +io > "$cg/cgroup.subtree_control" 2>/dev/null || true
+fi
 step="setting up the node's network"
 echo 1 > /proc/sys/net/ipv4/ip_forward
 # The VM owns a single uplink. One subnet rule amortizes NAT setup across jobs.
@@ -301,7 +336,14 @@ if [ -n "$start_boost" ]; then export MICROPOD_START_BOOST_MS="$start_boost"; fi
 # (init's is 1024, 4096 at most): containerd itself holds descriptors for
 # every live container, and a container gets what a Docker daemon gives
 # (1048576), which databases and language servers in CI images expect.
+# Bound Go daemon heaps relative to guest RAM so containerd and the job engine
+# do not hoard memory or push workloads into OOM during parallel builds.
+mem_kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+daemon_mem_mib=$((mem_kb / 1024 / 8))
+[ "$daemon_mem_mib" -lt 128 ] && daemon_mem_mib=128
+[ "$daemon_mem_mib" -gt 512 ] && daemon_mem_mib=512
 (umask 022; ulimit -n 1048576 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
+    export GOGC=80 GOMEMLIMIT="${daemon_mem_mib}MiB"
     exec containerd --config "$tools/runner/containerd.toml") &
 engine=$!
 service=
@@ -320,7 +362,7 @@ rm -f /var/lib/micropod/docker.sock
 # A collector address is operator boot configuration. Scope the exporter to
 # the runner process so containers and other guest services do not inherit it.
 trace_endpoint=$(cmdline_get_last_val micropod.otlp_traces_endpoint)
-OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${trace_endpoint:-${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}}" "$tools/runner/bin/job" engine &
+GOGC=80 GOMEMLIMIT="${daemon_mem_mib}MiB" OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${trace_endpoint:-${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}}" "$tools/runner/bin/job" engine &
 api=$!
 # The OCI service runs a scheduler job as soon as it is asked to, and the
 # engine's recovery removes every job and ready pod it finds. So the service

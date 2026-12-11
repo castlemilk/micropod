@@ -3242,6 +3242,8 @@ extension Router {
         "~/go/pkg/mod",
         "/root/.cache/go-build",
         "~/.cache/go-build",
+        "/root/.cache/golangci-lint",
+        "~/.cache/golangci-lint",
         // Node — input caches only, never node_modules
         "/root/.npm",
         "~/.npm",

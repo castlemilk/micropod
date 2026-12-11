@@ -20,7 +20,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1220,6 +1220,45 @@ impl RxRingState {
         pushed
     }
 
+    /// Zero-alloc fast-path frame injection that NEVER allocates an overflow
+    /// `Vec<u8>` when the guest RX ring is dry; returns `(pushed_this, pushed_any)`.
+    /// Callers holding a persistent retransmit buffer (like `EgressTcpFlow`) use
+    /// this to avoid double-copying 60 KiB TSO frames into `overflow_norm`.
+    pub(crate) fn try_send_parts_no_overflow(
+        &mut self,
+        vhdr: [u8; VIRTIO_NET_HDR_LEN],
+        hdr: &[u8],
+        payload_a: &[u8],
+        payload_b: &[u8],
+        metrics: &NetMetrics,
+    ) -> (bool, bool) {
+        let drained = self.drain_overflow(metrics);
+        if !self.overflow_prio.is_empty() || !self.overflow_norm.is_empty() {
+            return (false, drained);
+        }
+        if let (Some(mem), Some(rxq)) = (self.mem.as_ref(), self.rx_queue.as_mut()) {
+            if Self::try_push_direct(
+                rxq,
+                mem,
+                vhdr,
+                hdr,
+                payload_a,
+                payload_b,
+                self.mrg_rxbuf,
+                metrics,
+            ) {
+                return (true, true);
+            }
+            rxq.arm_notify(mem);
+        }
+        (false, drained)
+    }
+
+    #[inline]
+    pub(crate) fn has_overflow(&self) -> bool {
+        !self.overflow_prio.is_empty() || !self.overflow_norm.is_empty()
+    }
+
     /// Zero-alloc fast-path frame injection straight into guest VirtQueue RX descriptors.
     pub(crate) fn send_parts_with_vhdr(
         &mut self,
@@ -1292,11 +1331,9 @@ impl RxRingState {
 
     #[inline]
     fn raise_irq_if_wanted(&mut self) -> bool {
-        if let (Some(mem), Some(rxq), Some(irq)) = (
-            self.mem.as_ref(),
-            self.rx_queue.as_mut(),
-            self.irq.as_ref(),
-        ) && rxq.guest_wants_irq_mut(mem)
+        if let (Some(mem), Some(rxq), Some(irq)) =
+            (self.mem.as_ref(), self.rx_queue.as_mut(), self.irq.as_ref())
+            && rxq.guest_wants_irq_mut(mem)
         {
             irq.raise_used_buffer();
             return true;
@@ -1495,6 +1532,18 @@ struct TxQueueShared {
     worker_parked: bool,
 }
 
+/// Cached SO_SNDBUF for accepted published-port host sockets (default 512 KiB).
+fn published_sndbuf_bytes() -> libc::c_int {
+    static SNDBUF: OnceLock<libc::c_int> = OnceLock::new();
+    *SNDBUF.get_or_init(|| {
+        std::env::var("MICROPOD_VMM_NET_SNDBUF_KIB")
+            .ok()
+            .and_then(|s| s.parse::<libc::c_int>().ok())
+            .map(|k| k.clamp(64, 6144) * 1024)
+            .unwrap_or(512 * 1024)
+    })
+}
+
 struct NetShared {
     cfg: NetConfig,
     kq_fd: Arc<OwnedFd>,
@@ -1509,13 +1558,15 @@ struct NetShared {
     irq: Mutex<Option<IrqLine>>,
     rx_rings: Vec<Mutex<RxRingState>>,
     tx_states: Vec<(Mutex<TxQueueShared>, Condvar)>,
-    flows: Vec<Mutex<Option<TcpFlow>>>,
+    flows: Vec<Mutex<Option<Box<TcpFlow>>>>,
     active_slots: Mutex<HashSet<usize>>,
     slots: Mutex<FlowSlots>,
     refusal_log: Mutex<FlowLog>,
     stall_log: Mutex<FlowLog>,
     /// When the last timer pass ran (SWEEP_GAP_RESUME).
     last_sweep: Mutex<Option<Instant>>,
+    /// Throttle `publish_flows` sorting/cloning to at most 4 Hz instead of 200 Hz.
+    last_publish_flows: Mutex<Option<Instant>>,
     /// When the guest last sent any frame on this link, in nanoseconds
     /// after `epoch` (0: never): flows are judged only while the guest
     /// answers on some flow, not while it is starved of CPU as a whole.
@@ -1576,7 +1627,7 @@ impl NetShared {
     }
 
     /// Tear down the flow in `slot` (closing its host socket) and reset the guest side.
-    fn abort_flow(&self, slot: usize, mut guard: MutexGuard<'_, Option<TcpFlow>>) -> u32 {
+    fn abort_flow(&self, slot: usize, mut guard: MutexGuard<'_, Option<Box<TcpFlow>>>) -> u32 {
         let Some(flow) = guard.take() else {
             return 0;
         };
@@ -1639,7 +1690,12 @@ impl NetShared {
     /// Drop the flow in `slot` without telling the guest: it closed or reset
     /// (`clean`), or it may still hold the connection, and the slot waits
     /// out `SLOT_QUARANTINE` before its source port is used again.
-    fn release_flow(&self, slot: usize, mut guard: MutexGuard<'_, Option<TcpFlow>>, clean: bool) {
+    fn release_flow(
+        &self,
+        slot: usize,
+        mut guard: MutexGuard<'_, Option<Box<TcpFlow>>>,
+        clean: bool,
+    ) {
         debug_assert!(guard.is_some(), "release of an empty slot {slot}");
         *guard = None;
         drop(guard);
@@ -1654,7 +1710,11 @@ impl NetShared {
     /// (a refusal), and reset the guest at every address the SYN went to,
     /// so a SYN-ACK that comes late leaves no half-open connection on the
     /// source port the slot's next flow uses.
-    fn give_up_handshake(&self, slot: usize, mut guard: MutexGuard<'_, Option<TcpFlow>>) -> u32 {
+    fn give_up_handshake(
+        &self,
+        slot: usize,
+        mut guard: MutexGuard<'_, Option<Box<TcpFlow>>>,
+    ) -> u32 {
         let Some(mut flow) = guard.take() else {
             return 0;
         };
@@ -1712,7 +1772,7 @@ impl NetShared {
         };
         let iss = self.next_iss.fetch_add(65537, Ordering::Relaxed);
         let mut g = self.flows[slot].lock().unwrap();
-        *g = Some(TcpFlow::new(
+        *g = Some(Box::new(TcpFlow::new(
             slot,
             host_port,
             guest_port,
@@ -1720,7 +1780,7 @@ impl NetShared {
             iss,
             self.cfg.mtu,
             self.new_handshake(guest_port, Instant::now()),
-        ));
+        )));
         self.active_slots.lock().unwrap().insert(slot);
         let flow = g.as_mut().unwrap();
         let target = flow.handshake.target();
@@ -2128,6 +2188,10 @@ impl NetShared {
             }
         }
 
+        if flow.pending_to_host.is_empty() && flow.pending_to_host.capacity() > 65536 {
+            flow.pending_to_host.shrink_to(65536);
+        }
+
         // Re-arm EV_ONESHOT write readiness if bytes remain buffered after hitting WouldBlock
         if !flow.pending_to_host.is_empty() && !flow.write_ev_armed && flow.host_fd >= 0 {
             kq_ctl(
@@ -2403,6 +2467,9 @@ impl NetShared {
                 if data_acked > 0 {
                     flow.tx_unacked.drain(..data_acked);
                     flow.tx_unsent_off = flow.tx_unsent_off.saturating_sub(data_acked);
+                    if flow.tx_unacked.is_empty() && flow.tx_unacked.capacity() > 65536 {
+                        flow.tx_unacked.shrink_to(65536);
+                    }
                     rem -= data_acked;
                 }
                 // FIN acked if rem >= 1 and host_fin_sent
@@ -2847,11 +2914,7 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                             let _ = stream.set_nodelay(true);
                             let cfd = stream.into_raw_fd();
                             let one: libc::c_int = 1;
-                            let snd_buf: libc::c_int = std::env::var("MICROPOD_VMM_NET_SNDBUF_KIB")
-                                .ok()
-                                .and_then(|s| s.parse::<libc::c_int>().ok())
-                                .map(|k| k.clamp(64, 6144) * 1024)
-                                .unwrap_or(512 * 1024);
+                            let snd_buf: libc::c_int = published_sndbuf_bytes();
                             let rcv_buf: libc::c_int = 2 * 1024 * 1024;
                             unsafe {
                                 libc::setsockopt(
@@ -3119,7 +3182,23 @@ impl NetShared {
                 any_fast = true;
             }
         }
-        self.publish_flows(by_state);
+        let should_publish = {
+            let mut lp = self.last_publish_flows.lock().unwrap();
+            match *lp {
+                None => {
+                    *lp = Some(now);
+                    true
+                }
+                Some(prev) if now.saturating_duration_since(prev) >= Duration::from_millis(250) => {
+                    *lp = Some(now);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if should_publish {
+            self.publish_flows(by_state);
+        }
         (timer_mask, any_fast)
     }
 
@@ -3324,11 +3403,14 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
         txq.set_no_notify(&mem, true);
         let mut last_activity = Instant::now();
         let adaptive_spin = Duration::from_micros(60);
+        let mut used_batch: Vec<(u16, u32)> = Vec::with_capacity(32);
 
         loop {
             let old_tx_used = txq.next_used;
             let mut drained_tx = false;
             let mut rx_irq_mask = 0u32;
+            let mut batch_tx_pkts = 0u64;
+            let mut batch_tx_bytes = 0u64;
 
             // Pop up to 32 available TX chains (reusing pre-allocated desc_pool -> 0 heap allocs!)
             // so small fresh packets jump straight ahead of 64 KiB bulk TSO4 frames.
@@ -3380,6 +3462,7 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                 drained_tx = true;
 
                 // Pass 1 (only when small fresh packets sit behind bulk): jump fresh packets first!
+                used_batch.clear();
                 if has_jump_candidate {
                     let mut fast_mask = 0u32;
                     for &(head, total, slot_idx, can_jump) in &batch_meta {
@@ -3387,11 +3470,8 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                             continue;
                         }
                         if total > VIRTIO_NET_HDR_LEN {
-                            shared.metrics.tx_packets.fetch_add(1, Ordering::Relaxed);
-                            shared
-                                .metrics
-                                .tx_bytes
-                                .fetch_add((total - VIRTIO_NET_HDR_LEN) as u64, Ordering::Relaxed);
+                            batch_tx_pkts += 1;
+                            batch_tx_bytes += (total - VIRTIO_NET_HDR_LEN) as u64;
                             fast_mask |= shared.handle_guest_tx_chain(
                                 &desc_pool[slot_idx],
                                 &mem,
@@ -3399,7 +3479,11 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                                 &mut scratch,
                             );
                         }
-                        txq.push_used(&mem, head, 0);
+                        used_batch.push((head, 0));
+                    }
+                    if !used_batch.is_empty() {
+                        txq.push_used_batch(&mem, &used_batch);
+                        used_batch.clear();
                     }
                     if fast_mask != 0 {
                         shared.raise_rx_irqs(fast_mask);
@@ -3412,11 +3496,8 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                         continue;
                     }
                     if total > VIRTIO_NET_HDR_LEN {
-                        shared.metrics.tx_packets.fetch_add(1, Ordering::Relaxed);
-                        shared
-                            .metrics
-                            .tx_bytes
-                            .fetch_add((total - VIRTIO_NET_HDR_LEN) as u64, Ordering::Relaxed);
+                        batch_tx_pkts += 1;
+                        batch_tx_bytes += (total - VIRTIO_NET_HDR_LEN) as u64;
                         rx_irq_mask |= shared.handle_guest_tx_chain(
                             &desc_pool[slot_idx],
                             &mem,
@@ -3424,13 +3505,27 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                             &mut scratch,
                         );
                     }
-                    txq.push_used(&mem, head, 0);
+                    used_batch.push((head, 0));
+                }
+                if !used_batch.is_empty() {
+                    txq.push_used_batch(&mem, &used_batch);
                 }
 
                 if rx_irq_mask != 0 {
                     shared.raise_rx_irqs(rx_irq_mask);
                     rx_irq_mask = 0;
                 }
+            }
+
+            if batch_tx_pkts > 0 {
+                shared
+                    .metrics
+                    .tx_packets
+                    .fetch_add(batch_tx_pkts, Ordering::Relaxed);
+                shared
+                    .metrics
+                    .tx_bytes
+                    .fetch_add(batch_tx_bytes, Ordering::Relaxed);
             }
 
             if drained_tx {
@@ -3553,6 +3648,7 @@ impl VirtioNetBridge {
             refusal_log: Mutex::new(FlowLog::default()),
             stall_log: Mutex::new(FlowLog::default()),
             last_sweep: Mutex::new(None),
+            last_publish_flows: Mutex::new(None),
             guest_heard_ns: AtomicU64::new(0),
             epoch: Instant::now(),
             next_iss: AtomicU32::new(0x1020_3040),
@@ -4172,7 +4268,7 @@ mod tests {
         );
         let lport = flow.local_port;
         shared.send_syn(&mut flow, LINK_IP);
-        *shared.flows[0].lock().unwrap() = Some(flow);
+        *shared.flows[0].lock().unwrap() = Some(Box::new(flow));
         shared.active_slots.lock().unwrap().insert(0);
         assert_eq!(take_frames_to_guest(&bridge), vec![(LINK_IP, TCP_SYN)]);
 
@@ -4313,7 +4409,7 @@ mod tests {
         flow.snd_nxt = 1001;
         flow.rcv_nxt = 5001;
         shared.slots.lock().unwrap().take_exact(slot, host_port);
-        *shared.flows[slot].lock().unwrap() = Some(flow);
+        *shared.flows[slot].lock().unwrap() = Some(Box::new(flow));
         shared.active_slots.lock().unwrap().insert(slot);
         client
     }
@@ -5069,7 +5165,7 @@ mod tests {
             let mut flow = TcpFlow::new(slot, 18080, 5432, -1, 1000, 1500, handshake);
             flow.state = TcpState::Established;
             flow.host_readable = false;
-            *shared.flows[slot].lock().unwrap() = Some(flow);
+            *shared.flows[slot].lock().unwrap() = Some(Box::new(flow));
             shared.active_slots.lock().unwrap().insert(slot);
         }
         let mut scratch = vec![0u8; 4096];

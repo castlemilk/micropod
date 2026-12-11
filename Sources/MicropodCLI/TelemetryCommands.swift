@@ -27,6 +27,16 @@ enum TelemetryCommands {
           micropod telemetry trace disable                 Disable tracing immediately on the running worker
           micropod telemetry trace dump [--summary]        Dump live OTLP/JSON spans (or bottleneck table)
           micropod telemetry trace clear                   Clear buffered spans in the running worker
+
+        Advanced Linux Profiling, eBPF & Package Cache Proxy (zero idle overhead):
+          micropod telemetry ebpf [status]                 Probe guest kernel eBPF/BTF/tracefs/PSI support
+          micropod telemetry ebpf capture [--seconds N] [--cpu-profile] [--probes a,b]
+                                                           Run bounded eBPF + PSI + disk/TCP + runtime capture
+          micropod telemetry pprof [heap|profile|goroutine|allocs] [--seconds N] [-o FILE]
+                                                           Fetch live guest runner Go pprof profile
+          micropod telemetry flamegraph [--target vmm|runner] [--seconds N] [-o FILE]
+                                                           Sample live VMM (/usr/bin/sample) or guest runner CPU
+          micropod telemetry proxy                         Show built-in Go/npm caching proxy hit-rate stats
         """
 
     static let configAliasHelp = """
@@ -99,6 +109,16 @@ enum TelemetryCommands {
                 return try await handleMetrics(rest, environment: environment, worker: worker)
             case "trace", "tracing":
                 return try handleTrace(rest, worker: worker)
+            case "ebpf":
+                return try handleEBPF(rest, worker: worker)
+            case "pprof", "profile":
+                return try handlePprof(rest, worker: worker)
+            case "flamegraph", "flamechart":
+                return try handleFlamegraph(rest, worker: worker)
+            case "proxy", "depproxy":
+                let data = try worker.depproxyStats()
+                print(String(decoding: data, as: UTF8.self), terminator: "")
+                return ExitCode.ok
             default:
                 FileHandle.standardError.write(
                     Data("micropod telemetry: unknown command '\(command)' — run `micropod telemetry --help`\n".utf8))
@@ -480,6 +500,157 @@ enum TelemetryCommands {
                     (msg as NSString).utf8String!))
         }
         return report.verdict == .unhealthy ? ExitCode.failure : ExitCode.ok
+    }
+
+    private static func handleEBPF(_ args: [String], worker: CIWorker) throws -> Int32 {
+        let sub = args.first ?? "status"
+        switch sub {
+        case "status", "capabilities", "caps":
+            let data = try worker.ebpfCapabilities()
+            print(String(decoding: data, as: UTF8.self), terminator: "")
+            return ExitCode.ok
+        case "capture", "run":
+            var seconds = 5
+            var includeCPU = false
+            var probes: [String] = []
+            var i = 1
+            while i < args.count {
+                switch args[i] {
+                case "--seconds", "-s":
+                    i += 1
+                    guard i < args.count, let v = Int(args[i]), v >= 1, v <= 60 else {
+                        throw UsageError(
+                            message:
+                                "usage: micropod telemetry ebpf capture [--seconds 1..60] [--cpu-profile] [--probes a,b]"
+                        )
+                    }
+                    seconds = v
+                case "--cpu-profile":
+                    includeCPU = true
+                case "--probes":
+                    i += 1
+                    guard i < args.count else {
+                        throw UsageError(message: "--probes requires a comma-separated list")
+                    }
+                    probes = args[i].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter {
+                        !$0.isEmpty
+                    }
+                default:
+                    throw UsageError(message: "unknown flag '\(args[i])' for `micropod telemetry ebpf capture`")
+                }
+                i += 1
+            }
+            let data = try worker.ebpfCapture(
+                durationSeconds: seconds, probes: probes, includeCPUProfile: includeCPU)
+            print(String(decoding: data, as: UTF8.self), terminator: "")
+            return ExitCode.ok
+        default:
+            throw UsageError(
+                message: "usage: micropod telemetry ebpf [status|capture [--seconds N] [--cpu-profile] [--probes a,b]]")
+        }
+    }
+
+    private static func handlePprof(_ args: [String], worker: CIWorker) throws -> Int32 {
+        var kind = "heap"
+        var seconds = 5
+        var outPath: String?
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            if arg == "--seconds" || arg == "-s" {
+                i += 1
+                guard i < args.count, let v = Int(args[i]), v >= 1, v <= 60 else {
+                    throw UsageError(message: "--seconds must be 1..60")
+                }
+                seconds = v
+            } else if arg == "-o" || arg == "--output" {
+                i += 1
+                guard i < args.count else { throw UsageError(message: "-o requires an output path") }
+                outPath = args[i]
+            } else if !arg.hasPrefix("-") {
+                kind = arg
+            } else {
+                throw UsageError(
+                    message:
+                        "usage: micropod telemetry pprof [heap|profile|goroutine|allocs|block|mutex] [--seconds N] [-o FILE]"
+                )
+            }
+            i += 1
+        }
+        let data = try worker.guestPprof(kind: kind, seconds: seconds)
+        if let outPath {
+            try data.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+            print("Wrote \(data.count) bytes of \(kind) pprof data to \(outPath)")
+        } else {
+            FileHandle.standardOutput.write(data)
+        }
+        return ExitCode.ok
+    }
+
+    private static func handleFlamegraph(_ args: [String], worker: CIWorker) throws -> Int32 {
+        var target = "vmm"
+        var seconds = 5
+        var outPath: String?
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            switch arg {
+            case "--target", "-t":
+                i += 1
+                guard i < args.count else { throw UsageError(message: "--target requires vmm or runner") }
+                target = args[i]
+            case "--seconds", "-s":
+                i += 1
+                guard i < args.count, let v = Int(args[i]), v >= 1, v <= 60 else {
+                    throw UsageError(message: "--seconds must be 1..60")
+                }
+                seconds = v
+            case "-o", "--output":
+                i += 1
+                guard i < args.count else { throw UsageError(message: "-o requires an output path") }
+                outPath = args[i]
+            default:
+                throw UsageError(
+                    message: "usage: micropod telemetry flamegraph [--target vmm|runner] [--seconds N] [-o FILE]")
+            }
+            i += 1
+        }
+        switch target {
+        case "vmm":
+            guard let hv = CIWorker.fetchHypervisorTelemetry(socket: worker.telemetrySocket, timeoutMs: 2000) else {
+                throw MicropodError.message("HVF telemetry socket unreachable at \(worker.telemetrySocket.path)")
+            }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
+            proc.arguments = [String(hv.pid), String(seconds), "1"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else {
+                throw MicropodError.message("`/usr/bin/sample \(hv.pid)` exited \(proc.terminationStatus)")
+            }
+            if let outPath {
+                try data.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+                print("Sampled micropod-vmm pid=\(hv.pid) (\(seconds)s @ 1ms) -> \(outPath)")
+            } else {
+                FileHandle.standardOutput.write(data)
+            }
+            return ExitCode.ok
+        case "runner":
+            let data = try worker.guestPprof(kind: "profile", seconds: seconds)
+            if let outPath {
+                try data.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+                print("Captured guest runner CPU profile (\(seconds)s, \(data.count) bytes) -> \(outPath)")
+            } else {
+                FileHandle.standardOutput.write(data)
+            }
+            return ExitCode.ok
+        default:
+            throw UsageError(message: "unsupported --target '\(target)' (expected vmm or runner)")
+        }
     }
 
     private static func printJSON(_ value: some Encodable) throws {

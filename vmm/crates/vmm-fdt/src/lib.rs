@@ -187,10 +187,10 @@ pub struct VmFdtConfig {
     pub gicr_size: u64,
     pub uart_base: u64,
     pub uart_size: u64,
-    pub uart_spi: u32,   // 0-based SPI (intid - 32)
-    pub rtc_base: u64,   // 0 disables the PL031 RTC node
+    pub uart_spi: u32, // 0-based SPI (intid - 32)
+    pub rtc_base: u64, // 0 disables the PL031 RTC node
     pub rtc_size: u64,
-    pub rtc_spi: u32,    // 0-based SPI (intid - 32)
+    pub rtc_spi: u32, // 0-based SPI (intid - 32)
     pub rng_seed: Vec<u8>,
     pub vtimer_ppi: u32, // 0-based PPI (intid - 16), usually 11 (intid 27)
     pub ptimer_ppi: u32, // 0-based PPI (intid - 16), usually 14 (intid 30)

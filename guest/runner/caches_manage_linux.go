@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -313,67 +312,110 @@ func walkDirUsage(dir string) (diskBytes, logicalBytes, files uint64, lastWritte
 	return
 }
 
+func isGoShardedCacheKind(kind string) bool {
+	return kind == "gobuild" || kind == "golangcilint"
+}
+
 // walkDirUsageCold is walkDirUsage that also sums, when cutoff is set, the
 // bytes of the Go build-cache entries (<shard>/<hex>-a|-d) not used since
 // cutoff, as a live trim counts them (liveTrimGoBuild): an entry viewed
 // reports as copied up by a view of the store is not counted, since a live
 // trim leaves it.
+//
+// Uses dirfd-relative openat + unsorted Readdirnames + unix.Fstatat instead of
+// filepath.WalkDir so cache scans avoid O(N log N) directory sorting,
+// filepath.Join/Clean allocations, and full-path kernel dentry walks.
 func walkDirUsageCold(dir string, cutoff time.Time, viewed func(shard, name string) bool) (diskBytes, logicalBytes, files uint64, lastWritten int64, cold uint64) {
-	coldDir := "" // an executable entry (a directory) that is cold
-	isEntry := func(p string) bool {
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return false
-		}
-		shard, name, ok := strings.Cut(rel, "/")
-		ok = ok && len(shard) == 2 && !strings.Contains(name, "/") && (strings.HasSuffix(name, "-a") || strings.HasSuffix(name, "-d"))
-		return ok && (viewed == nil || !viewed(shard, name))
+	rootFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, 0, 0, 0, 0
 	}
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	hasCutoff := !cutoff.IsZero()
+	var cutoffSec, cutoffNsec int64
+	if hasCutoff {
+		cutoffSec = cutoff.Unix()
+		cutoffNsec = int64(cutoff.Nanosecond())
+	}
+	beforeCutoff := func(st *unix.Stat_t) bool {
+		return st.Mtim.Sec < cutoffSec || (st.Mtim.Sec == cutoffSec && st.Mtim.Nsec < cutoffNsec)
+	}
+	var walkRec func(fd int, depth int, shard string, underCold bool)
+	walkRec = func(fd int, depth int, shard string, underCold bool) {
+		f := os.NewFile(uintptr(fd), "")
+		defer f.Close()
+		names, _ := f.Readdirnames(-1)
+		if len(names) == 0 {
+			return
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			return nil
+		var subDirs []struct {
+			name      string
+			shard     string
+			underCold bool
 		}
-		if d.IsDir() {
-			if !cutoff.IsZero() && isEntry(p) {
-				if info, err := d.Info(); err == nil && info.ModTime().Before(cutoff) {
-					coldDir = p + "/"
+		var st unix.Stat_t
+		for _, name := range names {
+			if unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+				continue
+			}
+			typ := st.Mode & unix.S_IFMT
+			if typ == unix.S_IFLNK {
+				continue
+			}
+			if typ == unix.S_IFDIR {
+				if st.Mtim.Sec > lastWritten {
+					lastWritten = st.Mtim.Sec
+				}
+				childShard := shard
+				if depth == 0 {
+					childShard = name
+				}
+				childCold := underCold
+				if hasCutoff && !childCold && depth == 1 && len(shard) == 2 &&
+					(strings.HasSuffix(name, "-a") || strings.HasSuffix(name, "-d")) &&
+					(viewed == nil || !viewed(shard, name)) && beforeCutoff(&st) {
+					childCold = true
+				}
+				subDirs = append(subDirs, struct {
+					name      string
+					shard     string
+					underCold bool
+				}{name: name, shard: childShard, underCold: childCold})
+				continue
+			}
+			if st.Mtim.Sec > lastWritten {
+				lastWritten = st.Mtim.Sec
+			}
+			files++
+			if st.Size > 0 {
+				logicalBytes += uint64(st.Size)
+			}
+			var size uint64
+			if st.Blocks > 0 {
+				size = uint64(st.Blocks) * 512
+			} else if st.Size > 0 {
+				size = uint64(st.Size)
+			}
+			diskBytes += size
+			if hasCutoff {
+				if underCold {
+					cold += size
+				} else if depth == 1 && len(shard) == 2 &&
+					(strings.HasSuffix(name, "-a") || strings.HasSuffix(name, "-d")) &&
+					(viewed == nil || !viewed(shard, name)) && beforeCutoff(&st) {
+					cold += size
 				}
 			}
-			// A directory's mtime moves when an entry is added or removed,
-			// even where the tool keeps an archive's own file times. The
-			// store's own directory is not counted: an attach creates it, so
-			// a store nothing wrote into would read as written then.
-			if p != dir {
-				if info, err := d.Info(); err == nil {
-					lastWritten = max(lastWritten, info.ModTime().Unix())
-				}
+		}
+		// Recurse after finishing this dir's entries; subdirs open with O_NOFOLLOW.
+		for _, sub := range subDirs {
+			cfd, cerr := unix.Openat(fd, sub.name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			if cerr != nil {
+				continue
 			}
-			return nil
+			walkRec(cfd, depth+1, sub.shard, sub.underCold)
 		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		lastWritten = max(lastWritten, info.ModTime().Unix())
-		files++
-		if info.Size() > 0 {
-			logicalBytes += uint64(info.Size())
-		}
-		var size uint64
-		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Blocks > 0 {
-			size = uint64(st.Blocks) * 512
-		} else if info.Size() > 0 {
-			size = uint64(info.Size())
-		}
-		diskBytes += size
-		if !cutoff.IsZero() && (coldDir != "" && strings.HasPrefix(p, coldDir) || isEntry(p) && info.ModTime().Before(cutoff)) {
-			cold += size
-		}
-		return nil
-	})
+	}
+	walkRec(rootFD, 0, "", false)
 	return diskBytes, logicalBytes, files, lastWritten, cold
 }
 
@@ -475,6 +517,58 @@ func discoverCacheUnits() (map[string][]string, []cacheUnitUsage) {
 		}
 	}
 	return scopes, out
+}
+
+type cacheInspectCall struct {
+	done chan struct{}
+	snap cacheInspection
+}
+
+const cacheInspectStatsTTL = 3 * time.Second
+
+func (s *dockerEngine) invalidateCacheInspect() {
+	s.cacheInspectFlight.mu.Lock()
+	s.cacheInspectFlight.cachedAt = time.Time{}
+	s.cacheInspectFlight.mu.Unlock()
+}
+
+// inspectCachesShared coalesces concurrent HTTP GET /micropod/caches?stats=1
+// walks into a single traversal and serves a short 3s memoized snapshot (unless
+// fresh is true) so periodic UI/Prometheus scrapers do not re-walk hundreds of
+// thousands of cache files every scrape. Sequential callers and janitor passes
+// call inspectCaches directly for fresh post-eviction measurements.
+func (s *dockerEngine) inspectCachesShared(includeStats, fresh bool) cacheInspection {
+	if !includeStats {
+		return s.inspectCaches(false)
+	}
+	now := time.Now()
+	s.cacheInspectFlight.mu.Lock()
+	if !fresh && !s.cacheInspectFlight.cachedAt.IsZero() &&
+		s.cacheInspectFlight.cachedRoot == cacheRoot &&
+		now.Sub(s.cacheInspectFlight.cachedAt) < cacheInspectStatsTTL {
+		snap := s.cacheInspectFlight.cachedSnap
+		s.cacheInspectFlight.mu.Unlock()
+		return snap
+	}
+	if c := s.cacheInspectFlight.call; c != nil {
+		s.cacheInspectFlight.mu.Unlock()
+		<-c.done
+		return c.snap
+	}
+	c := &cacheInspectCall{done: make(chan struct{})}
+	s.cacheInspectFlight.call = c
+	s.cacheInspectFlight.mu.Unlock()
+
+	snap := s.inspectCaches(true)
+	c.snap = snap
+	s.cacheInspectFlight.mu.Lock()
+	s.cacheInspectFlight.call = nil
+	s.cacheInspectFlight.cachedSnap = snap
+	s.cacheInspectFlight.cachedAt = time.Now()
+	s.cacheInspectFlight.cachedRoot = cacheRoot
+	s.cacheInspectFlight.mu.Unlock()
+	close(c.done)
+	return snap
 }
 
 func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
@@ -994,49 +1088,75 @@ func (s *dockerEngine) handleCacheTrim(w http.ResponseWriter, r *http.Request) e
 // batch once ctx has ended (the requester went away or the engine stops).
 func evictPartialGoBuild(ctx context.Context, scope string, guards []string, dir string, targetFree uint64, safetyCutoff time.Time, dryRun bool) (freedBytes, freedFiles uint64) {
 	type shardFile struct {
-		path  string
+		shard uint8
+		name  string
 		mtime int64
 		bytes uint64
 	}
 	var candidates []shardFile
+	top, err := openDirNoFollowPath(dir)
+	if err != nil {
+		return 0, 0
+	}
+	defer top.Close()
+	cutoffNano := int64(0)
+	if !safetyCutoff.IsZero() {
+		cutoffNano = safetyCutoff.UnixNano()
+	}
+	var shardNames [256]string
 	for b := 0; b < 256; b++ {
-		bdir := filepath.Join(dir, fmt.Sprintf("%02x", b))
-		if !realDir(bdir) {
-			continue // never follow a shard a container replaced with a symlink
+		if ctx.Err() != nil {
+			break
 		}
-		entries, err := os.ReadDir(bdir)
+		sname := fmt.Sprintf("%02x", b)
+		shardNames[b] = sname
+		sdir, err := openDirNoFollow(int(top.Fd()), sname, filepath.Join(dir, sname))
 		if err != nil {
+			continue // missing or replaced with a symlink
+		}
+		// Readdirnames avoids os.ReadDir's alphabetical string sort (we sort
+		// by mtime below) and Fstatat avoids full path resolution per file.
+		names, err := sdir.Readdirnames(-1)
+		if err != nil {
+			sdir.Close()
 			continue
 		}
-		for _, e := range entries {
-			if e.IsDir() || e.Type()&fs.ModeSymlink != 0 {
+		sfd := int(sdir.Fd())
+		for _, name := range names {
+			var st unix.Stat_t
+			if unix.Fstatat(sfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
 				continue
 			}
-			info, err := e.Info()
-			if err != nil {
+			if st.Mode&unix.S_IFMT != unix.S_IFREG {
 				continue
 			}
-			if !safetyCutoff.IsZero() && info.ModTime().After(safetyCutoff) {
+			mt := st.Mtim.Nano()
+			if cutoffNano != 0 && mt > cutoffNano {
 				continue
 			}
 			var sz uint64
-			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Blocks > 0 {
+			if st.Blocks > 0 {
 				sz = uint64(st.Blocks) * 512
-			} else if info.Size() > 0 {
-				sz = uint64(info.Size())
+			} else if st.Size > 0 {
+				sz = uint64(st.Size)
 			}
 			candidates = append(candidates, shardFile{
-				path:  filepath.Join(bdir, e.Name()),
-				mtime: info.ModTime().UnixNano(),
+				shard: uint8(b),
+				name:  name,
+				mtime: mt,
 				bytes: sz,
 			})
 		}
+		sdir.Close()
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].mtime != candidates[j].mtime {
 			return candidates[i].mtime < candidates[j].mtime
 		}
-		return candidates[i].path < candidates[j].path
+		if candidates[i].shard != candidates[j].shard {
+			return candidates[i].shard < candidates[j].shard
+		}
+		return candidates[i].name < candidates[j].name
 	})
 	// To its target (all of them for none), in batches that hold the locks
 	// for at most janitorBatchHold each, until ctx ends: the caller's time
@@ -1064,22 +1184,48 @@ func evictPartialGoBuild(ctx context.Context, scope string, guards []string, dir
 			closeMounts(locks)
 			break
 		}
+		// Cache verified open shard directory FDs within this lock batch so
+		// each shard is opened with O_DIRECTORY|O_NOFOLLOW at most once per
+		// batch instead of calling os.Lstat(filepath.Dir(...)) per file.
+		var batchFds [256]*os.File
+		var batchBad [256]bool
 		deadline := time.Now().Add(janitorBatchHold)
 		for next < len(candidates) && !done() && time.Now().Before(deadline) {
 			c := candidates[next]
 			next++
-			// Go refreshes the mtime of an entry it reuses: one used since
-			// the scan is hot again. The shard is checked again under the
-			// locks, where no container can change the store.
-			info, err := os.Lstat(c.path)
-			if err != nil || !info.Mode().IsRegular() || (!safetyCutoff.IsZero() && info.ModTime().After(safetyCutoff)) || !realDir(filepath.Dir(c.path)) {
+			if batchBad[c.shard] {
 				continue
 			}
-			if err := os.Remove(c.path); err != nil {
+			sdir := batchFds[c.shard]
+			if sdir == nil {
+				sname := shardNames[c.shard]
+				var oerr error
+				sdir, oerr = openDirNoFollow(int(top.Fd()), sname, filepath.Join(dir, sname))
+				if oerr != nil {
+					batchBad[c.shard] = true
+					continue
+				}
+				batchFds[c.shard] = sdir
+			}
+			sfd := int(sdir.Fd())
+			// Go refreshes the mtime of an entry it reuses: one used since
+			// the scan is hot again. Verify again under the locks via Fstatat.
+			var st unix.Stat_t
+			if unix.Fstatat(sfd, c.name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil ||
+				st.Mode&unix.S_IFMT != unix.S_IFREG ||
+				(cutoffNano != 0 && st.Mtim.Nano() > cutoffNano) {
+				continue
+			}
+			if unix.Unlinkat(sfd, c.name, 0) != nil {
 				continue
 			}
 			freedBytes += c.bytes
 			freedFiles++
+		}
+		for _, f := range batchFds {
+			if f != nil {
+				f.Close()
+			}
 		}
 		closeMounts(locks)
 		if next < len(candidates) && !done() {
@@ -1189,6 +1335,7 @@ func evictWholeUnit(scope, kind string, uid *uint32, unit string) (string, error
 // do not count); within that a trim runs to its target, in batches, until ctx
 // ends (the janitor's time budget).
 func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, maintWait time.Duration) (cachePruneResult, error) {
+	defer s.invalidateCacheInspect()
 	now := time.Now()
 	reason := req.Reason
 	if reason == "" {
@@ -1400,7 +1547,14 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		}
 		return h
 	}
-	tried := map[string]bool{}
+	// triedFinal marks units definitively settled for this pass (evicted whole,
+	// protected, dirty, in-use exhausted). triedCut records the newest partial
+	// trim cutoff already exhausted for a unit so Step 2's conservative 24h
+	// liveCutoff never poisons Steps 3/4 from retrying with 10m safetyCutoff
+	// under disk/budget pressure.
+	triedFinal := map[string]bool{}
+	triedCut := map[string]time.Time{}
+	capSkipped := map[string]bool{}
 	counted := map[string]bool{} // units holding bytes evicted or trimmed
 	actionAt := map[string]int{} // a unit's trim action, which later trims add to
 	remaining := snap.Totals.TotalBytes
@@ -1440,7 +1594,8 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	// retry lets a later step take more of a unit a trim met its target in.
 	retry := func(key string, fb, trim uint64) {
 		if trim > 0 && fb >= trim {
-			delete(tried, key)
+			delete(triedFinal, key)
+			delete(triedCut, key)
 		}
 	}
 
@@ -1511,21 +1666,26 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		return 0
 	}
 
-	// evict takes one unit: whole, or, for a Go build cache under a
-	// budget, cap or free-space target, its oldest entries up to trim bytes
-	// (and only its cold entries while it is in use). It returns the bytes
-	// it freed.
+	// evict takes one unit: whole, or, for a sharded Go/golangci-lint build
+	// cache (or real L0 gomod/npm store) under a budget, cap or free-space
+	// target, its oldest entries up to trim bytes (and only its cold entries
+	// while it is in use). It returns the bytes it freed.
 	evict := func(u cacheUnitUsage, reason string, whole bool, trim uint64, cut time.Time, nothingWhy string) uint64 {
 		key := u.Scope + "/" + u.Unit
-		if tried[key] || stop {
+		if triedFinal[key] || stop {
 			return 0
+		}
+		if prevCut, ok := triedCut[key]; ok {
+			if !whole && !cut.IsZero() && !cut.After(prevCut) {
+				return 0
+			}
 		}
 		if ctx.Err() != nil {
 			stop = true
 			return 0
 		}
 		if p, pwhy := evp.protected(u.Scope); p {
-			tried[key] = true
+			triedFinal[key] = true
 			res.SkippedProtected++
 			skipped(u, "skipped-protected", pinProtected, "protected by "+pwhy, u.Bytes)
 			hold(u.Scope).PolicyProtectedBytes += u.Bytes
@@ -1535,7 +1695,6 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 			res.CapReached, stop = true, true
 			return 0
 		}
-		tried[key] = true
 		// Rule 1: Never evict in-flight. Acquire non-blocking LOCK_EX before
 		// touching, on the unit and on every lock whose holder could write
 		// into its directory (a legacy alias volume's kind-wide pin covers
@@ -1545,8 +1704,10 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		locks, err := lockCacheUnits(u.Scope, guards)
 		if err != nil {
 			if errors.Is(err, unix.EWOULDBLOCK) {
+				triedFinal[key] = true
 				return inUse(u, reason, trim)
 			}
+			triedFinal[key] = true
 			return 0
 		}
 		// Rule 1b: Never a unit the crash fence still has marked dirty (the
@@ -1555,6 +1716,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		// one of these locks, so none can appear while they are held here.
 		if marks := markedGuards(u.Scope, guards); len(marks) > 0 {
 			closeMounts(locks)
+			triedFinal[key] = true
 			// These locks were free, so every writer of a mark is gone. One
 			// killed before its release, or a scheduler job whose single
 			// clear attempt failed, left its mark with nobody queued to
@@ -1580,13 +1742,18 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 			cachePruneHook(u.Scope, u.Unit)
 		}
 
-		// Rule 5: Partial mtime-ordered eviction for Go build cache under budget
-		// pressure avoids all-or-nothing cold rebuilds. It re-takes the locks
-		// for each batch of removals (evictPartialGoBuild).
-		if u.Kind == "gobuild" && partialGoBuild && !whole {
+		// Rule 5: Partial mtime-ordered eviction for Go / golangci-lint build
+		// caches under budget pressure avoids all-or-nothing cold rebuilds. It
+		// re-takes the locks for each batch of removals (evictPartialGoBuild).
+		if isGoShardedCacheKind(u.Kind) && partialGoBuild && !whole {
 			closeMounts(locks)
 			fb, ff := evictPartialGoBuild(ctx, u.Scope, guards, filepath.Join(cacheRoot, u.Path), trim, cut, req.DryRun)
 			if ff == 0 {
+				if cut.IsZero() {
+					triedFinal[key] = true
+				} else if prev, ok := triedCut[key]; !ok || cut.After(prev) {
+					triedCut[key] = cut
+				}
 				if nothingWhy != "" {
 					skipped(u, "skipped-recent", pinRecent, nothingWhy, u.Bytes)
 				}
@@ -1602,8 +1769,57 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 				s.metrics.cache.recordEvicted(cacheEvictionRecord{Unix: now.Unix(), Scope: u.Scope, Unit: u.Unit, Bytes: fb, Files: ff, Reason: reason, Partial: true})
 			}
 			addAction(cachePruneAction{Scope: u.Scope, Unit: u.Unit, Action: act, Files: ff, Bytes: fb, Reason: reason})
-			retry(key, fb, trim)
+			if trim > 0 && fb >= trim {
+				retry(key, fb, trim)
+			} else if cut.IsZero() {
+				triedFinal[key] = true
+			} else if prev, ok := triedCut[key]; !ok || cut.After(prev) {
+				triedCut[key] = cut
+			}
 			return fb
+		}
+
+		// Rule 5b: Partial LRU eviction for real L0 gomod/npm stores trims
+		// oldest module versions or cacache entries instead of wiping the
+		// entire shared store. Synthetic stores without real L0 layout fall
+		// through to whole-unit eviction.
+		if (u.Kind == "gomod" || u.Kind == "npm") && partialGoBuild && !whole && trim > 0 {
+			storeDir := filepath.Join(cacheRoot, u.Path)
+			if hasPartialL0Layout(u.Kind, storeDir) {
+				closeMounts(locks)
+				fb, ff := evictPartialL0(ctx, u.Kind, u.Scope, guards, storeDir, trim, cut, req.DryRun)
+				if ff > 0 {
+					count(key)
+					res.FreedBytes += fb
+					res.FreedFiles += ff
+					act := "partial-evicted"
+					if req.DryRun {
+						act = "would-partial-evict"
+					} else {
+						s.metrics.cache.recordEvicted(cacheEvictionRecord{Unix: now.Unix(), Scope: u.Scope, Unit: u.Unit, Bytes: fb, Files: ff, Reason: reason, Partial: true})
+					}
+					addAction(cachePruneAction{Scope: u.Scope, Unit: u.Unit, Action: act, Files: ff, Bytes: fb, Reason: reason})
+					if fb >= trim {
+						retry(key, fb, trim)
+					} else if cut.IsZero() {
+						triedFinal[key] = true
+					} else if prev, ok := triedCut[key]; !ok || cut.After(prev) {
+						triedCut[key] = cut
+					}
+					return fb
+				}
+				// Nothing old enough in L0 layout; record cutoff and avoid
+				// wiping the entire shared store when hot entries remain.
+				if cut.IsZero() {
+					triedFinal[key] = true
+				} else if prev, ok := triedCut[key]; !ok || cut.After(prev) {
+					triedCut[key] = cut
+				}
+				if nothingWhy != "" {
+					skipped(u, "skipped-recent", pinRecent, nothingWhy, u.Bytes)
+				}
+				return 0
+			}
 		}
 
 		// A janitor pass's later rounds decide from its first round's
@@ -1612,9 +1828,11 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		// unit's locks, so no start can use it after.
 		if !explicitWipe && unitLastUsed(u.Scope, u.Unit) > u.LastUsedUnix {
 			closeMounts(locks)
+			triedFinal[key] = true
 			skipped(u, "skipped-recent", pinRecent, "used since this pass measured it", u.Bytes)
 			return 0
 		}
+		triedFinal[key] = true
 		act := "would-evict"
 		if req.DryRun {
 			closeMounts(locks)
@@ -1704,32 +1922,39 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 				}
 				mustFree := freed < need
 				switch {
-				case u.Kind == "gobuild" && !u.InUse && u.LastUsedUnix >= liveCutoff.Unix():
+				case isGoShardedCacheKind(u.Kind) && !mustFree && !u.InUse && u.LastUsedUnix >= liveCutoff.Unix():
 					// Released within the idle age: a reader's view marked
 					// what it used in its own upper only (its exit copies
 					// that into the store, copyViewUseTimes, but not what a
 					// view of an older engine or a crash left), so no entry
 					// counts as unused for the idle age before the unit
-					// itself has been idle that long.
+					// itself has been idle that long. Only skip when not
+					// actively forced to free space; never poison triedFinal.
 					key := u.Scope + "/" + u.Unit
-					if !tried[key] {
-						tried[key] = true
+					if !triedFinal[key] && !capSkipped[key] {
+						capSkipped[key] = true
 						skipped(u, "skipped-recent", pinRecent, fmt.Sprintf(
 							"over its %s cap, but released within the idle age (%s): its entries count as used until it has been idle that long",
 							gibs(cap), shortDuration(liveIdle)), u.Bytes)
 					}
-				case u.Kind == "gobuild":
+				case isGoShardedCacheKind(u.Kind):
 					// In use, evict hands it to live trim (inUse); idle, its
-					// partial trim takes only entries unused for the idle age.
-					took(u, evict(u, why(evictReasonCap), false, trim, liveCutoff, fmt.Sprintf(
-						"over its %s cap, but every entry left was used within the idle age (%s): the cap waits, and only a pass that must free space trims it further",
-						gibs(cap), shortDuration(liveIdle))))
+					// partial trim takes entries unused for the idle age first
+					// (if mustFree and liveCutoff is insufficient, Steps 3/4
+					// retry with the shorter safetyCutoff).
+					nothingWhy := ""
+					if !mustFree {
+						nothingWhy = fmt.Sprintf(
+							"over its %s cap, but every entry left was used within the idle age (%s): the cap waits, and only a pass that must free space trims it further",
+							gibs(cap), shortDuration(liveIdle))
+					}
+					took(u, evict(u, why(evictReasonCap), false, trim, liveCutoff, nothingWhy))
 				case mustFree || u.LastUsedUnix > 0 && u.LastUsedUnix < capIdleCutoff:
 					took(u, evict(u, why(evictReasonCap), false, trim, safetyCutoff, ""))
 				default:
 					key := u.Scope + "/" + u.Unit
-					if !tried[key] {
-						tried[key] = true
+					if !triedFinal[key] && !capSkipped[key] {
+						capSkipped[key] = true
 						skipped(u, "skipped-recent", pinRecent, fmt.Sprintf(
 							"over its %s cap, but used within %s (eviction.capIdleSeconds): evicted whole only once idle that long, or when a pass must free space",
 							gibs(cap), shortDuration(evp.capIdle())), u.Bytes)
@@ -1788,8 +2013,8 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 				break
 			}
 			if over && scopeBytes[u.Scope] <= share {
-				if key := u.Scope + "/" + u.Unit; !tried[key] && u.Bytes > 0 {
-					tried[key] = true
+				if key := u.Scope + "/" + u.Unit; !triedFinal[key] && u.Bytes > 0 {
+					triedFinal[key] = true
 					hold(u.Scope).ProtectedBytes += u.Bytes
 				}
 				continue

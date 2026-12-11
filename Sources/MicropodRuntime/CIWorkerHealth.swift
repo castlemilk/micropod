@@ -46,6 +46,11 @@ extension CIWorker {
         public let publishedConns: UInt64
         public let mmioExits: UInt64
         public let wfiExits: UInt64
+        public var vtimerExits: UInt64? = nil
+        public var psciExits: UInt64? = nil
+        public var sysregExits: UInt64? = nil
+        public var balloonFaultExits: UInt64? = nil
+        public var canceledExits: UInt64? = nil
         public let tracingEnabled: Bool?
         public let sampledUnixSecs: UInt64
         /// The published ports' flow table (a VMM before it sends none):
@@ -311,6 +316,13 @@ extension CIWorker {
         public let message: String?
     }
 
+    public struct PhaseHistogram: Codable, Sendable, Equatable {
+        public let leMs: [String: UInt64]
+        public let count: UInt64
+        public let totalMs: Int64
+        public let maxMs: Int64
+    }
+
     public struct RuntimeEngineMetrics: Codable, Sendable {
         public let containersCreated: UInt64
         public let runsFinished: UInt64
@@ -339,6 +351,16 @@ extension CIWorker {
         public let cacheEvictedBytes: UInt64?
         public let cacheLastSweepUnix: Int64?
         public let imageLock: ImageLockMetrics?
+        public var startMsHistogram: PhaseHistogram? = nil
+        public var teardownMsHistogram: PhaseHistogram? = nil
+        public var depproxyRequests: UInt64? = nil
+        public var depproxyGoHits: UInt64? = nil
+        public var depproxyGoExistingCacheHits: UInt64? = nil
+        public var depproxyGoMisses: UInt64? = nil
+        public var depproxyNpmHits: UInt64? = nil
+        public var depproxyNpmExistingCacheHits: UInt64? = nil
+        public var depproxyNpmMisses: UInt64? = nil
+        public var depproxyBytesSaved: UInt64? = nil
 
         public init(
             containersCreated: UInt64, runsFinished: UInt64, runtimeFailures: UInt64,
@@ -475,14 +497,16 @@ extension CIWorker {
         public let nativeOCI: NativeOCIMetrics?
     }
 
-    /// Perform a live HTTP/1.1 request over the VMM's owner-only Unix telemetry socket (zero metric files!).
+    /// Perform a live HTTP/1.1 request over a Unix socket (VMM telemetry or guest Docker API).
     static func queryUnixHTTP(
-        socketPath: String, method: String = "GET", path: String, timeoutMs: Int = 2000
+        socketPath: String, method: String = "GET", path: String, body: Data? = nil, timeoutMs: Int = 2000
     ) -> Data? {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
 
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         var tv = timeval(tv_sec: timeoutMs / 1000, tv_usec: Int32((timeoutMs % 1000) * 1000))
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -505,13 +529,30 @@ extension CIWorker {
         }
         guard connectRC == 0 else { return nil }
 
-        let extraHeader = method == "POST" ? "Content-Length: 0\r\n" : ""
-        let req = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\n\(extraHeader)Connection: close\r\n\r\n"
-        let reqBytes = Array(req.utf8)
-        let written = reqBytes.withUnsafeBytes { buf in
-            Darwin.send(fd, buf.baseAddress, buf.count, 0)
+        let bodyLen = body?.count ?? 0
+        var extraHeader = ""
+        if method == "POST" || bodyLen > 0 {
+            if bodyLen > 0 {
+                extraHeader += "Content-Type: application/json\r\n"
+            }
+            extraHeader += "Content-Length: \(bodyLen)\r\n"
         }
-        guard written == reqBytes.count else { return nil }
+        let req = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\n\(extraHeader)Connection: close\r\n\r\n"
+        var reqData = Data(req.utf8)
+        if let body, !body.isEmpty {
+            reqData.append(body)
+        }
+        let ok = reqData.withUnsafeBytes { buf -> Bool in
+            var sent = 0
+            while sent < buf.count {
+                let n = Darwin.send(fd, buf.baseAddress! + sent, buf.count - sent, 0)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { return false }
+                sent += n
+            }
+            return true
+        }
+        guard ok else { return nil }
 
         var raw = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
@@ -626,7 +667,85 @@ extension CIWorker {
             withJSONObject: ["resourceSpans": mergedResourceSpans], options: [.sortedKeys])
     }
 
-    static func fetchHypervisorTelemetry(socket: URL, timeoutMs: Int = 2000) -> HypervisorTelemetry? {
+    /// Probes guest Linux kernel eBPF, BTF, tracefs, PSI, and cgroup v2 capabilities.
+    public func ebpfCapabilities() throws -> Data {
+        let obs = (try? ObservabilityConfig.load(environment: resourceEnvironment)) ?? ObservabilityConfig()
+        guard
+            let body = Self.queryUnixHTTP(
+                socketPath: dockerSocket.path,
+                method: "GET",
+                path: "/\(Self.apiVersion)/micropod/debug/ebpf/capabilities",
+                timeoutMs: max(obs.health.vmmTimeoutMs, 5000))
+        else {
+            throw MicropodError.message("Guest Docker API socket is unreachable at \(dockerSocket.path)")
+        }
+        return body
+    }
+
+    /// Runs a bounded on-demand eBPF + PSI + schedstat + block + TCP + runtime capture on the guest VM.
+    public func ebpfCapture(
+        durationSeconds: Int = 5, probes: [String] = [], includeCPUProfile: Bool = false
+    ) throws -> Data {
+        let clamped = max(1, min(60, durationSeconds))
+        var payload: [String: Any] = [
+            "duration_seconds": clamped,
+            "include_cpu_profile": includeCPUProfile,
+        ]
+        if !probes.isEmpty {
+            payload["probes"] = probes
+        }
+        let bodyData = try JSONSerialization.data(withJSONObject: payload)
+        guard
+            let resp = Self.queryUnixHTTP(
+                socketPath: dockerSocket.path,
+                method: "POST",
+                path: "/\(Self.apiVersion)/micropod/debug/ebpf/capture",
+                body: bodyData,
+                timeoutMs: (clamped + 15) * 1000)
+        else {
+            throw MicropodError.message("Guest eBPF capture failed or socket unreachable at \(dockerSocket.path)")
+        }
+        return resp
+    }
+
+    /// Fetches an on-demand Go pprof profile (`profile`, `heap`, `goroutine`, `allocs`, `block`, `mutex`) from the guest runner.
+    public func guestPprof(kind: String = "heap", seconds: Int = 5) throws -> Data {
+        let allowed = ["profile", "heap", "goroutine", "allocs", "block", "mutex", "threadcreate"]
+        guard allowed.contains(kind) else {
+            throw MicropodError.message(
+                "unsupported pprof kind '\(kind)' (expected one of: \(allowed.joined(separator: ", ")))")
+        }
+        let clamped = max(1, min(60, seconds))
+        let query = kind == "profile" ? "?seconds=\(clamped)" : ""
+        let timeoutMs = kind == "profile" ? (clamped + 15) * 1000 : 10000
+        guard
+            let resp = Self.queryUnixHTTP(
+                socketPath: dockerSocket.path,
+                method: "GET",
+                path: "/\(Self.apiVersion)/micropod/debug/pprof/\(kind)\(query)",
+                timeoutMs: timeoutMs)
+        else {
+            throw MicropodError.message("Guest pprof endpoint unreachable at \(dockerSocket.path)")
+        }
+        return resp
+    }
+
+    /// Returns live statistics for the built-in Go & npm caching dependency proxy.
+    public func depproxyStats() throws -> Data {
+        let obs = (try? ObservabilityConfig.load(environment: resourceEnvironment)) ?? ObservabilityConfig()
+        guard
+            let resp = Self.queryUnixHTTP(
+                socketPath: dockerSocket.path,
+                method: "GET",
+                path: "/\(Self.apiVersion)/micropod/caches/proxy/stats",
+                timeoutMs: max(obs.health.vmmTimeoutMs, 5000))
+        else {
+            throw MicropodError.message("Guest depproxy stats unreachable at \(dockerSocket.path)")
+        }
+        return resp
+    }
+
+    public static func fetchHypervisorTelemetry(socket: URL, timeoutMs: Int = 2000) -> HypervisorTelemetry? {
         guard let body = queryUnixHTTP(socketPath: socket.path, path: "/healthz", timeoutMs: timeoutMs) else {
             return nil
         }
@@ -1775,6 +1894,66 @@ extension CIWorker {
                     "# HELP micropod_cache_evicted_bytes_total Cumulative cache bytes freed by eviction sweeps.")
                 lines.append("# TYPE micropod_cache_evicted_bytes_total counter")
                 lines.append("micropod_cache_evicted_bytes_total{worker=\"\(workerLabel)\"} \(evictedBytes)")
+            }
+            func appendPhaseHistogram(_ name: String, help: String, hist: PhaseHistogram) {
+                lines.append("# HELP \(name) \(help)")
+                lines.append("# TYPE \(name) histogram")
+                let ordered = hist.leMs.keys.sorted { a, b in
+                    if a == "+Inf" { return false }
+                    if b == "+Inf" { return true }
+                    return (Int64(a) ?? .max) < (Int64(b) ?? .max)
+                }
+                for bound in ordered {
+                    if let count = hist.leMs[bound] {
+                        lines.append("\(name)_bucket{worker=\"\(workerLabel)\",le=\"\(bound)\"} \(count)")
+                    }
+                }
+                lines.append("\(name)_sum{worker=\"\(workerLabel)\"} \(hist.totalMs)")
+                lines.append("\(name)_count{worker=\"\(workerLabel)\"} \(hist.count)")
+            }
+            if let sh = re.startMsHistogram, sh.count > 0 {
+                appendPhaseHistogram(
+                    "micropod_container_start_duration_milliseconds",
+                    help: "Container start latency histogram in milliseconds.",
+                    hist: sh)
+            }
+            if let th = re.teardownMsHistogram, th.count > 0 {
+                appendPhaseHistogram(
+                    "micropod_container_teardown_duration_milliseconds",
+                    help: "Container teardown latency histogram in milliseconds.",
+                    hist: th)
+            }
+            if let dpReqs = re.depproxyRequests {
+                lines.append("# HELP micropod_depproxy_requests_total Built-in Go/npm caching proxy requests.")
+                lines.append("# TYPE micropod_depproxy_requests_total counter")
+                lines.append("micropod_depproxy_requests_total{worker=\"\(workerLabel)\"} \(dpReqs)")
+                lines.append(
+                    "# HELP micropod_depproxy_cache_outcomes_total Built-in proxy cache hits/misses by ecosystem.")
+                lines.append("# TYPE micropod_depproxy_cache_outcomes_total counter")
+                lines.append(
+                    "micropod_depproxy_cache_outcomes_total{worker=\"\(workerLabel)\",ecosystem=\"go\",outcome=\"hit\"} \(re.depproxyGoHits ?? 0)"
+                )
+                lines.append(
+                    "micropod_depproxy_cache_outcomes_total{worker=\"\(workerLabel)\",ecosystem=\"go\",outcome=\"existing_cache_hit\"} \(re.depproxyGoExistingCacheHits ?? 0)"
+                )
+                lines.append(
+                    "micropod_depproxy_cache_outcomes_total{worker=\"\(workerLabel)\",ecosystem=\"go\",outcome=\"miss\"} \(re.depproxyGoMisses ?? 0)"
+                )
+                lines.append(
+                    "micropod_depproxy_cache_outcomes_total{worker=\"\(workerLabel)\",ecosystem=\"npm\",outcome=\"hit\"} \(re.depproxyNpmHits ?? 0)"
+                )
+                lines.append(
+                    "micropod_depproxy_cache_outcomes_total{worker=\"\(workerLabel)\",ecosystem=\"npm\",outcome=\"existing_cache_hit\"} \(re.depproxyNpmExistingCacheHits ?? 0)"
+                )
+                lines.append(
+                    "micropod_depproxy_cache_outcomes_total{worker=\"\(workerLabel)\",ecosystem=\"npm\",outcome=\"miss\"} \(re.depproxyNpmMisses ?? 0)"
+                )
+                lines.append(
+                    "# HELP micropod_depproxy_bytes_saved_total Bytes served from local caches by built-in Go/npm proxy."
+                )
+                lines.append("# TYPE micropod_depproxy_bytes_saved_total counter")
+                lines.append(
+                    "micropod_depproxy_bytes_saved_total{worker=\"\(workerLabel)\"} \(re.depproxyBytesSaved ?? 0)")
             }
         }
 

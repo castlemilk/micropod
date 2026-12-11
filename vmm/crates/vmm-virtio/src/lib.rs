@@ -11,7 +11,7 @@ pub mod vsock;
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,12 +39,14 @@ unsafe extern "C" {
 }
 
 /// Thread-safe level-triggered GICv3 SPI interrupt line for a Virtio-MMIO device.
-/// Serializes ISR updates with `hv_gic_set_spi` so background I/O threads and vCPU
-/// interrupt acknowledgments can never race and lose a level-triggered SPI.
+/// Mirrors the ISR bitmask in an `AtomicU32` so vCPU `InterruptStatus` reads
+/// (`0x060`) and worker already-asserted `raise_used_buffer()` calls run
+/// completely lock-free, taking the mutex only on actual GIC SPI edge changes.
 #[derive(Clone)]
 pub struct IrqLine {
     pub spi_intid: u32,
     isr: Arc<Mutex<u32>>,
+    isr_atomic: Arc<AtomicU32>,
 }
 
 impl IrqLine {
@@ -52,14 +54,21 @@ impl IrqLine {
         Self {
             spi_intid,
             isr: Arc::new(Mutex::new(0)),
+            isr_atomic: Arc::new(AtomicU32::new(0)),
         }
     }
 
     #[inline]
     pub fn raise_used_buffer(&self) {
+        // Lock-free fast path: skip mutex + HVF trap when bit 0 is already set.
+        if (self.isr_atomic.load(Ordering::Acquire) & 1) != 0 {
+            return;
+        }
         let mut g = self.isr.lock().unwrap();
         let prev = *g;
-        *g |= 1;
+        let next = prev | 1;
+        *g = next;
+        self.isr_atomic.store(next, Ordering::Release);
         // Level-triggered SPI: skip the HVF trap when the line is already asserted.
         if prev == 0 {
             let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, true) };
@@ -68,9 +77,14 @@ impl IrqLine {
 
     #[inline]
     pub fn raise_config_change(&self) {
+        if (self.isr_atomic.load(Ordering::Acquire) & 2) != 0 {
+            return;
+        }
         let mut g = self.isr.lock().unwrap();
         let prev = *g;
-        *g |= 2;
+        let next = prev | 2;
+        *g = next;
+        self.isr_atomic.store(next, Ordering::Release);
         if prev == 0 {
             let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, true) };
         }
@@ -78,15 +92,16 @@ impl IrqLine {
 
     #[inline]
     pub fn status(&self) -> u32 {
-        *self.isr.lock().unwrap()
+        self.isr_atomic.load(Ordering::Acquire)
     }
 
     #[inline]
     pub fn ack(&self, bits: u32) {
         let mut g = self.isr.lock().unwrap();
         let prev = *g;
-        *g &= !bits;
-        let next = *g;
+        let next = prev & !bits;
+        *g = next;
+        self.isr_atomic.store(next, Ordering::Release);
         if (prev != 0) != (next != 0) {
             let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, next != 0) };
         }
@@ -97,6 +112,7 @@ impl IrqLine {
         let mut g = self.isr.lock().unwrap();
         let prev = *g;
         *g = 0;
+        self.isr_atomic.store(0, Ordering::Release);
         if prev != 0 {
             let _ = unsafe { hvf_sys::hv_gic_set_spi(self.spi_intid, false) };
         }
@@ -106,7 +122,9 @@ impl IrqLine {
     /// (whose distributor/redistributor state is restored directly via `hv_gic_set_state`).
     #[inline]
     pub fn set_isr_silent(&self, val: u32) {
-        *self.isr.lock().unwrap() = val;
+        let mut g = self.isr.lock().unwrap();
+        *g = val;
+        self.isr_atomic.store(val, Ordering::Release);
     }
 }
 
@@ -445,12 +463,12 @@ impl VirtQueue {
         if !self.ready || self.size == 0 {
             return None;
         }
-        // ARM64 Acquire load of avail->idx MUST precede reading avail->ring[] and desc[]!
+        // ARM64 Acquire load (ldarh) of avail->idx already orders subsequent
+        // reads of avail->ring[] and desc[]; no extra dmb ishld fence needed.
         let avail_idx = mem.read_u16_acquire(self.avail_addr + 2)?;
         if avail_idx == self.next_avail {
             return None;
         }
-        std::sync::atomic::fence(Ordering::Acquire);
         let ring_slot = (self.next_avail % self.size) as u64;
         let head = mem.read_u16(self.avail_addr + 4 + ring_slot * 2)?;
         self.next_avail = self.next_avail.wrapping_add(1);
@@ -1074,6 +1092,7 @@ impl BlkMetrics {
         self.flush_sync_hist[bucket].fetch_add(1, Ordering::Relaxed);
     }
 
+    #[allow(dead_code)]
     fn record_request(sizes: &[AtomicU64], bytes: u64) {
         let bucket = BLK_REQUEST_BYTES_BOUNDS.partition_point(|&bound| bound < bytes);
         sizes[bucket].fetch_add(1, Ordering::Relaxed);
@@ -1351,6 +1370,8 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
             let mut batch_read_bytes = 0u64;
             let mut batch_write_ops = 0u64;
             let mut batch_write_bytes = 0u64;
+            let mut local_read_sizes = [0u64; BLK_REQUEST_BYTES_BOUNDS.len() + 1];
+            let mut local_write_sizes = [0u64; BLK_REQUEST_BYTES_BOUNDS.len() + 1];
             pending_flushes.clear();
 
             while let Some(head) = q.pop_into(&mem, &mut bufs) {
@@ -1432,7 +1453,9 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                             }
                             batch_read_ops += 1;
                             batch_read_bytes += total;
-                            BlkMetrics::record_request(&shared.metrics.read_sizes, total);
+                            let bucket =
+                                BLK_REQUEST_BYTES_BOUNDS.partition_point(|&bound| bound < total);
+                            local_read_sizes[bucket] += 1;
                         }
                         VIRTIO_BLK_T_OUT if status == 0 => {
                             if shared.read_only {
@@ -1486,10 +1509,11 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                         }
                                     }
                                 }
-                                shared.write_epoch.fetch_add(1, Ordering::Release);
                                 batch_write_ops += 1;
                                 batch_write_bytes += total;
-                                BlkMetrics::record_request(&shared.metrics.write_sizes, total);
+                                let bucket = BLK_REQUEST_BYTES_BOUNDS
+                                    .partition_point(|&bound| bound < total);
+                                local_write_sizes[bucket] += 1;
                             }
                         }
                         VIRTIO_BLK_T_FLUSH if status == 0 => {
@@ -1630,6 +1654,12 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                 used_any = true;
             }
 
+            if batch_write_ops > 0 {
+                // Publish one write_epoch advance per batch BEFORE running any
+                // coalesced flush barrier in this batch.
+                shared.write_epoch.fetch_add(1, Ordering::Release);
+            }
+
             if !pending_flushes.is_empty() {
                 // One host sync answers every flush of the batch: each was
                 // submitted after the writes it covers had completed. Sibling
@@ -1674,6 +1704,11 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                     .metrics
                     .read_bytes
                     .fetch_add(batch_read_bytes, Ordering::Relaxed);
+                for (i, &c) in local_read_sizes.iter().enumerate() {
+                    if c > 0 {
+                        shared.metrics.read_sizes[i].fetch_add(c, Ordering::Relaxed);
+                    }
+                }
             }
             if batch_write_ops > 0 {
                 shared
@@ -1684,6 +1719,11 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                     .metrics
                     .write_bytes
                     .fetch_add(batch_write_bytes, Ordering::Relaxed);
+                for (i, &c) in local_write_sizes.iter().enumerate() {
+                    if c > 0 {
+                        shared.metrics.write_sizes[i].fetch_add(c, Ordering::Relaxed);
+                    }
+                }
             }
 
             if used_any {
@@ -2098,7 +2138,9 @@ fn run_balloon_loop(shared: Arc<BalloonShared>) {
             for (lq_slot, sq_slot) in local_qs.iter_mut().zip(st.queues.iter()) {
                 match (lq_slot.as_mut(), sq_slot.as_ref()) {
                     (Some(lq), Some(sq)) => {
-                        if lq.desc_addr != sq.desc_addr || lq.avail_addr != sq.avail_addr || !lq.ready
+                        if lq.desc_addr != sq.desc_addr
+                            || lq.avail_addr != sq.avail_addr
+                            || !lq.ready
                         {
                             *lq = sq.clone();
                         } else {
@@ -2118,6 +2160,12 @@ fn run_balloon_loop(shared: Arc<BalloonShared>) {
             continue;
         };
 
+        for q in local_qs.iter().flatten() {
+            if q.ready {
+                q.set_no_notify(&mem, true);
+            }
+        }
+        let mut q2_completions: Vec<(u16, u32)> = Vec::with_capacity(64);
         loop {
             if shared.shutdown.load(Ordering::Acquire) || shared.paused.load(Ordering::Acquire) {
                 for q in local_qs.iter().flatten() {
@@ -2188,37 +2236,52 @@ fn run_balloon_loop(shared: Arc<BalloonShared>) {
                 }
             }
 
-            // Queue 2: Free-page reporting (coalesce scatter-gather extents before Stage-2 unmap/remap)
+            // Queue 2: Free-page reporting — batch-coalesce ranges across ALL
+            // available descriptor chains before calling Stage-2 unmap/remap so
+            // contiguous free regions produce one Stage-2 TLB shootdown instead
+            // of one per descriptor chain.
             if let Some(q) = local_qs[2].as_mut()
                 && q.ready
                 && q.has_avail(&mem)
             {
                 let old_used = q.next_used;
-                let mut any = false;
-                while let Some(head) = q.pop_into(&mem, &mut desc_buf) {
-                    shared.metrics.report_kicks.fetch_add(1, Ordering::Relaxed);
+                ranges.clear();
+                q2_completions.clear();
+                let mut kicks = 0u64;
+                let mut reported = 0u64;
+                for _ in 0..64 {
+                    let Some(head) = q.pop_into(&mem, &mut desc_buf) else {
+                        break;
+                    };
+                    kicks += 1;
                     let mut total_written = 0u32;
-                    ranges.clear();
                     for b in &desc_buf {
                         ranges.push((b.addr, b.len as usize));
-                        shared
-                            .metrics
-                            .reported_ranges
-                            .fetch_add(1, Ordering::Relaxed);
+                        reported += 1;
                         if b.is_write {
                             total_written = total_written.saturating_add(b.len);
                         }
                     }
+                    q2_completions.push((head, total_written));
+                }
+                if !q2_completions.is_empty() {
+                    shared
+                        .metrics
+                        .report_kicks
+                        .fetch_add(kicks, Ordering::Relaxed);
+                    shared
+                        .metrics
+                        .reported_ranges
+                        .fetch_add(reported, Ordering::Relaxed);
                     coalesce_ranges(&mut ranges);
                     for &(addr, len) in &ranges {
-                        shared
-                            .metrics
-                            .record(mem.reclaim_with_scratch(addr, len, &mut mincore_buf));
+                        shared.metrics.record(mem.reclaim_with_scratch(
+                            addr,
+                            len,
+                            &mut mincore_buf,
+                        ));
                     }
-                    q.push_used(&mem, head, total_written);
-                    any = true;
-                }
-                if any {
+                    q.push_used_batch(&mem, &q2_completions);
                     did_work = true;
                     if q.guest_wants_irq_since(&mem, old_used) {
                         want_irq = true;
@@ -3137,8 +3200,7 @@ mod tests {
 
     #[test]
     fn virtio_blk_multi_queue_write_zeroes_and_unique_id() {
-        let path =
-            std::env::temp_dir().join(format!("mp-blk-mq-wz-{}.img", std::process::id()));
+        let path = std::env::temp_dir().join(format!("mp-blk-mq-wz-{}.img", std::process::id()));
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(true)
@@ -3193,7 +3255,14 @@ mod tests {
 
         mem.write_u32(HDR_ID, VIRTIO_BLK_T_GET_ID).unwrap();
         write_desc(DESC, 0, HDR_ID, 16, VIRTQ_DESC_F_NEXT, 1);
-        write_desc(DESC, 1, BUF_ID, 20, VIRTQ_DESC_F_WRITE | VIRTQ_DESC_F_NEXT, 2);
+        write_desc(
+            DESC,
+            1,
+            BUF_ID,
+            20,
+            VIRTQ_DESC_F_WRITE | VIRTQ_DESC_F_NEXT,
+            2,
+        );
         write_desc(DESC, 2, ST_ID, 1, VIRTQ_DESC_F_WRITE, 0);
 
         // Zero unaligned range: sector 1 (offset 512) for 20 sectors (10240 bytes -> crosses 4K hole + edges)
@@ -3250,12 +3319,14 @@ mod tests {
         assert_eq!(ranges, vec![(0x4000_0000, 16384), (0x4001_0000, 16384)]);
 
         let mut backing = vec![0u8; 128 * 1024];
-        let mem = Arc::new(unsafe {
-            GuestMemory::new(backing.as_mut_ptr(), 0x4000_0000, backing.len())
-        });
+        let mem =
+            Arc::new(unsafe { GuestMemory::new(backing.as_mut_ptr(), 0x4000_0000, backing.len()) });
         let metrics = Arc::new(BalloonMetrics::default());
-        let mut dev =
-            VirtioMmioDevice::new(32, mem.clone(), Box::new(VirtioBalloon::new(metrics.clone())));
+        let mut dev = VirtioMmioDevice::new(
+            32,
+            mem.clone(),
+            Box::new(VirtioBalloon::new(metrics.clone())),
+        );
         const BASE: u64 = 0x4000_0000;
         const DESC: u64 = BASE + 0x100;
         const AVAIL: u64 = BASE + 0x200;
