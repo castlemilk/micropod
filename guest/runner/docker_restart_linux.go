@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"math"
 	"net/url"
+	"sync"
 	"time"
 
 	tasks "github.com/containerd/containerd/api/services/tasks/v1"
@@ -18,15 +20,49 @@ import (
 // to a minute, and starts again once a run lasted 10 s. A stop, kill or
 // removal (by its client, its family's cleanup or a prune) is asked for, and
 // no restart follows it; a start clears that. RestartCount counts the
-// restarts and is kept with the record. Unlike dockerd, an engine start does
-// not start the containers whose policy is always: the machine starting
-// again ends the jobs that ran them.
+// restarts and is kept with the record. An engine start, as dockerd's
+// restore, starts again the containers that ran when the engine's machine
+// stopped and whose policy restarts them after that exit (restartInterrupted);
+// a container that had stopped before then stays stopped, whatever its policy.
 
 const (
 	dockerRestartFirst = 100 * time.Millisecond
 	dockerRestartMax   = time.Minute
 	dockerRestartReset = 10 * time.Second
 )
+
+// dockerLostExit is the exit code of a run whose machine stopped under it
+// before the engine recorded its exit: dockerd's for a container whose task
+// containerd no longer has when the daemon restores it (daemon.restore).
+// Never 0: how the process ended is unknown, and it must not read as success.
+const dockerLostExit = 255
+
+// legacyInterruptedFailure is what engines before this one recorded, with
+// phase dead and exit -1, for a run their machine's stop interrupted.
+const legacyInterruptedFailure = "worker restarted before it recorded the process exit"
+
+// restartsAfter reports whether the policy starts a container again after
+// an exit nobody asked for with code exit, once it has restarted it count
+// times: always and unless-stopped do, on-failure[:N] when exit is not 0
+// (and count is below N).
+func (p dockerRestartPolicy) restartsAfter(exit int32, count int) bool {
+	switch p.Name {
+	case "always", "unless-stopped":
+		return true
+	case "on-failure":
+		return exit != 0 && (p.MaximumRetryCount == 0 || count < p.MaximumRetryCount)
+	}
+	return false
+}
+
+// label is the policy as `docker run --restart` names it: always,
+// on-failure:3.
+func (p dockerRestartPolicy) label() string {
+	if p.Name == "on-failure" && p.MaximumRetryCount > 0 {
+		return fmt.Sprintf("%s:%d", p.Name, p.MaximumRetryCount)
+	}
+	return p.Name
+}
 
 // scheduleRestartLocked decides, at c's exit with exit, whether its policy
 // starts it again, and if so when. Call with s.mu held, once the exit is
@@ -37,10 +73,7 @@ func (s *dockerEngine) scheduleRestartLocked(c *dockerContainer, exit int32) {
 	if ran >= dockerRestartReset {
 		c.restartDelay = 0
 	}
-	if p.none() || c.removed || c.Phase != "exited" || c.manualStop || c.Config.HostConfig.AutoRemove || c.restartPending != nil {
-		return
-	}
-	if p.Name == "on-failure" && (exit == 0 || p.MaximumRetryCount > 0 && c.RestartCount >= p.MaximumRetryCount) {
+	if c.removed || c.Phase != "exited" || c.manualStop || c.Config.HostConfig.AutoRemove || c.restartPending != nil || !p.restartsAfter(exit, c.RestartCount) {
 		return
 	}
 	switch {
@@ -52,6 +85,124 @@ func (s *dockerEngine) scheduleRestartLocked(c *dockerContainer, exit int32) {
 	c.restartPending = time.AfterFunc(c.restartDelay, func() { s.restartByPolicy(c) })
 }
 
+// markInterrupted records, at an engine start, that c's run ended with the
+// machine that ran it (recover found it starting or running, with no exit
+// recorded): c is exited with dockerLostExit, as dockerd restores a
+// container whose task is gone, and not dead (dockerd's state for a
+// container whose removal failed), so it can be started, restarted and
+// removed as any stopped container. at is when the engine found it.
+func (c *dockerContainer) markInterrupted(at time.Time) {
+	c.Phase = "exited"
+	c.RuntimeID = ""
+	c.Exit = dockerLostExit
+	c.Exits++
+	c.Finished = at
+}
+
+// recoverLegacyInterrupted gives a record an earlier engine marked dead
+// only because its machine stopped under the run (legacyInterruptedFailure)
+// the state this engine gives such a run (markInterrupted), and reports
+// whether it changed it. That run ended at an earlier stop, so no restart
+// follows.
+func (c *dockerContainer) recoverLegacyInterrupted() bool {
+	if c.Phase != "dead" || c.Failure != legacyInterruptedFailure {
+		return false
+	}
+	c.Phase = "exited"
+	c.Exit = dockerLostExit
+	c.Failure = ""
+	return true
+}
+
+// restartInterrupted starts again, once at an engine start, the containers
+// recover found interrupted (markInterrupted) whose restart policy restarts
+// them after that exit, as dockerd's restore does: always and
+// unless-stopped, and on-failure within its retries (dockerLostExit is a
+// failure). It runs once the engine's socket is open, so the engine's
+// readiness waits for none of these starts, and each is the policy's own
+// restart (restart; restartAtEngineStart in the engine): one that fails is logged
+// there, leaves its container exited and holds up no other. Containers the
+// host's socket created go first; one a container's delegated socket created
+// (its family, docker_family_linux.go) goes once those are done, and only if
+// its owner then runs: a family whose owner stays stopped belongs to a job
+// the machine's stop ended. Networks, volumes and published ports were
+// recovered before the socket opened. It logs one line for each container:
+// that it is started again, or why not.
+func (s *dockerEngine) restartInterrupted(ctx context.Context, interrupted []*dockerContainer, restart func(*dockerContainer)) {
+	var hosts, families []*dockerContainer
+	for _, c := range interrupted {
+		if c.CreatedBy == "" {
+			hosts = append(hosts, c)
+		} else {
+			families = append(families, c)
+		}
+	}
+	s.restartInterruptedWave(ctx, hosts, restart)
+	s.restartInterruptedWave(ctx, families, restart)
+}
+
+// restartInterruptedWave starts the restarts of wave together and waits for
+// them to end.
+func (s *dockerEngine) restartInterruptedWave(ctx context.Context, wave []*dockerContainer, restart func(*dockerContainer)) {
+	var restarts sync.WaitGroup
+	defer restarts.Wait()
+	for _, c := range wave {
+		if ctx.Err() != nil {
+			return
+		}
+		s.mu.Lock()
+		why := s.notRestartedAtStartLocked(c)
+		if why == "" {
+			// Pending from now: ps shows it restarting, and a stop, kill,
+			// start or removal meanwhile cancels the restart.
+			c.restartPending = heldRestart()
+		}
+		name, id, policy := c.Name, c.ID, c.Config.HostConfig.RestartPolicy.label()
+		s.mu.Unlock()
+		if why != "" {
+			log.Printf("engine start: Docker container %s (%.12s) ran when the machine stopped; not starting it again: %s", name, id, why)
+			continue
+		}
+		log.Printf("engine start: Docker container %s (%.12s) ran when the machine stopped; starting it again (restart policy %s)", name, id, policy)
+		restarts.Add(1)
+		go func() {
+			defer restarts.Done()
+			restart(c)
+		}()
+	}
+}
+
+// notRestartedAtStartLocked is why the engine's start does not start c, an
+// interrupted container, again; "" when it does. Call with s.mu held.
+func (s *dockerEngine) notRestartedAtStartLocked(c *dockerContainer) string {
+	p := c.Config.HostConfig.RestartPolicy
+	switch {
+	case c.removed:
+		return "it was removed"
+	case !c.stopped():
+		return "it was started"
+	case p.none():
+		return "it has no restart policy"
+	case !p.restartsAfter(c.Exit, c.RestartCount):
+		return fmt.Sprintf("restart policy %s has made its %d restarts", p.label(), p.MaximumRetryCount)
+	case c.CreatedBy != "":
+		if owner := s.containers[c.CreatedBy]; owner == nil || owner.Phase != "running" {
+			return fmt.Sprintf("the container whose Docker socket created it (%.12s) does not run", c.CreatedBy)
+		}
+	}
+	return ""
+}
+
+// heldRestart is the pending restart of a restart the engine starts at once
+// itself rather than at a timer's end: dropping it (cancelRestartLocked)
+// cancels the restart, as it cancels one a timer holds, and startByPolicy
+// then does nothing.
+func heldRestart() *time.Timer {
+	t := time.NewTimer(time.Hour)
+	t.Stop()
+	return t
+}
+
 // cancelRestartLocked drops a pending restart: c was asked to stop, start
 // or go. Call with s.mu held.
 func (c *dockerContainer) cancelRestartLocked() {
@@ -61,7 +212,18 @@ func (c *dockerContainer) cancelRestartLocked() {
 	}
 }
 
-func (s *dockerEngine) restartByPolicy(c *dockerContainer) {
+func (s *dockerEngine) restartByPolicy(c *dockerContainer) { s.startByPolicy(c, true) }
+
+// restartAtEngineStart is restartInterrupted's restart of c. Unlike an
+// exit's, it is not counted in RestartCount: dockerd's restore does not
+// count the starts it makes either, and on-failure:N's N stay for c's own
+// failures, not its machine's stops.
+func (s *dockerEngine) restartAtEngineStart(c *dockerContainer) { s.startByPolicy(c, false) }
+
+// startByPolicy starts c by its restart policy, unless the restart pending
+// was cancelled meanwhile (cancelRestartLocked); counted: the start counts
+// in RestartCount.
+func (s *dockerEngine) startByPolicy(c *dockerContainer, counted bool) {
 	s.mu.Lock()
 	if c.restartPending == nil || c.removed || c.busy() || c.manualStop {
 		c.restartPending = nil
@@ -69,7 +231,9 @@ func (s *dockerEngine) restartByPolicy(c *dockerContainer) {
 		return
 	}
 	c.restartPending = nil
-	c.RestartCount++
+	if counted {
+		c.RestartCount++
+	}
 	// As the container's own socket would: its family's owner, if any.
 	viewer := c.CreatedBy
 	// The exit that asked for this restart.
