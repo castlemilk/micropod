@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "source": "2edb8836caf13fbd739b3899a63bc074f30d6ee4",
+  "targetVersion": "0.22.0",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-11",
+  "host": "a 64 GB Apple silicon Mac (Micropod engine only, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.22.0 CHANNEL=qualification: release-manifest.json Ed25519 signature valid (schema 1, 37 engine files), the Go SDK tag present, the qualification feed item matches the signed manifest (signature and length), feed served 200.",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.22.0 --yes from 0.21.0 with one long-running container in the engine: downloaded and verified, installed, running and verified in 1m21s; the container was still running afterwards; micropod update hvf status shows Current 0.22.0 (2edb8836caf1), nothing staged.",
+    "smokePassed": "on 0.22.0. The 0.16.0 suite (28 checks through the Docker socket): 27 passed and 1 reported a failure that is the check's own expectation (it looks for the text 'No such' where the client prints 'no such object'), the same result as on 0.21.0. The 0.18.0 additions: 17 passed, 0 failed. The 0.19.0 published-port checks (8, all passed): 60,000 connections churned through one published port at 3,955/s with 0 failures while a second container's port answered 74 of 74 polls. The 0.20.0 checks (11, all passed): 12 containers created and run during a 15 s pull with a removal queued behind it, the slowest 1.5 s; the machine profile command. The 0.21.0 Compose env_file checks (6, all passed). New in 0.22.0 (15 checks, all passed). One linux/amd64 tag was built three times in a row with different content, and an existing linux/amd64 tag was moved to another image; the engine answered after each step, the rebuilt tag ran as x86_64 with the last build's content, the supervisor log recorded no new unexpected engine exit and no log recorded an image store refusal. On 0.21.0 the second such build of a tag could stop the engine. micropod compose up, run in a directory holding only compose.yml, started the service on this engine-only Mac; it answered on its published port; micropod compose down removed it and left nothing behind. The client reports 27.5.1+micropod.0.22.0.",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: the 0.21.0 payload booted, passed the health probes and activated (switchover 599 ms); a container ran on it. Returning with the same command brought the engine back to 0.22.0 (switchover 4,609 ms); a container ran. The forced rollback stopped the one long-running container, as a forced switch does; it was started again afterwards."
+  },
+  "notCovered": [
+    "a second rig: the upgrade was applied on one Mac only",
+    "the machine monitor's performance changes in this release: covered here only by the suites above running on them (the published-port churn, the pull under load, builds and runs); no before-and-after measurement was taken on this Mac",
+    "the image store guard's refusal path: no malformed image record was produced on hardware, so the refusal itself is covered by unit tests",
+    "Compose through the app, the REST API and the MCP server on an engine-only Mac: only the micropod compose command was exercised",
+    "the timing-test hardening and the release script changes have no effect on the payload",
+    "a change merged to master after this payload was built (trace context on Docker API writes) is not part of 0.22.0 and was not tested"
+  ]
+}
