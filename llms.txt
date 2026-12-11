@@ -1,0 +1,63 @@
+# Micropod
+
+> Rootless Rust Hypervisor.framework VMM, full Docker replacement (including BuildKit, Compose v2, Testcontainers, and `kind`), ephemeral micro-VM sandboxes, and persistent APFS-backed Linux VMs for Apple Silicon Macs (macOS 26+).
+
+Micropod bundles everything into one signed macOS app or headless install — no Docker Desktop, no Homebrew `docker`, no `docker-buildx` plugin, no `docker-compose` plugin, and no `docker-credential-desktop` helper required.
+
+## Quickstart Commands
+
+```bash
+# Install (verifies Ed25519 release manifest)
+curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash
+# Or headless Mac mini / CI rig:
+curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash -s -- --headless
+
+# Bootstrap & size shared HVF engine (16 GB–128 GB Mac)
+micropod setup --cpus 8 --memory-mib 16384 --docker --use --autostart
+micropod machine resize --disk 64g --restart
+
+# Full Docker replacement (Micropod's own zero-Docker-Inc. CLI + BuildKit + Compose v2)
+micropod docker cli install
+micropod docker install --use
+micropod machine link-socket
+docker run --rm alpine:3.20 uname -a
+docker build -t myapp:dev .
+docker compose up -d --wait
+
+# Isolated micro-VM sandbox & persistent Linux VM
+micropod sandbox run -v "$PWD:/src:ro" -w /src golang:1.24 -- go test ./...
+micropod vm create devbox ubuntu:24.04 --disk 16 && micropod vm shell devbox
+
+# Connect AI coding agents (skills + 80+-tool STDIO MCP server)
+npx skills add castlemilk/micropod
+claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"
+```
+
+## Core Documentation (Plain Markdown)
+
+- [Complete Single-File Manual (llms-full.txt)](https://castlemilk.github.io/micropod/llms-full.txt): Full Micropod handbook in one Markdown document for LLM context ingestion.
+- [Documentation Index](https://castlemilk.github.io/micropod/docs/index.md): Overview of installation, Docker replacement, BuildKit, caches, VMs, sandboxes, telemetry, and updates.
+- [Getting Started & Installation](https://castlemilk.github.io/micropod/docs/getting-started.md): Requirements, DMG/CLI/headless/Cuttlefish install, sizing guide, first 5 minutes, APFS storage relocation, uninstall, and troubleshooting.
+- [Full Docker Replacement](https://castlemilk.github.io/micropod/docs/docker-replacement.md): Switching from Docker Desktop / OrbStack / Colima, `micropod-docker` CLI, Compose v2, Testcontainers + Ryuk, `kind` & DinD, multi-arch QEMU, `depproxy`, and parity matrix.
+- [BuildKit & docker buildx](https://castlemilk.github.io/micropod/docs/buildkit.md): Embedded BuildKit v0.34.1 over `/grpc` + `/session`, `RUN --mount=type=cache`, `--secret`, `--ssh`, strict `.dockerignore` isolation, multi-platform builds, exporters, attestations, and `micropod build-cache`.
+- [AI Agents, MCP Server & Skills](https://castlemilk.github.io/micropod/docs/ai-agents.md): `micropod-mcp` setup for Claude Code, Cursor, Codex, Antigravity, and Windsurf; `npx skills add castlemilk/micropod`; autonomous agent safety rules; Connect/gRPC & REST APIs.
+
+## Machine-Readable APIs & Schemas
+
+- [OpenAPI 3.1 REST Spec](https://castlemilk.github.io/micropod/api/openapi.json): REST `/v1/*` routes served on `~/.micropod/api.sock` and `http://127.0.0.1:45454`.
+- [MCP Tool Catalog (JSON Schema)](https://castlemilk.github.io/micropod/api/mcp-tools.json): Tool definitions for `~/.local/bin/micropod-mcp`.
+- [Interactive API Explorer](https://castlemilk.github.io/micropod/api/): 12 Connect/gRPC services, REST routes, and MCP tool explorer.
+- [Repository Agent Reference (AGENTS.md)](https://github.com/castlemilk/micropod/blob/master/AGENTS.md): Detailed operational runbook and safety rules.
+
+## Benchmarks & Engineering Blog
+
+- [Benchmarks](https://castlemilk.github.io/micropod/benchmarks/): Measured comparisons against OrbStack, Docker Desktop, and Apple Virtualization.framework on Apple M5 Max.
+- [71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization](https://castlemilk.github.io/micropod/blog/flamechart-driven-vmm-caches-and-71gbps-networking/): Round 1 & Round 2 caches, sparse APFS, `depproxy`, lock-free 11-probe per-CPU eBPF, and interactive before/after CPU flamecharts.
+- [Sub-100 ms Linux VMs, 7.2 GiB/s eth0, and 15x fewer idle wakeups](https://castlemilk.github.io/micropod/blog/sub-100ms-linux-vms-and-vmm-optimizations/): Boot MMIO exits, GIC SPI dedup, 4-queue VirtioBlk, ephemeral HVF sandboxes, and persistent `micropod vm`.
+- [Crash-safe shared caches across 15+ ecosystems](https://castlemilk.github.io/micropod/blog/crash-safe-shared-caches-15-ecosystems/): L0 sharing, POSIX ACLs, volatile overlayfs CoW views, and crash fences.
+
+## Autonomous Agent Safety Summary
+
+- **Always safe (read-only):** `micropod status`, `doctor`, `df --json`, `machine status|resources|capacity|disk|top|logs`, `docker status`, `cache status|ls|explain|policy`, `build-cache stats`, `telemetry health|issues|metrics|ebpf status|proxy`, `update status|check`, and any `--dry-run`.
+- **Disruptive (interrupts containers — confirm first):** `machine stop|restart`, `machine resize --restart --force`, `update apply --disruptive`, `update hvf apply|rollback --force`.
+- **Never:** delete `~/.micropod` manually, overwrite another runtime without explicit user approval, or assume bind mounts outside `$HOME` work without an extra volume grant.
