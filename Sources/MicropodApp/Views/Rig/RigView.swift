@@ -94,8 +94,8 @@ struct RigView: View {
     }
 }
 
-/// The page header: the rig's health, Refresh, Copy status and the logs.
-private struct RigTabHeader: View {
+/// The page header: the rig's health, Refresh, Copy status, logs, and troubleshoot menu.
+struct RigTabHeader: View {
     let monitor: RigMonitor
     let machine: MachineModel
     let controls: RigControls
@@ -128,6 +128,26 @@ private struct RigTabHeader: View {
                     Button("Reveal logs folder") { controls.revealLogs() }
                 } label: {
                     Label("Logs", systemImage: "doc.text.magnifyingglass")
+                }
+                .fixedSize()
+                Menu {
+                    Button("Open Troubleshooting Guide…") {
+                        DocsLinks.open(DocsLinks.uiTroubleshooting)
+                    }
+                    Button("Open Benchmarks & Perf Docs…") {
+                        DocsLinks.open(DocsLinks.benchmarks)
+                    }
+                    Divider()
+                    Button("Copy `micropod telemetry issues`") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString("micropod telemetry issues", forType: .string)
+                    }
+                    Button("Copy `micropod doctor`") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString("micropod doctor", forType: .string)
+                    }
+                } label: {
+                    Label("Troubleshoot", systemImage: "questionmark.circle")
                 }
                 .fixedSize()
             }
