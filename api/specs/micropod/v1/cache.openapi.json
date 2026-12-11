@@ -3,7 +3,7 @@
   "info": {
     "title": "Micropod API \u00b7 CacheService",
     "description": "## micropod.v1.CacheService\n\nThe hvf machine's dependency caches: the units the guest engine keeps per\n scope and tool, the policy it attaches them by, and bounded pruning. Every\n call reads the live guest (its Docker socket) or the machine's own\n machine.json; nothing is cached by the API. The REST routes under\n /v1/caches answer the same data from the same code.\n\n Errors: `failed_precondition` while the machine is not running (no guest\n to ask) or `machine install` runs; `invalid_argument` for a request the\n REST twin would answer 400; `not_found` for an unknown container.",
-    "version": "0.22.1",
+    "version": "0.22.2",
     "contact": {
       "name": "Micropod",
       "url": "https://github.com/castlemilk/micropod"
