@@ -1863,3 +1863,38 @@ func TestSealedSeedOutputIsWhatTheSeedWrote(t *testing.T) {
 		t.Fatalf("not over at %d bytes", m.bytes)
 	}
 }
+
+func TestSealedUnknownPackagesFiltersPublishedAndFailed(t *testing.T) {
+	useCacheRoot(t)
+	now := time.Now()
+	q := newSealedSeeder(&dockerEngine{})
+	q.now = func() time.Time { return now }
+
+	sealedStateMu.Lock()
+	saveSealedState(testKey, sealedKeyState{Batches: map[string]*sealedBatch{
+		"pub": {
+			ID: "pub", Kind: "modules", Config: "cgo1", Status: "published",
+			RequireDigest:  "d1",
+			Packages:       []string{"example.com/ok"},
+			FailedPackages: []string{"example.com/missing404"},
+			Published:      now.Add(-time.Hour).Unix(),
+		},
+		"fail": {
+			ID: "fail", Kind: "modules", Config: "cgo1", Status: "failed",
+			RequireDigest: "d1",
+			Packages:      []string{"example.com/broken"},
+			FailedUntil:   now.Add(12 * time.Hour).Unix(),
+		},
+	}})
+	sealedStateMu.Unlock()
+
+	got := q.unknownPackages(testKey, "d1", "cgo1", []string{
+		"example.com/ok",
+		"example.com/missing404",
+		"example.com/broken",
+		"example.com/newpkg",
+	})
+	if len(got) != 1 || got[0] != "example.com/newpkg" {
+		t.Fatalf("unknownPackages = %v, want [example.com/newpkg]", got)
+	}
+}

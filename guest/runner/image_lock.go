@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -147,7 +148,14 @@ type imageLock struct {
 	// lastHold the hold that waits, until its record is finished.
 	lastSlow [3]*imageLockSlowWait
 	lastHold [3]*imageHold
+	// gen advances whenever a transfer or drop finishes; dropGen advances
+	// only when a drop finishes (invalidating immutable image caches).
+	gen     atomic.Uint64
+	dropGen atomic.Uint64
 }
+
+func (l *imageLock) generation() uint64     { return l.gen.Load() }
+func (l *imageLock) dropGeneration() uint64 { return l.dropGen.Load() }
 
 // imageLockKindStats counts one kind's acquisitions.
 type imageLockKindStats struct {
@@ -409,8 +417,11 @@ func (l *imageLock) releaser(h *imageHold) func() {
 			l.uses--
 		case imageTransfer:
 			l.transfers--
+			l.gen.Add(1)
 		default:
 			l.dropper, l.phase, l.gated = nil, dropNone, false
+			l.gen.Add(1)
+			l.dropGen.Add(1)
 			l.oweWaitersLocked()
 		}
 		l.wakeLocked()

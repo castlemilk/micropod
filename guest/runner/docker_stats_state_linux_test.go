@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -370,5 +372,32 @@ func TestATaskWaitClosedByItsShimIsRoutine(t *testing.T) {
 		if got := routineTaskWaitEnd(err); got != want {
 			t.Errorf("routineTaskWaitEnd(%v) = %v, want %v", err, got, want)
 		}
+	}
+}
+
+func TestReadDirectCgroupCounters(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "cpu.stat"), []byte("usage_usec 123456\nuser_usec 100000\nsystem_usec 23456\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memory.current"), []byte("10485760\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memory.stat"), []byte("anon 4194304\ninactive_file 2097152\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cpuNS, memUsage, inact, hasInact, ok := readDirectCgroupCounters(dir)
+	if !ok {
+		t.Fatal("expected readDirectCgroupCounters to succeed")
+	}
+	if cpuNS != 123_456_000 || memUsage != 10_485_760 || !hasInact || inact != 2_097_152 {
+		t.Fatalf("got cpuNS=%d mem=%d inact=%d hasInact=%v", cpuNS, memUsage, inact, hasInact)
+	}
+	// Missing memory.current causes fallback to CRI.
+	if err := os.Remove(filepath.Join(dir, "memory.current")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, ok := readDirectCgroupCounters(dir); ok {
+		t.Fatal("expected fallback when memory.current is absent")
 	}
 }

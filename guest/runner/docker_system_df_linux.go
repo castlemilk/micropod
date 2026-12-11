@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -133,7 +134,7 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 	ctx := r.Context()
 	viewer := viewerOf(ctx)
 	report := dockerDiskUsage{}
-	layers := newLayerUsage(s.node)
+	layers := newLayerUsageWithCache(s.node, &s.layerSizes, s.imageLock.dropGeneration())
 
 	var (
 		wg          sync.WaitGroup
@@ -206,10 +207,53 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 	return nil
 }
 
+const maxImmutableLayerSizeCache = 4096
+
+// immutableLayerSizeCache memoizes positive containerd snapshot Usage() sizes
+// for immutable content-addressed image layer chainIDs ("sha256:...") across
+// GET /containers/json?size=1 and GET /system/df calls. Invalidated whenever
+// imageLock completes a drop.
+type immutableLayerSizeCache struct {
+	mu      sync.Mutex
+	dropGen uint64
+	sizes   map[string]int64
+}
+
+func (c *immutableLayerSizeCache) get(dropGen uint64, key string) (int64, bool) {
+	if c == nil || !strings.HasPrefix(key, "sha256:") {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dropGen != dropGen || c.sizes == nil {
+		return 0, false
+	}
+	n, ok := c.sizes[key]
+	return n, ok
+}
+
+func (c *immutableLayerSizeCache) put(dropGen uint64, key string, size int64) {
+	if c == nil || size <= 0 || !strings.HasPrefix(key, "sha256:") {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dropGen != dropGen || c.sizes == nil {
+		c.dropGen = dropGen
+		c.sizes = map[string]int64{}
+	}
+	if len(c.sizes) >= maxImmutableLayerSizeCache {
+		clear(c.sizes)
+	}
+	c.sizes[key] = size
+}
+
 // layerUsage measures layer snapshots and content blobs, each once per
 // report, and remembers each image's unpacked size for SizeRootFs.
 type layerUsage struct {
 	node              node
+	cache             *immutableLayerSizeCache
+	dropGen           uint64
 	mu                sync.Mutex
 	snapshots         map[string]int64
 	blobs             map[string]int64
@@ -219,7 +263,11 @@ type layerUsage struct {
 }
 
 func newLayerUsage(n node) *layerUsage {
-	return &layerUsage{node: n, snapshots: map[string]int64{}, blobs: map[string]int64{}, unpacked: map[string]int64{}}
+	return newLayerUsageWithCache(n, nil, 0)
+}
+
+func newLayerUsageWithCache(n node, cache *immutableLayerSizeCache, dropGen uint64) *layerUsage {
+	return &layerUsage{node: n, cache: cache, dropGen: dropGen, snapshots: map[string]int64{}, blobs: map[string]int64{}, unpacked: map[string]int64{}}
 }
 
 const dfConcurrency = 8
@@ -233,6 +281,12 @@ func (u *layerUsage) snapshot(ctx context.Context, key string) (int64, error) {
 		return size, nil
 	}
 	u.mu.Unlock()
+	if size, ok := u.cache.get(u.dropGen, key); ok {
+		u.mu.Lock()
+		u.snapshots[key] = size
+		u.mu.Unlock()
+		return size, nil
+	}
 	usage, err := u.node.imageUsage.Usage(dockerRootFSContext(ctx), &snapshots.UsageRequest{Snapshotter: dockerRootFSSnapshotter, Key: key})
 	if status.Code(err) == codes.NotFound {
 		usage, err = &snapshots.UsageResponse{}, nil
@@ -241,6 +295,7 @@ func (u *layerUsage) snapshot(ctx context.Context, key string) (int64, error) {
 		return 0, err
 	}
 	size := max(usage.GetSize(), 0)
+	u.cache.put(u.dropGen, key, size)
 	u.mu.Lock()
 	u.snapshots[key] = size
 	u.mu.Unlock()
@@ -257,6 +312,10 @@ func (u *layerUsage) prefetchSnapshots(ctx context.Context, keys []string) error
 			continue
 		}
 		if _, ok := u.snapshots[k]; ok {
+			continue
+		}
+		if size, ok := u.cache.get(u.dropGen, k); ok {
+			u.snapshots[k] = size
 			continue
 		}
 		if _, dup := seen[k]; dup {
@@ -691,7 +750,7 @@ func (c *dockerContainer) writableLayer() string {
 // and that plus its image's unpacked layers. A layer or an image config
 // that cannot be read measures 0, as a listing does not fail for it.
 func (s *dockerEngine) containerListSizes(ctx context.Context, rows []dockerContainerListRow, layer map[string]string) {
-	layers := newLayerUsage(s.node)
+	layers := newLayerUsageWithCache(s.node, &s.layerSizes, s.imageLock.dropGeneration())
 	chains := map[string][]string{}
 	var keys []string
 	for _, row := range rows {

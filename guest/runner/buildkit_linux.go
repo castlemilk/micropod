@@ -317,11 +317,15 @@ func buildkitEnv() []string {
 		}
 	}
 	if builtinDepproxy != nil && builtinDepproxy.running.Load() {
+		localGo := fmt.Sprintf("http://127.0.0.1:%d/go", depProxyListenPort)
+		localNpm := fmt.Sprintf("http://127.0.0.1:%d/npm", depProxyListenPort)
 		if goProxy == "" {
-			goProxy = fmt.Sprintf("http://127.0.0.1:%d/go|direct", depProxyListenPort)
+			goProxy = localGo + "|direct"
+		} else if first := firstProxyURL(goProxy); first != "" && !isLocalDepProxyURL(first) {
+			goProxy = localGo + "," + goProxy
 		}
-		if npmReg == "" {
-			npmReg = fmt.Sprintf("http://127.0.0.1:%d/npm", depProxyListenPort)
+		if npmReg == "" || ((strings.HasPrefix(npmReg, "http://") || strings.HasPrefix(npmReg, "https://")) && !isLocalDepProxyURL(npmReg)) {
+			npmReg = localNpm
 		}
 	}
 	if goProxy != "" {

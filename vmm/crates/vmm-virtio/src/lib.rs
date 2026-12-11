@@ -2248,7 +2248,7 @@ fn run_balloon_loop(shared: Arc<BalloonShared>) {
                 let old_used = q.next_used;
                 ranges.clear();
                 inflate_heads.clear();
-                for _ in 0..64 {
+                for _ in 0..256 {
                     let Some(head) = q.pop_into(&mem, &mut desc_buf) else {
                         break;
                     };
@@ -2311,7 +2311,7 @@ fn run_balloon_loop(shared: Arc<BalloonShared>) {
                 q2_completions.clear();
                 let mut kicks = 0u64;
                 let mut reported = 0u64;
-                for _ in 0..64 {
+                for _ in 0..256 {
                     let Some(head) = q.pop_into(&mem, &mut desc_buf) else {
                         break;
                     };

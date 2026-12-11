@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,8 +21,44 @@ import (
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
-const primeWorkers = 4
-const readyDir = "/run/micropod-oci/standby"
+const (
+	primeWorkers              = 4
+	defaultStandbyPoolTarget  = 4
+	maxStandbyPoolTarget      = 16
+	standbyReplenishBusyFrac  = 0.85
+	standbyReplenishDebounce  = 250 * time.Millisecond
+	standbyReplenishRetryWait = time.Second
+	standbyReplenishPoll      = 10 * time.Second
+)
+
+var (
+	readyDir          = "/run/micropod-oci/standby"
+	standbyPoolTarget = parseStandbyTarget(os.Getenv("MICROPOD_STANDBY_PODS"))
+	standbyWake       = make(chan struct{}, 1)
+)
+
+func parseStandbyTarget(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultStandbyPoolTarget
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		log.Printf("ignoring MICROPOD_STANDBY_PODS=%q (0 to %d); using default %d", raw, maxStandbyPoolTarget, defaultStandbyPoolTarget)
+		return defaultStandbyPoolTarget
+	}
+	if n > maxStandbyPoolTarget {
+		return maxStandbyPoolTarget
+	}
+	return n
+}
+
+func notifyStandbyConsumed() {
+	select {
+	case standbyWake <- struct{}{}:
+	default:
+	}
+}
 
 type ownedPod struct{ id, pod string }
 
@@ -124,6 +162,7 @@ func (n node) acquire(ctx context.Context, handler string) (ownedPod, bool, erro
 			}
 			p := ownedPod{id, pod}
 			if err := n.attest(ctx, p, handler); err == nil {
+				notifyStandbyConsumed()
 				return p, true, nil
 			}
 			if err := n.cleanup(id); err != nil {
@@ -196,4 +235,105 @@ func (n node) prepareOne(ctx context.Context) error {
 		return errors.Join(err, n.cleanup(p.id))
 	}
 	return nil
+}
+
+// drainStandby removes and retires any remaining unused standby pods during an
+// orderly engine shutdown so clean stops leave no idle pause pods behind.
+func (n node) drainStandby(ctx context.Context) {
+	lock, err := os.Open(readyDir)
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return
+	}
+	entries, err := readyPods()
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		id, pod, ok := strings.Cut(ent.Name(), ".")
+		_ = os.Remove(filepath.Join(readyDir, ent.Name()))
+		if !ok || !jobID.MatchString(id) || len(pod) != 64 {
+			continue
+		}
+		if err := n.remove(ctx, id); err != nil {
+			log.Printf("standby drain %s: %v", id, err)
+		}
+	}
+}
+
+// standbyPoolCanPrime reports whether the machine has headroom to prewarm
+// standby crun pods without competing with an active start burst or heavy CPU load.
+func (s *dockerEngine) standbyPoolCanPrime() bool {
+	s.mu.Lock()
+	stopping := s.machineStopping
+	s.mu.Unlock()
+	if stopping {
+		return false
+	}
+	if s.capacity.creating.Load() > 0 || s.capacity.starting.Load() > 0 {
+		return false
+	}
+	k := s.capacity.latest()
+	if k.cpus > 0 && k.cpuBusyFraction >= standbyReplenishBusyFrac {
+		return false
+	}
+	return true
+}
+
+// runStandbyPodPool maintains a small pool of prewarmed crun pause pods in
+// readyDir so container starts skip RunPodSandbox (~40 ms/start). Replenishes
+// lazily after consumption and drains unused pods when ctx ends.
+func (s *dockerEngine) runStandbyPodPool(ctx context.Context, target int) {
+	if target <= 0 {
+		return
+	}
+	refill := func() bool {
+		if !s.standbyPoolCanPrime() {
+			return false
+		}
+		entries, err := readyPods()
+		if err != nil || len(entries) >= target {
+			return true
+		}
+		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		_, err = s.node.prime(pctx, target)
+		cancel()
+		if err != nil && ctx.Err() == nil && !strings.Contains(err.Error(), "another preparation is active") {
+			log.Printf("standby pod pool: %v", err)
+		}
+		return true
+	}
+
+	// Brief initial delay so startup recovery/socket readiness completes first.
+	timer := time.NewTimer(standbyReplenishDebounce)
+	defer timer.Stop()
+	ticker := time.NewTicker(standbyReplenishPoll)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			drainCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			s.node.drainStandby(drainCtx)
+			cancel()
+			return
+		case <-standbyWake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(standbyReplenishDebounce)
+		case <-timer.C:
+			if !refill() {
+				timer.Reset(standbyReplenishRetryWait)
+			}
+		case <-ticker.C:
+			refill()
+		}
+	}
 }

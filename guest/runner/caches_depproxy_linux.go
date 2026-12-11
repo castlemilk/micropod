@@ -89,6 +89,7 @@ type depProxyServer struct {
 	goUpstream    string
 	npmUpstream   string
 	sumdbUpstream string
+	policy        func() cachePolicy // optional live policy reader for dynamic upstream updates
 	client        *http.Client
 
 	tcpLn  net.Listener
@@ -306,6 +307,28 @@ func validSafeRelPath(rel string) bool {
 	return true
 }
 
+func isLocalDepProxyURL(raw string) bool {
+	return strings.Contains(raw, "127.0.0.1:7677") || strings.Contains(raw, "10.42.0.2:7677")
+}
+
+func (p *depProxyServer) currentGoUpstream() string {
+	if p.policy != nil {
+		if up := firstProxyURL(p.policy().GoProxy); up != "" && !isLocalDepProxyURL(up) {
+			return strings.TrimRight(up, "/")
+		}
+	}
+	return p.goUpstream
+}
+
+func (p *depProxyServer) currentNpmUpstream() string {
+	if p.policy != nil {
+		if up := strings.TrimSpace(p.policy().NpmRegistry); (strings.HasPrefix(up, "http://") || strings.HasPrefix(up, "https://")) && !isLocalDepProxyURL(up) {
+			return strings.TrimRight(up, "/")
+		}
+	}
+	return p.npmUpstream
+}
+
 func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel string, cacheOnly bool) {
 	if cacheOnly {
 		w.Header().Set(depproxyCacheOnlyHeader, depproxyCacheOnlyGo)
@@ -320,6 +343,7 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 		return
 	}
 
+	goUpstream := p.currentGoUpstream()
 	// Never cache requests carrying credentials.
 	if r.Header.Get("Authorization") != "" {
 		if cacheOnly {
@@ -327,7 +351,7 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 			return
 		}
 		p.authBypass.Add(1)
-		p.passthrough(w, r, p.goUpstream+"/"+rel, depProxyMaxGoZip)
+		p.passthrough(w, r, goUpstream+"/"+rel, depProxyMaxGoZip)
 		return
 	}
 
@@ -372,7 +396,7 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 
 	// 3. Singleflight upstream fetch.
 	p.goMisses.Add(1)
-	upstreamURL := p.goUpstream + "/" + rel
+	upstreamURL := goUpstream + "/" + rel
 	var upstreamStatus int
 	err := p.doSingleFlight("go:"+rel, func() error {
 		// Re-check inside singleflight in case another caller just populated it.
@@ -609,7 +633,7 @@ func (p *depProxyServer) serveNpm(w http.ResponseWriter, r *http.Request, relPat
 	// Credentials always bypass shared cache completely.
 	if r.Header.Get("Authorization") != "" {
 		p.authBypass.Add(1)
-		p.passthrough(w, r, p.npmUpstream+relPath, depProxyMaxNpmTarball)
+		p.passthrough(w, r, p.currentNpmUpstream()+relPath, depProxyMaxNpmTarball)
 		return
 	}
 	if strings.Contains(relPath, "/-/") && strings.HasSuffix(relPath, ".tgz") {
@@ -648,7 +672,7 @@ func (p *depProxyServer) serveNpmTarball(w http.ResponseWriter, r *http.Request,
 			return nil
 		}
 		var ferr error
-		status, ferr = p.fetchAndStoreNpmTarball(r.Context(), p.npmUpstream+relPath, dst, expectedIntegrity)
+		status, ferr = p.fetchAndStoreNpmTarball(r.Context(), p.currentNpmUpstream()+relPath, dst, expectedIntegrity)
 		return ferr
 	})
 	if err != nil {
@@ -670,9 +694,16 @@ func (p *depProxyServer) serveNpmTarball(w http.ResponseWriter, r *http.Request,
 // exact make-fetch-happen index-v5 key format, returning a verified content-v2
 // blob path when present and integrity-checked.
 func (p *depProxyServer) findInExistingNpmCacache(relPath string) string {
-	bases := []string{p.npmUpstream}
-	if p.npmUpstream != defaultNpmUpstream {
-		bases = append(bases, defaultNpmUpstream)
+	npmUpstream := p.currentNpmUpstream()
+	bases := []string{npmUpstream}
+	for _, extra := range []string{
+		defaultNpmUpstream,
+		fmt.Sprintf("http://10.42.0.2:%d/npm", depProxyListenPort),
+		fmt.Sprintf("http://127.0.0.1:%d/npm", depProxyListenPort),
+	} {
+		if extra != npmUpstream {
+			bases = append(bases, extra)
+		}
 	}
 	for _, scope := range []string{cacheL0GlobalScope, "default"} {
 		if _, dirty := markedGuard(scope, []string{"npm"}); dirty {
@@ -852,7 +883,7 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 	p.npmMisses.Add(1)
 	var status int
 	err := p.doSingleFlight("npm-pkg:"+variant+":"+relPath, func() error {
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, p.npmUpstream+relPath, nil)
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, p.currentNpmUpstream()+relPath, nil)
 		if err != nil {
 			return err
 		}
@@ -965,12 +996,20 @@ func (p *depProxyServer) learnPackumentIntegrities(body []byte) {
 	if len(p.integrityByTarball) > 100_000 {
 		p.integrityByTarball = map[string]string{}
 	}
+	var upstreamPrefix string
+	if uUp, err := url.Parse(p.currentNpmUpstream()); err == nil {
+		upstreamPrefix = strings.TrimRight(uUp.EscapedPath(), "/")
+	}
 	for _, v := range doc.Versions {
 		if v.Dist.Tarball == "" || v.Dist.Integrity == "" {
 			continue
 		}
 		if u, err := url.Parse(v.Dist.Tarball); err == nil && strings.Contains(u.EscapedPath(), "/-/") {
-			p.integrityByTarball[u.EscapedPath()] = v.Dist.Integrity
+			ep := u.EscapedPath()
+			if upstreamPrefix != "" && strings.HasPrefix(ep, upstreamPrefix+"/") {
+				ep = strings.TrimPrefix(ep, upstreamPrefix)
+			}
+			p.integrityByTarball[ep] = v.Dist.Integrity
 		}
 	}
 }
@@ -981,8 +1020,9 @@ func (p *depProxyServer) writeRewrittenPackument(w http.ResponseWriter, r *http.
 		host = fmt.Sprintf("127.0.0.1:%d", depProxyListenPort)
 	}
 	proxyBase := "http://" + host + "/npm"
-	rewritten := bytes.ReplaceAll(body, []byte(p.npmUpstream+"/"), []byte(proxyBase+"/"))
-	if p.npmUpstream != defaultNpmUpstream {
+	npmUpstream := p.currentNpmUpstream()
+	rewritten := bytes.ReplaceAll(body, []byte(npmUpstream+"/"), []byte(proxyBase+"/"))
+	if npmUpstream != defaultNpmUpstream {
 		rewritten = bytes.ReplaceAll(rewritten, []byte(defaultNpmUpstream+"/"), []byte(proxyBase+"/"))
 	}
 	if contentType == "" {

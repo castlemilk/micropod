@@ -142,6 +142,36 @@ func TestVerifiedBuildxAttestationIndex(t *testing.T) {
 			}
 		})
 	}
+	t.Run("pulled without attestation blob", func(t *testing.T) {
+		fixture := buildxIndexDeletionFixture(t, false)
+		index := fixture.index(t)
+		index.Manifests[1].ArtifactType = buildxAttestationType
+		delete(fixture.store.blobs, index.Manifests[1].Digest.String())
+		n := node{content: fixture.store}
+		native, err := n.verifyImageIDAttestationIndex(t.Context(), fixture.id, fixture.target(t, index))
+		if err != nil || native != fixture.native.Digest.String() {
+			t.Fatalf("verify pulled single-platform Buildx index without attestation blob: native %q, error %v", native, err)
+		}
+	})
+	t.Run("docker v2 manifest in single-platform index", func(t *testing.T) {
+		fixture := buildxIndexDeletionFixture(t, true)
+		dockerV2 := "application/vnd.docker.distribution.manifest.v2+json"
+		nativeManifest := ocispec.Manifest{
+			Versioned: specs.Versioned{SchemaVersion: 2},
+			MediaType: dockerV2,
+			Config:    ocispec.Descriptor{MediaType: ocispec.MediaTypeImageConfig, Digest: digest.Digest(fixture.id), Size: int64(len(fixture.store.blobs[fixture.id]))},
+			Layers:    []ocispec.Descriptor{{MediaType: ocispec.MediaTypeImageLayerGzip, Size: 100, Digest: digest.FromString("compressed layer")}},
+		}
+		fixture.native = fixture.store.json(t, dockerV2, nativeManifest)
+		fixture.native.Platform = &ocispec.Platform{OS: "linux", Architecture: "arm64"}
+		index := fixture.index(t)
+		delete(fixture.store.blobs, index.Manifests[1].Digest.String())
+		n := node{content: fixture.store}
+		native, err := n.verifyImageIDAttestationIndex(t.Context(), fixture.id, fixture.target(t, index))
+		if err != nil || native != fixture.native.Digest.String() {
+			t.Fatalf("verify docker v2 single-platform index: native %q, error %v", native, err)
+		}
+	})
 }
 
 func TestRejectUnverifiedBuildxAttestationIndex(t *testing.T) {
@@ -183,8 +213,11 @@ func TestRejectUnverifiedBuildxAttestationIndex(t *testing.T) {
 			i.Manifests[1].MediaType = ocispec.MediaTypeImageIndex
 		}},
 		{"wrong config ID", func(f *buildxDeleteFixture, _ *ocispec.Index) { f.id = digest.FromString("different config").String() }},
-		{"missing attestation content", func(f *buildxDeleteFixture, i *ocispec.Index) {
-			delete(f.store.blobs, i.Manifests[1].Digest.String())
+		{"runnable manifest missing", func(f *buildxDeleteFixture, i *ocispec.Index) {
+			delete(f.store.blobs, i.Manifests[0].Digest.String())
+		}},
+		{"runnable manifest with artifactType", func(_ *buildxDeleteFixture, i *ocispec.Index) {
+			i.Manifests[0].ArtifactType = buildxAttestationType
 		}},
 		{"tampered attestation manifest", func(f *buildxDeleteFixture, i *ocispec.Index) {
 			corrupt := f.store.blobs[i.Manifests[1].Digest.String()]
@@ -334,6 +367,23 @@ func TestVerifiedRegistryPlatformIndex(t *testing.T) {
 			}
 		})
 	}
+	t.Run("oci 1.1 artifact descriptor in multi-platform index", func(t *testing.T) {
+		store := &buildxDeleteContent{blobs: make(map[string][]byte)}
+		index, native, id := registryIndex(t, store, ocispec.MediaTypeImageIndex, ocispec.MediaTypeImageManifest)
+		index.Manifests[1].ArtifactType = buildxAttestationType
+		index.Manifests = append(index.Manifests, ocispec.Descriptor{
+			MediaType:    ociArtifactManifestType,
+			ArtifactType: "application/spdx+json",
+			Digest:       digest.FromString("sbom artifact"),
+			Size:         256,
+		})
+		target := imageBlobDescriptor(store.json(t, ocispec.MediaTypeImageIndex, index))
+		store.reads = nil
+		got, err := node{content: store}.verifyImageIDManifest(t.Context(), id, target)
+		if err != nil || got != native.Digest.String() {
+			t.Fatalf("verify oci 1.1 registry index: native %q, error %v", got, err)
+		}
+	})
 }
 
 func TestRejectUnverifiedRegistryPlatformIndex(t *testing.T) {

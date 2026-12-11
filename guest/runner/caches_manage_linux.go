@@ -1990,39 +1990,132 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		}
 		// 3. Quota: the scopes over their share, each down to it. A
 		// protected scope never yields, so it is neither asked to nor
-		// counted as one whose excess the others wait for.
+		// counted as one whose excess the others wait for. Within each
+		// priority band, run age-tiered partial passes (7d -> 24h -> 6h -> 1h)
+		// across idle sharded/L0 units before sweeping down to safetyCutoff so
+		// stale entries across over-share scopes are reclaimed before hot ones.
 		isProtected := func(scope string) bool { p, _ := evp.protected(scope); return p }
+		isPartialUnit := func(u cacheUnitUsage) bool {
+			if !partialGoBuild || u.InUse || u.Bytes == 0 {
+				return false
+			}
+			if isGoShardedCacheKind(u.Kind) {
+				return true
+			}
+			return (u.Kind == "gomod" || u.Kind == "npm") && hasPartialL0Layout(u.Kind, filepath.Join(cacheRoot, u.Path))
+		}
+		ageTiers := []time.Duration{7 * 24 * time.Hour, 24 * time.Hour, 6 * time.Hour, time.Hour}
 		if share > 0 {
-			for _, u := range order {
-				if stop || freed >= need {
-					break
+			for bandStart := 0; bandStart < len(order) && !stop && freed < need; {
+				bandPrio := prio(order[bandStart])
+				bandEnd := bandStart + 1
+				for bandEnd < len(order) && prio(order[bandEnd]) == bandPrio {
+					bandEnd++
 				}
-				if u.Bytes == 0 || scopeBytes[u.Scope] <= share || isProtected(u.Scope) {
-					continue
+				band := order[bandStart:bandEnd]
+				bandStart = bandEnd
+
+				tiered := false
+				for i, u := range band {
+					if stop || freed >= need {
+						break
+					}
+					if u.Bytes == 0 || scopeBytes[u.Scope] <= share || isProtected(u.Scope) {
+						continue
+					}
+					if !tiered && isPartialUnit(u) {
+						tiered = true
+						for _, tierAge := range ageTiers {
+							if stop || freed >= need {
+								break
+							}
+							tierCut := cacheClock.cutoff(tierAge)
+							if !tierCut.Before(safetyCutoff) {
+								continue
+							}
+							for _, pu := range band[i:] {
+								if stop || freed >= need {
+									break
+								}
+								if scopeBytes[pu.Scope] <= share || isProtected(pu.Scope) || !isPartialUnit(pu) {
+									continue
+								}
+								took(pu, evict(pu, why(evictReasonQuota), false, min(need-freed, scopeBytes[pu.Scope]-share), tierCut, ""))
+							}
+						}
+						if stop || freed >= need {
+							break
+						}
+						if scopeBytes[u.Scope] <= share {
+							continue
+						}
+					}
+					took(u, evict(u, why(evictReasonQuota), false, min(need-freed, scopeBytes[u.Scope]-share), safetyCutoff, ""))
 				}
-				took(u, evict(u, why(evictReasonQuota), false, min(need-freed, scopeBytes[u.Scope]-share), safetyCutoff, ""))
 			}
 		}
-		// 4. Any scope, unless one is still over its share.
+		// 4. Any scope, unless one is still over its share. Within each
+		// priority band, upon reaching the first idle sharded/L0 unit, run
+		// age-tiered partial passes (7d -> 24h -> 6h -> 1h) across remaining
+		// idle sharded/L0 units before sweeping down to safetyCutoff, so older
+		// stale entries across idle scopes are reclaimed before hot objects.
 		over := false
 		for scope, b := range scopeBytes {
 			over = over || share > 0 && b > share && !isProtected(scope)
 		}
-		for _, u := range order {
-			if stop || freed >= need {
-				break
+		for bandStart := 0; bandStart < len(order) && !stop && freed < need; {
+			bandPrio := prio(order[bandStart])
+			bandEnd := bandStart + 1
+			for bandEnd < len(order) && prio(order[bandEnd]) == bandPrio {
+				bandEnd++
 			}
-			if over && scopeBytes[u.Scope] <= share {
-				if key := u.Scope + "/" + u.Unit; !triedFinal[key] && u.Bytes > 0 {
-					triedFinal[key] = true
-					hold(u.Scope).ProtectedBytes += u.Bytes
+			band := order[bandStart:bandEnd]
+			bandStart = bandEnd
+
+			tiered := false
+			for i, u := range band {
+				if stop || freed >= need {
+					break
 				}
-				continue
+				if over && scopeBytes[u.Scope] <= share {
+					if key := u.Scope + "/" + u.Unit; !triedFinal[key] && u.Bytes > 0 {
+						triedFinal[key] = true
+						hold(u.Scope).ProtectedBytes += u.Bytes
+					}
+					continue
+				}
+				if pressure && u.Bytes == 0 {
+					continue // frees nothing
+				}
+				if !tiered && isPartialUnit(u) {
+					tiered = true
+					for _, tierAge := range ageTiers {
+						if stop || freed >= need {
+							break
+						}
+						tierCut := cacheClock.cutoff(tierAge)
+						if !tierCut.Before(safetyCutoff) {
+							continue
+						}
+						for _, pu := range band[i:] {
+							if stop || freed >= need {
+								break
+							}
+							if over && scopeBytes[pu.Scope] <= share {
+								continue
+							}
+							if !isPartialUnit(pu) {
+								continue
+							}
+							took(pu, evict(pu, why(needReason), false, need-freed, tierCut, ""))
+						}
+					}
+					if stop || freed >= need {
+						break
+					}
+				}
+				took(u, evict(u, why(needReason), false, need-freed, safetyCutoff, ""))
 			}
-			if pressure && u.Bytes == 0 {
-				continue // frees nothing
-			}
-			took(u, evict(u, why(needReason), false, need-freed, safetyCutoff, ""))
 		}
 	}
 

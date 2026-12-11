@@ -2063,19 +2063,25 @@ func (req cacheRequest) decideProxy(pol cachePolicy, plan *cachePlan, spec docke
 	var key, list, probe string
 	goProxyVal := pol.GoProxy
 	npmRegVal := pol.NpmRegistry
-	// When no external proxy is configured and the built-in caches.ext4-backed
-	// depproxy is running inside the guest, wire containers to it automatically
-	// (zero VM exits; reads directly from existing gomod/npm stores).
+	// When the built-in caches.ext4-backed depproxy is running inside the guest,
+	// route containers through it (zero VM exits for cached artifacts; on miss it
+	// chains to any configured external proxy such as 10.42.0.1:7677). Only
+	// NetworkMode=="host" shares 127.0.0.1 with the guest VM; default/bridge
+	// containers reach the guest VM via 10.42.0.2.
 	if builtinDepproxy != nil && builtinDepproxy.running.Load() {
 		hostIP := "10.42.0.2"
-		if spec.HostConfig.NetworkMode == "host" || spec.HostConfig.NetworkMode == "" {
+		if spec.HostConfig.NetworkMode == "host" {
 			hostIP = "127.0.0.1"
 		}
+		localGo := fmt.Sprintf("http://%s:%d/go", hostIP, depProxyListenPort)
+		localNpm := fmt.Sprintf("http://%s:%d/npm", hostIP, depProxyListenPort)
 		if goProxyVal == "" {
-			goProxyVal = fmt.Sprintf("http://%s:%d/go", hostIP, depProxyListenPort)
+			goProxyVal = localGo
+		} else if first := firstProxyURL(goProxyVal); first != "" && !isLocalDepProxyURL(first) {
+			goProxyVal = localGo + "," + goProxyVal
 		}
-		if npmRegVal == "" {
-			npmRegVal = fmt.Sprintf("http://%s:%d/npm", hostIP, depProxyListenPort)
+		if npmRegVal == "" || ((strings.HasPrefix(npmRegVal, "http://") || strings.HasPrefix(npmRegVal, "https://")) && !isLocalDepProxyURL(npmRegVal)) {
+			npmRegVal = localNpm
 		}
 	}
 	switch {

@@ -254,3 +254,56 @@ func TestDepProxyNpmPackumentRewriteExistingCacacheAndAuthBypass(t *testing.T) {
 		t.Fatalf("expected pruneDepProxyCache to free proxy files, got bytes=%d files=%d", freedB, freedF)
 	}
 }
+
+func TestDepProxyChainsInFrontOfExternalPolicyAndStripsNpmPrefix(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := cacheRoot
+	cacheRoot = base
+	t.Cleanup(func() { cacheRoot = oldRoot })
+
+	// 1. learnPackumentIntegrities strips upstream "/npm" path prefix when chained
+	//    to an external rig proxy like http://10.42.0.1:7677/npm.
+	dp := newDepProxyServer(base, "http://10.42.0.1:7677/go", "http://10.42.0.1:7677/npm", "")
+	dp.learnPackumentIntegrities([]byte(`{"versions":{"1.0.0":{"dist":{"tarball":"http://10.42.0.1:7677/npm/pkg/-/pkg-1.0.0.tgz","integrity":"sha512-abc"}}}}`))
+	dp.integrityMu.RLock()
+	gotInteg := dp.integrityByTarball["/pkg/-/pkg-1.0.0.tgz"]
+	dp.integrityMu.RUnlock()
+	if gotInteg != "sha512-abc" {
+		t.Fatalf("integrity lookup with /npm prefix = %q, want sha512-abc", gotInteg)
+	}
+
+	// 2. When builtinDepproxy is running, decideProxy chains it in front of
+	//    external pol.GoProxy / pol.NpmRegistry and uses 10.42.0.2 for default
+	//    bridge containers (NetworkMode=="") vs 127.0.0.1 only for host mode.
+	oldBuiltin := builtinDepproxy
+	dp.running.Store(true)
+	builtinDepproxy = dp
+	t.Cleanup(func() { builtinDepproxy = oldBuiltin })
+
+	pol := proxyPolicy()
+	up := cacheRequest{origin: cacheOrigin{hostFacing: true}, proxyUp: func(string) bool { return true }}
+	pBridge := decideFor(t, pol, dockerConfig{}, nodeGoFacts(), up)
+	if v, _ := envOf(pBridge, "GOPROXY"); v != "http://10.42.0.2:7677/go,http://10.42.0.1:7677/go|direct" {
+		t.Fatalf("bridge GOPROXY = %q", v)
+	}
+	if v, _ := envOf(pBridge, "npm_config_registry"); v != "http://10.42.0.2:7677/npm" {
+		t.Fatalf("bridge npm_config_registry = %q", v)
+	}
+
+	// Host network mode uses 127.0.0.1.
+	pHost := decideFor(t, pol, dockerConfig{HostConfig: dockerHost{NetworkMode: "host"}}, nodeGoFacts(), up)
+	if v, _ := envOf(pHost, "GOPROXY"); v != "http://127.0.0.1:7677/go,http://10.42.0.1:7677/go|direct" {
+		t.Fatalf("host GOPROXY = %q", v)
+	}
+	if v, _ := envOf(pHost, "npm_config_registry"); v != "http://127.0.0.1:7677/npm" {
+		t.Fatalf("host npm_config_registry = %q", v)
+	}
+
+	// Explicit goProxy="off" does not inject the built-in depproxy.
+	offPol := defaultCachePolicy()
+	offPol.GoProxy = "off"
+	pOff := decideFor(t, offPol, dockerConfig{}, nodeGoFacts(), up)
+	if v, _ := envOf(pOff, "GOPROXY"); strings.Contains(v, "7677") {
+		t.Fatalf("goProxy=off unexpectedly chained builtin depproxy: %q", v)
+	}
+}

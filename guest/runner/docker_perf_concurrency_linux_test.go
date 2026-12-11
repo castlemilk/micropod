@@ -55,9 +55,18 @@ func TestVolumeOpsReleaseEngineLockBeforeSyncAndDiscard(t *testing.T) {
 	}
 
 	s := &dockerEngine{containers: map[string]*dockerContainer{}}
-	var syncCalls, discardCalls atomic.Int32
-	oldSync, oldDel := syncRecordDir, deleteVolumeData
-	t.Cleanup(func() { syncRecordDir, deleteVolumeData = oldSync, oldDel })
+	var syncCalls, writeOutCalls, discardCalls atomic.Int32
+	oldSync, oldWriteOut, oldDel := syncRecordDir, writeOut, deleteVolumeData
+	t.Cleanup(func() { syncRecordDir, writeOut, deleteVolumeData = oldSync, oldWriteOut, oldDel })
+	writeOut = func(f *os.File) error {
+		writeOutCalls.Add(1)
+		if !s.mu.TryLock() {
+			t.Errorf("s.mu was still held during writeOut(%s)", f.Name())
+			return nil
+		}
+		s.mu.Unlock()
+		return nil
+	}
 	syncRecordDir = func(dir string) error {
 		syncCalls.Add(1)
 		if !s.mu.TryLock() {
@@ -83,8 +92,8 @@ func TestVolumeOpsReleaseEngineLockBeforeSyncAndDiscard(t *testing.T) {
 	if err := s.volumes(rec, req, "/create"); err != nil || rec.Code != http.StatusCreated {
 		t.Fatalf("create volume: err=%v code=%d body=%s", err, rec.Code, rec.Body)
 	}
-	if syncCalls.Load() != 2 {
-		t.Fatalf("create syncCalls = %d, want 2", syncCalls.Load())
+	if syncCalls.Load() != 2 || writeOutCalls.Load() != 1 {
+		t.Fatalf("create syncCalls = %d, writeOutCalls = %d, want 2 and 1", syncCalls.Load(), writeOutCalls.Load())
 	}
 
 	// 2. DELETE /volumes/perf-v1
@@ -201,5 +210,47 @@ func TestTreeDiskBytesHardLinksAndSymlinks(t *testing.T) {
 	// Should NOT include the 128 KiB outside file (or double-count the 64 KiB hardlink).
 	if gotParallel >= 128<<10 {
 		t.Fatalf("treeDiskBytes=%d looks like it double-counted hardlink or followed symlink", gotParallel)
+	}
+}
+
+func TestImmutableLayerSizeCacheInvalidatesOnDrop(t *testing.T) {
+	var lock imageLock
+	var cache immutableLayerSizeCache
+	chain := "sha256:" + strings.Repeat("a", 64)
+	writable := "cri-container-123"
+
+	// Immutable sha256 layer sizes are cached; mutable writable layers and 0 sizes are never cached.
+	cache.put(lock.dropGeneration(), chain, 12345)
+	cache.put(lock.dropGeneration(), writable, 9999)
+	cache.put(lock.dropGeneration(), "sha256:"+strings.Repeat("b", 64), 0)
+
+	if n, ok := cache.get(lock.dropGeneration(), chain); !ok || n != 12345 {
+		t.Fatalf("expected cached chain size 12345, got (%d, %v)", n, ok)
+	}
+	if _, ok := cache.get(lock.dropGeneration(), writable); ok {
+		t.Fatal("mutable writable layer key must never be cached")
+	}
+	if _, ok := cache.get(lock.dropGeneration(), "sha256:"+strings.Repeat("b", 64)); ok {
+		t.Fatal("zero snapshot size must never be cached")
+	}
+
+	// A transfer does not invalidate dropGeneration.
+	relTransfer, err := lock.transfer(context.Background(), "pull test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relTransfer()
+	if n, ok := cache.get(lock.dropGeneration(), chain); !ok || n != 12345 {
+		t.Fatalf("transfer unexpectedly invalidated immutable layer cache: (%d, %v)", n, ok)
+	}
+
+	// A drop bumps dropGeneration and invalidates cached layer sizes.
+	relDrop, err := lock.drop(context.Background(), "rmi test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relDrop()
+	if _, ok := cache.get(lock.dropGeneration(), chain); ok {
+		t.Fatal("drop must invalidate cached immutable layer sizes")
 	}
 }

@@ -270,7 +270,31 @@ type dockerEngine struct {
 	// imageConfigs remembers each listed image's config creation time and
 	// layer chain (docker_image_list_linux.go).
 	imageConfigs dockerImageConfigCache
-	workspace    string
+	// layerSizes caches immutable unpacked image layer snapshot sizes (sha256:...)
+	// across GET /containers/json?size=1 and GET /system/df calls; invalidated
+	// whenever imageLock completes a drop.
+	layerSizes immutableLayerSizeCache
+	// infoStatic caches host/kernel/cgroup/sysinfo facts read once by GET /info.
+	infoStaticOnce sync.Once
+	infoStatic     struct {
+		workspaceHash   string
+		cpuSharesOK     bool
+		cpuShares       bool
+		kernelVersion   string
+		memTotalOK      bool
+		memTotal        uint64
+		securityOptions []string
+	}
+	// infoImages memoizes CRI ListImages count for GET /info (invalidated on
+	// every imageLock transfer/drop and after infoImageCountTTL).
+	infoImages struct {
+		mu    sync.Mutex
+		valid bool
+		count int
+		gen   uint64
+		at    time.Time
+	}
+	workspace string
 	// machineDir guards the machine's own directory inside the workspace
 	// (docker_private_linux.go); nil when it is outside or unknown.
 	machineDir *privateRoot
@@ -819,6 +843,7 @@ func serveEngine(ctx context.Context, n node) error {
 				npmUp = ""
 			}
 			dp := newDepProxyServer(cacheRoot, goUp, npmUp, "")
+			dp.policy = s.cachePolicy.get
 			if err := dp.start(ctx); err != nil {
 				log.Printf("depproxy start: %v", err)
 			} else {
@@ -880,6 +905,14 @@ func serveEngine(ctx context.Context, n node) error {
 	interrupted := s.interruptedAtRecovery
 	s.interruptedAtRecovery = nil
 	go s.restartInterrupted(ctx, interrupted, s.restartAtEngineStart)
+	var standbyDone chan struct{}
+	if !privateRootless() && standbyPoolTarget > 0 {
+		standbyDone = make(chan struct{})
+		go func() {
+			defer close(standbyDone)
+			s.runStandbyPodPool(ctx, standbyPoolTarget)
+		}()
+	}
 	// Every request on this socket is the host's (cacheOrigin): only guest
 	// init's vsock bridge reaches it. In the rootless engine the socket is
 	// also bound into the job's containers (dockerSocketMount), which have
@@ -898,6 +931,12 @@ func serveEngine(ctx context.Context, n node) error {
 	}()
 	err = server.Serve(l)
 	s.beginMachineStop()
+	if standbyDone != nil {
+		select {
+		case <-standbyDone:
+		case <-time.After(10 * time.Second):
+		}
+	}
 	if !privateRootless() {
 		// An orderly stop: units no writer holds are synced and unmarked.
 		// Containers still running keep theirs marked; guest init's
@@ -2968,10 +3007,72 @@ func (c *dockerContainer) mountList() []map[string]any {
 	}
 	return list
 }
+
+const infoImageCountTTL = 5 * time.Second
+
+func (s *dockerEngine) loadInfoStatic() {
+	s.infoStaticOnce.Do(func() {
+		if s.workspace != "" {
+			s.infoStatic.workspaceHash = fmt.Sprintf("io.micropod.workspace-sha256=%x", sha256.Sum256([]byte(s.workspace)))
+		}
+		if controllers, err := os.ReadFile("/sys/fs/cgroup/cgroup.subtree_control"); err == nil {
+			s.infoStatic.cpuSharesOK = true
+			s.infoStatic.cpuShares = slices.Contains(strings.Fields(string(controllers)), "cpu")
+		}
+		if release, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
+			s.infoStatic.kernelVersion = strings.TrimSpace(string(release))
+		}
+		var sys unix.Sysinfo_t
+		if unix.Sysinfo(&sys) == nil {
+			s.infoStatic.memTotalOK = true
+			s.infoStatic.memTotal = sys.Totalram * uint64(sys.Unit)
+		}
+		if privateRootless() {
+			s.infoStatic.securityOptions = []string{"name=rootless", "name=no-new-privileges", "name=seccomp,profile=builtin"}
+		} else {
+			// Every container runs with no_new_privs and the runtime's default
+			// seccomp profile, in a cgroup namespace of its own.
+			s.infoStatic.securityOptions = []string{"name=seccomp,profile=builtin", "name=no-new-privileges", "name=cgroupns"}
+		}
+	})
+}
+
+func (s *dockerEngine) cachedImageCount() int {
+	if s.node.images == nil {
+		return 0
+	}
+	gen := s.imageLock.generation()
+	now := time.Now()
+	s.infoImages.mu.Lock()
+	if s.infoImages.valid && s.infoImages.gen == gen && now.Sub(s.infoImages.at) < infoImageCountTTL {
+		n := s.infoImages.count
+		s.infoImages.mu.Unlock()
+		return n
+	}
+	s.infoImages.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	listed, err := s.node.images.ListImages(ctx, &cri.ListImagesRequest{})
+	cancel()
+	if err != nil {
+		return 0
+	}
+	n := len(listed.GetImages())
+	s.infoImages.mu.Lock()
+	s.infoImages.valid = true
+	s.infoImages.count = n
+	s.infoImages.gen = gen
+	s.infoImages.at = time.Now()
+	s.infoImages.mu.Unlock()
+	return n
+}
+
 func (s *dockerEngine) info() map[string]any {
-	labels := []string{"io.micropod.instance=" + os.Getenv("MICROPOD_CI_INSTANCE")}
-	if s.workspace != "" {
-		labels = append(labels, fmt.Sprintf("io.micropod.workspace-sha256=%x", sha256.Sum256([]byte(s.workspace))))
+	s.loadInfoStatic()
+	labels := make([]string, 0, 5)
+	labels = append(labels, "io.micropod.instance="+os.Getenv("MICROPOD_CI_INSTANCE"))
+	if s.infoStatic.workspaceHash != "" {
+		labels = append(labels, s.infoStatic.workspaceHash)
 	}
 	if s.direct != nil {
 		labels = append(labels, "io.micropod.published-path=macvlan")
@@ -2984,33 +3085,30 @@ func (s *dockerEngine) info() map[string]any {
 	} else {
 		labels = append(labels, "io.micropod.amd64=unavailable")
 	}
-	info := map[string]any{"ID": os.Getenv("MICROPOD_CI_WORKER_ID"), "Name": "micropod", "OSType": "linux", "Architecture": "aarch64", "Driver": "overlayfs", "CgroupDriver": "cgroupfs", "CgroupVersion": "2", "DefaultRuntime": "crun", "ServerVersion": "micropod", "NCPU": runtime.NumCPU(), "Labels": labels}
-	info["LoggingDriver"] = dockerDefaultLogDriver
+	info := map[string]any{
+		"ID": os.Getenv("MICROPOD_CI_WORKER_ID"), "Name": "micropod", "OSType": "linux",
+		"Architecture": "aarch64", "Driver": "overlayfs", "CgroupDriver": "cgroupfs",
+		"CgroupVersion": "2", "DefaultRuntime": "crun", "ServerVersion": "micropod",
+		"NCPU": runtime.NumCPU(), "Labels": labels,
+		"LoggingDriver":   dockerDefaultLogDriver,
+		"SecurityOptions": slices.Clone(s.infoStatic.securityOptions),
+		"OperatingSystem": "Micropod", "OSVersion": "",
+		// The guest's clock, the one event times are stamped with: compose's
+		// foreground `up` subscribes to /events from it (since=SystemTime) and
+		// refuses a daemon that reports none.
+		"SystemTime": time.Now().Format(time.RFC3339Nano),
+	}
 	if emulation != nil {
 		info["MicropodEmulation"] = emulation
 	}
-	if controllers, err := os.ReadFile("/sys/fs/cgroup/cgroup.subtree_control"); err == nil {
-		info["CPUShares"] = slices.Contains(strings.Fields(string(controllers)), "cpu")
+	if s.infoStatic.cpuSharesOK {
+		info["CPUShares"] = s.infoStatic.cpuShares
 	}
-	if release, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
-		info["KernelVersion"] = strings.TrimSpace(string(release))
+	if s.infoStatic.kernelVersion != "" {
+		info["KernelVersion"] = s.infoStatic.kernelVersion
 	}
-	if privateRootless() {
-		info["SecurityOptions"] = []string{"name=rootless", "name=no-new-privileges", "name=seccomp,profile=builtin"}
-	} else {
-		// Every container runs with no_new_privs and the runtime's default
-		// seccomp profile, in a cgroup namespace of its own.
-		info["SecurityOptions"] = []string{"name=seccomp,profile=builtin", "name=no-new-privileges", "name=cgroupns"}
-	}
-	info["OperatingSystem"] = "Micropod"
-	info["OSVersion"] = ""
-	// The guest's clock, the one event times are stamped with: compose's
-	// foreground `up` subscribes to /events from it (since=SystemTime) and
-	// refuses a daemon that reports none.
-	info["SystemTime"] = time.Now().Format(time.RFC3339Nano)
-	var sys unix.Sysinfo_t
-	if unix.Sysinfo(&sys) == nil {
-		info["MemTotal"] = sys.Totalram * uint64(sys.Unit)
+	if s.infoStatic.memTotalOK {
+		info["MemTotal"] = s.infoStatic.memTotal
 	}
 	s.mu.Lock()
 	total, running, paused, stopped := len(s.containers), 0, 0, 0
@@ -3026,14 +3124,6 @@ func (s *dockerEngine) info() map[string]any {
 	}
 	s.mu.Unlock()
 	info["Containers"], info["ContainersRunning"], info["ContainersPaused"], info["ContainersStopped"] = total, running, paused, stopped
-	imageCount := 0
-	if s.node.images != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		if listed, err := s.node.images.ListImages(ctx, &cri.ListImagesRequest{}); err == nil {
-			imageCount = len(listed.GetImages())
-		}
-		cancel()
-	}
-	info["Images"] = imageCount
+	info["Images"] = s.cachedImageCount()
 	return info
 }

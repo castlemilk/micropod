@@ -509,6 +509,12 @@ public enum HVFMachineResources {
                     ? "a restart applies what waits: `micropod machine restart` (or `machine resize --restart`)"
                     : "the next start applies what waits")
         }
+        if let cacheDisk = target(.cache), budget > 0, budget <= cacheDisk / 2 {
+            let suggestedGiB = Swift.max(1, (cacheDisk * 3 / 4) / gib)
+            notes.append(
+                "the cache budget (\(size(budget))) is at most half of the \(size(cacheDisk)) cache disk: raise it with `micropod machine resize --cache-budget \(suggestedGiB)g` (or `off`) to use the spare space"
+            )
+        }
         if let outcome = record.outcome, outcome.failed {
             notes.append(outcome.detail)
         }
@@ -713,6 +719,16 @@ public enum HVFMachineResources {
         {
             out.append(
                 "the stores' disk holds \(size(UInt64(used))) now: the janitor evicts the least recently used units toward \(size(budget)), skipping units in use"
+            )
+        }
+        if let cacheDisk = change.cacheDiskBytes,
+            let oldDisk = before[.cacheDisk]?.configured, cacheDisk > oldDisk,
+            change.cacheBudgetBytes == nil,
+            let budget = before[.cacheBudget]?.configured, budget > 0, budget < cacheDisk
+        {
+            let suggestedGiB = Swift.max(1, (cacheDisk * 3 / 4) / gib)
+            out.append(
+                "the cache budget is still \(size(budget)); the janitor will keep evicting at \(size(budget)) until you raise it (e.g. `micropod machine resize --cache-budget \(suggestedGiB)g` or `off`)"
             )
         }
         return out

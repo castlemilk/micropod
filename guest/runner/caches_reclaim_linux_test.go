@@ -136,6 +136,52 @@ func TestJanitorReclaimsWhatItsPassesFreed(t *testing.T) {
 	}
 }
 
+func TestJanitorReclaimYieldsUnderIOPressure(t *testing.T) {
+	r := newLiveRig(t, 64*mib, 4*mib, `{"eviction":{"unitCapPct":0}}`)
+	calls := useFitrim(t, 1<<20, nil)
+	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	prevYield := reclaimShouldYield
+	t.Cleanup(func() { reclaimShouldYield = prevYield })
+
+	cacheReclaimAuto = true
+	reclaimTrigger, reclaimRange, reclaimMinGap, reclaimBudget = 1, 8*mib, 0, time.Minute
+	cacheReclaim.noteFreed(1 << 20)
+
+	// Already busy: does not start and does not consume reclaimMinGap.
+	busy := true
+	reclaimShouldYield = func(*dockerEngine) bool { return busy }
+	r.eng.janitorReclaim(context.Background(), nil)
+	janitorReclaims.Wait()
+	if len(*calls) != 0 {
+		t.Fatalf("reclaim started under IO pressure: %+v", *calls)
+	}
+
+	// Starts idle, then turns busy after the first 8 MiB range -> pauses cleanly and saves cursor.
+	busy = false
+	recorder := fitrimDisk
+	fitrimDisk = func(p string, start, length, minlen uint64) (uint64, error) {
+		n, err := recorder(p, start, length, minlen)
+		busy = true
+		return n, err
+	}
+	r.eng.janitorReclaim(context.Background(), nil)
+	janitorReclaims.Wait()
+	if len(*calls) != 1 || cacheReclaim.resumeAt(cacheRoot) != reclaimRange {
+		t.Fatalf("expected 1 range before yielding, got calls=%+v resumeAt=%d", *calls, cacheReclaim.resumeAt(cacheRoot))
+	}
+
+	// Pressure clears: resumes at reclaimRange and completes the disk.
+	busy = false
+	fitrimDisk = recorder
+	r.eng.janitorReclaim(context.Background(), nil)
+	janitorReclaims.Wait()
+	if len(*calls) < 2 || (*calls)[1].start != reclaimRange || cacheReclaim.resumeAt(cacheRoot) != 0 {
+		t.Fatalf("expected resume from %d to complete, got calls=%+v resumeAt=%d", reclaimRange, *calls, cacheReclaim.resumeAt(cacheRoot))
+	}
+}
+
 // A reclaim never holds a pressure pass back: while one is under way the
 // janitor's pass still runs and frees space; and none starts while the disk
 // is under its floor.

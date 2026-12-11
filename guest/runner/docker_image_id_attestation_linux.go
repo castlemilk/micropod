@@ -23,21 +23,36 @@ const (
 	buildxIndexMaxManifests = 32
 	inTotoLayerMediaType    = "application/vnd.in-toto+json"
 	buildxAttestationType   = "application/vnd.docker.attestation.manifest.v1+json"
+	ociArtifactManifestType = "application/vnd.oci.artifact.manifest.v1+json"
 )
 
 func (n node) readVerifiedImageBlob(ctx context.Context, target *types.Descriptor, kind string) ([]byte, error) {
+	data, found, err := n.readVerifiedImageBlobData(ctx, target, kind)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fail(http.StatusConflict, kind+" is unavailable")
+	}
+	return data, nil
+}
+
+func (n node) readVerifiedImageBlobData(ctx context.Context, target *types.Descriptor, kind string) ([]byte, bool, error) {
 	size := target.GetSize()
 	if size <= 0 || size > verifiedImageBlobLimit {
-		return nil, fail(http.StatusConflict, kind+" size could not be verified")
+		return nil, false, fail(http.StatusConflict, kind+" size could not be verified")
 	}
 	if !fullDockerImageID(target.GetDigest()) {
-		return nil, fail(http.StatusConflict, kind+" digest could not be verified")
+		return nil, false, fail(http.StatusConflict, kind+" digest could not be verified")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := n.content.Read(ctx, &content.ReadContentRequest{Digest: target.GetDigest(), Size: size})
 	if err != nil {
-		return nil, imageBlobReadError(kind, err)
+		if status.Code(err) == codes.NotFound {
+			return nil, false, nil
+		}
+		return nil, false, imageBlobReadError(kind, err)
 	}
 	data := make([]byte, 0, int(size))
 	for {
@@ -46,18 +61,21 @@ func (n node) readVerifiedImageBlob(ctx context.Context, target *types.Descripto
 			break
 		}
 		if err != nil {
-			return nil, imageBlobReadError(kind, err)
+			if status.Code(err) == codes.NotFound {
+				return nil, false, nil
+			}
+			return nil, false, imageBlobReadError(kind, err)
 		}
 		offset := int64(len(data))
 		if chunk.GetOffset() != offset || len(chunk.GetData()) == 0 || int64(len(chunk.GetData())) > size-offset {
-			return nil, fail(http.StatusConflict, kind+" content could not be verified")
+			return nil, false, fail(http.StatusConflict, kind+" content could not be verified")
 		}
 		data = append(data, chunk.GetData()...)
 	}
 	if int64(len(data)) != size || fmt.Sprintf("sha256:%x", sha256.Sum256(data)) != target.GetDigest() {
-		return nil, fail(http.StatusConflict, kind+" content could not be verified")
+		return nil, false, fail(http.StatusConflict, kind+" content could not be verified")
 	}
-	return data, nil
+	return data, true, nil
 }
 
 func imageBlobReadError(kind string, err error) error {
@@ -111,8 +129,8 @@ func (n node) verifyImageIDPlatformIndex(ctx context.Context, id string, target 
 	seen := make(map[string]bool, len(index.Manifests))
 	for i := range index.Manifests {
 		descriptor := &index.Manifests[i]
-		if !localImageDescriptor(*descriptor) || isIndexMediaType(descriptor.MediaType) ||
-			descriptor.MediaType != ocispec.MediaTypeImageManifest && descriptor.MediaType != "application/vnd.docker.distribution.manifest.v2+json" {
+		if !localNonRunnableDescriptor(*descriptor) || isIndexMediaType(descriptor.MediaType) ||
+			!isManifestDescriptor(descriptor.MediaType) && descriptor.MediaType != ociArtifactManifestType {
 			return "", fail(http.StatusConflict, "image index has an incompatible manifest descriptor")
 		}
 		if seen[descriptor.Digest.String()] {
@@ -122,6 +140,9 @@ func (n node) verifyImageIDPlatformIndex(ctx context.Context, id string, target 
 		if buildxIndexPlatform(descriptor.Platform, "linux", "arm64") &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceType] == "" &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceDigest] == "" {
+			if !localImageDescriptor(*descriptor) || !isManifestDescriptor(descriptor.MediaType) {
+				return "", fail(http.StatusConflict, "image index has an incompatible manifest descriptor")
+			}
 			if native != nil {
 				return "", fail(http.StatusConflict, "image index contains multiple runnable manifests")
 			}
@@ -145,7 +166,7 @@ func (n node) verifyImageIDPlatformIndex(ctx context.Context, id string, target 
 // Linux ARM64 image and its provenance manifests. The existing deletion path
 // still removes references to the original index descriptor.
 func (n node) verifyImageIDAttestationIndex(ctx context.Context, id string, target *types.Descriptor) (string, error) {
-	if target.GetMediaType() != ocispec.MediaTypeImageIndex {
+	if !isIndexDescriptor(target.GetMediaType()) {
 		return "", fail(http.StatusConflict, "image ID removal requires an OCI image index")
 	}
 	data, err := n.readVerifiedImageBlob(ctx, target, "image index")
@@ -154,7 +175,7 @@ func (n node) verifyImageIDAttestationIndex(ctx context.Context, id string, targ
 	}
 	var index ocispec.Index
 	if json.Unmarshal(data, &index) != nil || index.SchemaVersion != 2 ||
-		index.MediaType != ocispec.MediaTypeImageIndex || index.ArtifactType != "" || index.Subject != nil ||
+		index.MediaType != "" && index.MediaType != target.GetMediaType() || index.ArtifactType != "" || index.Subject != nil ||
 		len(index.Manifests) < 2 || len(index.Manifests) > buildxIndexMaxManifests {
 		return "", fail(http.StatusConflict, "image ID removal requires a single-platform Buildx attestation index")
 	}
@@ -165,7 +186,8 @@ func (n node) verifyImageIDAttestationIndex(ctx context.Context, id string, targ
 	remaining := int64(verifiedImageBlobLimit) - target.GetSize()
 	for i := range index.Manifests {
 		descriptor := &index.Manifests[i]
-		if !localImageDescriptor(*descriptor) || descriptor.MediaType != ocispec.MediaTypeImageManifest {
+		if !localNonRunnableDescriptor(*descriptor) || isIndexMediaType(descriptor.MediaType) ||
+			!isManifestDescriptor(descriptor.MediaType) && descriptor.MediaType != ociArtifactManifestType {
 			return "", fail(http.StatusConflict, "image index has an incompatible manifest descriptor")
 		}
 		if descriptor.Size > remaining {
@@ -181,6 +203,9 @@ func (n node) verifyImageIDAttestationIndex(ctx context.Context, id string, targ
 		case buildxIndexPlatform(descriptor.Platform, "linux", "arm64") &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceType] == "" &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceDigest] == "":
+			if !localImageDescriptor(*descriptor) || !isManifestDescriptor(descriptor.MediaType) {
+				return "", fail(http.StatusConflict, "image index has an incompatible manifest descriptor")
+			}
 			if native != nil {
 				return "", fail(http.StatusConflict, "image index contains multiple runnable manifests")
 			}
@@ -275,9 +300,13 @@ func (n node) targetConfigID(ctx context.Context, target *types.Descriptor) (str
 	return "", nil
 }
 
-func localImageDescriptor(descriptor ocispec.Descriptor) bool {
+func localNonRunnableDescriptor(descriptor ocispec.Descriptor) bool {
 	return fullDockerImageID(descriptor.Digest.String()) && descriptor.Size > 0 &&
-		len(descriptor.URLs) == 0 && len(descriptor.Data) == 0 && descriptor.ArtifactType == ""
+		len(descriptor.URLs) == 0 && len(descriptor.Data) == 0
+}
+
+func localImageDescriptor(descriptor ocispec.Descriptor) bool {
+	return localNonRunnableDescriptor(descriptor) && descriptor.ArtifactType == ""
 }
 
 func buildxIndexPlatform(platform *ocispec.Platform, os, arch string) bool {
@@ -291,13 +320,21 @@ func imageBlobDescriptor(descriptor ocispec.Descriptor) *types.Descriptor {
 }
 
 func (n node) verifyBuildxAttestationManifest(ctx context.Context, descriptor, native ocispec.Descriptor) error {
-	data, err := n.readVerifiedImageBlob(ctx, imageBlobDescriptor(descriptor), "image attestation manifest")
+	data, found, err := n.readVerifiedImageBlobData(ctx, imageBlobDescriptor(descriptor), "image attestation manifest")
 	if err != nil {
 		return err
 	}
+	if !found {
+		// CRI pulls only the runnable linux/arm64 manifest from a registry
+		// index and never fetches unknown/unknown attestation blobs. When the
+		// attestation blob is absent from the local content store, removing the
+		// index takes no local content from any container (same rationale as
+		// verifyImageIDPlatformIndex).
+		return nil
+	}
 	var manifest ocispec.Manifest
 	if json.Unmarshal(data, &manifest) != nil || manifest.SchemaVersion != 2 ||
-		manifest.MediaType != ocispec.MediaTypeImageManifest || len(manifest.Layers) == 0 {
+		!isManifestDescriptor(manifest.MediaType) || len(manifest.Layers) == 0 {
 		return fail(http.StatusConflict, "image attestation manifest is incompatible")
 	}
 	config := manifest.Config

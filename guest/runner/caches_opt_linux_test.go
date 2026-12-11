@@ -256,3 +256,45 @@ func TestSeedPackagesStreamingChunkBoundary(t *testing.T) {
 		t.Fatalf("got (%v, %v), want ([github.com/acme/widget/sub], true)", pkgs, complete)
 	}
 }
+
+func TestAgeTieredPartialEvictionAcrossScopes(t *testing.T) {
+	r := newLiveRig(t, 1<<40, 4*mib, `{"maxBytes":10485760,"scopeQuotaBytes":10485760,"eviction":{"unitCapPct":0}}`)
+	// Scope A was released slightly earlier (30m ago) so it sits first in LRU
+	// order, but all 6 MiB of its build objects are hot (20m old).
+	for i := range 6 {
+		r.entry("scope-a", i, mib, 20*time.Minute)
+	}
+	r.unit("scope-a", "gobuild", 0, 30*time.Minute)
+
+	// Scope B was used more recently (15m ago) so it sits second in LRU order,
+	// holding 2 MiB of hot objects (15m old) and 6 MiB of stale objects (12h old).
+	for i := range 2 {
+		r.entry("scope-b", i, mib, 15*time.Minute)
+	}
+	for i := 2; i < 8; i++ {
+		r.entry("scope-b", i, mib, 12*time.Hour)
+	}
+	r.unit("scope-b", "gobuild", 0, 15*time.Minute)
+
+	// Total is 14 MiB against 10 MiB max (need 4 MiB).
+	// Age-tiered partial eviction must reclaim Scope B's 12h-old stale entries
+	// first without wiping Scope A's hot 20m-old entries.
+	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{
+		Reason: "test", janitor: true, MaxBytes: 10 * mib,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.TargetReached {
+		t.Fatalf("expected target reached, got %+v", res)
+	}
+	snap := r.eng.inspectCaches(true)
+	aUsage := unitUsage(t, snap, "scope-a", "gobuild")
+	bUsage := unitUsage(t, snap, "scope-b", "gobuild")
+	if aUsage.Bytes < 5*mib {
+		t.Fatalf("scope-a hot entries were wiped (%d bytes left); want >= 5 MiB preserved while scope-b stale entries are trimmed (scope-b=%d)", aUsage.Bytes, bUsage.Bytes)
+	}
+	if bUsage.Bytes > 4*mib {
+		t.Fatalf("scope-b stale 12h entries were not trimmed first (%d bytes left)", bUsage.Bytes)
+	}
+}

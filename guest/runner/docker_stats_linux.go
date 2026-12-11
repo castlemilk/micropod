@@ -22,33 +22,68 @@ type cachedStatsTask struct {
 	cg  string
 }
 
+// openVerifiedStatsTask validates a cached (pid, cgroup) entry against /proc
+// without any CRI RPC. Returns an open /proc/<pid> directory handle so PID
+// reuse cannot redirect subsequent reads.
+func (s *dockerEngine) openVerifiedStatsTask(id string) (*os.File, string) {
+	raw, ok := s.statsCgroupCache.Load(id)
+	if !ok {
+		return nil, ""
+	}
+	cached := raw.(cachedStatsTask)
+	d, err := os.Open(filepath.Join("/proc", strconv.Itoa(cached.pid)))
+	if err != nil {
+		s.statsCgroupCache.Delete(id)
+		return nil, ""
+	}
+	procFD := filepath.Join("/proc/self/fd", strconv.Itoa(int(d.Fd())))
+	if b, err := os.ReadFile(filepath.Join(procFD, "cgroup")); err == nil {
+		if line, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0::"); ok {
+			if verified, ok := containerCgroupRoot(line, id); ok && verified == cached.cg {
+				return d, verified
+			}
+		}
+	}
+	d.Close()
+	s.statsCgroupCache.Delete(id)
+	return nil, ""
+}
+
+// readDirectCgroupCounters reads CPU usage (ns), memory usage (bytes), and
+// inactive_file (bytes) directly from a verified cgroup v2 directory, avoiding
+// CRI ContainerStats -> containerd-shim ttrpc roundtrips on steady-state polls.
+func readDirectCgroupCounters(root string) (cpuUsageNS, memUsage, inactiveFile uint64, hasInactiveFile bool, ok bool) {
+	cb, err := os.ReadFile(filepath.Join(root, "cpu.stat"))
+	if err != nil {
+		return 0, 0, 0, false, false
+	}
+	cpuKV := parseCgroupKV(string(cb))
+	usageUsec, hasCPU := cpuKV["usage_usec"]
+	if !hasCPU {
+		return 0, 0, 0, false, false
+	}
+	mb, err := os.ReadFile(filepath.Join(root, "memory.current"))
+	if err != nil {
+		return 0, 0, 0, false, false
+	}
+	memCurrent, err := strconv.ParseUint(strings.TrimSpace(string(mb)), 10, 64)
+	if err != nil {
+		return 0, 0, 0, false, false
+	}
+	if msb, err := os.ReadFile(filepath.Join(root, "memory.stat")); err == nil {
+		memKV := parseCgroupKV(string(msb))
+		if inact, exists := memKV["inactive_file"]; exists {
+			inactiveFile = min(inact, memCurrent)
+			hasInactiveFile = true
+		}
+	}
+	return usageUsec * 1000, memCurrent, inactiveFile, hasInactiveFile, true
+}
+
 // ContainerStats supplies CPU and working-set counters. Read the remaining
 // v2 counters only after the kernel confirms the task belongs to this CRI ID.
 func (s *dockerEngine) kernelStats(r *http.Request, id string, sample map[string]any) {
-	var pid int
-	var dir *os.File
-	var cg string
-	if raw, ok := s.statsCgroupCache.Load(id); ok {
-		cached := raw.(cachedStatsTask)
-		if d, err := os.Open(filepath.Join("/proc", strconv.Itoa(cached.pid))); err == nil {
-			procFD := filepath.Join("/proc/self/fd", strconv.Itoa(int(d.Fd())))
-			if b, err := os.ReadFile(filepath.Join(procFD, "cgroup")); err == nil {
-				if line, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0::"); ok {
-					if verified, ok := containerCgroupRoot(line, id); ok && verified == cached.cg {
-						pid = cached.pid
-						dir = d
-						cg = verified
-					}
-				}
-			}
-			if dir == nil {
-				d.Close()
-				s.statsCgroupCache.Delete(id)
-			}
-		} else {
-			s.statsCgroupCache.Delete(id)
-		}
-	}
+	dir, cg := s.openVerifiedStatsTask(id)
 	if dir == nil {
 		status, err := s.node.runtime.ContainerStatus(r.Context(), &cri.ContainerStatusRequest{ContainerId: id, Verbose: true})
 		if err != nil || status.GetStatus().GetId() != id {
@@ -58,9 +93,8 @@ func (s *dockerEngine) kernelStats(r *http.Request, id string, sample map[string
 		if json.Unmarshal([]byte(status.Info["info"]), &task) != nil || task.Pid <= 1 {
 			return
 		}
-		pid = task.Pid
 		// Open the process directory once so PID reuse cannot redirect later reads.
-		d, err := os.Open(filepath.Join("/proc", strconv.Itoa(pid)))
+		d, err := os.Open(filepath.Join("/proc", strconv.Itoa(task.Pid)))
 		if err != nil {
 			return
 		}
@@ -82,9 +116,13 @@ func (s *dockerEngine) kernelStats(r *http.Request, id string, sample map[string
 		}
 		dir = d
 		cg = verified
-		s.statsCgroupCache.Store(id, cachedStatsTask{pid: pid, cg: cg})
+		s.statsCgroupCache.Store(id, cachedStatsTask{pid: task.Pid, cg: cg})
 	}
 	defer dir.Close()
+	populateKernelStats(r, dir, cg, sample)
+}
+
+func populateKernelStats(r *http.Request, dir *os.File, cg string, sample map[string]any) {
 	proc := filepath.Join("/proc/self/fd", strconv.Itoa(int(dir.Fd())))
 	if r.URL.Query().Get("micropod-cgroup") == "1" {
 		sample["micropod_cgroup"] = cg
@@ -361,6 +399,40 @@ func (s *dockerEngine) readStats(r *http.Request, c *dockerContainer, previous m
 	case runtimeID == "", ended:
 		out.state = statsStopped
 		return out, nil
+	}
+	// Fast path: when we already have a kernel-verified (pid, cgroup) for this
+	// running task, read CPU and memory directly from cgroup v2 without a CRI
+	// ContainerStats -> containerd-shim ttrpc roundtrip.
+	if dir, cg := s.openVerifiedStatsTask(runtimeID); dir != nil {
+		root := filepath.Join("/sys/fs/cgroup", cg)
+		if cpuNS, memUsage, inactiveFile, hasInactive, ok := readDirectCgroupCounters(root); ok {
+			system, err := systemCPU()
+			if err != nil {
+				dir.Close()
+				return out, err
+			}
+			current := map[string]any{"cpu_usage": map[string]any{"total_usage": cpuNS}, "system_cpu_usage": system, "online_cpus": runtime.NumCPU()}
+			memory := map[string]any{"usage": memUsage}
+			if limit == 0 {
+				if hostMem := machineMemory(); hostMem > 0 {
+					limit = hostMem
+				} else {
+					limit = 1 << 30
+				}
+			}
+			memory["limit"] = limit
+			if hasInactive {
+				memory["stats"] = map[string]uint64{"inactive_file": inactiveFile}
+			}
+			read := time.Now().UTC()
+			sample := map[string]any{"id": out.id, "name": "/" + out.name, "read": read, "preread": preRead, "cpu_stats": current, "precpu_stats": previous, "memory_stats": memory}
+			populateKernelStats(r, dir, cg, sample)
+			dir.Close()
+			out.state, out.sample, out.cpu, out.read = statsSampled, sample, current, read
+			return out, nil
+		}
+		dir.Close()
+		s.statsCgroupCache.Delete(runtimeID)
 	}
 	res, err := s.node.runtime.ContainerStats(r.Context(), &cri.ContainerStatsRequest{ContainerId: runtimeID})
 	cpu, mem := res.GetStats().GetCpu(), res.GetStats().GetMemory()

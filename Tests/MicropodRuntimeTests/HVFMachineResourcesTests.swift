@@ -408,4 +408,23 @@ final class HVFMachineResourcesTests: XCTestCase {
         XCTAssertTrue(message.lastOutcomeFailed)
         XCTAssertEqual(message.lastOutcomeAt, "1970-01-01T00:00:00Z")
     }
+
+    func testGrowingCacheDiskWarnsAboutStaleCacheBudget() throws {
+        let r = HVFMachineResources.report(rigInputs())
+        // rigInputs has 28 GiB budget on a 96 GiB cache disk -> report notes it.
+        XCTAssertTrue(
+            r.notes.contains { $0.contains("cache budget (28 GiB)") && $0.contains("--cache-budget 72g") },
+            "\(r.notes)")
+
+        // Growing the cache disk without updating --cache-budget warns clearly.
+        let warn = HVFMachineResources.warnings(.init(cacheDiskBytes: 128 << 30), before: r)
+        XCTAssertTrue(
+            warn.contains { $0.contains("cache budget is still 28 GiB") && $0.contains("--cache-budget 96g") },
+            "\(warn)")
+
+        // Passing --cache-budget alongside --cache-disk suppresses the stale-budget warning.
+        let noWarn = HVFMachineResources.warnings(
+            .init(cacheDiskBytes: 128 << 30, cacheBudgetBytes: 96 << 30), before: r)
+        XCTAssertFalse(noWarn.contains { $0.contains("cache budget is still") }, "\(noWarn)")
+    }
 }

@@ -38,6 +38,48 @@ func machineDeepIdle() bool {
 	return true
 }
 
+func ioStallLow(ceiling float64) bool {
+	readIO := func() (uint64, bool) {
+		b, err := os.ReadFile("/proc/pressure/io")
+		if err != nil {
+			return 0, false
+		}
+		return psiSomeTotal(b)
+	}
+	io0, ok0 := readIO()
+	if !ok0 {
+		return true
+	}
+	time.Sleep(time.Second)
+	io1, ok1 := readIO()
+	if !ok1 {
+		return true
+	}
+	return float64(io1-io0) < ceiling*1_000_000
+}
+
+// reclaimColdFileCache asks cgroup v2 to reclaim `bytes` of coldest clean file
+// page cache (swappiness=0 so anonymous memory is never touched), then compacts
+// memory so Linux virtio_balloon free-page reporting returns contiguous blocks
+// to macOS.
+func reclaimColdFileCache(bytes uint64, swapTotal uint64) bool {
+	const path = "/sys/fs/cgroup/memory.reclaim"
+	payload := fmt.Sprintf("%d swappiness=0\n", bytes)
+	if err := os.WriteFile(path, []byte(payload), 0644); err == nil {
+		_ = os.WriteFile("/proc/sys/vm/compact_memory", []byte("1\n"), 0644)
+		return true
+	}
+	// Fallback for kernels without swappiness= only when no swap is configured
+	// (so memory.reclaim can only evict clean file cache, never anonymous pages).
+	if swapTotal == 0 {
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("%d\n", bytes)), 0644); err == nil {
+			_ = os.WriteFile("/proc/sys/vm/compact_memory", []byte("1\n"), 0644)
+			return true
+		}
+	}
+	return false
+}
+
 func startIdleReclaim(params map[string]string) {
 	interval, ok, err := idleReclaimInterval(params)
 	if err != nil {
@@ -46,6 +88,7 @@ func startIdleReclaim(params map[string]string) {
 	if !ok {
 		return
 	}
+	// Deep-idle full clean cache + slab reclaim (original cadence).
 	go func() {
 		for !trimStopping.Load() {
 			time.Sleep(interval)
@@ -74,6 +117,29 @@ func startIdleReclaim(params map[string]string) {
 				_ = os.WriteFile("/proc/sys/vm/drop_caches", []byte("1\n"), 0644)
 			}
 			_ = os.WriteFile("/proc/sys/vm/compact_memory", []byte("1\n"), 0644)
+		}
+	}()
+	// Active-rig bounded clean page-cache LRU trim: keeps dead build page cache
+	// from growing to 35-40 GiB when back-to-back CI jobs prevent deep idle.
+	go func() {
+		for !trimStopping.Load() {
+			time.Sleep(activeReclaimInterval)
+			if trimStopping.Load() {
+				return
+			}
+			raw, err := os.ReadFile("/proc/meminfo")
+			if err != nil {
+				continue
+			}
+			s := parseMeminfoReclaimSummary(raw)
+			excess := activeReclaimBytes(s)
+			if excess == 0 {
+				continue
+			}
+			if !ioStallLow(activeReclaimIOStallCeiling) || trimStopping.Load() {
+				continue
+			}
+			_ = reclaimColdFileCache(excess, s.swapTotalBytes)
 		}
 	}()
 }

@@ -535,6 +535,27 @@ fn open_fds() -> (u64, u64) {
     (open, limit)
 }
 
+/// Cached open-fd count for light health scrapes (refreshed every 5 s) so
+/// `/health` reports real descriptor usage instead of 0/0 without paying a
+/// `PROC_PIDLISTFDS` scan on every high-frequency poll.
+fn open_fds_cached() -> (u64, u64) {
+    use std::sync::{Mutex, OnceLock};
+    const TTL: Duration = Duration::from_secs(5);
+    static CACHE: OnceLock<Mutex<Option<(Instant, u64, u64)>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock()
+        && let Some((at, open, limit)) = *guard
+        && at.elapsed() < TTL
+    {
+        return (open, limit);
+    }
+    let (open, limit) = open_fds();
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((Instant::now(), open, limit));
+    }
+    (open, limit)
+}
+
 impl TelemetrySource {
     pub fn sample(&self) -> TelemetrySnapshot {
         self.sample_inner(true)
@@ -558,7 +579,7 @@ impl TelemetrySource {
         let (open_fds, open_fds_limit) = if include_expensive {
             open_fds()
         } else {
-            (0, 0)
+            open_fds_cached()
         };
         let exits = VcpuExitCounters::sum(&self.vcpu_exits);
         TelemetrySnapshot {

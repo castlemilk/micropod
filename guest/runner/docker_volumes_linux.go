@@ -90,11 +90,40 @@ func ensureVolumeBy(name string, labels map[string]string, creator string) error
 	return nil
 }
 
+// stageVolumeMeta writes and syncs a temporary metadata file for name outside
+// s.mu when the volume directory does not yet exist, so POST /volumes/create
+// never runs f.Sync() while holding the global engine mutex.
+func stageVolumeMeta(name string, labels map[string]string, creator string) (string, error) {
+	if _, err := os.Stat(volumePath(name)); err == nil {
+		return "", nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	metadata := volumeMetadata{formatTime(time.Now()), labels, creator}
+	b, err := json.Marshal(metadata)
+	if err != nil {
+		return "", err
+	}
+	tmp := volumeMeta(name) + ".tmp." + engineID()[:12]
+	if err := writeFileOut(tmp, b, 0600); err != nil {
+		os.Remove(tmp)
+		return "", err
+	}
+	return tmp, nil
+}
+
 // ensureVolumeNoSyncLocked creates the volume directory and metadata file
 // without syncing the parent directories yet; callers that hold s.mu can
 // release s.mu before calling syncVolumeNames so disk fsyncs never stall
 // unrelated engine requests.
 func ensureVolumeNoSyncLocked(name string, labels map[string]string, creator string) (bool, error) {
+	return ensureVolumeWithStagedLocked(name, labels, creator, "")
+}
+
+// ensureVolumeWithStagedLocked creates the volume directory and atomically
+// renames a pre-synced metadata file (stagedMeta) into place when supplied,
+// avoiding any f.Sync() while s.mu is held.
+func ensureVolumeWithStagedLocked(name string, labels map[string]string, creator, stagedMeta string) (bool, error) {
 	if err := os.Mkdir(volumePath(name), 0755); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return false, nil
@@ -107,15 +136,21 @@ func ensureVolumeNoSyncLocked(name string, labels map[string]string, creator str
 		os.Remove(volumePath(name))
 		return false, err
 	}
-	metadata := volumeMetadata{formatTime(time.Now()), labels, creator}
-	b, err := json.Marshal(metadata)
-	if err == nil {
-		// Out on the disk before the rename: a crash never leaves an empty
-		// metadata file (writeOut).
-		err = writeFileOut(volumeMeta(name)+".tmp", b, 0600)
-	}
-	if err == nil {
-		err = os.Rename(volumeMeta(name)+".tmp", volumeMeta(name))
+	var err error
+	if stagedMeta != "" {
+		err = os.Rename(stagedMeta, volumeMeta(name))
+	} else {
+		metadata := volumeMetadata{formatTime(time.Now()), labels, creator}
+		var b []byte
+		b, err = json.Marshal(metadata)
+		if err == nil {
+			// Out on the disk before the rename: a crash never leaves an empty
+			// metadata file (writeOut).
+			err = writeFileOut(volumeMeta(name)+".tmp", b, 0600)
+		}
+		if err == nil {
+			err = os.Rename(volumeMeta(name)+".tmp", volumeMeta(name))
+		}
 	}
 	if err != nil {
 		os.Remove(volumeMeta(name))
@@ -223,12 +258,22 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 			return fail(400, "expected a local named volume")
 		}
 		viewer := viewerOf(r.Context())
+		stampedLabels := stampFamily(r.Context(), opts.Labels)
+		// Write and f.Sync() the temporary metadata file before acquiring s.mu
+		// so disk fsync latency never blocks concurrent engine requests.
+		stagedMeta, stageErr := stageVolumeMeta(opts.Name, stampedLabels, viewer)
+		if stageErr != nil {
+			return stageErr
+		}
 		s.mu.Lock()
 		err = s.socketOwnerGoneLocked(viewer)
 		var created bool
 		if err == nil {
 			_, span := lifecycleStep(r.Context(), "volume.ensure")
-			created, err = ensureVolumeNoSyncLocked(opts.Name, stampFamily(r.Context(), opts.Labels), viewer)
+			created, err = ensureVolumeWithStagedLocked(opts.Name, stampedLabels, viewer, stagedMeta)
+			if created && err == nil && stagedMeta != "" {
+				stagedMeta = "" // renamed into place
+			}
 			if span != nil && err == nil {
 				span.SetAttributes(attribute.Bool("micropod.volume.created", created))
 			}
@@ -247,6 +292,9 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 			err = fail(http.StatusConflict, "a volume named "+opts.Name+" already exists")
 		}
 		s.mu.Unlock()
+		if stagedMeta != "" {
+			os.Remove(stagedMeta)
+		}
 		if err == nil && created {
 			// Sync directories after releasing s.mu so disk fsyncs never block
 			// concurrent API requests, while staying durable before HTTP 201.

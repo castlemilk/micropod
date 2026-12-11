@@ -40,3 +40,19 @@ Writeback:         2048 kB
 		t.Fatalf("expected 0 on underflow, got %d", got)
 	}
 }
+
+func TestActiveReclaimBytes(t *testing.T) {
+	const gib = uint64(1 << 30)
+	// 48 GiB VM: high-water is 12 GiB (25%), target is 9 GiB.
+	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 11 * gib}); got != 0 {
+		t.Fatalf("below high-water: got %d, want 0", got)
+	}
+	// 20 GiB clean cache -> excess 11 GiB, capped to 2 GiB per step.
+	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 20 * gib}); got != activeReclaimMaxStepBytes {
+		t.Fatalf("above high-water: got %d, want %d", got, activeReclaimMaxStepBytes)
+	}
+	// 4 GiB small VM: high-water capped at 50% (2 GiB), target 1.5 GiB.
+	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 4 * gib, fileCacheBytes: 3 * gib}); got != 3*gib-1536*(1<<20) {
+		t.Fatalf("small VM: got %d, want %d", got, 3*gib-1536*(1<<20))
+	}
+}

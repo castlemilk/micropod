@@ -29,6 +29,19 @@ const (
 	// Stricter idle thresholds than fstrim so active workloads never lose cache.
 	reclaimBusyCPUs     = 0.25
 	reclaimIOStallShare = 0.02
+	// Active clean page-cache high-water trim: on busy CI rigs that never reach
+	// deep idle, Linux otherwise holds 35-40 GiB of dead build page cache, which
+	// macOS compresses and double-accounts in phys_footprint across Stage-1/2.
+	// Every activeReclaimInterval, when clean file cache exceeds the high-water
+	// cap (max(4 GiB, 25% of MemTotal), capped at 50% of MemTotal) and I/O stall
+	// is modest, reclaim only the coldest LRU clean file pages via cgroup v2
+	// memory.reclaim (swappiness=0) in bounded 2 GiB steps down to 75% of the
+	// high-water mark, preserving the hot working set.
+	activeReclaimInterval       = 30 * time.Second
+	activeReclaimMinHighWater   = 4 << 30
+	activeReclaimMaxStepBytes   = 2 << 30
+	activeReclaimMinStepBytes   = 256 << 20
+	activeReclaimIOStallCeiling = 0.15
 )
 
 func idleReclaimInterval(params map[string]string) (interval time.Duration, ok bool, err error) {
@@ -49,11 +62,17 @@ func idleReclaimInterval(params map[string]string) (interval time.Duration, ok b
 	)
 }
 
-// parseReclaimableMemory parses /proc/meminfo and returns clean reclaimable
-// file page cache (Buffers + Cached - Shmem - Dirty - Writeback) and
-// reclaimable kernel slab (SReclaimable: dentries and inodes).
-func parseReclaimableMemory(meminfo []byte) (fileCacheBytes, slabBytes uint64) {
-	var buffers, cached, shmem, dirty, writeback, sreclaimable uint64
+// meminfoReclaimSummary captures the /proc/meminfo fields used by idle and
+// active clean page-cache reclaim.
+type meminfoReclaimSummary struct {
+	memTotalBytes  uint64
+	swapTotalBytes uint64
+	fileCacheBytes uint64
+	slabBytes      uint64
+}
+
+func parseMeminfoReclaimSummary(meminfo []byte) meminfoReclaimSummary {
+	var memTotal, swapTotal, buffers, cached, shmem, dirty, writeback, sreclaimable uint64
 	for line := range bytes.Lines(meminfo) {
 		fields := strings.Fields(string(line))
 		if len(fields) < 2 {
@@ -65,6 +84,10 @@ func parseReclaimableMemory(meminfo []byte) (fileCacheBytes, slabBytes uint64) {
 		}
 		bytesVal := kb * 1024
 		switch fields[0] {
+		case "MemTotal:":
+			memTotal = bytesVal
+		case "SwapTotal:":
+			swapTotal = bytesVal
 		case "Buffers:":
 			buffers = bytesVal
 		case "Cached:":
@@ -79,12 +102,51 @@ func parseReclaimableMemory(meminfo []byte) (fileCacheBytes, slabBytes uint64) {
 			sreclaimable = bytesVal
 		}
 	}
+	var fileCacheBytes uint64
 	total := buffers + cached
 	pinned := shmem + dirty + writeback
 	if total > pinned {
 		fileCacheBytes = total - pinned
 	}
-	return fileCacheBytes, sreclaimable
+	return meminfoReclaimSummary{
+		memTotalBytes:  memTotal,
+		swapTotalBytes: swapTotal,
+		fileCacheBytes: fileCacheBytes,
+		slabBytes:      sreclaimable,
+	}
+}
+
+// activeReclaimBytes returns how many bytes of coldest clean file cache to
+// reclaim proactively when the machine is active, or 0 when clean file cache
+// is within the working-set high-water bound.
+func activeReclaimBytes(s meminfoReclaimSummary) uint64 {
+	if s.memTotalBytes == 0 {
+		return 0
+	}
+	highWater := max(uint64(activeReclaimMinHighWater), s.memTotalBytes/4)
+	if half := s.memTotalBytes / 2; highWater > half {
+		highWater = half
+	}
+	if s.fileCacheBytes <= highWater {
+		return 0
+	}
+	target := highWater * 3 / 4
+	excess := s.fileCacheBytes - target
+	if excess < activeReclaimMinStepBytes {
+		return 0
+	}
+	if excess > activeReclaimMaxStepBytes {
+		return activeReclaimMaxStepBytes
+	}
+	return excess
+}
+
+// parseReclaimableMemory parses /proc/meminfo and returns clean reclaimable
+// file page cache (Buffers + Cached - Shmem - Dirty - Writeback) and
+// reclaimable kernel slab (SReclaimable: dentries and inodes).
+func parseReclaimableMemory(meminfo []byte) (fileCacheBytes, slabBytes uint64) {
+	s := parseMeminfoReclaimSummary(meminfo)
+	return s.fileCacheBytes, s.slabBytes
 }
 
 // parseReclaimableFileCacheBytes parses /proc/meminfo and returns an estimate

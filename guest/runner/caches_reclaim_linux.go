@@ -61,7 +61,30 @@ var (
 	// than it are left (fewer, larger discards); a requested reclaim takes
 	// every free block.
 	reclaimMinExtent uint64 = 1 << 20
+	// reclaimYieldIOFullPct pauses background auto-FITRIM when guest IO full
+	// stall avg10 reaches this percentage, avoiding disk contention with builds.
+	reclaimYieldIOFullPct = 5.0
+	// reclaimYieldCPUFrac pauses background auto-FITRIM when guest CPU busy
+	// fraction reaches this threshold.
+	reclaimYieldCPUFrac = 0.5
+	// reclaimShouldYield reports whether background FITRIM should pause and
+	// resume on a later pass (tests may replace it).
+	reclaimShouldYield = defaultReclaimShouldYield
 )
+
+func defaultReclaimShouldYield(s *dockerEngine) bool {
+	if s == nil {
+		return false
+	}
+	k := s.capacity.latest()
+	if p, ok := k.psi["io"]; ok && p.Full.Avg10 >= reclaimYieldIOFullPct {
+		return true
+	}
+	if k.cpus > 0 && k.cpuBusyFraction >= reclaimYieldCPUFrac {
+		return true
+	}
+	return false
+}
 
 // cacheReclaimAuto is whether the janitor automatically runs bounded FITRIM
 // after freeing reclaimTrigger bytes. Enabled by default now that VirtioBlk
@@ -152,6 +175,10 @@ var errReclaimRunning = errors.New("a reclaim is running")
 // wait for every other request to the disk). janitor marks the janitor's own
 // run (it restarts the count of what passes freed).
 func (r *reclaimer) reclaim(ctx context.Context, disks []diskReclaim, budget time.Duration, janitor bool) ([]diskReclaim, error) {
+	return r.reclaimWithYield(ctx, disks, budget, janitor, nil)
+}
+
+func (r *reclaimer) reclaimWithYield(ctx context.Context, disks []diskReclaim, budget time.Duration, janitor bool, shouldYield func() bool) ([]diskReclaim, error) {
 	var minlen uint64
 	if janitor {
 		minlen = reclaimMinExtent
@@ -170,7 +197,7 @@ func (r *reclaimer) reclaim(ctx context.Context, disks []diskReclaim, budget tim
 	out := make([]diskReclaim, len(disks))
 	withIdleIO(func() {
 		for i, d := range disks {
-			out[i] = r.trimDisk(ctx, d, deadline, minlen)
+			out[i] = r.trimDisk(ctx, d, deadline, minlen, shouldYield)
 		}
 	})
 	return out, nil
@@ -192,7 +219,7 @@ func (r *reclaimer) stoppedAt(path string, pos uint64, done bool) {
 	}
 }
 
-func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.Time, minlen uint64) (out diskReclaim) {
+func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.Time, minlen uint64, shouldYield func() bool) (out diskReclaim) {
 	began := time.Now()
 	defer func() { out.DurationMs = time.Since(began).Milliseconds() }()
 	total, _, ok := statfsBytes(d.Path)
@@ -205,7 +232,7 @@ func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.T
 		pos = 0
 	}
 	for {
-		if ctx.Err() != nil || !time.Now().Before(deadline) {
+		if ctx.Err() != nil || !time.Now().Before(deadline) || (shouldYield != nil && shouldYield()) {
 			r.stoppedAt(d.Path, pos, false)
 			return d
 		}
@@ -244,13 +271,15 @@ func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.T
 // given, gets what it discarded. It never waits: a pressure pass is never
 // held behind a reclaim.
 func (s *dockerEngine) janitorReclaim(ctx context.Context, done func(uint64)) {
-	if !cacheReclaimAuto || !cacheReclaim.due(time.Now()) || cacheDiskUnavailable() != "" || cacheDiskLow(s.cachePolicy.get()) {
+	if !cacheReclaimAuto || !cacheReclaim.due(time.Now()) || cacheDiskUnavailable() != "" || cacheDiskLow(s.cachePolicy.get()) || reclaimShouldYield(s) {
 		return
 	}
 	janitorReclaims.Add(1)
 	go func() {
 		defer janitorReclaims.Done()
-		res, err := cacheReclaim.reclaim(ctx, []diskReclaim{{Disk: "cache", Path: cacheRoot}}, reclaimBudget, true)
+		res, err := cacheReclaim.reclaimWithYield(ctx, []diskReclaim{{Disk: "cache", Path: cacheRoot}}, reclaimBudget, true, func() bool {
+			return reclaimShouldYield(s)
+		})
 		if err != nil {
 			return // another reclaim runs, and covers this
 		}
@@ -280,7 +309,7 @@ func (s *dockerEngine) noteOSDiskFreed(freed uint64) {
 	_, unfinished := osDiskReclaim.next[engineRoot]
 	due := (osDiskReclaim.since.Load() >= osDiskReclaimTrigger || unfinished) && (osDiskReclaim.last.IsZero() || time.Since(osDiskReclaim.last) >= reclaimMinGap)
 	osDiskReclaim.mu.Unlock()
-	if !due {
+	if !due || reclaimShouldYield(s) {
 		return
 	}
 	janitorReclaims.Add(1)
@@ -288,7 +317,9 @@ func (s *dockerEngine) noteOSDiskFreed(freed uint64) {
 		defer janitorReclaims.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), reclaimBudget)
 		defer cancel()
-		res, err := osDiskReclaim.reclaim(ctx, []diskReclaim{{Disk: "os", Path: engineRoot}}, reclaimBudget, true)
+		res, err := osDiskReclaim.reclaimWithYield(ctx, []diskReclaim{{Disk: "os", Path: engineRoot}}, reclaimBudget, true, func() bool {
+			return reclaimShouldYield(s)
+		})
 		if err != nil {
 			return
 		}

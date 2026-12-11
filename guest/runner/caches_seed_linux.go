@@ -652,6 +652,9 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 	var relayBase string
 	if j.kind == "modules" {
 		proxy := firstProxyURL(q.engine.cachePolicy.get().GoProxy)
+		if proxy == "" && builtinDepproxy != nil && builtinDepproxy.running.Load() {
+			proxy = fmt.Sprintf("http://127.0.0.1:%d/go", depProxyListenPort)
+		}
 		if proxy == "" {
 			return fail(harvestNoGoProxy, false)
 		}
@@ -1211,7 +1214,7 @@ func (q *sealedSeeder) readerExit(c *dockerContainer, held *heldBinds, v *goView
 	}
 	key, info, ok := q.pinnedKey(c.ImageID)
 	if !ok {
-		if c.Cache != nil && c.Cache.GoImage {
+		if c.Cache != nil && (c.Cache.GoImage || (v.UpperEntries != nil && *v.UpperEntries >= seedHarvestMinimum)) {
 			q.metrics.unpinnedImage(c.ImageID)
 		}
 		return result(harvestNotPinned)
@@ -1421,19 +1424,25 @@ func (q *sealedSeeder) scanHarvest(dir, key string, info sealedKeyInfo, gm harve
 	switch {
 	case len(pkgs) == 0:
 		result = harvestNoThirdParty
-	case q.knownPackages(key, gm.digest, config, pkgs):
-		result = harvestKnown
 	default:
-		if len(pkgs) > seedMaxPackages {
-			pkgs = pkgs[:seedMaxPackages]
-		}
-		j := &seedJob{key: key, imageID: info.imageID, ref: info.ref, kind: "modules", config: config, series: sealedSeriesMod, scope: scope,
-			goDirective: gm.goDirective, requires: gm.requires, requireDigest: gm.digest, packages: pkgs, modules: modulesOf(pkgs, gm.requires), queued: q.now()}
-		j.id = seedBatchID("modules", config, key, gm.digest, pkgs)
-		if !q.enqueue(j) {
+		// Filter out packages already published or negatively cached as failed
+		// for this (key, go.mod digest, config) so incremental harvests never
+		// re-compile or repeatedly retry failing 404 packages.
+		pkgs = q.unknownPackages(key, gm.digest, config, pkgs)
+		if len(pkgs) == 0 {
 			result = harvestKnown
 		} else {
-			q.poke()
+			if len(pkgs) > seedMaxPackages {
+				pkgs = pkgs[:seedMaxPackages]
+			}
+			j := &seedJob{key: key, imageID: info.imageID, ref: info.ref, kind: "modules", config: config, series: sealedSeriesMod, scope: scope,
+				goDirective: gm.goDirective, requires: gm.requires, requireDigest: gm.digest, packages: pkgs, modules: modulesOf(pkgs, gm.requires), queued: q.now()}
+			j.id = seedBatchID("modules", config, key, gm.digest, pkgs)
+			if !q.enqueue(j) {
+				result = harvestKnown
+			} else {
+				q.poke()
+			}
 		}
 	}
 	q.metrics.recordHarvest("scan-" + result)
@@ -1447,10 +1456,12 @@ func shortID(id string) string {
 	return id
 }
 
-// knownPackages: every package is in a published (or failing) batch of the
-// same go.mod and configuration. A lookup in the kept records.
-func (q *sealedSeeder) knownPackages(key, digest, config string, pkgs []string) bool {
+// unknownPackages returns the subset of pkgs not already covered by a published
+// batch or a negatively cached failed batch/package of the same go.mod digest
+// and configuration.
+func (q *sealedSeeder) unknownPackages(key, digest, config string, pkgs []string) []string {
 	now := q.now().Unix()
+	failedCutoff := now - int64(seedFailedFor.Seconds())
 	have := map[string]bool{}
 	sealedStateMu.Lock()
 	st := loadSealedState(key)
@@ -1464,14 +1475,26 @@ func (q *sealedSeeder) knownPackages(key, digest, config string, pkgs []string) 
 				have[p] = true
 			}
 		}
-	}
-	sealedStateMu.Unlock()
-	for _, p := range pkgs {
-		if !have[p] {
-			return false
+		if b.FailedUntil > now || (b.Published > 0 && b.Published >= failedCutoff) {
+			for _, p := range b.FailedPackages {
+				have[p] = true
+			}
 		}
 	}
-	return true
+	sealedStateMu.Unlock()
+	var unknown []string
+	for _, p := range pkgs {
+		if !have[p] {
+			unknown = append(unknown, p)
+		}
+	}
+	return unknown
+}
+
+// knownPackages: every package is in a published (or failing) batch of the
+// same go.mod and configuration. A lookup in the kept records.
+func (q *sealedSeeder) knownPackages(key, digest, config string, pkgs []string) bool {
+	return len(q.unknownPackages(key, digest, config, pkgs)) == 0
 }
 
 // ---- metrics ----

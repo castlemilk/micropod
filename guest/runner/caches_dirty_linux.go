@@ -333,15 +333,25 @@ func (t *cacheDirtyTracker) syncOnce() error {
 		}
 	}
 	if len(cleared) > 0 {
-		// Commit the removals now rather than at the next journal commit, so
-		// a crash seconds later does not discard units that were clean.
-		err := syncCacheFS()
+		// Commit the mark removals now via directory fsync rather than a second
+		// full-filesystem syncfs(): ext4 forces a journal commit on directory
+		// fsync (holding every unlink), without flushing unrelated active
+		// writers' dirty cache pages across the entire cache disk a second time.
+		syncedScopes := map[string]bool{}
+		var syncErr error
+		for _, u := range cleared {
+			if syncedScopes[u[0]] {
+				continue
+			}
+			syncedScopes[u[0]] = true
+			syncErr = errors.Join(syncErr, syncDir(filepath.Join(cacheRoot, ".meta", u[0])))
+		}
 		// A unit the cache janitor found marked and waits for is now its to
 		// evict (caches_janitor_linux.go).
 		for _, u := range cleared {
 			noteCacheRelease(u[0], u[1])
 		}
-		return err
+		return syncErr
 	}
 	return nil
 }

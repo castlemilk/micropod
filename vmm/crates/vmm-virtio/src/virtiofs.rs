@@ -501,6 +501,7 @@ struct CachedRoFile {
     file: Arc<File>,
     identity: (u64, u64),
     mode: u32,
+    last_used: u64,
 }
 
 /// Exact host content signature `(size, mtime, mtime_nsec, ctime, ctime_nsec)`.
@@ -1525,6 +1526,8 @@ struct FsCore {
     /// Recently-opened read-only regular file handles pooled on a mutable share
     /// (evicted on mutation/forget/snapshot and reclaimed after idle).
     mutable_ro_cache: HashMap<u64, CachedRoFile>,
+    /// Monotonic access counter for LRU eviction in `mutable_ro_cache`.
+    mutable_ro_clock: u64,
     limits: Limits,
     /// Guest owner pinned by a guest `chown`, by host (dev, ino) (see [`GuestAttr`]).
     owners: HashMap<(u64, u64), (u32, u32)>,
@@ -2007,6 +2010,7 @@ impl FsCore {
             open_dirs: HashMap::new(),
             no_opendir_listings: HashMap::new(),
             mutable_ro_cache: HashMap::new(),
+            mutable_ro_clock: 0,
             limits: Limits::new(),
             owners: HashMap::new(),
             ro_lookup_cache: HashMap::new(),
@@ -3590,6 +3594,26 @@ impl FsCore {
         self.mutable_ro_cache.clear();
     }
 
+    fn evict_lru_mutable_ro_files(&mut self, cap: usize) {
+        if self.mutable_ro_cache.len() < cap {
+            return;
+        }
+        // Evict the coldest quarter of the pool (at least one entry) rather than
+        // flushing the whole cache so hot build files keep hitting across scans.
+        let target_evict = (cap / 4).max(1);
+        let overflow = self.mutable_ro_cache.len().saturating_sub(cap) + 1;
+        let evict_count = target_evict.max(overflow).min(self.mutable_ro_cache.len());
+        let mut entries: Vec<(u64, u64)> = self
+            .mutable_ro_cache
+            .iter()
+            .map(|(&nodeid, cached)| (cached.last_used, nodeid))
+            .collect();
+        entries.sort_unstable();
+        for (_, nodeid) in entries.into_iter().take(evict_count) {
+            self.remove_mutable_ro_file(nodeid);
+        }
+    }
+
     fn cache_mutable_ro_file(&mut self, nodeid: u64, file: Arc<File>, st: &FuseStat) {
         let cap = self.mutable_ro_cache_cap();
         if cap == 0 || !mode_is_reg(st.mode) {
@@ -3598,17 +3622,20 @@ impl FsCore {
         if self.mutable_ro_cache.contains_key(&nodeid) {
             self.remove_mutable_ro_file(nodeid);
         } else if self.mutable_ro_cache.len() >= cap {
-            self.clear_mutable_ro_cache();
+            self.evict_lru_mutable_ro_files(cap);
         }
         if let Some(ref kq) = self.kq_watcher {
             kq.watch_fd(file.as_raw_fd(), nodeid, (st.dev, st.ino));
         }
+        self.mutable_ro_clock = self.mutable_ro_clock.wrapping_add(1);
+        let last_used = self.mutable_ro_clock;
         self.mutable_ro_cache.insert(
             nodeid,
             CachedRoFile {
                 file,
                 identity: (st.dev, st.ino),
                 mode: st.mode & 0o7777,
+                last_used,
             },
         );
     }
@@ -4050,11 +4077,17 @@ impl FsCore {
                 let (file, st) = if is_plain_ro && self.mutable_ro_cache.contains_key(&nodeid) {
                     match self.stat_node(nodeid) {
                         Ok(st) => {
-                            let hit = self.mutable_ro_cache.get(&nodeid).and_then(|cached| {
-                                (mode_is_reg(st.mode)
+                            let hit = self.mutable_ro_cache.get_mut(&nodeid).and_then(|cached| {
+                                if mode_is_reg(st.mode)
                                     && cached.identity == (st.dev, st.ino)
-                                    && cached.mode == (st.mode & 0o7777))
-                                    .then(|| cached.file.clone())
+                                    && cached.mode == (st.mode & 0o7777)
+                                {
+                                    self.mutable_ro_clock = self.mutable_ro_clock.wrapping_add(1);
+                                    cached.last_used = self.mutable_ro_clock;
+                                    Some(cached.file.clone())
+                                } else {
+                                    None
+                                }
                             });
                             if let Some(cached_file) = hit {
                                 self.metrics.ro_cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -9819,6 +9852,58 @@ mod tests {
         assert_ne!(mask & STATX_BASIC_STATS, 0);
         let sx_size = u64::from_le_bytes(rep[48 + 40..48 + 48].try_into().unwrap());
         assert_eq!(sx_size, 64 * 1024);
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn mutable_ro_cache_evicts_lru_without_flushing_hot_entries() {
+        let (base, share, _) = scratch("ro-cache-lru");
+        let mut fsys = writable(&share);
+        // Shrink handle limit so mutable_ro_cache_cap() == 8.
+        core(&fsys).limits.handles = 16;
+        assert_eq!(core(&fsys).mutable_ro_cache_cap(), 8);
+
+        let mut ids = Vec::new();
+        for i in 0..10 {
+            let name = format!("f{i}.txt");
+            fs::write(share.join(&name), format!("body-{i}")).unwrap();
+            ids.push(lookup_in(&mut fsys, ROOT, name.as_bytes()).unwrap());
+        }
+
+        // Fill the 8-entry cache with files 0..8.
+        for &id in &ids[0..8] {
+            let rep = open(&mut fsys, id, 0);
+            assert_eq!(errno(&rep), 0);
+            let fh = u64::from_le_bytes(rep[16..24].try_into().unwrap());
+            request(&mut fsys, FUSE_RELEASE, id, &fh.to_le_bytes());
+        }
+        assert_eq!(core(&fsys).mutable_ro_cache.len(), 8);
+
+        // Touch files 0 and 1 so they become the most recently used entries.
+        for &id in &ids[0..2] {
+            let rep = open(&mut fsys, id, 0);
+            assert_eq!(errno(&rep), 0);
+            let fh = u64::from_le_bytes(rep[16..24].try_into().unwrap());
+            request(&mut fsys, FUSE_RELEASE, id, &fh.to_le_bytes());
+        }
+
+        // Opening file 8 triggers LRU eviction of the coldest quarter (2 entries: files 2 and 3)
+        // instead of clearing the entire pool.
+        let rep = open(&mut fsys, ids[8], 0);
+        assert_eq!(errno(&rep), 0);
+        let fh = u64::from_le_bytes(rep[16..24].try_into().unwrap());
+        request(&mut fsys, FUSE_RELEASE, ids[8], &fh.to_le_bytes());
+
+        {
+            let c = core(&fsys);
+            assert_eq!(c.mutable_ro_cache.len(), 7);
+            assert!(c.mutable_ro_cache.contains_key(&ids[0]));
+            assert!(c.mutable_ro_cache.contains_key(&ids[1]));
+            assert!(c.mutable_ro_cache.contains_key(&ids[8]));
+            assert!(!c.mutable_ro_cache.contains_key(&ids[2]));
+            assert!(!c.mutable_ro_cache.contains_key(&ids[3]));
+        }
 
         let _ = fs::remove_dir_all(base);
     }
