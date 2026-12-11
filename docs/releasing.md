@@ -42,11 +42,20 @@ going (draft made or not) or picks up the finished draft, and hands the run ID
 to `release:record`. A run counts as this version's qualification only by its
 dispatch inputs (`release.yml`'s run-name, "Qualify vX.Y.Z"; for older runs,
 the inputs its `publication-inputs` job logged), so a publication run of the
-same commit is never taken for it. The scripts wait on runs by polling
-(`scripts/release_lib.sh`), so a GitHub API error costs a poll, not the step;
-a run GitHub answers not found for 2 minutes ends the wait; a wait that
-outlasts `RELEASE_WAIT_TIMEOUT` (2 hours) names the run and stops, and
-rerunning resumes it.
+same commit is never taken for it. `task release:publish` can be run again
+too: it takes up this version's publication from the same master commit (so
+to the same feed) that is still going, whatever its status (queued, running,
+waiting for the `release-publication` approval, pending behind another run of
+the `release` concurrency group) and however old, or verifies one that
+succeeded; it dispatches only when there is none, or every earlier one failed
+or was cancelled. Of several still going, it waits for the oldest and names
+the others, each of which would ask for its own approval. The scripts wait on
+runs by polling (`scripts/release_lib.sh`) every minute, and every five while
+a run waits for an approval, so a GitHub API error costs a poll, not the step,
+and a rate-limited answer waits until the limit resets; a run GitHub answers
+not found for 2 minutes ends the wait; a wait that outlasts
+`RELEASE_WAIT_TIMEOUT` (2 hours) names the run and stops, and rerunning
+resumes it.
 
 **CI for the release source.** `release:qualify` and `release.yml` require a
 successful `ci.yml` run of the source commit in which every job ran. A push
