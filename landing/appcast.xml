@@ -6,6 +6,14 @@
     <description>Micropod release channel — served to Sparkle clients in the app.</description>
     <language>en</language>
     <item>
+      <title>Version 0.22.3</title>
+      <pubDate>Fri, 11 Dec 2026 07:09:55 GMT</pubDate>
+      <sparkle:version>0.22.3</sparkle:version>
+      <sparkle:shortVersionString>0.22.3</sparkle:shortVersionString>
+      <sparkle:minimumUpdateVersion>0.13.6</sparkle:minimumUpdateVersion>
+      <enclosure url="https://github.com/castlemilk/micropod/releases/download/v0.22.3/Micropod.dmg" sparkle:edSignature="IbrNL+FZbsfpXhFs20hY4Vrok/J7BR57SumHeJjV867o4qilAiDYruryDEtjU5nhxHYfXt6lCDr9aVdvXtQ4CA==" length="335487168" type="application/octet-stream" micropodSourceRevision="b14c6a9618a84b8b41c3e10f4d1de1c6607cb6d3" micropodWorkloadProtocol="1" />
+    </item>
+    <item>
       <title>Version 0.22.0</title>
       <pubDate>Fri, 11 Dec 2026 00:35:13 GMT</pubDate>
       <sparkle:version>0.22.0</sparkle:version>
