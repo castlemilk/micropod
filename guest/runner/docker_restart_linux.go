@@ -24,6 +24,16 @@ import (
 // restore, starts again the containers that ran when the engine's machine
 // stopped and whose policy restarts them after that exit (restartInterrupted);
 // a container that had stopped before then stays stopped, whatever its policy.
+//
+// The machine's stop: from the moment the engine learns of it (its SIGTERM,
+// beginMachineStop) an exit is the machine's doing, not the container's
+// (containerd going away, guest init's SIGTERM and SIGKILL to every
+// process), whether or not the engine still records it before the machine
+// is gone. Such an exit is recorded as interrupted (exited 255, Interrupted
+// on the record), no policy restarts anything during the stop, and a restart
+// a policy had pending is left on the record too, so the next engine start
+// finds every one of them (recoverInterruption). A stop or kill asked for
+// before the exit wins: that container stays stopped.
 
 const (
 	dockerRestartFirst = 100 * time.Millisecond
@@ -73,7 +83,7 @@ func (s *dockerEngine) scheduleRestartLocked(c *dockerContainer, exit int32) {
 	if ran >= dockerRestartReset {
 		c.restartDelay = 0
 	}
-	if c.removed || c.Phase != "exited" || c.manualStop || c.Config.HostConfig.AutoRemove || c.restartPending != nil || !p.restartsAfter(exit, c.RestartCount) {
+	if s.machineStopping || c.removed || c.Phase != "exited" || c.manualStop || c.Config.HostConfig.AutoRemove || c.restartPending != nil || !p.restartsAfter(exit, c.RestartCount) {
 		return
 	}
 	switch {
@@ -97,6 +107,96 @@ func (c *dockerContainer) markInterrupted(at time.Time) {
 	c.Exit = dockerLostExit
 	c.Exits++
 	c.Finished = at
+	c.Interrupted = true
+}
+
+// recoverInterruption is recover's reading of c's record for the machine's
+// last stop: a run it finds starting or running ended with the machine
+// (markInterrupted); a record that says Interrupted (exitByMachineStopLocked,
+// beginMachineStop) was the machine's as it stands; a dead record an earlier
+// engine left for its machine's stop is rewritten (recoverLegacyInterrupted),
+// and no restart follows it. The interrupted ones join
+// interruptedAtRecovery. A record an earlier engine wrote for an exit during
+// its machine's stop says nothing of that stop: it stays a plain exit.
+// Reports whether c's record changed and is to be saved.
+func (s *dockerEngine) recoverInterruption(c *dockerContainer, at time.Time) bool {
+	changed := false
+	if c.busy() {
+		c.markInterrupted(at)
+		changed = true
+	} else if c.recoverLegacyInterrupted() {
+		changed = true
+	}
+	if c.Interrupted {
+		s.interruptedAtRecovery = append(s.interruptedAtRecovery, c)
+	}
+	return changed
+}
+
+// beginMachineStop records that the machine's stop has begun. From now on
+// an exit is the machine's doing (exitByMachineStopLocked), no restart
+// policy starts a container (scheduleRestartLocked, startByPolicy), and a
+// restart a policy had pending, in its backoff or about to run for this
+// engine's start (restartInterrupted), is left to the next engine start, on
+// the container's record. Idempotent.
+func (s *dockerEngine) beginMachineStop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.machineStopping {
+		return
+	}
+	s.machineStopping = true
+	for _, c := range s.containers {
+		if c.restartPending == nil || c.removed {
+			continue
+		}
+		c.cancelRestartLocked()
+		log.Printf("machine stop: Docker container %s (%.12s) was to start again by its restart policy %s; the next engine start does", c.Name, c.ID, c.Config.HostConfig.RestartPolicy.label())
+		s.restartDueAtNextStartLocked(c)
+	}
+}
+
+// exitByMachineStopLocked turns c's exit, just recorded as c's own, into
+// the machine's once its stop has begun (beginMachineStop): exited with
+// dockerLostExit (the process may have ended 0 on the machine's SIGTERM, and
+// must not read as success) and Interrupted, so that the next engine start
+// decides by c's policy, while no restart follows now. A stop or kill of c
+// asked for before the exit leaves the exit as it was: it wins, and c stays
+// stopped. Reports whether it changed the exit. Call with s.mu held.
+func (s *dockerEngine) exitByMachineStopLocked(c *dockerContainer) bool {
+	if !s.machineStopping || c.manualStop {
+		return false
+	}
+	c.Phase = "exited"
+	c.Exit = dockerLostExit
+	c.Failure = ""
+	c.Interrupted = true
+	return true
+}
+
+// restartDueAtNextStartLocked leaves the restart c's policy had due to the
+// next engine start: Interrupted, on the disk before the machine is gone.
+// Call with s.mu held.
+func (s *dockerEngine) restartDueAtNextStartLocked(c *dockerContainer) {
+	c.Interrupted = true
+	if err := c.save(); err != nil {
+		log.Printf("save Docker container %s for the next engine start: %v", c.ID, err)
+	}
+}
+
+// dropRestartDueLocked forgets that the next engine start is to decide
+// whether c starts again (Interrupted) for a stopped c: a stop or kill asked
+// for keeps c stopped, as on dockerd an unless-stopped container a client
+// stopped stays down, and an engine start that decided not to start c does
+// not ask again at the next. Call with s.mu held.
+func (s *dockerEngine) dropRestartDueLocked(c *dockerContainer) {
+	if !c.Interrupted || c.removed || c.busy() {
+		return
+	}
+	c.Interrupted = false
+	if err := c.save(); err != nil {
+		log.Printf("save Docker container %s: %v", c.ID, err)
+	}
 }
 
 // recoverLegacyInterrupted gives a record an earlier engine marked dead
@@ -151,11 +251,20 @@ func (s *dockerEngine) restartInterruptedWave(ctx context.Context, wave []*docke
 			return
 		}
 		s.mu.Lock()
+		if s.machineStopping {
+			// The machine stops again: what is left here stays Interrupted
+			// on its record, for the next engine start.
+			s.mu.Unlock()
+			return
+		}
 		why := s.notRestartedAtStartLocked(c)
 		if why == "" {
 			// Pending from now: ps shows it restarting, and a stop, kill,
 			// start or removal meanwhile cancels the restart.
 			c.restartPending = heldRestart()
+		} else {
+			// Decided: the next engine start does not ask again.
+			s.dropRestartDueLocked(c)
 		}
 		name, id, policy := c.Name, c.ID, c.Config.HostConfig.RestartPolicy.label()
 		s.mu.Unlock()
@@ -231,6 +340,11 @@ func (s *dockerEngine) startByPolicy(c *dockerContainer, counted bool) {
 		return
 	}
 	c.restartPending = nil
+	if s.machineStopping {
+		s.restartDueAtNextStartLocked(c)
+		s.mu.Unlock()
+		return
+	}
 	if counted {
 		c.RestartCount++
 	}
@@ -250,8 +364,14 @@ func (s *dockerEngine) startByPolicy(c *dockerContainer, counted bool) {
 	}
 	s.mu.Lock()
 	stopped := c.manualStop || c.removed || c.busy()
+	// The machine's stop began meanwhile: no start now, one at the next
+	// engine start.
+	deferred := !stopped && s.machineStopping
+	if deferred {
+		s.restartDueAtNextStartLocked(c)
+	}
 	s.mu.Unlock()
-	if stopped {
+	if stopped || deferred {
 		return
 	}
 	if err := s.start(c, false, viewer); err != nil {
@@ -268,10 +388,19 @@ func (s *dockerEngine) startByPolicy(c *dockerContainer, counted bool) {
 func (s *dockerEngine) restartFailed(c *dockerContainer, exits uint64, exit int32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c.removed || c.busy() || c.Exits != exits || c.Exit == exit {
+	if c.removed || c.busy() || c.Exits != exits {
+		return
+	}
+	// A start the machine's stop cut short is due again at the next engine
+	// start.
+	due := s.machineStopping && !c.manualStop
+	if c.Exit == exit && !due {
 		return
 	}
 	c.Exit = exit
+	if due {
+		c.Interrupted = true
+	}
 	if !c.Config.HostConfig.AutoRemove {
 		if err := c.save(); err != nil {
 			log.Printf("save Docker container %s after its restart failed: %v", c.ID, err)
@@ -294,6 +423,7 @@ func (s *dockerEngine) killRestarting(c *dockerContainer, signal unix.Signal) bo
 	if c.Config.StopSignal == "" || c.stopSignal() == signal {
 		c.manualStop = true
 		c.cancelRestartLocked()
+		s.dropRestartDueLocked(c)
 	}
 	return true
 }

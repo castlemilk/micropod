@@ -109,6 +109,13 @@ type dockerRecord struct {
 	// RestartCount is how many times the restart policy has started c again
 	// (docker_restart_linux.go).
 	RestartCount int `json:",omitempty"`
+	// Interrupted: the machine's stop interrupted c. It ended c's run (an
+	// exit the engine saw once the stop began, or found unrecorded at the
+	// next start), or a restart c's policy had pending. The next engine start
+	// starts c again if its policy says so (restartInterrupted); a start, a
+	// stop or kill asked for, or that start's decision not to, clears it.
+	// Engines before this field recorded such exits as c's own.
+	Interrupted bool `json:",omitempty"`
 	// StandIn is what the engine serves this container as, in place of the
 	// privileged one its create asked for (standInBuildkitd, standInBinfmt;
 	// docker_standin_linux.go); "" for an ordinary container.
@@ -197,12 +204,16 @@ type dockerEngine struct {
 	// whose anonymous volumes go once every container is back
 	// (dropRecoveredAutoRemoveVolumes).
 	autoRemovedAtRecovery []*dockerContainer
-	// interruptedAtRecovery are the containers recover found running when
-	// the machine stopped, whose restart policy may start them again once
-	// the socket is open (restartInterrupted).
+	// interruptedAtRecovery are the containers the machine's stop
+	// interrupted (recoverInterruption), whose restart policy may start them
+	// again once the socket is open (restartInterrupted).
 	interruptedAtRecovery []*dockerContainer
-	lifecycle             trace.Tracer
-	buildkitSocket        string
+	// machineStopping: the machine's stop has begun (beginMachineStop), so
+	// an exit is the machine's doing and no restart policy starts anything.
+	// Guarded by mu.
+	machineStopping bool
+	lifecycle       trace.Tracer
+	buildkitSocket  string
 	// sysctls is the kernel settings' baseline privileged containers'
 	// changes go back to (docker_privileged_linux.go), recorded before the
 	// first one starts.
@@ -579,17 +590,11 @@ func (s *dockerEngine) recover(ctx context.Context) error {
 			}
 			continue
 		}
-		if c.busy() {
-			// The node reconciles all owned pods before this socket opens. The exit
-			// of an interrupted process is unknown and must never become success:
-			// it is exited with 255, and its restart policy may start it again
-			// once the socket is open (restartInterrupted).
-			c.markInterrupted(time.Now().UTC())
-			if err := c.save(); err != nil {
-				return err
-			}
-			s.interruptedAtRecovery = append(s.interruptedAtRecovery, c)
-		} else if c.recoverLegacyInterrupted() {
+		// The node reconciles all owned pods before this socket opens. The exit
+		// of an interrupted process is unknown and must never become success:
+		// it is exited with 255, and its restart policy may start it again
+		// once the socket is open (restartInterrupted).
+		if s.recoverInterruption(c, time.Now().UTC()) {
 			if err := c.save(); err != nil {
 				return err
 			}
@@ -848,8 +853,17 @@ func serveEngine(ctx context.Context, n node) error {
 	origin := cacheOrigin{hostFacing: true}
 	server := &http.Server{Handler: s, BaseContext: func(net.Listener) context.Context { return withCacheOrigin(ctx, origin) },
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
-	go func() { <-ctx.Done(); server.Close() }()
+	// The engine's SIGTERM (or SIGINT) comes only with the machine's stop:
+	// start.sh's exit sends it, before containerd's, when guest init stops
+	// start.sh for a poweroff, or when containerd or the OCI service ended
+	// and the machine resets. Exits from then on are the machine's.
+	go func() {
+		<-ctx.Done()
+		s.beginMachineStop()
+		server.Close()
+	}()
 	err = server.Serve(l)
+	s.beginMachineStop()
 	if !privateRootless() {
 		// An orderly stop: units no writer holds are synced and unmarked.
 		// Containers still running keep theirs marked; guest init's
@@ -1820,17 +1834,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			c.LogOffset = logOffset
 		}
 		if launched {
-			c.Finished = time.Now().UTC()
-			c.Exits++
-			c.Exit = res.ExitCode
-			c.settleOOMKill(res)
-			c.Phase = "exited"
-			if runErr != nil {
-				// The command ran, and how it ended is unknown.
-				c.Exit = -1
-				c.Failure = runErr.Error()
-				c.Phase = "dead"
-			}
+			s.recordExitLocked(c, res, runErr)
 		} else {
 			// The command never ran (the runtime or the console refused
 			// it): no exit, and c is again what it was before this start.
@@ -1892,6 +1896,26 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		}
 	}()
 	return <-started
+}
+
+// recordExitLocked records the exit of c's run, which launched and has
+// ended with res (runErr: how it ended is unknown). Once the machine's stop
+// began, the exit is the machine's (containerd going away, guest init's
+// SIGTERM to every process): exited with 255, and left to the next engine
+// start (exitByMachineStopLocked). Call with s.mu held.
+func (s *dockerEngine) recordExitLocked(c *dockerContainer, res result, runErr error) {
+	c.Finished = time.Now().UTC()
+	c.Exits++
+	c.Exit = res.ExitCode
+	c.settleOOMKill(res)
+	c.Phase = "exited"
+	if runErr != nil {
+		// The command ran, and how it ended is unknown.
+		c.Exit = -1
+		c.Failure = runErr.Error()
+		c.Phase = "dead"
+	}
+	s.exitByMachineStopLocked(c)
 }
 
 // preparedStart is what prepareStart opened for one start of a container:
@@ -2218,6 +2242,8 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	c.Finished = time.Time{}
 	c.Started = time.Time{}
 	c.Exit = 0
+	// This start is what a restart due at the next engine start would do.
+	c.Interrupted = false
 	if err = c.saveStartIntent(); err != nil {
 		c.dockerRecord = previous
 		err = abandon(err)
@@ -2403,9 +2429,11 @@ func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int
 func (s *dockerEngine) stopWith(ctx context.Context, c *dockerContainer, timeout int64, action string, signal unix.Signal) error {
 	s.thawForStop(ctx, c)
 	s.mu.Lock()
-	// Asked for: no restart policy starts c again after this exit.
+	// Asked for: no restart policy starts c again after this exit, nor at
+	// the next engine start.
 	c.manualStop = true
 	c.cancelRestartLocked()
+	s.dropRestartDueLocked(c)
 	// Starting and running share the same exit count. A replacement can start
 	// before this waiter observes the original runtime's exit notification.
 	exits := c.Exits
