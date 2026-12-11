@@ -1,0 +1,1089 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod: Micropod</title>
+  <meta name="description" content="How we upgraded Micropod's host and guest profiling stack (macOS sample, Go pprof, lock-free per-CPU eBPF raw tracepoints), fixed real-world golangci-lint and npm caches, slashed APFS disk bloat by 96.9%, added a built-in Go/npm caching proxy, and used live flamecharts to push bidirectional eth0 to 8,527 MiB/s (71.5 Gbps) at 63% less host CPU." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/blog/flamechart-driven-vmm-caches-and-71gbps-networking/" />
+  <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
+  <link rel="icon" type="image/png" href="../../icon.png" />
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod: Micropod" />
+  <meta property="og:description" content="How we upgraded Micropod's host and guest profiling stack (macOS sample, Go pprof, lock-free per-CPU eBPF raw tracepoints), fixed real-world golangci-lint and npm caches, slashed APFS disk bloat by 96.9%, added a built-in Go/npm caching proxy, and used live flamecharts to push bidirectional eth0 to 8,527 MiB/s (71.5 Gbps) at 63% less host CPU." />
+  <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/flamechart-vmm-hero.webp" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../site.css" />
+  <style>
+    /* Blog long-form & figures built on Cobalt tokens */
+    .article {
+      max-width: 50rem;
+      margin: 0 auto;
+      padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+    }
+    .article-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      margin-bottom: var(--space-md);
+    }
+    .article h1 {
+      font-size: var(--text-display-s);
+      line-height: 1.08;
+    }
+    .standfirst {
+      margin-top: var(--space-md);
+      font-size: var(--text-lead);
+      line-height: 1.55;
+      color: var(--color-ink-2);
+    }
+    .tag {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-accent-deep);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-accent-wash);
+      border-radius: var(--radius-input);
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .article-body {
+      margin-top: var(--space-xl);
+    }
+    .article-body h2 {
+      font-size: var(--text-xl);
+      margin-top: var(--space-2xl);
+      margin-bottom: var(--space-sm);
+    }
+    .article-body h3 {
+      font-size: var(--text-lg);
+      margin-top: var(--space-xl);
+      margin-bottom: var(--space-xs);
+    }
+    .article-body p {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      color: var(--color-ink);
+      margin-top: var(--space-md);
+    }
+    .article-body p:first-child { margin-top: 0; }
+    .article-body ul, .article-body ol {
+      margin-top: var(--space-md);
+      padding-left: var(--space-lg);
+    }
+    .article-body li {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      margin-top: var(--space-2xs);
+      color: var(--color-ink);
+    }
+    .article-body code {
+      font-family: var(--font-outlier);
+      font-size: 0.875em;
+      color: var(--color-ink);
+      background: var(--color-paper-2);
+      border: var(--rule-hair) solid var(--color-rule);
+      padding: 0 var(--space-2xs);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+    .article-body pre {
+      margin-top: var(--space-md);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-graphite-rule);
+      background: var(--color-graphite);
+      overflow-x: auto;
+    }
+    .article-body pre code {
+      display: block;
+      padding: var(--space-md);
+      font-size: var(--text-xs);
+      line-height: 1.65;
+      color: var(--color-graphite-ink);
+      background: none;
+      border: none;
+    }
+    .article-body blockquote {
+      margin-top: var(--space-md);
+      padding: var(--space-sm) var(--space-md);
+      border-left: 2px solid var(--color-accent);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+    }
+    .article-body hr {
+      margin: var(--space-xl) 0;
+      border: none;
+      border-top: var(--rule-hair) solid var(--color-rule);
+    }
+
+    /* Figures (blog-components.jsx) */
+    .fig {
+      margin: var(--space-lg) 0 0;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-card);
+      background: var(--color-paper);
+      overflow: hidden;
+    }
+    .fig-title {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-md);
+      flex-wrap: wrap;
+    }
+    .dt-scroll { overflow-x: auto; }
+    .dt table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .dt th {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      color: var(--color-muted);
+      border-bottom: var(--rule-hair) solid var(--color-rule-2);
+    }
+    .dt td {
+      padding: var(--space-xs) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .dt td:first-child { white-space: normal; font-weight: 500; min-width: 8rem; }
+    .dt tbody tr:hover td { background: var(--color-accent-wash); }
+    .dt tbody tr:last-child td { border-bottom: none; }
+    .dt tfoot td {
+      border-top: var(--rule-hair) solid var(--color-rule-2);
+      border-bottom: none;
+      font-weight: 600;
+      background: var(--color-paper-2);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+    }
+
+    .pc-legend { display: inline-flex; gap: var(--space-md); font-weight: 500; }
+    .pc-key { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--color-ink-2); }
+    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .pc-swatch.pc-s0 { background: var(--color-accent); }
+    .pc-swatch.pc-s1 { background: var(--color-series-2); }
+    .pc-rows { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .pc-row {
+      display: grid;
+      grid-template-columns: 9rem minmax(0, 1fr) 5.5rem 3.5rem;
+      align-items: center;
+      gap: var(--space-sm);
+      border-radius: 4px;
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .pc-row:hover { background: var(--color-accent-wash); }
+    .pc-label { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
+    .pc-bars { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 2px; overflow: hidden; }
+    .pc-bar { height: 100%; min-width: 3px; }
+    .pc-bar.pc-s0 { background: var(--color-accent); }
+    .pc-bar.pc-s1 { background: var(--color-series-2); }
+    .pc-vals { display: flex; flex-direction: column; gap: var(--space-2xs); }
+    .pc-val {
+      display: block;
+      height: 10px;
+      line-height: 10px;
+      text-align: right;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pc-val.pc-win { color: var(--color-ink); font-weight: 600; }
+    .pc-ratio {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 40rem) {
+      .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
+    }
+
+    /* Bklit-inspired SVG chart components (.bc-*) */
+    .bc {
+      overflow: visible;
+    }
+    .bc-head {
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm) var(--space-md);
+      flex-wrap: wrap;
+    }
+    .bc-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bc-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.3;
+    }
+    .bc-subtitle {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.35;
+    }
+    .bc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .bc-legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+    }
+    .bc-legend-btn:hover,
+    .bc-legend-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .bc-legend-btn--dim {
+      opacity: 0.42;
+    }
+    .bc-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-stage {
+      position: relative;
+      padding: var(--space-sm) var(--space-sm) var(--space-xs);
+      background: var(--color-paper);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+    }
+    .bc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .bc-grid-line {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+    }
+    .bc-axis-line {
+      stroke: var(--color-rule-2);
+      stroke-width: 1;
+    }
+    .bc-row-sep {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      opacity: 0.65;
+    }
+    .bc-tick {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-unit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-cat-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-commit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-h-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-sub-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-val-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-val-lbl--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-h-val {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-h-val--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-track {
+      fill: var(--color-paper-3);
+      opacity: 0.72;
+    }
+    .bc-dumbbell-track {
+      stroke: var(--color-rule);
+      stroke-width: 1.5;
+      stroke-dasharray: 2 3;
+    }
+    .bc-hover-band {
+      fill: var(--color-accent-wash);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .bc-group {
+      cursor: pointer;
+      outline: none;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc[data-has-active="true"] .bc-group:not([data-active="true"]) {
+      opacity: var(--bc-faded, 0.28);
+    }
+    .bc-group[data-active="true"] .bc-hover-band,
+    .bc-group:focus-visible .bc-hover-band {
+      opacity: 0.78;
+    }
+    .bc-series-dim {
+      opacity: 0.16 !important;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc-pill {
+      stroke-width: 1;
+    }
+    .bc-pill--win {
+      fill: var(--color-accent-wash);
+      stroke: var(--color-accent-2);
+    }
+    .bc-pill--warn {
+      fill: oklch(95% 0.04 27);
+      stroke: oklch(78% 0.11 27);
+    }
+    .bc-pill--neutral {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule-2);
+    }
+    .bc-pill--muted {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule);
+    }
+    .bc-pill-txt {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-pill-txt--win { fill: var(--color-accent-deep); }
+    .bc-pill-txt--warn { fill: var(--color-error); }
+    .bc-pill-txt--neutral { fill: var(--color-ink-2); }
+    .bc-pill-txt--muted { fill: var(--color-muted); }
+
+    .bc-ref-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-crosshair {
+      stroke: var(--color-accent);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .bc-pt-dot, .bc-pt-halo {
+      transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .bc-group[data-active="true"] .bc-pt-dot {
+      transform: scale(1.25);
+    }
+    .bc-group[data-active="true"] .bc-pt-halo {
+      transform: scale(1.35);
+      opacity: 0.28;
+    }
+
+    /* Concentric Radial Ring Cards (MetricRings) */
+    .bc-ring-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-xs);
+      padding: var(--space-xs);
+    }
+    @media (max-width: 44rem) {
+      .bc-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bc-ring-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: var(--space-sm) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-input);
+      background: var(--color-paper);
+      transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+    .bc-ring-card[data-active="true"],
+    .bc-ring-card:focus-visible {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .bc-ring-svg {
+      width: 118px;
+      height: 118px;
+      display: block;
+    }
+    .bc-ring-val {
+      font-family: var(--font-display);
+      font-size: 21px;
+      font-weight: 600;
+      fill: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-sub {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-ring-title {
+      margin-top: 6px;
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.25;
+    }
+    .bc-ring-nums {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-before { color: var(--color-muted); }
+    .bc-ring-arrow { color: var(--color-rule-2); }
+    .bc-ring-after { color: var(--color-ink); font-weight: 600; }
+
+    /* Floating Bklit-style graphite tooltip */
+    .bc-tooltip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      min-width: 196px;
+      max-width: 290px;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+      border: 1px solid var(--color-graphite-rule);
+      box-shadow: 0 10px 28px -6px oklch(15% 0.03 262 / 0.36);
+      font-size: 12px;
+      line-height: 1.4;
+      transition: transform 90ms var(--ease-out);
+    }
+    .bc-tip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .bc-tip-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      color: var(--color-graphite-ink);
+    }
+    .bc-tip-badge {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-tip-badge--win {
+      background: oklch(52% 0.19 258 / 0.28);
+      color: oklch(86% 0.09 252);
+    }
+    .bc-tip-badge--warn {
+      background: oklch(54% 0.19 27 / 0.32);
+      color: oklch(88% 0.09 27);
+    }
+    .bc-tip-badge--neutral,
+    .bc-tip-badge--muted {
+      background: oklch(100% 0 0 / 0.09);
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-sub {
+      margin-top: 2px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-rows {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-graphite-rule);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bc-tip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bc-tip-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-graphite-muted);
+      font-size: 11.5px;
+    }
+    .bc-tip-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-tip-val {
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-graphite-ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .bc-tip-row--win .bc-tip-val {
+      font-weight: 600;
+      color: #fff;
+    }
+    .bc-tip-meta {
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-footer {
+      padding: var(--space-xs) var(--space-md);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+
+    /* Interactive FlameChart (.fc-*) built on Cobalt tokens */
+    .fc-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .fc-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+    .fc-tab:hover {
+      border-color: var(--color-accent-2);
+      color: var(--color-ink);
+    }
+    .fc-tab.is-active {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-weight: 600;
+    }
+    .fc-tab-badge {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-tab-badge--win {
+      background: oklch(92% 0.05 158);
+      color: oklch(34% 0.12 160);
+    }
+    .fc-tab-badge--warn {
+      background: oklch(94% 0.045 27);
+      color: oklch(46% 0.17 27);
+    }
+    .fc-tab-badge--neutral {
+      background: var(--color-paper-2);
+      color: var(--color-muted);
+    }
+    .fc-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-toolbar-left,
+    .fc-toolbar-right {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .fc-search {
+      width: 15.5rem;
+      max-width: 100%;
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      outline: none;
+    }
+    .fc-search:focus {
+      border-color: var(--color-accent);
+      background: var(--color-paper);
+    }
+    .fc-btn {
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .fc-btn:hover,
+    .fc-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .fc-match-pill {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-meta-readout {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      color: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-stage {
+      padding: 10px var(--space-sm) 8px;
+    }
+    .fc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      user-select: none;
+    }
+    .fc-frame {
+      cursor: pointer;
+      transition: opacity 110ms var(--ease-out);
+    }
+    .fc-frame rect {
+      transition: filter 110ms var(--ease-out);
+    }
+    .fc-frame:hover rect {
+      filter: brightness(1.1);
+    }
+    .fc-frame.is-dim {
+      opacity: 0.22;
+    }
+    .fc-frame.is-match rect {
+      stroke: var(--color-ink);
+      stroke-width: 1.5;
+    }
+    .fc-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: #fff;
+      pointer-events: none;
+      font-weight: 500;
+    }
+    .fc-legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 6px var(--space-md) 8px;
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .fc-cat-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-ink-2);
+    }
+    .fc-cat-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+    }
+    .fc-hint {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-muted);
+    }
+
+    /* Subtle calm entrance motion (respects reduced-motion) */
+    .bc--will-enter .bc-anim-v {
+      transform: scaleY(0);
+    }
+    .bc--entered .bc-anim-v {
+      transform: scaleY(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-anim-h {
+      transform: scaleX(0);
+    }
+    .bc--entered .bc-anim-h {
+      transform: scaleX(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-circ);
+    }
+    .bc--entered .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-off);
+      transition: stroke-dashoffset 520ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bc--will-enter .bc-anim-v,
+      .bc--will-enter .bc-anim-h { transform: none; }
+      .bc--will-enter .bc-ring-arc { stroke-dashoffset: var(--bc-ring-off); }
+    }
+
+    .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+    .sg-item {
+      padding: var(--space-md);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+      border-right: var(--rule-hair) solid var(--color-rule);
+    }
+    .sg-item:last-child { border-right: none; }
+    .sg-value {
+      font-family: var(--font-display);
+      font-size: var(--text-xl);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .sg-label { font-size: var(--text-xs); color: var(--color-muted); }
+
+    .flow-lanes { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .flow-lane { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+    .flow-seg { display: inline-flex; align-items: center; gap: var(--space-xs); }
+    .flow-node {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-ink-2);
+      padding: var(--space-2xs) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: 4px;
+      background: var(--color-paper-2);
+      white-space: nowrap;
+    }
+    .flow-node.accent {
+      color: var(--color-accent-deep);
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .flow-arrow { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); }
+
+    .callout {
+      margin: var(--space-lg) 0 0;
+      padding: var(--space-md);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-left: 2px solid var(--color-accent);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+    }
+    .callout-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+    }
+    .callout-body p { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+    .callout-warn { border-left-color: var(--color-warn); }
+    .callout-warn .callout-title { color: var(--color-warn); }
+
+    .post-hero {
+      margin-top: var(--space-lg);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule);
+      overflow: hidden;
+      line-height: 0;
+    }
+    .post-hero img { width: 100%; height: auto; display: block; }
+
+    .post-list { margin-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
+    .post-card {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: var(--space-lg);
+      align-items: start;
+      padding: var(--space-lg) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      color: var(--color-ink);
+      text-decoration: none;
+    }
+    .post-card--no-thumb { grid-template-columns: minmax(0, 1fr); }
+    .post-card:hover h2 { color: var(--color-accent); }
+    .post-card-thumb {
+      border-radius: var(--radius-input);
+      overflow: hidden;
+      border: var(--rule-hair) solid var(--color-rule);
+      line-height: 0;
+    }
+    .post-card-thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+    .post-card h2 { font-size: var(--text-title); margin-top: 0; }
+    .post-card p { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); line-height: 1.6; }
+    .post-date { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-muted); margin-bottom: var(--space-2xs); }
+    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+    @media (max-width: 40rem) {
+      .post-card { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../../#features">Features</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a class="nav-optional" href="../../api/">API</a>
+        <a href="../../blog/" aria-current="page">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="article">
+      <div class="article-meta">
+        <span>2026-12-11</span>
+        <span>12 min read</span>
+        <span class="tag">benchmarks</span><span class="tag">flamecharts</span><span class="tag">ebpf</span><span class="tag">vmm</span><span class="tag">networking</span><span class="tag">caches</span><span class="tag">storage</span>
+      </div>
+      <h1>71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod</h1>
+      <p class="standfirst">After shipping sub-100 ms Linux VMs, we turned to the workloads that hurt over a full week of CI and development: cache eviction on golangci-lint, Go and npm builds, APFS disk bloat, Spotlight churn, network caching, and deep profiling. Then we pointed our new flamechart pipeline at our own VMM and guest daemon — catching a 4.2 GiB memmove bug and a 78.8% Go WalkDir hotspot that pushed bidirectional eth0 to 71.5 Gbps at 63% less CPU.</p>
+      <div class="post-hero"><img src="../assets/flamechart-vmm-hero.webp" alt="71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod" /></div>
+      <div class="article-body">
+<figure class="fig sg"><figcaption class="fig-title">Gamma (Apple M5 Max, 128 GiB, macOS 26.5.1): v0.21.0 vs Round 1 vs Flamechart Round 2</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">71.5 Gbps</span><span class="sg-label">Bidirectional eth0 (8,527 MiB/s, 4.51x vs v0.21.0) at -63.0% CPU vs Round 1</span></div><div class="sg-item"><span class="sg-value">30.6k/s</span><span class="sg-label">VirtioFs 4-worker file walk+read (2.29x vs v0.21.0) at -70.6% host CPU</span></div><div class="sg-item"><span class="sg-value">-96.9%</span><span class="sg-label">APFS disk footprint on 2 GiB ext4 unpack (2,049 MiB to 64.1 MiB, 5.27x faster)</span></div><div class="sg-item"><span class="sg-value">78.8% -&gt; &lt;1%</span><span class="sg-label">Guest runner CPU hotspot eliminated via openat walker + 3 s inspect TTL cache</span></div></div></figure>
+<h2>Two rounds: systems hygiene first, flamecharts second</h2>
+<p>Benchmarking cold boots is the easy half of runtime engineering. The harder half shows up after a week of real <code>golangci-lint</code>, Go, and <code>npm</code> CI jobs: caches quietly thrashing or filling inodes, sparse ext4 images inflating to gigabytes on APFS, macOS <code>fseventsd</code> and Spotlight churning over container mounts, and user-space networking stalls that only appear when multiple uploads and downloads fight over the same virtqueue.</p>
+<p>We tackled this in two distinct passes on <code>perf/caches-disk-net-ebpf-vmm</code>:</p>
+<ol>
+<li><strong>Round 1 (targeted engineering across five subsystems):</strong> real-world CI cache retention and eviction, sparse APFS storage and <code>fseventsd</code> noise suppression, a built-in Go/npm caching proxy (<code>depproxy</code>) backed directly by <code>caches.ext4</code>, Linux PSI + lock-free per-CPU eBPF observability, and 2 MiB window + <code>EV_ONESHOT</code> + <code>writev</code> coalescing in <code>vmm-net</code>.</li>
+<li><strong>Round 2 (purely flamechart-driven):</strong> we built a repeatable symbolicated flamechart pipeline spanning the Rust host VMM (<code>[profile.profiling]</code> + <code>/usr/bin/sample</code>), the Go guest daemon (<code>pprof</code>), and the Linux kernel (11 raw tracepoints over <code>SYS_BPF</code>), captured live CPU profiles under stress, and fixed the exact bottlenecks the flamecharts exposed — including a 4.2 GiB <code>memmove</code> compaction bug we introduced and caught mid-round.</li>
+</ol>
+<h2>1. Real-world CI caches, disk bloat, and Spotlight silence</h2>
+<h3>Keeping <code>golangci-lint</code>, Go, and <code>npm</code> caches actually warm</h3>
+<p>Auditing production CI runs exposed why jobs that <em>looked</em> cached were still rebuilding from scratch:</p>
+<ul>
+<li><strong><code>golangci-lint</code> had no dedicated L1 cache unit.</strong> Its <code>~/.cache/golangci-lint</code> store evaporated whenever ephemeral runner workspaces exited, forcing cold typecheck passes on every PR. Adding a first-class <code>golangcilint</code> L1 cache unit keeps lint analysis persistent across runs alongside <code>go-build</code> and <code>gomod</code>.</li>
+<li><strong><code>capTake</code> eviction poisoning.</strong> Under disk pressure, oversized cache entries could claim eviction budget in a way that starved smaller, hotter units. We fixed <code>capTake</code> accounting and added <strong>inode-pressure eviction</strong> alongside byte-quota tracking — because <code>node_modules</code> and Go build trees routinely exhaust ext4 inodes well before hitting the byte cap.</li>
+<li><strong>Partial L0 hydration and streaming scans.</strong> <code>gomod</code> and <code>npm</code> now support partial L0 reuse instead of all-or-nothing misses, archive integrity scanning streams in 64 KiB chunks instead of buffering whole archives, <code>pnpm</code> defaults to copy mode over overlay boundaries where hard links break across mounts, and SharedFS switches to LZ4 compression by default with batched garbage collection.</li>
+</ul>
+<h3>Stopping 32x APFS disk bloat and <code>fseventsd</code> storms</h3>
+<p>Unpacking a standard 2 GiB base ext4 image that only contains 64 MiB of actual files through plain <code>zstd -d</code> writes nearly two gigabytes of literal zero blocks onto APFS. Passing <code>--sparse</code> lets APFS punch holes instead of allocating zeroed extents.</p>
+<figure class="fig bc bc--rings" data-bklit-chart="rings" style="--bc-faded:0.35"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Disk and VM footprint savings: v0.21.0 to perf/caches-disk-net-ebpf-vmm</span><span class="bc-subtitle">Inner Cobalt arc shows remaining cost relative to the 100% baseline ring; hover any gauge for exact before/after figures.</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>Optimized (remaining %)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>Baseline v0.20.0 (100%)</span></button></div></figcaption><div class="bc-stage"><div class="bc-ring-grid"><div class="bc-group bc-ring-card" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;APFS unpack blocks&quot;,&quot;sub&quot;:&quot;zstd -d --sparse punches zero extents instead of writing 2 GiB of zeros&quot;,&quot;badge&quot;:&quot;-96.9%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Optimized&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;64.1 MiB&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;2,049 MiB&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.125" data-anchor-y="0.18"><svg class="bc-ring-svg" viewBox="0 0 140 140" role="img" aria-label="APFS unpack blocks: 2,049 MiB to 64.1 MiB (-96.9%)"><defs><linearGradient id="bc-ring-i36fmx-g0" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient></defs><circle cx="70" cy="70" r="58" fill="none" stroke="oklch(71% 0.016 254)" stroke-width="7" opacity="0.42"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="var(--color-paper-3)" stroke-width="8"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="url(#bc-ring-i36fmx-g0)" stroke-width="7" stroke-linecap="round" stroke-dasharray="282.74" stroke-dashoffset="272.85" transform="rotate(-90 70 70)" class="bc-ring-arc" style="--bc-ring-circ:282.74;--bc-ring-off:272.85;--bc-delay:0ms"></circle><text x="70" y="69" text-anchor="middle" class="bc-ring-val" style="font-size:17.5px">-96.9%</text><text x="70" y="85" text-anchor="middle" class="bc-ring-sub">-1.98 GiB</text></svg><div class="bc-ring-title">APFS unpack blocks</div><div class="bc-ring-nums"><span class="bc-ring-before">2,049 MiB</span><span class="bc-ring-arrow" aria-hidden="true">→</span><span class="bc-ring-after">64.1 MiB</span></div></div><div class="bc-group bc-ring-card" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;Unpack wall time&quot;,&quot;sub&quot;:&quot;Skipping 1.98 GiB of zero writes cuts base-image provisioning 5.27x&quot;,&quot;badge&quot;:&quot;5.27x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Optimized&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;207 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1,090 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.375" data-anchor-y="0.18"><svg class="bc-ring-svg" viewBox="0 0 140 140" role="img" aria-label="Unpack wall time: 1,090 ms to 207 ms (5.27x)"><defs><linearGradient id="bc-ring-i36fmx-g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient></defs><circle cx="70" cy="70" r="58" fill="none" stroke="oklch(71% 0.016 254)" stroke-width="7" opacity="0.42"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="var(--color-paper-3)" stroke-width="8"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="url(#bc-ring-i36fmx-g1)" stroke-width="7" stroke-linecap="round" stroke-dasharray="282.74" stroke-dashoffset="229.05" transform="rotate(-90 70 70)" class="bc-ring-arc" style="--bc-ring-circ:282.74;--bc-ring-off:229.05;--bc-delay:80ms"></circle><text x="70" y="69" text-anchor="middle" class="bc-ring-val" style="font-size:17.5px">5.27x</text><text x="70" y="85" text-anchor="middle" class="bc-ring-sub">faster</text></svg><div class="bc-ring-title">Unpack wall time</div><div class="bc-ring-nums"><span class="bc-ring-before">1,090 ms</span><span class="bc-ring-arrow" aria-hidden="true">→</span><span class="bc-ring-after">207 ms</span></div></div><div class="bc-group bc-ring-card" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;VirtioFs host CPU&quot;,&quot;sub&quot;:&quot;4-worker 1,200-file tree walk+read: 13.4k to 30.6k files/s at 70.6% less CPU&quot;,&quot;badge&quot;:&quot;-70.6%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Optimized&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;1,596 smp&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;5,437 smp&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.625" data-anchor-y="0.18"><svg class="bc-ring-svg" viewBox="0 0 140 140" role="img" aria-label="VirtioFs host CPU: 5,437 smp to 1,596 smp (-70.6%)"><defs><linearGradient id="bc-ring-i36fmx-g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient></defs><circle cx="70" cy="70" r="58" fill="none" stroke="oklch(71% 0.016 254)" stroke-width="7" opacity="0.42"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="var(--color-paper-3)" stroke-width="8"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="url(#bc-ring-i36fmx-g2)" stroke-width="7" stroke-linecap="round" stroke-dasharray="282.74" stroke-dashoffset="199.75" transform="rotate(-90 70 70)" class="bc-ring-arc" style="--bc-ring-circ:282.74;--bc-ring-off:199.75;--bc-delay:160ms"></circle><text x="70" y="69" text-anchor="middle" class="bc-ring-val" style="font-size:17.5px">-70.6%</text><text x="70" y="85" text-anchor="middle" class="bc-ring-sub">2.29x ops</text></svg><div class="bc-ring-title">VirtioFs host CPU</div><div class="bc-ring-nums"><span class="bc-ring-before">5,437 smp</span><span class="bc-ring-arrow" aria-hidden="true">→</span><span class="bc-ring-after">1,596 smp</span></div></div><div class="bc-group bc-ring-card" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;VM host RSS&quot;,&quot;sub&quot;:&quot;Box&lt;TcpFlow&gt;, lightweight /healthz, and idle tx_unacked shrink&quot;,&quot;badge&quot;:&quot;-10.9%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Optimized&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;134.6 MiB&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;151.0 MiB&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.875" data-anchor-y="0.18"><svg class="bc-ring-svg" viewBox="0 0 140 140" role="img" aria-label="VM host RSS: 151.0 MiB to 134.6 MiB (-10.9%)"><defs><linearGradient id="bc-ring-i36fmx-g3" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient></defs><circle cx="70" cy="70" r="58" fill="none" stroke="oklch(71% 0.016 254)" stroke-width="7" opacity="0.42"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="var(--color-paper-3)" stroke-width="8"></circle><circle cx="70" cy="70" r="45" fill="none" stroke="url(#bc-ring-i36fmx-g3)" stroke-width="7" stroke-linecap="round" stroke-dasharray="282.74" stroke-dashoffset="30.70" transform="rotate(-90 70 70)" class="bc-ring-arc" style="--bc-ring-circ:282.74;--bc-ring-off:30.70;--bc-delay:240ms"></circle><text x="70" y="69" text-anchor="middle" class="bc-ring-val" style="font-size:17.5px">-10.9%</text><text x="70" y="85" text-anchor="middle" class="bc-ring-sub">-16.4 MiB</text></svg><div class="bc-ring-title">VM host RSS</div><div class="bc-ring-nums"><span class="bc-ring-before">151.0 MiB</span><span class="bc-ring-arrow" aria-hidden="true">→</span><span class="bc-ring-after">134.6 MiB</span></div></div></div><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="bc-footer">Sparse unpack measured on a 2 GiB ext4 image with 64 MiB populated on APFS; VM RSS from 3-run median (4 vCPU, 1 GiB RAM, --published-net).</div></figure>
+<p>Beyond unpacking, four smaller changes keep long-lived machines lean and quiet on macOS:</p>
+<ul>
+<li><strong>Automatic <code>FITRIM</code> (<code>minlen = 1 MiB</code>) and <code>SEEK_DATA</code>/<code>SEEK_HOLE</code> sparse hashing:</strong> deleted container layers and pruned caches return blocks to APFS via <code>VIRTIO_BLK_F_DISCARD</code> (<code>F_PUNCHHOLE</code>), while sparse digesting skips unallocated holes instead of hashing gigabytes of zeros.</li>
+<li><strong>Spotlight and Time Machine exclusion (<code>StorageExclusion</code>):</strong> machine directories and ext4 images are stamped with <code>URLResourceValues.isExcludedFromBackup</code>, <code>.metadata_never_index</code>, and <code>.noindex</code> so <code>mds_stores</code> never indexes VM disk files.</li>
+<li><strong><code>fseventsd</code> noise suppression:</strong> our host file-watch bridge now passes <code>kFSEventStreamCreateFlagIgnoreSelf</code>, skips noisy <code>$HOME</code> system subtrees, and filters <code>.DS_Store</code>/metadata-only churn <em>before</em> taking the mount lock.</li>
+<li><strong>BuildKit torn-DB pruning and container log caps:</strong> interrupted BuildKit metadata databases are detected and pruned automatically, and container stdout/stderr logs enforce hard rotation limits so a chatty job cannot fill the root volume.</li>
+</ul>
+<h3>Built-in Go and npm caching proxy (<code>depproxy</code>)</h3>
+<p>Rather than running a separate Squid or Verdaccio container that duplicates gigabytes of tarballs, we built <code>depproxy</code> directly into the guest runner and exposed it over the VM gateway (<code>10.42.0.1:7677</code> with explicit allowlisting in <code>vmm-net</code>).</p>
+<figure class="fig flow"><figcaption class="fig-title">Read-through Go &amp; npm package proxy backed directly by caches.ext4</figcaption><div class="flow-lanes"><div class="flow-lane"><span class="flow-seg"><span class="flow-node">go build / npm ci</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">depproxy (GOPROXY / registry)</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">caches.ext4 lookup</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">HIT: stream from local ext4</span></span></div><div class="flow-lane"><span class="flow-seg"><span class="flow-node accent">MISS: single-flight upstream fetch</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">atomic write into caches.ext4</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">serve all waiting builds</span></span></div></div></figure>
+<p>Because <code>depproxy</code> reads and writes the exact same <code>gomod</code> and <code>npm</code> directories on <code>caches.ext4</code> that local builds mount, a package fetched by one container immediately warms both proxy clients and direct cache mounts with zero double storage. Concurrent builds requesting the same module collapse onto one upstream fetch via single-flight deduplication.</p>
+<h2>2. Upgrading the observability, eBPF, and flamechart stack</h2>
+<p>Before chasing a second round of optimizations, we wanted one-command visibility across all three layers of Micropod: the <strong>Rust VMM on macOS</strong>, the <strong>Go container engine inside Linux</strong>, and the <strong>Linux kernel itself</strong>.</p>
+<ul>
+<li><strong>Rust VMM profiling build (<code>[profile.profiling]</code>):</strong> added a release-speed Cargo profile with <code>debug = &quot;line-tables-only&quot;</code> and <code>strip = false</code> in <code>vmm/Cargo.toml</code>, giving Apple Silicon <code>/usr/bin/sample</code> full Rust symbol resolution without slowing down virtio loops.</li>
+<li><strong>Per-vCPU 128-byte padded exit counters:</strong> replaced contended shared atomics with cache-line-padded per-vCPU counters across all seven ARM64 exit reasons (<code>mmio</code>, <code>wfi</code>, <code>vtimer</code>, <code>psci</code>, <code>sysreg</code>, <code>brk</code>, <code>other</code>), exposed on <code>/metrics</code> and a lightweight <code>/healthz</code> endpoint. The OTLP trace exporter moved off periodic polling onto a <code>Condvar</code> signal.</li>
+<li><strong>Lock-free per-CPU eBPF raw tracepoints (<code>guest/runner/docker_ebpf_linux.go</code>):</strong> booted the guest kernel with <code>psi=1</code> (Pressure Stall Information) and preserved BTF (<code>btf=true</code>, <code>jit=1</code>). We upgraded our pure-Go <code>SYS_BPF</code> profiler from a contended global array to a <strong>13-instruction lock-free <code>BPF_MAP_TYPE_PERCPU_ARRAY</code></strong> across <strong>11 raw tracepoints</strong> (<code>sched_wakeup</code>, <code>sched_switch</code>, <code>sched_process_exec</code>, <code>sched_process_fork</code>, <code>block_rq_issue</code>, <code>block_rq_complete</code>, <code>ext4_sync_file_enter</code>, <code>tcp_retransmit_skb</code>, <code>tcp_send_reset</code>, <code>mm_vmscan_direct_reclaim_begin</code>, <code>mm_vmscan_kswapd_wake</code>), with optional <code>probes</code> subset filtering and inline <code>pprofCpuBase64</code> capture.</li>
+<li><strong>Zero-dependency flamechart pipeline (<code>scripts/flamechart.py</code> + <code>micropod telemetry flamegraph</code>):</strong> parses both macOS <code>/usr/bin/sample</code> call trees (exact inclusive-to-self subtraction + Rust v0 symbol demangling) and Go 1.27 <code>go tool pprof -raw</code> output into Brendan Gregg <code>.folded</code> stacks, differential before/after tables, compact JSON trees, and standalone interactive HTML flamecharts.</li>
+</ul>
+<pre><code class="language-bash"># Capture a 5 s flamechart from the host VMM or guest container runner
+micropod telemetry flamegraph --target vmm --seconds 5 -o vmm-cpu.html
+micropod telemetry flamegraph --target runner --seconds 5 -o runner-cpu.html
+
+# Diff two folded captures on the command line
+python3 scripts/flamechart.py diff round1_net.folded round2_net.folded
+</code></pre>
+<h2>3. Flamechart #1: pushing bidirectional <code>eth0</code> from 1.89 to 8.53 GiB/s (71.5 Gbps)</h2>
+<p>In Round 1, raising the egress TCP window to 2 MiB, switching kqueue write filters to <code>EV_ONESHOT</code>, coalescing Guest-to-Host uploads across virtqueue chains with <code>libc::writev</code>, and fixing a missing window-update ACK lifted single-stream download from <strong><code>211.7 MiB/s</code></strong> (<code>v0.21.0</code>) to <strong><code>4,921.1 MiB/s</code></strong> and concurrent bidirectional throughput (2 uploads + 2 downloads running simultaneously) from <strong><code>1,890.9 MiB/s</code></strong> to <strong><code>4,580.5 MiB/s</code></strong>.</p>
+<p>Then we ran <code>scripts/flamechart.py</code> on the Round 1 bidirectional stress test. The flamechart immediately lit up <strong>four glaring problems</strong> hiding behind that <code>4,580 MiB/s</code> number:</p>
+<ol>
+<li><strong>The guest vCPU was copying network packets on MMIO exit (<code>178 samples</code>).</strong> When Linux refilled RX descriptors and kicked <code>handle_queue(0)</code>, the vCPU thread locked <code>rx</code> and ran <code>drain_overflow → try_push_direct → _platform_memmove</code> synchronously on the hypervisor exit path — blocking guest execution for <code>78</code> lock-wait samples and <code>92</code> copy samples.</li>
+<li><strong>The IO thread (<code>vmm-net-egress</code>) was 97.7% blocked on a mutex (<code>638 / 653 samples</code>).</strong> Because <code>vmm-net-egress-tx</code> ran <code>pump_tcp_from_host</code> (socket <code>read</code> + <code>flush_tcp_to_guest</code>) inline on every ACK, both threads constantly fought over the same flow and RX ring locks, and every <code>kevent</code> wake walked all flows under lock to choose a sweep timeout.</li>
+<li><strong><code>overflow_norm</code> double-copied and heap-allocated 60 KiB buffers (<code>557 samples</code>).</strong> Whenever the guest RX ring momentarily filled, <code>send_parts_with_vhdr</code> copied the 60 KiB GSO segment out of <code>tx_unacked</code> into a fresh <code>Vec&lt;u8&gt;</code> in <code>overflow_norm</code>, only to copy it <em>again</em> into guest RAM milliseconds later.</li>
+<li><strong>Extra <code>scratch → VecDeque</code> <code>memmove</code> (<code>107 samples</code>).</strong> Host socket reads landed in a 128 KiB scratch buffer and then called <code>VecDeque::extend</code> before ever touching guest memory.</li>
+</ol>
+<figure class="fig bc fc" id="fc-2fyipd" data-bklit-flamechart="true"><figcaption class="bc-head fc-head"><div class="bc-head-copy"><span class="bc-title">Interactive FlameChart: VirtioNet concurrent bidirectional storm (2 UL + 2 DL)</span><span class="bc-subtitle">Toggle Round 1 vs Round 2, switch to Proportional CPU scale to see the 63% CPU collapse visually, or filter for memmove / mutex / drain_overflow.</span></div><div class="fc-tabs" role="tablist" aria-label="Profile snapshots"><button type="button" role="tab" class="fc-tab is-active" aria-selected="true" data-fc-tab="0"><span class="fc-tab-lbl">Round 1 (Before)</span><span class="fc-tab-badge fc-tab-badge--warn">4,581 MiB/s</span></button><button type="button" role="tab" class="fc-tab" aria-selected="false" data-fc-tab="1"><span class="fc-tab-lbl">Round 2 (After)</span><span class="fc-tab-badge fc-tab-badge--win">8,527 MiB/s · -63% CPU</span></button></div></figcaption><div class="fc-toolbar"><div class="fc-toolbar-left"><input type="search" class="fc-search" placeholder="Try: drain_overflow, mutex, memmove, writev..." aria-label="Filter flamechart frames" data-fc-search="true"/><span class="fc-match-pill" data-fc-match="true" hidden=""></span><button type="button" class="fc-btn fc-reset" data-fc-reset="true" hidden="">Reset zoom</button></div><div class="fc-toolbar-right"><button type="button" class="fc-btn fc-scale-btn" data-fc-scale="true" aria-pressed="false" title="Scale bar width relative to baseline total CPU samples">Scale: Fill 100%</button><span class="fc-meta-readout" data-fc-readout="true">5,227 samples · 5,227 CPU samples</span></div></div><div class="bc-stage fc-stage"><svg class="fc-svg" viewBox="0 0 740 222" role="img" aria-label="Interactive FlameChart: VirtioNet concurrent bidirectional storm (2 UL + 2 DL)" data-fc-svg="true"><g class="fc-frame" data-idx="0"><rect x="0.0" y="0" width="739.0" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><text x="5.0" y="14.5" class="fc-lbl">Round 1 — VirtioNet (4,581 MiB/s)</text><title>Round 1 — VirtioNet (4,581 MiB/s) (5227 samples, 100.0%)</title></g><g class="fc-frame" data-idx="1"><rect x="0.0" y="24" width="337.5" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="5.0" y="38.5" class="fc-lbl">thread:vmm-vcpu (HVF)</text><title>thread:vmm-vcpu (HVF) (2391 samples, 45.7%)</title></g><g class="fc-frame" data-idx="2"><rect x="0.0" y="48" width="337.5" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="5.0" y="62.5" class="fc-lbl">vmm_core::run_vm_with_parent</text><title>vmm_core::run_vm_with_parent (2391 samples, 45.7%)</title></g><g class="fc-frame" data-idx="3"><rect x="0.0" y="72" width="309.2" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="5.0" y="86.5" class="fc-lbl">Hv::Vcpu::run()</text><title>Hv::Vcpu::run() (2191 samples, 41.9%)</title></g><g class="fc-frame" data-idx="4"><rect x="0.0" y="96" width="290.8" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="5.0" y="110.5" class="fc-lbl">hv_trap</text><title>hv_trap (2061 samples, 39.4%)</title></g><g class="fc-frame" data-idx="5"><rect x="291.8" y="96" width="17.0" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1%) (127 samples, 2.4%)</title></g><g class="fc-frame" data-idx="6"><rect x="310.2" y="72" width="24.2" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><title>vmm_virtio::VirtioMmioDevice::mmio_write (178 samples, 3.4%)</title></g><g class="fc-frame" data-idx="7"><rect x="310.2" y="96" width="24.2" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>VirtioNetEgress::vmm_virtio::VirtioBackend::handle_queue (178 samples, 3.4%)</title></g><g class="fc-frame" data-idx="8"><rect x="310.2" y="120" width="12.0" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>vmm_net::RxRingState::drain_overflow (92 samples, 1.8%)</title></g><g class="fc-frame" data-idx="9"><rect x="310.2" y="144" width="11.3" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>vmm_net::RxRingState::try_push_direct (87 samples, 1.7%)</title></g><g class="fc-frame" data-idx="10"><rect x="310.2" y="168" width="8.2" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>_platform_memmove (65 samples, 1.2%)</title></g><g class="fc-frame" data-idx="11"><rect x="323.2" y="120" width="10.0" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>_pthread_mutex_firstfit_lock_slow (78 samples, 1.5%)</title></g><g class="fc-frame" data-idx="12"><rect x="323.2" y="144" width="10.0" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>_pthread_mutex_firstfit_lock_wait (78 samples, 1.5%)</title></g><g class="fc-frame" data-idx="13"><rect x="323.2" y="168" width="10.0" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>__psynch_mutexwait (78 samples, 1.5%)</title></g><g class="fc-frame" data-idx="14"><rect x="338.5" y="24" width="307.8" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="343.5" y="38.5" class="fc-lbl">thread:vmm-net-egress-tx</text><title>thread:vmm-net-egress-tx (2181 samples, 41.7%)</title></g><g class="fc-frame" data-idx="15"><rect x="338.5" y="48" width="307.8" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="343.5" y="62.5" class="fc-lbl">vmm_net::egress::VirtioNetEgress::ensure_tx_st…</text><title>vmm_net::egress::VirtioNetEgress::ensure_tx_started (2181 samples, 41.7%)</title></g><g class="fc-frame" data-idx="16"><rect x="338.5" y="72" width="307.8" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="343.5" y="86.5" class="fc-lbl">vmm_net::egress::run_egress_tx_loop</text><title>vmm_net::egress::run_egress_tx_loop (2181 samples, 41.7%)</title></g><g class="fc-frame" data-idx="17"><rect x="338.5" y="96" width="177.0" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="343.5" y="110.5" class="fc-lbl">vmm_net::egress::EgressSh…</text><title>vmm_net::egress::EgressShared::pump_tcp_from_host (1257 samples, 24.0%)</title></g><g class="fc-frame" data-idx="18"><rect x="338.5" y="120" width="80.3" height="22" rx="3" fill="oklch(56% 0.08 232)" stroke="oklch(44% 0.08 234)" stroke-width="0.75"></rect><text x="343.5" y="134.5" class="fc-lbl">read</text><title>read (574 samples, 11.0%)</title></g><g class="fc-frame" data-idx="19"><rect x="419.8" y="120" width="80.0" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="424.8" y="134.5" class="fc-lbl">vmm_net::e…</text><title>vmm_net::egress::EgressShared::flush_tcp_to_guest (572 samples, 10.9%)</title></g><g class="fc-frame" data-idx="20"><rect x="419.8" y="144" width="77.9" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="424.8" y="158.5" class="fc-lbl">vmm_net::…</text><title>vmm_net::egress::EgressShared::send_tcp_slices (557 samples, 10.7%)</title></g><g class="fc-frame" data-idx="21"><rect x="419.8" y="168" width="70.5" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="424.8" y="182.5" class="fc-lbl">vmm_net:…</text><title>vmm_net::RxRingState::send_parts_with_vhdr (505 samples, 9.7%)</title></g><g class="fc-frame" data-idx="22"><rect x="419.8" y="192" width="34.0" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>vmm_net::RxRingState::drain_overflow (247 samples, 4.7%)</title></g><g class="fc-frame" data-idx="23"><rect x="454.7" y="192" width="22.5" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>vmm_net::RxRingState::try_push_direct (166 samples, 3.2%)</title></g><g class="fc-frame" data-idx="24"><rect x="478.2" y="192" width="10.3" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>_platform_memmove (80 samples, 1.5%)</title></g><g class="fc-frame" data-idx="25"><rect x="500.7" y="120" width="14.1" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>iter::Iter::spec_extend::vmm_net (107 samples, 2.0%)</title></g><g class="fc-frame" data-idx="26"><rect x="500.7" y="144" width="14.0" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>_platform_memmove (106 samples, 2.0%)</title></g><g class="fc-frame" data-idx="27"><rect x="516.5" y="96" width="99.0" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="521.5" y="110.5" class="fc-lbl">vmm_net::egre…</text><title>vmm_net::egress::PendingTxBatch::flush (706 samples, 13.5%)</title></g><g class="fc-frame" data-idx="28"><rect x="516.5" y="120" width="97.5" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="521.5" y="134.5" class="fc-lbl">writev</text><title>writev (696 samples, 13.3%)</title></g><g class="fc-frame" data-idx="29"><rect x="616.4" y="96" width="14.0" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>vmm_net::egress::EgressShared::send_tcp_slices (106 samples, 2.0%)</title></g><g class="fc-frame" data-idx="30"><rect x="616.4" y="120" width="12.9" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>vmm_net::RxRingState::send_parts_with_vhdr (98 samples, 1.9%)</title></g><g class="fc-frame" data-idx="31"><rect x="616.4" y="144" width="12.7" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>vmm_net::RxRingState::drain_overflow (97 samples, 1.9%)</title></g><g class="fc-frame" data-idx="32"><rect x="616.4" y="168" width="12.4" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><title>vmm_net::RxRingState::try_push_direct (95 samples, 1.8%)</title></g><g class="fc-frame" data-idx="33"><rect x="616.4" y="192" width="10.0" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>_platform_memmove (78 samples, 1.5%)</title></g><g class="fc-frame" data-idx="34"><rect x="631.4" y="96" width="9.2" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1%) (72 samples, 1.4%)</title></g><g class="fc-frame" data-idx="35"><rect x="647.3" y="24" width="91.4" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="652.3" y="38.5" class="fc-lbl">thread:vmm-n…</text><title>thread:vmm-net-egress (653 samples, 12.5%)</title></g><g class="fc-frame" data-idx="36"><rect x="647.3" y="48" width="91.4" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="652.3" y="62.5" class="fc-lbl">vmm_net::egr…</text><title>vmm_net::egress::VirtioNetEgress::ensure_io_started (653 samples, 12.5%)</title></g><g class="fc-frame" data-idx="37"><rect x="647.3" y="72" width="91.4" height="22" rx="3" fill="oklch(55% 0.16 256)" stroke="oklch(44% 0.17 260)" stroke-width="0.75"></rect><text x="652.3" y="86.5" class="fc-lbl">vmm_net::egr…</text><title>vmm_net::egress::run_egress_io_loop (653 samples, 12.5%)</title></g><g class="fc-frame" data-idx="38"><rect x="647.3" y="96" width="89.3" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="652.3" y="110.5" class="fc-lbl">_pthread_mu…</text><title>_pthread_mutex_firstfit_lock_slow (638 samples, 12.2%)</title></g><g class="fc-frame" data-idx="39"><rect x="647.3" y="120" width="89.3" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="652.3" y="134.5" class="fc-lbl">_pthread_mu…</text><title>_pthread_mutex_firstfit_lock_wait (638 samples, 12.2%)</title></g><g class="fc-frame" data-idx="40"><rect x="647.3" y="144" width="89.3" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="652.3" y="158.5" class="fc-lbl">__psynch_mu…</text><title>__psynch_mutexwait (638 samples, 12.2%)</title></g></svg><div class="bc-tooltip fc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="fc-legend-row"><div class="fc-legend"><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(55% 0.16 256)"></i>VirtioNet</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(52% 0.12 282)"></i>HVF / vCPU</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(57% 0.16 25)"></i>Lock / Mem / GC</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(56% 0.08 232)"></i>Kernel / Syscall</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(64% 0.018 254)"></i>Other</span></div><span class="fc-hint">Click any frame to zoom · hover for self &amp; inclusive %</span></div><div class="bc-footer">Captured via macOS /usr/bin/sample (3 s @ 1 ms) on Apple M5 Max during sustained 4-stream bidirectional TCP stress. Click any frame to zoom.</div><script type="application/json" class="fc-data">{"activeIdx":0,"rowH":22,"gap":2,"width":740,"svgH":222,"profiles":[{"id":"r1","label":"Round 1 (Before)","badge":"4,581 MiB/s","badgeTone":"warn","metric":"5,227 CPU samples","unit":"samples","tree":{"n":"Round 1 — VirtioNet (4,581 MiB/s)","v":5227,"s":0,"c":"other","k":[{"n":"thread:vmm-vcpu (HVF)","v":2391,"s":0,"c":"hvf","k":[{"n":"vmm_core::run_vm_with_parent","v":2391,"s":1,"c":"hvf","k":[{"n":"Hv::Vcpu::run()","v":2191,"s":3,"c":"hvf","k":[{"n":"hv_trap","v":2061,"s":2061,"c":"hvf"},{"n":"(other \u003c 1%)","v":127,"s":127,"c":"other"}]},{"n":"vmm_virtio::VirtioMmioDevice::mmio_write","v":178,"s":0,"c":"hvf","k":[{"n":"VirtioNetEgress::vmm_virtio::VirtioBackend::handle_queue","v":178,"s":0,"c":"net","k":[{"n":"vmm_net::RxRingState::drain_overflow","v":92,"s":0,"c":"net","k":[{"n":"vmm_net::RxRingState::try_push_direct","v":87,"s":6,"c":"net","k":[{"n":"_platform_memmove","v":65,"s":65,"c":"runtime"}]}]},{"n":"_pthread_mutex_firstfit_lock_slow","v":78,"s":0,"c":"runtime","k":[{"n":"_pthread_mutex_firstfit_lock_wait","v":78,"s":0,"c":"runtime","k":[{"n":"__psynch_mutexwait","v":78,"s":78,"c":"runtime"}]}]}]}]}]}]},{"n":"thread:vmm-net-egress-tx","v":2181,"s":0,"c":"net","k":[{"n":"vmm_net::egress::VirtioNetEgress::ensure_tx_started","v":2181,"s":0,"c":"net","k":[{"n":"vmm_net::egress::run_egress_tx_loop","v":2181,"s":40,"c":"net","k":[{"n":"vmm_net::egress::EgressShared::pump_tcp_from_host","v":1257,"s":0,"c":"net","k":[{"n":"read","v":574,"s":574,"c":"kernel"},{"n":"vmm_net::egress::EgressShared::flush_tcp_to_guest","v":572,"s":1,"c":"net","k":[{"n":"vmm_net::egress::EgressShared::send_tcp_slices","v":557,"s":1,"c":"net","k":[{"n":"vmm_net::RxRingState::send_parts_with_vhdr","v":505,"s":0,"c":"net","k":[{"n":"vmm_net::RxRingState::drain_overflow","v":247,"s":0,"c":"net"},{"n":"vmm_net::RxRingState::try_push_direct","v":166,"s":23,"c":"net"},{"n":"_platform_memmove","v":80,"s":80,"c":"runtime"}]}]}]},{"n":"iter::Iter::spec_extend::vmm_net","v":107,"s":0,"c":"net","k":[{"n":"_platform_memmove","v":106,"s":106,"c":"runtime"}]}]},{"n":"vmm_net::egress::PendingTxBatch::flush","v":706,"s":3,"c":"net","k":[{"n":"writev","v":696,"s":696,"c":"net"}]},{"n":"vmm_net::egress::EgressShared::send_tcp_slices","v":106,"s":0,"c":"net","k":[{"n":"vmm_net::RxRingState::send_parts_with_vhdr","v":98,"s":0,"c":"net","k":[{"n":"vmm_net::RxRingState::drain_overflow","v":97,"s":0,"c":"net","k":[{"n":"vmm_net::RxRingState::try_push_direct","v":95,"s":8,"c":"net","k":[{"n":"_platform_memmove","v":78,"s":78,"c":"runtime"}]}]}]}]},{"n":"(other \u003c 1%)","v":72,"s":72,"c":"other"}]}]}]},{"n":"thread:vmm-net-egress","v":653,"s":0,"c":"net","k":[{"n":"vmm_net::egress::VirtioNetEgress::ensure_io_started","v":653,"s":0,"c":"net","k":[{"n":"vmm_net::egress::run_egress_io_loop","v":653,"s":1,"c":"net","k":[{"n":"_pthread_mutex_firstfit_lock_slow","v":638,"s":0,"c":"runtime","k":[{"n":"_pthread_mutex_firstfit_lock_wait","v":638,"s":0,"c":"runtime","k":[{"n":"__psynch_mutexwait","v":638,"s":638,"c":"runtime"}]}]}]}]}]}]}},{"id":"r2","label":"Round 2 (After)","badge":"8,527 MiB/s · -63% CPU","badgeTone":"win","metric":"1,933 CPU samples (71.5 Gbps)","unit":"samples","tree":{"n":"Round 2 — VirtioNet (8,527 MiB/s / 71.5 Gbps)","v":1933,"s":0,"c":"other","k":[{"n":"thread:vmm-vcpu (HVF)","v":728,"s":0,"c":"hvf","k":[{"n":"vmm_core::run_vm_with_parent","v":728,"s":0,"c":"hvf","k":[{"n":"Hv::Vcpu::run()","v":725,"s":1,"c":"hvf","k":[{"n":"hv_trap","v":698,"s":698,"c":"hvf"},{"n":"(other \u003c 1%)","v":26,"s":26,"c":"other"}]}]}]},{"n":"thread:vmm-net-egress-tx","v":610,"s":0,"c":"net","k":[{"n":"vmm_net::egress::VirtioNetEgress::ensure_tx_started","v":610,"s":0,"c":"net","k":[{"n":"vmm_net::egress::run_egress_tx_loop","v":610,"s":6,"c":"net","k":[{"n":"Mutex::lock","v":298,"s":0,"c":"runtime","k":[{"n":"_pthread_mutex_firstfit_lock_slow","v":298,"s":0,"c":"runtime","k":[{"n":"_pthread_mutex_firstfit_lock_wait","v":298,"s":1,"c":"runtime","k":[{"n":"__psynch_mutexwait","v":297,"s":297,"c":"runtime"}]}]}]},{"n":"vmm_net::egress::PendingTxBatch::flush","v":244,"s":0,"c":"net","k":[{"n":"writev","v":187,"s":187,"c":"net"},{"n":"vmm_net::egress::EgressShared::send_tcp","v":51,"s":0,"c":"net","k":[{"n":"_pthread_mutex_firstfit_lock_slow","v":50,"s":0,"c":"runtime","k":[{"n":"_pthread_mutex_firstfit_lock_wait","v":50,"s":0,"c":"runtime","k":[{"n":"__psynch_mutexwait","v":50,"s":50,"c":"runtime"}]}]}]}]},{"n":"vmm_net::egress::EgressShared::send_tcp","v":26,"s":0,"c":"net","k":[{"n":"_pthread_mutex_firstfit_lock_slow","v":25,"s":0,"c":"runtime","k":[{"n":"_pthread_mutex_firstfit_lock_wait","v":25,"s":0,"c":"runtime","k":[{"n":"__psynch_mutexwait","v":25,"s":25,"c":"runtime"}]}]}]},{"n":"(other \u003c 1%)","v":36,"s":36,"c":"other"}]}]}]},{"n":"thread:vmm-net-egress","v":593,"s":0,"c":"net","k":[{"n":"vmm_net::egress::VirtioNetEgress::ensure_io_started","v":593,"s":0,"c":"net","k":[{"n":"vmm_net::egress::run_egress_io_loop","v":593,"s":0,"c":"net","k":[{"n":"vmm_net::egress::EgressShared::pump_tcp_from_host","v":540,"s":0,"c":"net","k":[{"n":"read","v":268,"s":268,"c":"kernel"},{"n":"vmm_net::egress::EgressShared::flush_tcp_to_guest","v":259,"s":0,"c":"net","k":[{"n":"vmm_net::egress::EgressShared::try_send_tcp_no_overflow","v":259,"s":1,"c":"net","k":[{"n":"vmm_net::RxRingState::try_push_direct","v":241,"s":32,"c":"net","k":[{"n":"_platform_memmove","v":186,"s":186,"c":"runtime"}]}]}]}]},{"n":"_pthread_mutex_firstfit_lock_slow","v":41,"s":0,"c":"runtime","k":[{"n":"_pthread_mutex_firstfit_lock_wait","v":41,"s":0,"c":"runtime","k":[{"n":"__psynch_mutexwait","v":41,"s":41,"c":"runtime"}]}]}]}]}]}]}}]}</script></figure>
+<h3>Round 2 fixes — and the 4.2 GiB <code>memmove</code> bug we caught before shipping</h3>
+<p>Guided line-by-line by that flamechart, we restructured <code>vmm-net/src/egress.rs</code> and <code>lib.rs</code>:</p>
+<ul>
+<li><strong>Direct socket reads into a contiguous <code>EgressTxBuf</code>:</strong> replaced <code>tx_unacked: VecDeque&lt;u8&gt;</code> with a contiguous slice buffer whose <code>read_direct()</code> reads from the host socket straight into <code>Vec::spare_capacity_mut()</code>.</li>
+<li><strong>Zero-overflow RX injection (<code>try_send_parts_no_overflow</code>):</strong> when the guest RX ring is temporarily dry, <code>flush_tcp_to_guest</code> leaves unsent bytes sitting in <code>tx_unacked</code> (zero copy, zero <code>Vec</code> allocation) and wakes on the next guest RX refill.</li>
+<li><strong>Lock-free guest vCPU MMIO kick (<code>handle_queue(0)</code>):</strong> RX refill kicks now flip an atomic flag and signal <code>EGRESS_WAKE_IDENT</code> instead of locking <code>rx</code> or copying packets on the vCPU thread.</li>
+<li><strong>Clean thread separation + lock-free <code>kevent</code> timeout:</strong> <code>vmm-net-egress</code> owns Host-to-Guest <code>read()</code> + <code>flush_tcp_to_guest()</code>; <code>vmm-net-egress-tx</code> focuses on Guest-to-Host <code>writev()</code> coalescing; per-<code>kevent</code> timeout selection reads two atomics (<code>fast_sweep_needed</code>, <code>active_flows</code>) instead of walking every flow under lock.</li>
+</ul>
+<p>Then we re-ran our paired single-stream benchmark (<code>run_bench.py</code>) — and caught a nasty surprise: <strong>single-stream download dropped from <code>4,921 MiB/s</code> to <code>2,170 MiB/s</code></strong> even though bidirectional throughput had already climbed to <code>5,983 MiB/s</code>!</p>
+<aside class="callout callout-warn"><span class="callout-title">[ The 4.2 GiB memmove trap we caught in EgressTxBuf ]</span><div class="callout-body"><p>Our first version of <code>EgressTxBuf</code> capped capacity at <code>EGRESS_TX_INFLIGHT</code> (2 MiB) and compacted whenever <code>capacity - len &lt; want</code>. Once a fast single-stream download filled the 2 MiB window, every 60 KiB ACK left <code>capacity - len == 0</code>, triggering <code>copy_within(60 KiB .. 2 MiB, 0)</code> — shifting 1.94 MiB on every single ACK! Over a 128 MiB transfer, that amplified into <strong>4.2 GiB of <code>memmove</code></strong>, plus <code>drain_front</code> called <code>shrink_to(256 KiB)</code> mid-stream whenever the window drained.</p></div></aside>
+<p>Allowing <code>EgressTxBuf</code> to grow up to <code>2 * EGRESS_TX_INFLIGHT</code> (4 MiB) and compacting only when <code>head &gt;= live</code> (amortized <code>&lt;= 1x</code> copy, 34x fewer <code>memmove</code>s), moving <code>shrink_idle()</code> to the 1 s idle timer sweep, and tightening <code>rx_backpressured</code> with a <code>SeqCst</code> Dekker retry immediately transformed both curves:</p>
+<figure class="fig bc bc--bar-v" data-bklit-chart="bar-v" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">eth0 TCP throughput progression: v0.21.0 vs Round 1 vs Round 2</span><span class="bc-subtitle">MiB/s (higher is better). Unidirectional 128 MiB 3-run medians alongside 4-stream concurrent bidirectional storm (2 UL + 2 DL).</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>Round 2 (Flamechart)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>Round 1 (2 MiB wnd)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="2" aria-pressed="false"><span class="bc-swatch" style="background:oklch(54% 0.13 160)"></span><span>Baseline v0.21.0</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 316" role="img" aria-label="eth0 TCP throughput progression: v0.21.0 vs Round 1 vs Round 2"><defs><linearGradient id="bc-bar-1n7a5ng-g0" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(60% 0.18 255)"></stop><stop offset="100%" stop-color="oklch(46% 0.20 262)"></stop></linearGradient><linearGradient id="bc-bar-1n7a5ng-g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(78% 0.013 254)"></stop><stop offset="100%" stop-color="oklch(68% 0.017 255)"></stop></linearGradient><linearGradient id="bc-bar-1n7a5ng-g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(62% 0.13 158)"></stop><stop offset="100%" stop-color="oklch(49% 0.13 162)"></stop></linearGradient></defs><g class="bc-grid"><g><line x1="66" y1="262" x2="720" y2="262" class="bc-axis-line"></line><text x="56" y="266" text-anchor="end" class="bc-tick">0</text></g><g><line x1="66" y1="209.5" x2="720" y2="209.5" class="bc-grid-line"></line><text x="56" y="213.5" text-anchor="end" class="bc-tick">2,500</text></g><g><line x1="66" y1="157" x2="720" y2="157" class="bc-grid-line"></line><text x="56" y="161" text-anchor="end" class="bc-tick">5,000</text></g><g><line x1="66" y1="104.5" x2="720" y2="104.5" class="bc-grid-line"></line><text x="56" y="108.5" text-anchor="end" class="bc-tick">7,500</text></g><g><line x1="66" y1="52" x2="720" y2="52" class="bc-grid-line"></line><text x="56" y="56" text-anchor="end" class="bc-tick">10k</text></g><text x="56" y="34" text-anchor="end" class="bc-unit-lbl">MiB/s</text></g><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;Bidir Total (2+2)&quot;,&quot;sub&quot;:&quot;71.5 Gbps total at 1,933 CPU samples (-63% vs R1)&quot;,&quot;badge&quot;:&quot;4.51x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Round 2 (Flamechart)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;8,527 MiB/s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Round 1 (2 MiB wnd)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;4,581 MiB/s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Baseline v0.21.0&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;1,891 MiB/s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.19966216216216215" data-anchor-y="0.23712974683544302"><rect x="70" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="119.25" y="42.93299999999999" width="57" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="147.75" y="55.93299999999999" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">4.51x</text></g><g class="bc-bar-item" data-series="0"><path d="M88.89,262 L88.89,87.93299999999999 Q88.89,82.93299999999999 93.89,82.93299999999999 L120.46333333333334,82.93299999999999 Q125.46333333333334,82.93299999999999 125.46333333333334,87.93299999999999 L125.46333333333334,262 Z" fill="url(#bc-bar-1n7a5ng-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:107.17666666666666px 262px;--bc-delay:0ms"></path><text x="107.17666666666666" y="77.93299999999999" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">8,527</text></g><g class="bc-bar-item" data-series="1"><path d="M129.46333333333334,262 L129.46333333333334,170.79899999999998 Q129.46333333333334,165.79899999999998 134.46333333333334,165.79899999999998 L161.03666666666666,165.79899999999998 Q166.03666666666666,165.79899999999998 166.03666666666666,170.79899999999998 L166.03666666666666,262 Z" fill="url(#bc-bar-1n7a5ng-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:147.75px 262px;--bc-delay:25ms"></path><text x="147.75" y="160.79899999999998" text-anchor="middle" class="bc-val-lbl">4,581</text></g><g class="bc-bar-item" data-series="2"><path d="M170.03666666666666,262 L170.03666666666666,227.289 Q170.03666666666666,222.289 175.03666666666666,222.289 L201.60999999999999,222.289 Q206.60999999999999,222.289 206.60999999999999,227.289 L206.60999999999999,262 Z" fill="url(#bc-bar-1n7a5ng-g2)" class="bc-bar-path bc-anim-v" style="transform-origin:188.32333333333332px 262px;--bc-delay:50ms"></path><text x="188.32333333333332" y="217.289" text-anchor="middle" class="bc-val-lbl">1,891</text></g><text x="147.75" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="147.75" dy="0">Bidir Total (2+2)</tspan></text><rect x="66" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;Bidir Download&quot;,&quot;sub&quot;:&quot;2.19x faster than Round 1 under simultaneous upload&quot;,&quot;badge&quot;:&quot;7.60x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Round 2 (Flamechart)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;5,886 MiB/s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Round 1 (2 MiB wnd)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;2,694 MiB/s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Baseline v0.21.0&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;774 MiB/s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.4206081081081081" data-anchor-y="0.4126392405063291"><rect x="233.5" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="282.75" y="98.394" width="57" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="311.25" y="111.394" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">7.60x</text></g><g class="bc-bar-item" data-series="0"><path d="M252.39,262 L252.39,143.394 Q252.39,138.394 257.39,138.394 L283.9633333333333,138.394 Q288.9633333333333,138.394 288.9633333333333,143.394 L288.9633333333333,262 Z" fill="url(#bc-bar-1n7a5ng-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:270.6766666666667px 262px;--bc-delay:45ms"></path><text x="270.6766666666667" y="133.394" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">5,886</text></g><g class="bc-bar-item" data-series="1"><path d="M292.9633333333333,262 L292.9633333333333,210.42600000000002 Q292.9633333333333,205.42600000000002 297.9633333333333,205.42600000000002 L324.53666666666663,205.42600000000002 Q329.53666666666663,205.42600000000002 329.53666666666663,210.42600000000002 L329.53666666666663,262 Z" fill="url(#bc-bar-1n7a5ng-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:311.25px 262px;--bc-delay:70ms"></path><text x="311.25" y="200.42600000000002" text-anchor="middle" class="bc-val-lbl">2,694</text></g><g class="bc-bar-item" data-series="2"><path d="M333.53666666666663,262 L333.53666666666663,250.746 Q333.53666666666663,245.746 338.53666666666663,245.746 L365.10999999999996,245.746 Q370.10999999999996,245.746 370.10999999999996,250.746 L370.10999999999996,262 Z" fill="url(#bc-bar-1n7a5ng-g2)" class="bc-bar-path bc-anim-v" style="transform-origin:351.8233333333333px 262px;--bc-delay:95ms"></path><text x="351.8233333333333" y="240.746" text-anchor="middle" class="bc-val-lbl">774</text></g><text x="311.25" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="311.25" dy="0">Bidir Download</tspan></text><rect x="229.5" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;1-stream DL (128M)&quot;,&quot;sub&quot;:&quot;3-run median; peak 5,930.7 MiB/s (49.8 Gbps)&quot;,&quot;badge&quot;:&quot;27.1x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Round 2 (Flamechart)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;5,746 MiB/s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Round 1 (2 MiB wnd)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;4,921 MiB/s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Baseline v0.21.0&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;212 MiB/s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.6415540540540541" data-anchor-y="0.4219430379746836"><rect x="397" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="446.25" y="101.334" width="57" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="474.75" y="114.334" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">27.1x</text></g><g class="bc-bar-item" data-series="0"><path d="M415.89,262 L415.89,146.334 Q415.89,141.334 420.89,141.334 L447.4633333333333,141.334 Q452.4633333333333,141.334 452.4633333333333,146.334 L452.4633333333333,262 Z" fill="url(#bc-bar-1n7a5ng-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:434.1766666666667px 262px;--bc-delay:90ms"></path><text x="434.1766666666667" y="136.334" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">5,746</text></g><g class="bc-bar-item" data-series="1"><path d="M456.4633333333333,262 L456.4633333333333,163.659 Q456.4633333333333,158.659 461.4633333333333,158.659 L488.03666666666663,158.659 Q493.03666666666663,158.659 493.03666666666663,163.659 L493.03666666666663,262 Z" fill="url(#bc-bar-1n7a5ng-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:474.75px 262px;--bc-delay:115ms"></path><text x="474.75" y="153.659" text-anchor="middle" class="bc-val-lbl">4,921</text></g><g class="bc-bar-item" data-series="2"><path d="M497.03666666666663,262 L497.03666666666663,262 Q497.03666666666663,257.548 501.48866666666663,257.548 L529.158,257.548 Q533.61,257.548 533.61,262 L533.61,262 Z" fill="url(#bc-bar-1n7a5ng-g2)" class="bc-bar-path bc-anim-v" style="transform-origin:515.3233333333333px 262px;--bc-delay:140ms"></path><text x="515.3233333333333" y="252.548" text-anchor="middle" class="bc-val-lbl">212</text></g><text x="474.75" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="474.75" dy="0">1-stream DL (128M)</tspan></text><rect x="393" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;1-stream UL (128M)&quot;,&quot;sub&quot;:&quot;Peak 4,561.6 MiB/s; bidir UL jumped 1,887 to 2,641&quot;,&quot;badge&quot;:&quot;+47.8%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Round 2 (Flamechart)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;4,427 MiB/s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Round 1 (2 MiB wnd)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;4,699 MiB/s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Baseline v0.21.0&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;2,995 MiB/s&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.8625" data-anchor-y="0.49152215189873416"><rect x="560.5" y="44" width="155.5" height="218" rx="6" class="bc-hover-band"></rect><g class="bc-delta-tag"><rect x="606.05" y="123.321" width="64.4" height="19" rx="9.5" class="bc-pill bc-pill--win"></rect><text x="638.25" y="136.321" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">+47.8%</text></g><g class="bc-bar-item" data-series="0"><path d="M579.39,262 L579.39,174.03300000000002 Q579.39,169.03300000000002 584.39,169.03300000000002 L610.9633333333334,169.03300000000002 Q615.9633333333334,169.03300000000002 615.9633333333334,174.03300000000002 L615.9633333333334,262 Z" fill="url(#bc-bar-1n7a5ng-g0)" class="bc-bar-path bc-anim-v" style="transform-origin:597.6766666666666px 262px;--bc-delay:135ms"></path><text x="597.6766666666666" y="164.03300000000002" text-anchor="middle" class="bc-val-lbl">4,427</text></g><g class="bc-bar-item" data-series="1"><path d="M619.9633333333334,262 L619.9633333333334,168.321 Q619.9633333333334,163.321 624.9633333333334,163.321 L651.5366666666667,163.321 Q656.5366666666667,163.321 656.5366666666667,168.321 L656.5366666666667,262 Z" fill="url(#bc-bar-1n7a5ng-g1)" class="bc-bar-path bc-anim-v" style="transform-origin:638.25px 262px;--bc-delay:160ms"></path><text x="638.25" y="158.321" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">4,699</text></g><g class="bc-bar-item" data-series="2"><path d="M660.5366666666666,262 L660.5366666666666,204.10500000000002 Q660.5366666666666,199.10500000000002 665.5366666666666,199.10500000000002 L692.11,199.10500000000002 Q697.11,199.10500000000002 697.11,204.10500000000002 L697.11,262 Z" fill="url(#bc-bar-1n7a5ng-g2)" class="bc-bar-path bc-anim-v" style="transform-origin:678.8233333333333px 262px;--bc-delay:185ms"></path><text x="678.8233333333333" y="194.10500000000002" text-anchor="middle" class="bc-val-lbl">2,995</text></g><text x="638.25" y="281" text-anchor="middle" class="bc-cat-lbl"><tspan x="638.25" dy="0">1-stream UL (128M)</tspan></text><rect x="556.5" y="42" width="163.5" height="256" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="bc-footer">Gamma (Apple M5 Max, 4 vCPU, 1 GiB RAM). Round 2 single-stream download peaked at 5,930.7 MiB/s (49.8 Gbps); bidirectional hit 8,527.2 MiB/s (71.5 Gbps).</div></figure>
+<p>Look at the Round 2 flamechart tab above: <code>vmm-vcpu</code> MMIO <code>handle_queue(0)</code> dropped from <strong><code>178</code> to <code>0</code> samples</strong>, <code>vmm-net-egress</code> lock wait collapsed from <strong><code>638</code> to <code>41</code> samples (-93.6%)</strong>, <code>_xzm_free</code> overflow churn dropped <strong><code>557</code> to <code>9</code> (-98.4%)</strong>, and total host CPU fell <strong>63.0%</strong> (<code>5,227</code> to <code>1,933</code> samples) while bidirectional throughput nearly doubled to <strong>8,527.2 MiB/s (71.5 Gbps)</strong> — a <strong>7.7x</strong> jump in throughput per CPU sample over <code>v0.21.0</code>. Meanwhile, the <code>vmm-net</code> timer sweep (4 Hz <code>publish_flows</code> + <code>Box&lt;TcpFlow&gt;</code>) stays at <strong>6.1 us</strong> for 1,000 idle flows, <strong>27.4 us</strong> for 4,000, and <strong>136.9 us</strong> for 16,000.</p>
+<h2>4. Flamechart #2: cutting VirtioFs spin burn by 81.5% while doubling throughput</h2>
+<p>Next we profiled a 4-worker Linux guest walking and reading a 1,200-file Go source tree over Virtio-FS (<code>4 s</code> sustained).</p>
+<p>In <code>v0.21.0</code>, the host burned <strong>5,437 active CPU samples</strong> to deliver <strong>13,383 files/s</strong> (<code>36.6 MiB/s</code>). In Round 1, our <code>open_files_by_ino</code> lookup index and stack-allocated <code>fd_path_buf</code> lifted throughput to <strong>22,105 files/s</strong> (+65%) and dropped total CPU to <strong>1,754 samples</strong> — yet the flamechart showed <strong><code>vmm_virtio::virtiofs::VirtioFs::ensure_worker_started</code> still burning 455 self samples (25.9% of total CPU)</strong> inside its adaptive spin-wait loop (<code>15 us</code> hot spin / <code>150 us</code> idle tail).</p>
+<p>Tightening <code>run_fs_queue_loop</code> to a <code>10 us</code> hot spin with <code>std::thread::yield_now()</code> after <code>15 us</code> and a <code>35 us</code> park ceiling (checked every 16 iterations) stopped the worker thread from pinning a P-core between bursts, freeing that core for the vCPUs and host syscalls.</p>
+<figure class="fig bc fc" id="fc-1oqed6m" data-bklit-flamechart="true"><figcaption class="bc-head fc-head"><div class="bc-head-copy"><span class="bc-title">Interactive FlameChart: VirtioFs 4-worker tree-walk &amp; read storm (1,200 files)</span><span class="bc-subtitle">Compare v0.21.0 against Round 2 — click Scale: Proportional CPU to watch total CPU shrink by 70.6% while file throughput rises 2.29x.</span></div><div class="fc-tabs" role="tablist" aria-label="Profile snapshots"><button type="button" role="tab" class="fc-tab is-active" aria-selected="true" data-fc-tab="0"><span class="fc-tab-lbl">v0.21.0 Baseline</span><span class="fc-tab-badge fc-tab-badge--warn">13,383 files/s</span></button><button type="button" role="tab" class="fc-tab" aria-selected="false" data-fc-tab="1"><span class="fc-tab-lbl">Round 1</span><span class="fc-tab-badge fc-tab-badge--neutral">22,105 files/s</span></button><button type="button" role="tab" class="fc-tab" aria-selected="false" data-fc-tab="2"><span class="fc-tab-lbl">Round 2 (Final)</span><span class="fc-tab-badge fc-tab-badge--win">30,596 files/s · -70.6% CPU</span></button></div></figcaption><div class="fc-toolbar"><div class="fc-toolbar-left"><input type="search" class="fc-search" placeholder="Try: ensure_worker_started, ulock_wait2, openat..." aria-label="Filter flamechart frames" data-fc-search="true"/><span class="fc-match-pill" data-fc-match="true" hidden=""></span><button type="button" class="fc-btn fc-reset" data-fc-reset="true" hidden="">Reset zoom</button></div><div class="fc-toolbar-right"><button type="button" class="fc-btn fc-scale-btn" data-fc-scale="true" aria-pressed="false" title="Scale bar width relative to baseline total CPU samples">Scale: Fill 100%</button><span class="fc-meta-readout" data-fc-readout="true">5,437 samples · 5,437 CPU samples</span></div></div><div class="bc-stage fc-stage"><svg class="fc-svg" viewBox="0 0 740 222" role="img" aria-label="Interactive FlameChart: VirtioFs 4-worker tree-walk &amp; read storm (1,200 files)" data-fc-svg="true"><g class="fc-frame" data-idx="0"><rect x="0.0" y="0" width="739.0" height="22" rx="3" fill="oklch(54% 0.13 160)" stroke="oklch(43% 0.13 162)" stroke-width="0.75"></rect><text x="5.0" y="14.5" class="fc-lbl">v0.21.0 baseline — VirtioFs (13,383 files/s)</text><title>v0.21.0 baseline — VirtioFs (13,383 files/s) (5437 samples, 100.0%)</title></g><g class="fc-frame" data-idx="1"><rect x="0.0" y="24" width="440.1" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="5.0" y="38.5" class="fc-lbl">thread:vmm-vcpu (HVF)</text><title>thread:vmm-vcpu (HVF) (3241 samples, 59.6%)</title></g><g class="fc-frame" data-idx="2"><rect x="0.0" y="48" width="440.0" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="5.0" y="62.5" class="fc-lbl">vmm_core::run_vm_with_parent::result::string</text><title>vmm_core::run_vm_with_parent::result::string (3240 samples, 59.6%)</title></g><g class="fc-frame" data-idx="3"><rect x="0.0" y="72" width="435.9" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="5.0" y="86.5" class="fc-lbl">Hv::Vcpu::run()</text><title>Hv::Vcpu::run() (3210 samples, 59.0%)</title></g><g class="fc-frame" data-idx="4"><rect x="0.0" y="96" width="293.1" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="5.0" y="110.5" class="fc-lbl">hv_trap</text><title>hv_trap (2161 samples, 39.7%)</title></g><g class="fc-frame" data-idx="5"><rect x="294.1" y="96" width="62.0" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="299.1" y="110.5" class="fc-lbl">Hv::Vcp…</text><title>Hv::Vcpu::handle_exception_exit() (463 samples, 8.5%)</title></g><g class="fc-frame" data-idx="6"><rect x="294.1" y="120" width="60.4" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="299.1" y="134.5" class="fc-lbl">HvCore:…</text><title>HvCore::Hypervisor::VcpuStateManager::handle_exception_exit(Base::Bitfield&lt;Arm::EsrElx&gt;, Arm::VirtualAddress, HvCore::PhysicalAddress) (451 samples, 8.3%)</title></g><g class="fc-frame" data-idx="7"><rect x="294.1" y="144" width="31.3" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><title>HvCore::Hypervisor::VcpuStateManager::handle_system_register_access_exit(Base::Bitfield&lt;Arm::IssTrappedMsrMrsOrSystemInstructionExecution&gt;) (237 samples, 4.4%)</title></g><g class="fc-frame" data-idx="8"><rect x="294.1" y="168" width="26.9" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>Arm::Emulator::write_icc_sgi1r_el1(Base::Bitfield&lt;Arm::IccSgi1rEl1&gt;) (205 samples, 3.8%)</title></g><g class="fc-frame" data-idx="9"><rect x="294.1" y="192" width="26.8" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><title>HvCore::Hypervisor::Gic::write_icc_sgi1r_el1(unsigned int, Base::Bitfield&lt;Arm::IccSgi1rEl1&gt;) (204 samples, 3.8%)</title></g><g class="fc-frame" data-idx="10"><rect x="326.4" y="144" width="27.6" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><title>HvCore::Hypervisor::VcpuStateManager::gic_may_have_pending_interrupt() (210 samples, 3.9%)</title></g><g class="fc-frame" data-idx="11"><rect x="326.4" y="168" width="26.1" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>_os_unfair_lock_lock_slow (199 samples, 3.7%)</title></g><g class="fc-frame" data-idx="12"><rect x="326.4" y="192" width="26.1" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>__ulock_wait2 (199 samples, 3.7%)</title></g><g class="fc-frame" data-idx="13"><rect x="357.1" y="96" width="48.4" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="362.1" y="110.5" class="fc-lbl">HvCor…</text><title>HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state() (363 samples, 6.7%)</title></g><g class="fc-frame" data-idx="14"><rect x="357.1" y="120" width="44.9" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><text x="362.1" y="134.5" class="fc-lbl">HvCo…</text><title>HvCore::Hypervisor::Gic::compute_list_registers(unsigned int, std::span&lt;Arm::IchLrnEl2, 18446744073709551615ul&gt;) (337 samples, 6.2%)</title></g><g class="fc-frame" data-idx="15"><rect x="357.1" y="144" width="40.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="362.1" y="158.5" class="fc-lbl">_os_…</text><title>_os_unfair_lock_lock_slow (305 samples, 5.6%)</title></g><g class="fc-frame" data-idx="16"><rect x="357.1" y="168" width="40.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="362.1" y="182.5" class="fc-lbl">__ul…</text><title>__ulock_wait2 (305 samples, 5.6%)</title></g><g class="fc-frame" data-idx="17"><rect x="406.5" y="96" width="15.7" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><title>HvCore::Hypervisor::VcpuStateManager::sync_to_gic_state() (123 samples, 2.3%)</title></g><g class="fc-frame" data-idx="18"><rect x="406.5" y="120" width="15.1" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><title>HvCore::Hypervisor::Gic::apply_list_registers(unsigned int, std::span&lt;Arm::IchLrnEl2 const, 18446744073709551615ul&gt;) (118 samples, 2.2%)</title></g><g class="fc-frame" data-idx="19"><rect x="406.5" y="144" width="13.6" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>_os_unfair_lock_lock_slow (107 samples, 2.0%)</title></g><g class="fc-frame" data-idx="20"><rect x="406.5" y="168" width="13.6" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>__ulock_wait2 (107 samples, 2.0%)</title></g><g class="fc-frame" data-idx="21"><rect x="423.3" y="96" width="11.7" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1%) (93 samples, 1.7%)</title></g><g class="fc-frame" data-idx="22"><rect x="441.1" y="24" width="297.6" height="22" rx="3" fill="oklch(56% 0.08 232)" stroke="oklch(44% 0.08 234)" stroke-width="0.75"></rect><text x="446.1" y="38.5" class="fc-lbl">thread:vmm-fs-work</text><title>thread:vmm-fs-work (2194 samples, 40.4%)</title></g><g class="fc-frame" data-idx="23"><rect x="441.1" y="48" width="297.5" height="22" rx="3" fill="oklch(54% 0.13 160)" stroke="oklch(43% 0.13 162)" stroke-width="0.75"></rect><text x="446.1" y="62.5" class="fc-lbl">vmm_virtio::virtiofs::VirtioFs::ensure_worke…</text><title>vmm_virtio::virtiofs::VirtioFs::ensure_worker_started (2193 samples, 40.3%)</title></g><g class="fc-frame" data-idx="24"><rect x="441.1" y="72" width="56.6" height="22" rx="3" fill="oklch(54% 0.13 160)" stroke="oklch(43% 0.13 162)" stroke-width="0.75"></rect><text x="446.1" y="86.5" class="fc-lbl">vmm_vi…</text><title>vmm_virtio::virtiofs::FsCore::handle_fuse_into (423 samples, 7.8%)</title></g><g class="fc-frame" data-idx="25"><rect x="441.1" y="96" width="31.9" height="22" rx="3" fill="oklch(54% 0.13 160)" stroke="oklch(43% 0.13 162)" stroke-width="0.75"></rect><title>vmm_virtio::virtiofs::FsCore::open_node (242 samples, 4.5%)</title></g><g class="fc-frame" data-idx="26"><rect x="441.1" y="120" width="28.8" height="22" rx="3" fill="oklch(54% 0.13 160)" stroke="oklch(43% 0.13 162)" stroke-width="0.75"></rect><title>openat (219 samples, 4.0%)</title></g><g class="fc-frame" data-idx="27"><rect x="441.1" y="144" width="28.8" height="22" rx="3" fill="oklch(54% 0.13 160)" stroke="oklch(43% 0.13 162)" stroke-width="0.75"></rect><title>__openat (219 samples, 4.0%)</title></g><g class="fc-frame" data-idx="28"><rect x="474.1" y="96" width="9.8" height="22" rx="3" fill="oklch(54% 0.13 160)" stroke="oklch(43% 0.13 162)" stroke-width="0.75"></rect><title>vmm_virtio::virtiofs::FsCore::read_directory (79 samples, 1.5%)</title></g><g class="fc-frame" data-idx="29"><rect x="474.1" y="120" width="9.8" height="22" rx="3" fill="oklch(54% 0.13 160)" stroke="oklch(43% 0.13 162)" stroke-width="0.75"></rect><title>vmm_virtio::virtiofs::FsCore::list_into (79 samples, 1.5%)</title></g><g class="fc-frame" data-idx="30"><rect x="474.1" y="144" width="9.8" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1%) (79 samples, 1.5%)</title></g><g class="fc-frame" data-idx="31"><rect x="484.8" y="96" width="12.6" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1%) (100 samples, 1.8%)</title></g><g class="fc-frame" data-idx="32"><rect x="498.7" y="72" width="16.8" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><title>vmm_virtio::IrqLine::raise_used_buffer (131 samples, 2.4%)</title></g><g class="fc-frame" data-idx="33"><rect x="498.7" y="96" width="16.7" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><title>hv_gic_set_spi (130 samples, 2.4%)</title></g><g class="fc-frame" data-idx="34"><rect x="498.7" y="120" width="16.4" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>Hv::Vm::set_spi(unsigned int, bool) (128 samples, 2.4%)</title></g><g class="fc-frame" data-idx="35"><rect x="498.7" y="144" width="16.4" height="22" rx="3" fill="oklch(52% 0.12 282)" stroke="oklch(42% 0.13 284)" stroke-width="0.75"></rect><title>HvCore::Hypervisor::Gic::set_spi(unsigned int, bool) (128 samples, 2.4%)</title></g><g class="fc-frame" data-idx="36"><rect x="498.7" y="168" width="11.7" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>Hv::Vm::interrupt_cpus(Base::DynamicBitSet&lt;unsigned long long, 1ul&gt; const&amp;) (93 samples, 1.7%)</title></g><g class="fc-frame" data-idx="37"><rect x="498.7" y="192" width="11.7" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1%) (93 samples, 1.7%)</title></g><g class="fc-frame" data-idx="38"><rect x="516.5" y="72" width="9.1" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1%) (74 samples, 1.4%)</title></g></svg><div class="bc-tooltip fc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="fc-legend-row"><div class="fc-legend"><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(54% 0.13 160)"></i>VirtioFs</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(52% 0.12 282)"></i>HVF / vCPU</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(57% 0.16 25)"></i>Lock / Mem / GC</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(56% 0.08 232)"></i>Kernel / Syscall</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(64% 0.018 254)"></i>Other</span></div><span class="fc-hint">Click any frame to zoom · hover for self &amp; inclusive %</span></div><div class="bc-footer">Captured via macOS /usr/bin/sample (3 s @ 1 ms) on Apple M5 Max. Efficiency rose from 2.46 files/s/sample (v0.21.0) to 19.17 files/s/sample (Round 2, 7.8x).</div><script type="application/json" class="fc-data">{"activeIdx":0,"rowH":22,"gap":2,"width":740,"svgH":222,"profiles":[{"id":"fs-base","label":"v0.21.0 Baseline","badge":"13,383 files/s","badgeTone":"warn","metric":"5,437 CPU samples","unit":"samples","tree":{"n":"v0.21.0 baseline — VirtioFs (13,383 files/s)","v":5437,"s":0,"c":"fs","k":[{"n":"thread:vmm-vcpu (HVF)","v":3241,"s":0,"c":"hvf","k":[{"n":"vmm_core::run_vm_with_parent::result::string","v":3240,"s":2,"c":"hvf","k":[{"n":"Hv::Vcpu::run()","v":3210,"s":7,"c":"hvf","k":[{"n":"hv_trap","v":2161,"s":2161,"c":"hvf"},{"n":"Hv::Vcpu::handle_exception_exit()","v":463,"s":4,"c":"hvf","k":[{"n":"HvCore::Hypervisor::VcpuStateManager::handle_exception_exit(Base::Bitfield\u003cArm::EsrElx>, Arm::VirtualAddress, HvCore::PhysicalAddress)","v":451,"s":1,"c":"hvf","k":[{"n":"HvCore::Hypervisor::VcpuStateManager::handle_system_register_access_exit(Base::Bitfield\u003cArm::IssTrappedMsrMrsOrSystemInstructionExecution>)","v":237,"s":2,"c":"hvf","k":[{"n":"Arm::Emulator::write_icc_sgi1r_el1(Base::Bitfield\u003cArm::IccSgi1rEl1>)","v":205,"s":1,"c":"other","k":[{"n":"HvCore::Hypervisor::Gic::write_icc_sgi1r_el1(unsigned int, Base::Bitfield\u003cArm::IccSgi1rEl1>)","v":204,"s":2,"c":"hvf"}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::gic_may_have_pending_interrupt()","v":210,"s":0,"c":"hvf","k":[{"n":"_os_unfair_lock_lock_slow","v":199,"s":0,"c":"runtime","k":[{"n":"__ulock_wait2","v":199,"s":199,"c":"runtime"}]}]}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()","v":363,"s":9,"c":"hvf","k":[{"n":"HvCore::Hypervisor::Gic::compute_list_registers(unsigned int, std::span\u003cArm::IchLrnEl2, 18446744073709551615ul>)","v":337,"s":16,"c":"hvf","k":[{"n":"_os_unfair_lock_lock_slow","v":305,"s":0,"c":"runtime","k":[{"n":"__ulock_wait2","v":305,"s":305,"c":"runtime"}]}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::sync_to_gic_state()","v":123,"s":0,"c":"hvf","k":[{"n":"HvCore::Hypervisor::Gic::apply_list_registers(unsigned int, std::span\u003cArm::IchLrnEl2 const, 18446744073709551615ul>)","v":118,"s":1,"c":"hvf","k":[{"n":"_os_unfair_lock_lock_slow","v":107,"s":0,"c":"runtime","k":[{"n":"__ulock_wait2","v":107,"s":107,"c":"runtime"}]}]}]},{"n":"(other \u003c 1%)","v":93,"s":93,"c":"other"}]}]}]},{"n":"thread:vmm-fs-work","v":2194,"s":0,"c":"kernel","k":[{"n":"vmm_virtio::virtiofs::VirtioFs::ensure_worker_started","v":2193,"s":1553,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::handle_fuse_into","v":423,"s":2,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::open_node","v":242,"s":3,"c":"fs","k":[{"n":"openat","v":219,"s":0,"c":"fs","k":[{"n":"__openat","v":219,"s":219,"c":"fs"}]}]},{"n":"vmm_virtio::virtiofs::FsCore::read_directory","v":79,"s":0,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::list_into","v":79,"s":0,"c":"fs","k":[{"n":"(other \u003c 1%)","v":79,"s":79,"c":"other"}]}]},{"n":"(other \u003c 1%)","v":100,"s":100,"c":"other"}]},{"n":"vmm_virtio::IrqLine::raise_used_buffer","v":131,"s":1,"c":"hvf","k":[{"n":"hv_gic_set_spi","v":130,"s":1,"c":"hvf","k":[{"n":"Hv::Vm::set_spi(unsigned int, bool)","v":128,"s":0,"c":"other","k":[{"n":"HvCore::Hypervisor::Gic::set_spi(unsigned int, bool)","v":128,"s":4,"c":"hvf","k":[{"n":"Hv::Vm::interrupt_cpus(Base::DynamicBitSet\u003cunsigned long long, 1ul> const&)","v":93,"s":0,"c":"other","k":[{"n":"(other \u003c 1%)","v":93,"s":93,"c":"other"}]}]}]}]}]},{"n":"(other \u003c 1%)","v":74,"s":74,"c":"other"}]}]}]}},{"id":"fs-r1","label":"Round 1","badge":"22,105 files/s","badgeTone":"neutral","metric":"1,754 CPU samples (-67.7%)","unit":"samples","tree":{"n":"Round 1 — VirtioFs (22,105 files/s)","v":1754,"s":0,"c":"fs","k":[{"n":"thread:vmm-vcpu (HVF)","v":1120,"s":0,"c":"hvf","k":[{"n":"vmm_core::run_vm_with_parent","v":1120,"s":0,"c":"hvf","k":[{"n":"Hv::Vcpu::run()","v":1117,"s":2,"c":"hvf","k":[{"n":"hv_trap","v":770,"s":770,"c":"hvf"},{"n":"Hv::Vcpu::handle_exception_exit()","v":149,"s":1,"c":"hvf","k":[{"n":"HvCore::Hypervisor::VcpuStateManager::handle_exception_exit(Base::Bitfield\u003cArm::EsrElx>, Arm::VirtualAddress, HvCore::PhysicalAddress)","v":148,"s":2,"c":"hvf","k":[{"n":"HvCore::Hypervisor::VcpuStateManager::handle_system_register_access_exit(Base::Bitfield\u003cArm::IssTrappedMsrMrsOrSystemInstructionExecution>)","v":79,"s":0,"c":"hvf","k":[{"n":"Arm::Emulator::write_icc_sgi1r_el1(Base::Bitfield\u003cArm::IccSgi1rEl1>)","v":71,"s":0,"c":"other","k":[{"n":"HvCore::Hypervisor::Gic::write_icc_sgi1r_el1(unsigned int, Base::Bitfield\u003cArm::IccSgi1rEl1>)","v":70,"s":0,"c":"hvf"}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::gic_may_have_pending_interrupt()","v":65,"s":0,"c":"hvf","k":[{"n":"_os_unfair_lock_lock_slow","v":59,"s":0,"c":"runtime","k":[{"n":"__ulock_wait2","v":59,"s":59,"c":"runtime"}]}]}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()","v":125,"s":7,"c":"hvf","k":[{"n":"HvCore::Hypervisor::Gic::compute_list_registers(unsigned int, std::span\u003cArm::IchLrnEl2, 18446744073709551615ul>)","v":111,"s":4,"c":"hvf","k":[{"n":"_os_unfair_lock_lock_slow","v":98,"s":2,"c":"runtime","k":[{"n":"__ulock_wait2","v":96,"s":96,"c":"runtime"}]}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::sync_to_gic_state()","v":39,"s":0,"c":"hvf","k":[{"n":"HvCore::Hypervisor::Gic::apply_list_registers(unsigned int, std::span\u003cArm::IchLrnEl2 const, 18446744073709551615ul>)","v":33,"s":0,"c":"hvf","k":[{"n":"_os_unfair_lock_lock_slow","v":31,"s":0,"c":"runtime","k":[{"n":"__ulock_wait2","v":31,"s":31,"c":"runtime"}]}]}]},{"n":"(other \u003c 1%)","v":29,"s":29,"c":"other"}]}]}]},{"n":"thread:vmm-fs-work-q1","v":618,"s":0,"c":"kernel","k":[{"n":"vmm_virtio::virtiofs::VirtioFs::ensure_worker_started","v":618,"s":455,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::handle_fuse_into","v":94,"s":0,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::open_node","v":48,"s":0,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::open_node","v":48,"s":0,"c":"fs","k":[{"n":"openat","v":45,"s":0,"c":"fs","k":[{"n":"__openat","v":45,"s":45,"c":"fs"}]}]}]},{"n":"vmm_virtio::virtiofs::FsCore::read_directory","v":23,"s":0,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::list_into","v":23,"s":0,"c":"fs"}]},{"n":"(other \u003c 1%)","v":23,"s":23,"c":"other"}]},{"n":"vmm_virtio::IrqLine::raise_used_buffer","v":44,"s":0,"c":"hvf","k":[{"n":"hv_gic_set_spi","v":44,"s":0,"c":"hvf","k":[{"n":"Hv::Vm::set_spi(unsigned int, bool)","v":44,"s":0,"c":"other","k":[{"n":"HvCore::Hypervisor::Gic::set_spi(unsigned int, bool)","v":44,"s":0,"c":"hvf","k":[{"n":"Hv::Vm::interrupt_cpus(Base::DynamicBitSet\u003cunsigned long long, 1ul> const&)","v":37,"s":1,"c":"other","k":[{"n":"Hv::Vcpu::interrupt()","v":25,"s":0,"c":"hvf"}]}]}]}]}]},{"n":"(other \u003c 1%)","v":25,"s":25,"c":"other"}]}]}]}},{"id":"fs-r2","label":"Round 2 (Final)","badge":"30,596 files/s · -70.6% CPU","badgeTone":"win","metric":"1,596 CPU samples (2.29x)","unit":"samples","tree":{"n":"Round 2 — VirtioFs (30,596 files/s)","v":1596,"s":0,"c":"fs","k":[{"n":"thread:vmm-vcpu (HVF)","v":1090,"s":0,"c":"hvf","k":[{"n":"vmm_core::run_vm_with_parent","v":1089,"s":0,"c":"hvf","k":[{"n":"Hv::Vcpu::run()","v":1083,"s":1,"c":"hvf","k":[{"n":"hv_trap","v":781,"s":781,"c":"hvf"},{"n":"Hv::Vcpu::handle_exception_exit()","v":136,"s":0,"c":"hvf","k":[{"n":"HvCore::Hypervisor::VcpuStateManager::handle_exception_exit(Base::Bitfield\u003cArm::EsrElx>, Arm::VirtualAddress, HvCore::PhysicalAddress)","v":134,"s":0,"c":"hvf","k":[{"n":"HvCore::Hypervisor::VcpuStateManager::handle_system_register_access_exit(Base::Bitfield\u003cArm::IssTrappedMsrMrsOrSystemInstructionExecution>)","v":84,"s":0,"c":"hvf","k":[{"n":"Arm::Emulator::write_icc_sgi1r_el1(Base::Bitfield\u003cArm::IccSgi1rEl1>)","v":77,"s":0,"c":"other","k":[{"n":"HvCore::Hypervisor::Gic::write_icc_sgi1r_el1(unsigned int, Base::Bitfield\u003cArm::IccSgi1rEl1>)","v":77,"s":1,"c":"hvf"}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::gic_may_have_pending_interrupt()","v":50,"s":0,"c":"hvf","k":[{"n":"_os_unfair_lock_lock_slow","v":50,"s":0,"c":"runtime","k":[{"n":"__ulock_wait2","v":50,"s":50,"c":"runtime"}]}]}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()","v":98,"s":11,"c":"hvf","k":[{"n":"HvCore::Hypervisor::Gic::compute_list_registers(unsigned int, std::span\u003cArm::IchLrnEl2, 18446744073709551615ul>)","v":81,"s":3,"c":"hvf","k":[{"n":"_os_unfair_lock_lock_slow","v":72,"s":0,"c":"runtime","k":[{"n":"__ulock_wait2","v":72,"s":72,"c":"runtime"}]}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::sync_to_gic_state()","v":35,"s":2,"c":"hvf","k":[{"n":"HvCore::Hypervisor::Gic::apply_list_registers(unsigned int, std::span\u003cArm::IchLrnEl2 const, 18446744073709551615ul>)","v":30,"s":0,"c":"hvf","k":[{"n":"_os_unfair_lock_lock_slow","v":25,"s":0,"c":"runtime","k":[{"n":"__ulock_wait2","v":25,"s":25,"c":"runtime"}]}]}]},{"n":"HvCore::Hypervisor::VcpuStateManager::wait_for_interrupt()","v":24,"s":2,"c":"hvf"}]}]}]},{"n":"thread:vmm-fs-work-q1","v":490,"s":0,"c":"kernel","k":[{"n":"vmm_virtio::virtiofs::VirtioFs::ensure_worker_started","v":490,"s":286,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::handle_fuse_into","v":111,"s":2,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::open_node","v":57,"s":0,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::open_node","v":57,"s":1,"c":"fs","k":[{"n":"openat","v":53,"s":0,"c":"fs","k":[{"n":"__openat","v":53,"s":53,"c":"fs"}]}]}]},{"n":"vmm_virtio::virtiofs::FsCore::read_directory","v":29,"s":1,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::FsCore::list_into","v":28,"s":0,"c":"fs","k":[{"n":"vmm_virtio::virtiofs::DirListing::fill","v":21,"s":0,"c":"fs"}]}]},{"n":"(other \u003c 1%)","v":23,"s":23,"c":"other"}]},{"n":"vmm_virtio::IrqLine::raise_used_buffer","v":32,"s":1,"c":"hvf","k":[{"n":"hv_gic_set_spi","v":31,"s":0,"c":"hvf","k":[{"n":"Hv::Vm::set_spi(unsigned int, bool)","v":31,"s":0,"c":"other","k":[{"n":"HvCore::Hypervisor::Gic::set_spi(unsigned int, bool)","v":31,"s":0,"c":"hvf","k":[{"n":"Hv::Vm::interrupt_cpus(Base::DynamicBitSet\u003cunsigned long long, 1ul> const&)","v":20,"s":0,"c":"other"}]}]}]}]},{"n":"(other \u003c 1%)","v":56,"s":56,"c":"other"}]}]}]}}]}</script></figure>
+<figure class="fig bc bc--progression" data-bklit-chart="progression" style="--bc-faded:0.35"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">VirtioFs efficiency progression: throughput up 2.29x while host CPU drops 70.6%</span><span class="bc-subtitle">4-worker 1,200-file tree-walk + read throughput (files/s, higher is better).</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>VirtioFs 4-worker walk+read</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>v0.21.0 baseline</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 285" role="img" aria-label="VirtioFs efficiency progression: throughput up 2.29x while host CPU drops 70.6%"><defs><linearGradient id="bc-prog-11zt9mc-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(56% 0.18 258 / 0.24)"></stop><stop offset="100%" stop-color="oklch(56% 0.18 258 / 0.01)"></stop></linearGradient></defs><g class="bc-grid"><g><line x1="60" y1="227" x2="708" y2="227" class="bc-axis-line"></line><text x="50" y="231" text-anchor="end" class="bc-tick">0</text></g><g><line x1="60" y1="181.75" x2="708" y2="181.75" class="bc-grid-line"></line><text x="50" y="185.75" text-anchor="end" class="bc-tick">10,000</text></g><g><line x1="60" y1="136.5" x2="708" y2="136.5" class="bc-grid-line"></line><text x="50" y="140.5" text-anchor="end" class="bc-tick">20,000</text></g><g><line x1="60" y1="91.25" x2="708" y2="91.25" class="bc-grid-line"></line><text x="50" y="95.25" text-anchor="end" class="bc-tick">30,000</text></g><g><line x1="60" y1="46" x2="708" y2="46" class="bc-grid-line"></line><text x="50" y="50" text-anchor="end" class="bc-tick">40,000</text></g><text x="50" y="30" text-anchor="end" class="bc-unit-lbl">files/s</text></g><g class="bc-ref-line"><line x1="60" y1="166.441925" x2="708" y2="166.441925" stroke="oklch(56% 0.020 256)" stroke-width="1.25" stroke-dasharray="5 4"></line><text x="68" y="181.441925" text-anchor="start" class="bc-ref-lbl">v0.21.0 baseline: 13,383 files/s</text></g><path d="M88.00,166.44 C186.67,153.29 285.33,139.96 384.00,126.97 C482.67,113.99 581.33,101.36 680.00,88.55 L680.00,227.00 L88.00,227.00 Z" fill="url(#bc-prog-11zt9mc-area)" class="bc-area-fill"></path><path d="M88.00,166.44 C186.67,153.29 285.33,139.96 384.00,126.97 C482.67,113.99 581.33,101.36 680.00,88.55" fill="none" stroke="oklch(52% 0.19 258)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="bc-line-path"></path><line x1="88" y1="42" x2="88" y2="227" class="bc-crosshair" hidden=""></line><g class="bc-group bc-point-group" tabindex="0" data-group="0" data-point-x="88" data-tooltip="{&quot;title&quot;:&quot;v0.21.0&quot;,&quot;sub&quot;:&quot;commit 5,437 smp&quot;,&quot;badge&quot;:&quot;0.0% vs base&quot;,&quot;badgeTone&quot;:&quot;neutral&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;VirtioFs 4-worker walk+read&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;13,383 files/s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;1,553 spin samples, 683 ulock_wait2, 219 openat&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.11891891891891893" data-anchor-y="0.5489190350877193"><circle cx="88" cy="166.441925" r="8" fill="oklch(52% 0.19 258)" opacity="0.12" class="bc-pt-halo"></circle><circle cx="88" cy="166.441925" r="4.5" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><text x="88" y="154.441925" text-anchor="middle" class="bc-val-lbl">13,383</text><text x="88" y="246" text-anchor="middle" class="bc-cat-lbl">v0.21.0</text><text x="88" y="262" text-anchor="middle" class="bc-commit-lbl">5,437 smp</text><rect x="44" y="34" width="178" height="235" fill="transparent" class="bc-hit"></rect></g><g class="bc-group bc-point-group" tabindex="0" data-group="1" data-point-x="384" data-tooltip="{&quot;title&quot;:&quot;Round 1&quot;,&quot;sub&quot;:&quot;commit 1,754 smp&quot;,&quot;badge&quot;:&quot;+65.2%&quot;,&quot;badgeTone&quot;:&quot;neutral&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;VirtioFs 4-worker walk+read&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;22,105 files/s&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;open_files_by_ino + stack fd_path_buf (-67.7% CPU)&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.518918918918919" data-anchor-y="0.4104381578947368"><circle cx="384" cy="126.974875" r="8" fill="oklch(52% 0.19 258)" opacity="0.12" class="bc-pt-halo"></circle><circle cx="384" cy="126.974875" r="4.5" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><text x="384" y="114.974875" text-anchor="middle" class="bc-val-lbl">22,105</text><text x="384" y="246" text-anchor="middle" class="bc-cat-lbl">Round 1</text><text x="384" y="262" text-anchor="middle" class="bc-commit-lbl">1,754 smp</text><rect x="222" y="34" width="324" height="235" fill="transparent" class="bc-hit"></rect></g><g class="bc-group bc-point-group" tabindex="0" data-group="2" data-point-x="680" data-tooltip="{&quot;title&quot;:&quot;Round 2&quot;,&quot;sub&quot;:&quot;commit 1,596 smp&quot;,&quot;badge&quot;:&quot;2.29x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;VirtioFs 4-worker walk+read&quot;,&quot;color&quot;:&quot;oklch(48% 0.14 156)&quot;,&quot;value&quot;:&quot;30,596 files/s&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;10/35 us adaptive spin + yield_now() (spin -81.5%)&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.918918918918919" data-anchor-y="0.27562491228070174"><circle cx="680" cy="88.5531" r="11" fill="oklch(48% 0.14 156)" opacity="0.18" class="bc-pt-halo"></circle><circle cx="680" cy="88.5531" r="5.5" fill="oklch(48% 0.14 156)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><g class="bc-delta-tag"><rect x="521" y="54.5531" width="187" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="614.5" y="68.0531" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">30.6k files/s (-70.6% CPU)</text></g><text x="680" y="246" text-anchor="middle" class="bc-cat-lbl">Round 2</text><text x="680" y="262" text-anchor="middle" class="bc-commit-lbl">1,596 smp</text><rect x="518" y="34" width="178" height="235" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="bc-footer">Efficiency (files/s per active CPU sample) climbed 7.8x: 2.46 (v0.21.0) to 12.60 (Round 1) to 19.17 (Round 2).</div></figure>
+<h2>5. Flamechart #3: the 78.8% Go <code>pprof</code> surprise inside the live guest runner</h2>
+<p>Host VMM flamecharts only tell half the story. Next we pointed <code>scripts/flamechart.py</code> at the <strong>live Go container daemon (<code>guest/runner</code>)</strong> while running 82 rapid container executions alongside dashboard/telemetry scrapes of <code>/micropod/caches?stats=1</code>.</p>
+<p>We expected containerd gRPC, overlayfs mounts, or JSON marshaling to top the profile. Instead, <strong>one single call stack consumed 78.8% (<code>3,670 ms</code> of <code>4,660 ms</code>) of the entire guest daemon&#x27;s CPU</strong>:</p>
+<figure class="fig bc fc" id="fc-3c3aou" data-bklit-flamechart="true"><figcaption class="bc-head fc-head"><div class="bc-head-copy"><span class="bc-title">Interactive FlameChart: Live guest runner Go pprof CPU capture (4.66 s total)</span><span class="bc-subtitle">78.8% of total CPU sat in inspectCaches -&gt; walkDirUsageCold -&gt; filepath.WalkDir, dwarfing containerLifecycle (1.3%) and gRPC (1.3%) by 61x.</span></div></figcaption><div class="fc-toolbar"><div class="fc-toolbar-left"><input type="search" class="fc-search" placeholder="Try: WalkDir, inspectCaches, containerLifecycle, gc..." aria-label="Filter flamechart frames" data-fc-search="true"/><span class="fc-match-pill" data-fc-match="true" hidden=""></span><button type="button" class="fc-btn fc-reset" data-fc-reset="true" hidden="">Reset zoom</button></div><div class="fc-toolbar-right"><span class="fc-meta-readout" data-fc-readout="true">4,660 ms · 4,660 ms CPU across 82 runs</span></div></div><div class="bc-stage fc-stage"><svg class="fc-svg" viewBox="0 0 740 342" role="img" aria-label="Interactive FlameChart: Live guest runner Go pprof CPU capture (4.66 s total)" data-fc-svg="true"><g class="fc-frame" data-idx="0"><rect x="0.0" y="0" width="739.0" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><text x="5.0" y="14.5" class="fc-lbl">Live guest runner (Go pprof CPU, 4,660 ms)</text><title>Live guest runner (Go pprof CPU, 4,660 ms) (4660 ms, 100.0%)</title></g><g class="fc-frame" data-idx="1"><rect x="0.0" y="24" width="610.4" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><text x="5.0" y="38.5" class="fc-lbl">net/http.(*conn).serve</text><title>net/http.(*conn).serve (3850 ms, 82.6%)</title></g><g class="fc-frame" data-idx="2"><rect x="0.0" y="48" width="607.2" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><text x="5.0" y="62.5" class="fc-lbl">net/http.serverHandler.ServeHTTP</text><title>net/http.serverHandler.ServeHTTP (3830 ms, 82.2%)</title></g><g class="fc-frame" data-idx="3"><rect x="0.0" y="72" width="607.2" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><text x="5.0" y="86.5" class="fc-lbl">main.(*dockerEngine).ServeHTTP</text><title>main.(*dockerEngine).ServeHTTP (3830 ms, 82.2%)</title></g><g class="fc-frame" data-idx="4"><rect x="0.0" y="96" width="605.6" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><text x="5.0" y="110.5" class="fc-lbl">main.(*dockerEngine).dispatch</text><title>main.(*dockerEngine).dispatch (3820 ms, 82.0%)</title></g><g class="fc-frame" data-idx="5"><rect x="0.0" y="120" width="581.8" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><text x="5.0" y="134.5" class="fc-lbl">main.cacheRoutes</text><title>main.cacheRoutes (3670 ms, 78.8%)</title></g><g class="fc-frame" data-idx="6"><rect x="0.0" y="144" width="581.8" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><text x="5.0" y="158.5" class="fc-lbl">main.(*dockerEngine).inspectCaches</text><title>main.(*dockerEngine).inspectCaches (3670 ms, 78.8%)</title></g><g class="fc-frame" data-idx="7"><rect x="0.0" y="168" width="556.4" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><text x="5.0" y="182.5" class="fc-lbl">main.measureUnit</text><title>main.measureUnit (3510 ms, 75.3%)</title></g><g class="fc-frame" data-idx="8"><rect x="0.0" y="192" width="556.4" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><text x="5.0" y="206.5" class="fc-lbl">main.walkDirUsageCold</text><title>main.walkDirUsageCold (3510 ms, 75.3%)</title></g><g class="fc-frame" data-idx="9"><rect x="0.0" y="216" width="556.4" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><text x="5.0" y="230.5" class="fc-lbl">path/filepath.WalkDir</text><title>path/filepath.WalkDir (3510 ms, 75.3%)</title></g><g class="fc-frame" data-idx="10"><rect x="0.0" y="240" width="556.4" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><text x="5.0" y="254.5" class="fc-lbl">path/filepath.walkDir</text><title>path/filepath.walkDir (3510 ms, 75.3%)</title></g><g class="fc-frame" data-idx="11"><rect x="0.0" y="264" width="556.4" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><text x="5.0" y="278.5" class="fc-lbl">path/filepath.walkDir</text><title>path/filepath.walkDir (3510 ms, 75.3%)</title></g><g class="fc-frame" data-idx="12"><rect x="0.0" y="288" width="527.8" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><text x="5.0" y="302.5" class="fc-lbl">path/filepath.walkDir</text><title>path/filepath.walkDir (3330 ms, 71.5%)</title></g><g class="fc-frame" data-idx="13"><rect x="0.0" y="312" width="478.6" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><text x="5.0" y="326.5" class="fc-lbl">path/filepath.walkDir</text><title>path/filepath.walkDir (3020 ms, 64.8%)</title></g><g class="fc-frame" data-idx="14"><rect x="479.6" y="312" width="45.1" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><text x="484.6" y="326.5" class="fc-lbl">main…</text><title>main.walkDirUsageCold.func2 (290 ms, 6.2%)</title></g><g class="fc-frame" data-idx="15"><rect x="528.8" y="288" width="14.9" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>os.ReadDir (100 ms, 2.1%)</title></g><g class="fc-frame" data-idx="16"><rect x="528.8" y="312" width="14.9" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1.2%) (100 ms, 2.1%)</title></g><g class="fc-frame" data-idx="17"><rect x="544.7" y="288" width="11.7" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><title>path/filepath.Join (80 ms, 1.7%)</title></g><g class="fc-frame" data-idx="18"><rect x="544.7" y="312" width="11.7" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><title>path/filepath.join (80 ms, 1.7%)</title></g><g class="fc-frame" data-idx="19"><rect x="557.4" y="168" width="24.4" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><title>main.(*sealedSeeder).report (160 ms, 3.4%)</title></g><g class="fc-frame" data-idx="20"><rect x="557.4" y="192" width="24.4" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><title>main.measureSealedUsage (160 ms, 3.4%)</title></g><g class="fc-frame" data-idx="21"><rect x="557.4" y="216" width="24.4" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><title>path/filepath.WalkDir (160 ms, 3.4%)</title></g><g class="fc-frame" data-idx="22"><rect x="557.4" y="240" width="24.4" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><title>path/filepath.walkDir (160 ms, 3.4%)</title></g><g class="fc-frame" data-idx="23"><rect x="557.4" y="264" width="24.4" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><title>path/filepath.walkDir (160 ms, 3.4%)</title></g><g class="fc-frame" data-idx="24"><rect x="557.4" y="288" width="18.1" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><title>path/filepath.walkDir (120 ms, 2.6%)</title></g><g class="fc-frame" data-idx="25"><rect x="557.4" y="312" width="10.1" height="22" rx="3" fill="oklch(62% 0.14 68)" stroke="oklch(48% 0.14 64)" stroke-width="0.75"></rect><title>path/filepath.walkDir (70 ms, 1.5%)</title></g><g class="fc-frame" data-idx="26"><rect x="582.8" y="120" width="8.5" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>main.(*dockerEngine).containerLifecycle (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="27"><rect x="582.8" y="144" width="8.5" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>main.(*dockerEngine).containerLifecycle.func1 (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="28"><rect x="582.8" y="168" width="8.5" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>main.(*dockerEngine).startWithContext (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="29"><rect x="582.8" y="192" width="8.5" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>main.(*dockerEngine).prepareStart (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="30"><rect x="582.8" y="216" width="8.5" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1.2%) (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="31"><rect x="592.3" y="120" width="13.3" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1.2%) (90 ms, 1.9%)</title></g><g class="fc-frame" data-idx="32"><rect x="611.4" y="24" width="62.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="616.4" y="38.5" class="fc-lbl">runtime…</text><title>runtime.gcBgMarkWorker (400 ms, 8.6%)</title></g><g class="fc-frame" data-idx="33"><rect x="611.4" y="48" width="53.0" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="616.4" y="62.5" class="fc-lbl">runti…</text><title>runtime.systemstack (340 ms, 7.3%)</title></g><g class="fc-frame" data-idx="34"><rect x="611.4" y="72" width="53.0" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="616.4" y="86.5" class="fc-lbl">runti…</text><title>runtime.gcBgMarkWorker.func2 (340 ms, 7.3%)</title></g><g class="fc-frame" data-idx="35"><rect x="611.4" y="96" width="43.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="616.4" y="110.5" class="fc-lbl">runt…</text><title>runtime.gcDrainMarkWorkerDedicated (280 ms, 6.0%)</title></g><g class="fc-frame" data-idx="36"><rect x="611.4" y="120" width="43.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><text x="616.4" y="134.5" class="fc-lbl">runt…</text><title>runtime.gcDrain (280 ms, 6.0%)</title></g><g class="fc-frame" data-idx="37"><rect x="611.4" y="144" width="16.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>runtime.scanSpan (110 ms, 2.4%)</title></g><g class="fc-frame" data-idx="38"><rect x="611.4" y="168" width="8.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>runtime.scanObjectsSmall (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="39"><rect x="628.8" y="144" width="13.3" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>runtime.scanObject (90 ms, 1.9%)</title></g><g class="fc-frame" data-idx="40"><rect x="628.8" y="168" width="8.5" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1.2%) (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="41"><rect x="643.1" y="144" width="11.7" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1.2%) (80 ms, 1.7%)</title></g><g class="fc-frame" data-idx="42"><rect x="655.8" y="96" width="8.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>runtime.gcDrainMarkWorkerIdle (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="43"><rect x="655.8" y="120" width="8.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>runtime.gcDrain (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="44"><rect x="674.9" y="24" width="21.2" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>runtime.mcall (140 ms, 3.0%)</title></g><g class="fc-frame" data-idx="45"><rect x="674.9" y="48" width="18.1" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>runtime.park_m (120 ms, 2.6%)</title></g><g class="fc-frame" data-idx="46"><rect x="674.9" y="72" width="16.5" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>runtime.schedule (110 ms, 2.4%)</title></g><g class="fc-frame" data-idx="47"><rect x="674.9" y="96" width="11.7" height="22" rx="3" fill="oklch(57% 0.16 25)" stroke="oklch(45% 0.16 25)" stroke-width="0.75"></rect><title>runtime.findRunnable (80 ms, 1.7%)</title></g><g class="fc-frame" data-idx="48"><rect x="674.9" y="120" width="11.7" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1.2%) (80 ms, 1.7%)</title></g><g class="fc-frame" data-idx="49"><rect x="697.1" y="24" width="18.1" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>main.(*dockerEngine).startWithContext.func2 (120 ms, 2.6%)</title></g><g class="fc-frame" data-idx="50"><rect x="697.1" y="48" width="16.5" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1.2%) (110 ms, 2.4%)</title></g><g class="fc-frame" data-idx="51"><rect x="716.2" y="24" width="8.5" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>google.golang.org/grpc/internal/transport.(*http2Client).reader (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="52"><rect x="716.2" y="48" width="8.5" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1.2%) (60 ms, 1.3%)</title></g><g class="fc-frame" data-idx="53"><rect x="725.7" y="24" width="13.3" height="22" rx="3" fill="oklch(64% 0.018 254)" stroke="oklch(50% 0.020 255)" stroke-width="0.75"></rect><title>(other &lt; 1.2%) (90 ms, 1.9%)</title></g></svg><div class="bc-tooltip fc-tooltip" role="status" aria-live="polite" hidden=""></div></div><div class="fc-legend-row"><div class="fc-legend"><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(62% 0.14 68)"></i>Caches</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(57% 0.16 25)"></i>Lock / Mem / GC</span><span class="fc-cat-chip"><i class="fc-cat-dot" style="background:oklch(64% 0.018 254)"></i>Other</span></div><span class="fc-hint">Click any frame to zoom · hover for self &amp; inclusive %</span></div><div class="bc-footer">Captured via live guest /debug/pprof/profile during 82 concurrent container starts + cache stats polling; parsed by scripts/flamechart.py.</div><script type="application/json" class="fc-data">{"activeIdx":0,"rowH":22,"gap":2,"width":740,"svgH":342,"profiles":[{"id":"runner","label":"Guest Runner (Before fix)","badge":"78.8% in WalkDir","badgeTone":"warn","metric":"4,660 ms CPU across 82 runs","unit":"ms","tree":{"n":"Live guest runner (Go pprof CPU, 4,660 ms)","v":4660,"s":0,"c":"other","k":[{"n":"net/http.(*conn).serve","v":3850,"s":0,"c":"other","k":[{"n":"net/http.serverHandler.ServeHTTP","v":3830,"s":0,"c":"other","k":[{"n":"main.(*dockerEngine).ServeHTTP","v":3830,"s":0,"c":"other","k":[{"n":"main.(*dockerEngine).dispatch","v":3820,"s":0,"c":"other","k":[{"n":"main.cacheRoutes","v":3670,"s":0,"c":"cache","k":[{"n":"main.(*dockerEngine).inspectCaches","v":3670,"s":0,"c":"cache","k":[{"n":"main.measureUnit","v":3510,"s":0,"c":"other","k":[{"n":"main.walkDirUsageCold","v":3510,"s":0,"c":"cache","k":[{"n":"path/filepath.WalkDir","v":3510,"s":0,"c":"cache","k":[{"n":"path/filepath.walkDir","v":3510,"s":0,"c":"cache","k":[{"n":"path/filepath.walkDir","v":3510,"s":0,"c":"cache","k":[{"n":"path/filepath.walkDir","v":3330,"s":0,"c":"cache","k":[{"n":"path/filepath.walkDir","v":3020,"s":0,"c":"cache"},{"n":"main.walkDirUsageCold.func2","v":290,"s":0,"c":"cache"}]},{"n":"os.ReadDir","v":100,"s":0,"c":"other","k":[{"n":"(other \u003c 1.2%)","v":100,"s":100,"c":"other"}]},{"n":"path/filepath.Join","v":80,"s":0,"c":"cache","k":[{"n":"path/filepath.join","v":80,"s":0,"c":"cache"}]}]}]}]}]}]},{"n":"main.(*sealedSeeder).report","v":160,"s":0,"c":"cache","k":[{"n":"main.measureSealedUsage","v":160,"s":0,"c":"cache","k":[{"n":"path/filepath.WalkDir","v":160,"s":0,"c":"cache","k":[{"n":"path/filepath.walkDir","v":160,"s":0,"c":"cache","k":[{"n":"path/filepath.walkDir","v":160,"s":0,"c":"cache","k":[{"n":"path/filepath.walkDir","v":120,"s":0,"c":"cache","k":[{"n":"path/filepath.walkDir","v":70,"s":0,"c":"cache"}]}]}]}]}]}]}]}]},{"n":"main.(*dockerEngine).containerLifecycle","v":60,"s":0,"c":"other","k":[{"n":"main.(*dockerEngine).containerLifecycle.func1","v":60,"s":0,"c":"other","k":[{"n":"main.(*dockerEngine).startWithContext","v":60,"s":0,"c":"other","k":[{"n":"main.(*dockerEngine).prepareStart","v":60,"s":0,"c":"other","k":[{"n":"(other \u003c 1.2%)","v":60,"s":60,"c":"other"}]}]}]}]},{"n":"(other \u003c 1.2%)","v":90,"s":90,"c":"other"}]}]}]}]},{"n":"runtime.gcBgMarkWorker","v":400,"s":0,"c":"runtime","k":[{"n":"runtime.systemstack","v":340,"s":0,"c":"runtime","k":[{"n":"runtime.gcBgMarkWorker.func2","v":340,"s":0,"c":"runtime","k":[{"n":"runtime.gcDrainMarkWorkerDedicated","v":280,"s":0,"c":"runtime","k":[{"n":"runtime.gcDrain","v":280,"s":0,"c":"runtime","k":[{"n":"runtime.scanSpan","v":110,"s":0,"c":"runtime","k":[{"n":"runtime.scanObjectsSmall","v":60,"s":0,"c":"runtime"}]},{"n":"runtime.scanObject","v":90,"s":30,"c":"runtime","k":[{"n":"(other \u003c 1.2%)","v":60,"s":60,"c":"other"}]},{"n":"(other \u003c 1.2%)","v":80,"s":80,"c":"other"}]}]},{"n":"runtime.gcDrainMarkWorkerIdle","v":60,"s":0,"c":"runtime","k":[{"n":"runtime.gcDrain","v":60,"s":10,"c":"runtime"}]}]}]}]},{"n":"runtime.mcall","v":140,"s":0,"c":"runtime","k":[{"n":"runtime.park_m","v":120,"s":10,"c":"runtime","k":[{"n":"runtime.schedule","v":110,"s":0,"c":"runtime","k":[{"n":"runtime.findRunnable","v":80,"s":0,"c":"runtime","k":[{"n":"(other \u003c 1.2%)","v":80,"s":80,"c":"other"}]}]}]}]},{"n":"main.(*dockerEngine).startWithContext.func2","v":120,"s":0,"c":"other","k":[{"n":"(other \u003c 1.2%)","v":110,"s":110,"c":"other"}]},{"n":"google.golang.org/grpc/internal/transport.(*http2Client).reader","v":60,"s":0,"c":"other","k":[{"n":"(other \u003c 1.2%)","v":60,"s":60,"c":"other"}]},{"n":"(other \u003c 1.2%)","v":90,"s":90,"c":"other"}]}}]}</script></figure>
+<p>Every <code>/micropod/caches?stats=1</code> scrape called <code>filepath.WalkDir</code> across tens of thousands of sharded Go build cache and npm entries. Go&#x27;s <code>filepath.WalkDir</code> sorts every directory slice alphabetically, allocates <code>fs.DirEntry</code> wrappers, and runs <code>filepathlite.Clean</code>/<code>Join</code> (<code>6.1%</code> CPU on path string manipulation alone!) — none of which we need just to sum <code>st_blocks</code> and file counts.</p>
+<p>We landed a two-part fix in <code>guest/runner/caches_manage_linux.go</code> and <code>docker_engine_linux.go</code>:</p>
+<ol>
+<li><strong><code>dirfd</code>-relative <code>openat</code> + unsorted <code>Readdirnames(-1)</code> + <code>unix.Fstatat(..., AT_SYMLINK_NOFOLLOW)</code>:</strong> eliminates path concatenation, alphabetical sorting, and <code>os.FileInfo</code> allocations. Benchmarked natively on ARM64 Linux across a 5,120-entry sharded Go build cache (10 runs), cold walks dropped from <strong><code>11.80 ms</code></strong> to <strong><code>10.37 ms</code></strong> (<strong>1.14x faster</strong> with zero heap sorting churn).</li>
+<li><strong>3-second TTL snapshot cache on <code>inspectCachesShared</code>:</strong> repeated telemetry polls and UI refreshes return the cached usage snapshot in <strong>under 0.1 ms</strong> instead of re-walking ext4. Any <code>pruneCaches</code> call invalidates the cache immediately via <code>defer s.invalidateCacheInspect()</code>, and callers needing a forced walk can pass <code>?fresh=1</code>.</li>
+</ol>
+<h2>Summary of verified gains</h2>
+<figure class="fig dt"><figcaption class="fig-title">Verified before / after measurements on Gamma (Apple M5 Max, 128 GiB, Linux 7.3.5)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Benchmark</th><th style="text-align:right">v0.21.0 Baseline</th><th style="text-align:right">Round 1</th><th style="text-align:right">Round 2 (Final)</th><th style="text-align:right">Net Change</th></tr></thead><tbody><tr><td style="text-align:left">eth0 bidirectional total (2 UL + 2 DL)</td><td style="text-align:right">1,890.9 MiB/s</td><td style="text-align:right">4,580.5 MiB/s</td><td style="text-align:right">8,527.2 MiB/s (71.5 Gbps)</td><td style="text-align:right">4.51x</td></tr><tr><td style="text-align:left">eth0 bidirectional active host CPU</td><td style="text-align:right">3,321 samples</td><td style="text-align:right">5,227 samples</td><td style="text-align:right">1,933 samples</td><td style="text-align:right">-41.8% (-63% vs R1)</td></tr><tr><td style="text-align:left">eth0 1-stream download (128 MiB median)</td><td style="text-align:right">211.7 MiB/s</td><td style="text-align:right">4,921.1 MiB/s</td><td style="text-align:right">5,745.6 MiB/s (peak 5,931)</td><td style="text-align:right">27.1x</td></tr><tr><td style="text-align:left">eth0 1-stream upload (128 MiB median)</td><td style="text-align:right">2,995.2 MiB/s</td><td style="text-align:right">4,699.0 MiB/s</td><td style="text-align:right">4,427.0 MiB/s (peak 4,562)</td><td style="text-align:right">+47.8%</td></tr><tr><td style="text-align:left">VirtioFs 4-worker walk+read (1,200 files)</td><td style="text-align:right">13,383 files/s</td><td style="text-align:right">22,105 files/s</td><td style="text-align:right">30,596 files/s</td><td style="text-align:right">2.29x</td></tr><tr><td style="text-align:left">VirtioFs active host CPU samples</td><td style="text-align:right">5,437 samples</td><td style="text-align:right">1,754 samples</td><td style="text-align:right">1,596 samples</td><td style="text-align:right">-70.6% (7.8x eff.)</td></tr><tr><td style="text-align:left">VM host physical RSS (4 vCPU / 1 GiB)</td><td style="text-align:right">150.97 MiB</td><td style="text-align:right">133.36 MiB</td><td style="text-align:right">134.58 MiB</td><td style="text-align:right">-10.9% (-16.4 MiB)</td></tr><tr><td style="text-align:left">2 GiB ext4 sparse unpack (APFS blocks)</td><td style="text-align:right">2,049.0 MiB</td><td style="text-align:right">64.1 MiB</td><td style="text-align:right">64.1 MiB</td><td style="text-align:right">-96.9% (5.27x time)</td></tr><tr><td style="text-align:left">Guest cache walk (5,120 Go cache entries)</td><td style="text-align:right">11.80 ms (78.8% CPU)</td><td style="text-align:right">11.80 ms</td><td style="text-align:right">10.37 ms cold / &lt;0.1 ms TTL</td><td style="text-align:right">1.14x cold / ~0% poll</td></tr><tr><td style="text-align:left">Kernel eBPF + PSI observability</td><td style="text-align:right">psi=false, 6 array tp</td><td style="text-align:right">psi=true, per-vCPU</td><td style="text-align:right">11 per-CPU raw tp + pprof</td><td style="text-align:right">Lock-free + flamecharts</td></tr></tbody></table></div></figure>
+<p>Every optimization in Round 2 came directly from reading our own flamecharts — and the single biggest regression we almost shipped (<code>EgressTxBuf</code> compacting 1.94 MiB per 60 KiB ACK) was caught only because we paired bidirectional stress profiles with single-stream A/B medians. With <code>micropod telemetry flamegraph</code>, lock-free 11-probe eBPF tracepoints, and <code>scripts/flamechart.py</code> checked straight into the repo, every future runtime change can be verified with the same before-and-after call trees.</p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../../">Home</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a href="../../api/">API Reference</a>
+        <a href="../../blog/">Blog</a>
+        <a href="../../llms.txt">llms.txt</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>macOS 26+ on Apple Silicon.</span>
+      </div>
+    </div>
+  </footer>
+  <script defer src="../../blog/charts.js"></script>
+</body>
+</html>

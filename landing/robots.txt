@@ -1,4 +1,7 @@
 User-agent: *
 Allow: /
 
+# LLM-friendly plain-Markdown documentation
+# Index: https://castlemilk.github.io/micropod/llms.txt
+# Full handbook: https://castlemilk.github.io/micropod/llms-full.txt
 Sitemap: https://castlemilk.github.io/micropod/sitemap.xml

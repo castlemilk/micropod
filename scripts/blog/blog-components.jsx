@@ -7,8 +7,9 @@ import { BarChart } from "./charts/BarChart.jsx";
 import { ComparisonChart } from "./charts/ComparisonChart.jsx";
 import { ProgressionChart } from "./charts/ProgressionChart.jsx";
 import { MetricRings } from "./charts/MetricRings.jsx";
+import { FlameChart } from "./charts/FlameChart.jsx";
 
-export { BarChart, ComparisonChart, ProgressionChart, MetricRings };
+export { BarChart, ComparisonChart, ProgressionChart, MetricRings, FlameChart };
 
 /* ------------------------------------------------------------------ */
 /* DataTable — bordered table that fills its column and scrolls on     */

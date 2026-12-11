@@ -6,6 +6,7 @@
   <title>Engineering Blog: Micropod</title>
   <meta name="description" content="Engineering notes on Micropod: benchmarks, HVF internals, caching, and honest tradeoffs." />
   <link rel="canonical" href="https://castlemilk.github.io/micropod/blog/" />
+  <link rel="alternate" type="text/markdown" href="../llms.txt" title="LLM-friendly documentation index" />
   <link rel="icon" type="image/png" href="../icon.png" />
   <meta property="og:type" content="article" />
   <meta property="og:title" content="Engineering Blog: Micropod" />
@@ -628,6 +629,191 @@
       color: var(--color-muted);
     }
 
+    /* Interactive FlameChart (.fc-*) built on Cobalt tokens */
+    .fc-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .fc-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+    .fc-tab:hover {
+      border-color: var(--color-accent-2);
+      color: var(--color-ink);
+    }
+    .fc-tab.is-active {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-weight: 600;
+    }
+    .fc-tab-badge {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-tab-badge--win {
+      background: oklch(92% 0.05 158);
+      color: oklch(34% 0.12 160);
+    }
+    .fc-tab-badge--warn {
+      background: oklch(94% 0.045 27);
+      color: oklch(46% 0.17 27);
+    }
+    .fc-tab-badge--neutral {
+      background: var(--color-paper-2);
+      color: var(--color-muted);
+    }
+    .fc-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-toolbar-left,
+    .fc-toolbar-right {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .fc-search {
+      width: 15.5rem;
+      max-width: 100%;
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      outline: none;
+    }
+    .fc-search:focus {
+      border-color: var(--color-accent);
+      background: var(--color-paper);
+    }
+    .fc-btn {
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .fc-btn:hover,
+    .fc-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .fc-match-pill {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-meta-readout {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      color: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-stage {
+      padding: 10px var(--space-sm) 8px;
+    }
+    .fc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      user-select: none;
+    }
+    .fc-frame {
+      cursor: pointer;
+      transition: opacity 110ms var(--ease-out);
+    }
+    .fc-frame rect {
+      transition: filter 110ms var(--ease-out);
+    }
+    .fc-frame:hover rect {
+      filter: brightness(1.1);
+    }
+    .fc-frame.is-dim {
+      opacity: 0.22;
+    }
+    .fc-frame.is-match rect {
+      stroke: var(--color-ink);
+      stroke-width: 1.5;
+    }
+    .fc-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: #fff;
+      pointer-events: none;
+      font-weight: 500;
+    }
+    .fc-legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 6px var(--space-md) 8px;
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .fc-cat-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-ink-2);
+    }
+    .fc-cat-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+    }
+    .fc-hint {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-muted);
+    }
+
     /* Subtle calm entrance motion (respects reduced-motion) */
     .bc--will-enter .bc-anim-v {
       transform: scaleY(0);
@@ -788,6 +974,15 @@
       
       <div class="article-body">
 <div class="post-list">
+        <a class="post-card" href="./flamechart-driven-vmm-caches-and-71gbps-networking/">
+          <div class="post-card-thumb"><img src="./assets/flamechart-vmm-hero.webp" alt="" /></div>
+          <div>
+            <p class="post-date">2026-12-11</p>
+            <h2>71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod</h2>
+            <p>After shipping sub-100 ms Linux VMs, we turned to the workloads that hurt over a full week of CI and development: cache eviction on golangci-lint, Go and npm builds, APFS disk bloat, Spotlight churn, network caching, and deep profiling. Then we pointed our new flamechart pipeline at our own VMM and guest daemon, catching a 4.2 GiB memmove bug and a 78.8% Go WalkDir hotspot that pushed bidirectional eth0 to 71.5 Gbps at 63% less CPU.</p>
+            <div class="post-tags"><span class="tag">benchmarks</span><span class="tag">flamecharts</span><span class="tag">ebpf</span><span class="tag">vmm</span><span class="tag">networking</span><span class="tag">caches</span><span class="tag">storage</span></div>
+          </div>
+        </a>
         <a class="post-card post-card--no-thumb" href="./sub-100ms-linux-vms-and-vmm-optimizations/">
           
           <div>
@@ -883,6 +1078,7 @@
         <a href="../docs/">Docs</a>
         <a href="../api/">API Reference</a>
         <a href="../blog/">Blog</a>
+        <a href="../llms.txt">llms.txt</a>
         <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
       </div>
       <div class="mast-meta">

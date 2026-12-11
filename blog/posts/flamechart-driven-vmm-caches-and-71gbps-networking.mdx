@@ -1,0 +1,237 @@
+---
+title: "71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod"
+date: "2026-12-11"
+reading: "12 min read"
+tags: [benchmarks, flamecharts, ebpf, vmm, networking, caches, storage]
+image: assets/flamechart-vmm-hero.webp
+description: "How we upgraded Micropod's host and guest profiling stack (macOS sample, Go pprof, lock-free per-CPU eBPF raw tracepoints), fixed real-world golangci-lint and npm caches, slashed APFS disk bloat by 96.9%, added a built-in Go/npm caching proxy, and used live flamecharts to push bidirectional eth0 to 8,527 MiB/s (71.5 Gbps) at 63% less host CPU."
+standfirst: "After shipping sub-100 ms Linux VMs, we turned to the workloads that hurt over a full week of CI and development: cache eviction on golangci-lint, Go and npm builds, APFS disk bloat, Spotlight churn, network caching, and deep profiling. Then we pointed our new flamechart pipeline at our own VMM and guest daemon — catching a 4.2 GiB memmove bug and a 78.8% Go WalkDir hotspot that pushed bidirectional eth0 to 71.5 Gbps at 63% less CPU."
+---
+
+<StatGrid
+  title="Gamma (Apple M5 Max, 128 GiB, macOS 26.5.1): v0.21.0 vs Round 1 vs Flamechart Round 2"
+  items={[
+    { value: "71.5 Gbps", label: "Bidirectional eth0 (8,527 MiB/s, 4.51x vs v0.21.0) at -63.0% CPU vs Round 1" },
+    { value: "30.6k/s", label: "VirtioFs 4-worker file walk+read (2.29x vs v0.21.0) at -70.6% host CPU" },
+    { value: "-96.9%", label: "APFS disk footprint on 2 GiB ext4 unpack (2,049 MiB to 64.1 MiB, 5.27x faster)" },
+    { value: "78.8% -> <1%", label: "Guest runner CPU hotspot eliminated via openat walker + 3 s inspect TTL cache" },
+  ]}
+/>
+
+## Two rounds: systems hygiene first, flamecharts second
+
+Benchmarking cold boots is the easy half of runtime engineering. The harder half shows up after a week of real `golangci-lint`, Go, and `npm` CI jobs: caches quietly thrashing or filling inodes, sparse ext4 images inflating to gigabytes on APFS, macOS `fseventsd` and Spotlight churning over container mounts, and user-space networking stalls that only appear when multiple uploads and downloads fight over the same virtqueue.
+
+We tackled this in two distinct passes on `perf/caches-disk-net-ebpf-vmm`:
+
+1. **Round 1 (targeted engineering across five subsystems):** real-world CI cache retention and eviction, sparse APFS storage and `fseventsd` noise suppression, a built-in Go/npm caching proxy (`depproxy`) backed directly by `caches.ext4`, Linux PSI + lock-free per-CPU eBPF observability, and 2 MiB window + `EV_ONESHOT` + `writev` coalescing in `vmm-net`.
+2. **Round 2 (purely flamechart-driven):** we built a repeatable symbolicated flamechart pipeline spanning the Rust host VMM (`[profile.profiling]` + `/usr/bin/sample`), the Go guest daemon (`pprof`), and the Linux kernel (11 raw tracepoints over `SYS_BPF`), captured live CPU profiles under stress, and fixed the exact bottlenecks the flamecharts exposed — including a 4.2 GiB `memmove` compaction bug we introduced and caught mid-round.
+
+## 1. Real-world CI caches, disk bloat, and Spotlight silence
+
+### Keeping `golangci-lint`, Go, and `npm` caches actually warm
+
+Auditing production CI runs exposed why jobs that *looked* cached were still rebuilding from scratch:
+
+- **`golangci-lint` had no dedicated L1 cache unit.** Its `~/.cache/golangci-lint` store evaporated whenever ephemeral runner workspaces exited, forcing cold typecheck passes on every PR. Adding a first-class `golangcilint` L1 cache unit keeps lint analysis persistent across runs alongside `go-build` and `gomod`.
+- **`capTake` eviction poisoning.** Under disk pressure, oversized cache entries could claim eviction budget in a way that starved smaller, hotter units. We fixed `capTake` accounting and added **inode-pressure eviction** alongside byte-quota tracking — because `node_modules` and Go build trees routinely exhaust ext4 inodes well before hitting the byte cap.
+- **Partial L0 hydration and streaming scans.** `gomod` and `npm` now support partial L0 reuse instead of all-or-nothing misses, archive integrity scanning streams in 64 KiB chunks instead of buffering whole archives, `pnpm` defaults to copy mode over overlay boundaries where hard links break across mounts, and SharedFS switches to LZ4 compression by default with batched garbage collection.
+
+### Stopping 32x APFS disk bloat and `fseventsd` storms
+
+Unpacking a standard 2 GiB base ext4 image that only contains 64 MiB of actual files through plain `zstd -d` writes nearly two gigabytes of literal zero blocks onto APFS. Passing `--sparse` lets APFS punch holes instead of allocating zeroed extents.
+
+<MetricRings
+  title="Disk and VM footprint savings: v0.21.0 to perf/caches-disk-net-ebpf-vmm"
+  subtitle="Inner Cobalt arc shows remaining cost relative to the 100% baseline ring; hover any gauge for exact before/after figures."
+  footer="Sparse unpack measured on a 2 GiB ext4 image with 64 MiB populated on APFS; VM RSS from 3-run median (4 vCPU, 1 GiB RAM, --published-net)."
+  items={[
+    { label: "APFS unpack blocks", before: 2049.0, after: 64.1, beforeLabel: "2,049 MiB", afterLabel: "64.1 MiB", delta: "-96.9%", deltaSub: "-1.98 GiB", detail: "zstd -d --sparse punches zero extents instead of writing 2 GiB of zeros" },
+    { label: "Unpack wall time", before: 1090, after: 207, beforeLabel: "1,090 ms", afterLabel: "207 ms", delta: "5.27x", deltaSub: "faster", detail: "Skipping 1.98 GiB of zero writes cuts base-image provisioning 5.27x" },
+    { label: "VirtioFs host CPU", before: 5437, after: 1596, beforeLabel: "5,437 smp", afterLabel: "1,596 smp", delta: "-70.6%", deltaSub: "2.29x ops", detail: "4-worker 1,200-file tree walk+read: 13.4k to 30.6k files/s at 70.6% less CPU" },
+    { label: "VM host RSS", before: 150.97, after: 134.58, beforeLabel: "151.0 MiB", afterLabel: "134.6 MiB", delta: "-10.9%", deltaSub: "-16.4 MiB", detail: "Box<TcpFlow>, lightweight /healthz, and idle tx_unacked shrink" },
+  ]}
+/>
+
+Beyond unpacking, four smaller changes keep long-lived machines lean and quiet on macOS:
+
+- **Automatic `FITRIM` (`minlen = 1 MiB`) and `SEEK_DATA`/`SEEK_HOLE` sparse hashing:** deleted container layers and pruned caches return blocks to APFS via `VIRTIO_BLK_F_DISCARD` (`F_PUNCHHOLE`), while sparse digesting skips unallocated holes instead of hashing gigabytes of zeros.
+- **Spotlight and Time Machine exclusion (`StorageExclusion`):** machine directories and ext4 images are stamped with `URLResourceValues.isExcludedFromBackup`, `.metadata_never_index`, and `.noindex` so `mds_stores` never indexes VM disk files.
+- **`fseventsd` noise suppression:** our host file-watch bridge now passes `kFSEventStreamCreateFlagIgnoreSelf`, skips noisy `$HOME` system subtrees, and filters `.DS_Store`/metadata-only churn *before* taking the mount lock.
+- **BuildKit torn-DB pruning and container log caps:** interrupted BuildKit metadata databases are detected and pruned automatically, and container stdout/stderr logs enforce hard rotation limits so a chatty job cannot fill the root volume.
+
+### Built-in Go and npm caching proxy (`depproxy`)
+
+Rather than running a separate Squid or Verdaccio container that duplicates gigabytes of tarballs, we built `depproxy` directly into the guest runner and exposed it over the VM gateway (`10.42.0.1:7677` with explicit allowlisting in `vmm-net`).
+
+<Flow
+  title="Read-through Go & npm package proxy backed directly by caches.ext4"
+  lanes={[
+    { steps: ["go build / npm ci", "depproxy (GOPROXY / registry)", "caches.ext4 lookup", "HIT: stream from local ext4"], accent: 2 },
+    { steps: ["MISS: single-flight upstream fetch", "atomic write into caches.ext4", "serve all waiting builds"], accent: 0 },
+  ]}
+/>
+
+Because `depproxy` reads and writes the exact same `gomod` and `npm` directories on `caches.ext4` that local builds mount, a package fetched by one container immediately warms both proxy clients and direct cache mounts with zero double storage. Concurrent builds requesting the same module collapse onto one upstream fetch via single-flight deduplication.
+
+## 2. Upgrading the observability, eBPF, and flamechart stack
+
+Before chasing a second round of optimizations, we wanted one-command visibility across all three layers of Micropod: the **Rust VMM on macOS**, the **Go container engine inside Linux**, and the **Linux kernel itself**.
+
+- **Rust VMM profiling build (`[profile.profiling]`):** added a release-speed Cargo profile with `debug = "line-tables-only"` and `strip = false` in `vmm/Cargo.toml`, giving Apple Silicon `/usr/bin/sample` full Rust symbol resolution without slowing down virtio loops.
+- **Per-vCPU 128-byte padded exit counters:** replaced contended shared atomics with cache-line-padded per-vCPU counters across all seven ARM64 exit reasons (`mmio`, `wfi`, `vtimer`, `psci`, `sysreg`, `brk`, `other`), exposed on `/metrics` and a lightweight `/healthz` endpoint. The OTLP trace exporter moved off periodic polling onto a `Condvar` signal.
+- **Lock-free per-CPU eBPF raw tracepoints (`guest/runner/docker_ebpf_linux.go`):** booted the guest kernel with `psi=1` (Pressure Stall Information) and preserved BTF (`btf=true`, `jit=1`). We upgraded our pure-Go `SYS_BPF` profiler from a contended global array to a **13-instruction lock-free `BPF_MAP_TYPE_PERCPU_ARRAY`** across **11 raw tracepoints** (`sched_wakeup`, `sched_switch`, `sched_process_exec`, `sched_process_fork`, `block_rq_issue`, `block_rq_complete`, `ext4_sync_file_enter`, `tcp_retransmit_skb`, `tcp_send_reset`, `mm_vmscan_direct_reclaim_begin`, `mm_vmscan_kswapd_wake`), with optional `probes` subset filtering and inline `pprofCpuBase64` capture.
+- **Zero-dependency flamechart pipeline (`scripts/flamechart.py` + `micropod telemetry flamegraph`):** parses both macOS `/usr/bin/sample` call trees (exact inclusive-to-self subtraction + Rust v0 symbol demangling) and Go 1.27 `go tool pprof -raw` output into Brendan Gregg `.folded` stacks, differential before/after tables, compact JSON trees, and standalone interactive HTML flamecharts.
+
+```bash
+# Capture a 5 s flamechart from the host VMM or guest container runner
+micropod telemetry flamegraph --target vmm --seconds 5 -o vmm-cpu.html
+micropod telemetry flamegraph --target runner --seconds 5 -o runner-cpu.html
+
+# Diff two folded captures on the command line
+python3 scripts/flamechart.py diff round1_net.folded round2_net.folded
+```
+
+## 3. Flamechart #1: pushing bidirectional `eth0` from 1.89 to 8.53 GiB/s (71.5 Gbps)
+
+In Round 1, raising the egress TCP window to 2 MiB, switching kqueue write filters to `EV_ONESHOT`, coalescing Guest-to-Host uploads across virtqueue chains with `libc::writev`, and fixing a missing window-update ACK lifted single-stream download from **`211.7 MiB/s`** (`v0.21.0`) to **`4,921.1 MiB/s`** and concurrent bidirectional throughput (2 uploads + 2 downloads running simultaneously) from **`1,890.9 MiB/s`** to **`4,580.5 MiB/s`**.
+
+Then we ran `scripts/flamechart.py` on the Round 1 bidirectional stress test. The flamechart immediately lit up **four glaring problems** hiding behind that `4,580 MiB/s` number:
+
+1. **The guest vCPU was copying network packets on MMIO exit (`178 samples`).** When Linux refilled RX descriptors and kicked `handle_queue(0)`, the vCPU thread locked `rx` and ran `drain_overflow → try_push_direct → _platform_memmove` synchronously on the hypervisor exit path — blocking guest execution for `78` lock-wait samples and `92` copy samples.
+2. **The IO thread (`vmm-net-egress`) was 97.7% blocked on a mutex (`638 / 653 samples`).** Because `vmm-net-egress-tx` ran `pump_tcp_from_host` (socket `read` + `flush_tcp_to_guest`) inline on every ACK, both threads constantly fought over the same flow and RX ring locks, and every `kevent` wake walked all flows under lock to choose a sweep timeout.
+3. **`overflow_norm` double-copied and heap-allocated 60 KiB buffers (`557 samples`).** Whenever the guest RX ring momentarily filled, `send_parts_with_vhdr` copied the 60 KiB GSO segment out of `tx_unacked` into a fresh `Vec<u8>` in `overflow_norm`, only to copy it *again* into guest RAM milliseconds later.
+4. **Extra `scratch → VecDeque` `memmove` (`107 samples`).** Host socket reads landed in a 128 KiB scratch buffer and then called `VecDeque::extend` before ever touching guest memory.
+
+<FlameChart
+  title="Interactive FlameChart: VirtioNet concurrent bidirectional storm (2 UL + 2 DL)"
+  subtitle="Toggle Round 1 vs Round 2, switch to Proportional CPU scale to see the 63% CPU collapse visually, or filter for memmove / mutex / drain_overflow."
+  footer="Captured via macOS /usr/bin/sample (3 s @ 1 ms) on Apple M5 Max during sustained 4-stream bidirectional TCP stress. Click any frame to zoom."
+  defaultIndex={0}
+  searchPlaceholder="Try: drain_overflow, mutex, memmove, writev..."
+  profiles={[
+    { id: "r1", label: "Round 1 (Before)", dataset: "round1_net", badge: "4,581 MiB/s", badgeTone: "warn", metric: "5,227 CPU samples" },
+    { id: "r2", label: "Round 2 (After)", dataset: "round2_net", badge: "8,527 MiB/s · -63% CPU", badgeTone: "win", metric: "1,933 CPU samples (71.5 Gbps)" },
+  ]}
+/>
+
+### Round 2 fixes — and the 4.2 GiB `memmove` bug we caught before shipping
+
+Guided line-by-line by that flamechart, we restructured `vmm-net/src/egress.rs` and `lib.rs`:
+
+- **Direct socket reads into a contiguous `EgressTxBuf`:** replaced `tx_unacked: VecDeque<u8>` with a contiguous slice buffer whose `read_direct()` reads from the host socket straight into `Vec::spare_capacity_mut()`.
+- **Zero-overflow RX injection (`try_send_parts_no_overflow`):** when the guest RX ring is temporarily dry, `flush_tcp_to_guest` leaves unsent bytes sitting in `tx_unacked` (zero copy, zero `Vec` allocation) and wakes on the next guest RX refill.
+- **Lock-free guest vCPU MMIO kick (`handle_queue(0)`):** RX refill kicks now flip an atomic flag and signal `EGRESS_WAKE_IDENT` instead of locking `rx` or copying packets on the vCPU thread.
+- **Clean thread separation + lock-free `kevent` timeout:** `vmm-net-egress` owns Host-to-Guest `read()` + `flush_tcp_to_guest()`; `vmm-net-egress-tx` focuses on Guest-to-Host `writev()` coalescing; per-`kevent` timeout selection reads two atomics (`fast_sweep_needed`, `active_flows`) instead of walking every flow under lock.
+
+Then we re-ran our paired single-stream benchmark (`run_bench.py`) — and caught a nasty surprise: **single-stream download dropped from `4,921 MiB/s` to `2,170 MiB/s`** even though bidirectional throughput had already climbed to `5,983 MiB/s`!
+
+<Callout title="The 4.2 GiB memmove trap we caught in EgressTxBuf" tone="warn">
+  Our first version of `EgressTxBuf` capped capacity at `EGRESS_TX_INFLIGHT` (2 MiB) and compacted whenever `capacity - len < want`. Once a fast single-stream download filled the 2 MiB window, every 60 KiB ACK left `capacity - len == 0`, triggering `copy_within(60 KiB .. 2 MiB, 0)` — shifting 1.94 MiB on every single ACK! Over a 128 MiB transfer, that amplified into **4.2 GiB of `memmove`**, plus `drain_front` called `shrink_to(256 KiB)` mid-stream whenever the window drained.
+</Callout>
+
+Allowing `EgressTxBuf` to grow up to `2 * EGRESS_TX_INFLIGHT` (4 MiB) and compacting only when `head >= live` (amortized `<= 1x` copy, 34x fewer `memmove`s), moving `shrink_idle()` to the 1 s idle timer sweep, and tightening `rx_backpressured` with a `SeqCst` Dekker retry immediately transformed both curves:
+
+<BarChart
+  title="eth0 TCP throughput progression: v0.21.0 vs Round 1 vs Round 2"
+  subtitle="MiB/s (higher is better). Unidirectional 128 MiB 3-run medians alongside 4-stream concurrent bidirectional storm (2 UL + 2 DL)."
+  footer="Gamma (Apple M5 Max, 4 vCPU, 1 GiB RAM). Round 2 single-stream download peaked at 5,930.7 MiB/s (49.8 Gbps); bidirectional hit 8,527.2 MiB/s (71.5 Gbps)."
+  unit="MiB/s"
+  orientation="vertical"
+  higherIsBetter={true}
+  series={[
+    { key: "r2", label: "Round 2 (Flamechart)" },
+    { key: "r1", label: "Round 1 (2 MiB wnd)" },
+    { key: "base", label: "Baseline v0.21.0" },
+  ]}
+  data={[
+    { label: "Bidir Total (2+2)", r2: 8527, r1: 4581, base: 1891, badge: "4.51x", note: "71.5 Gbps total at 1,933 CPU samples (-63% vs R1)" },
+    { label: "Bidir Download", r2: 5886, r1: 2694, base: 774, badge: "7.60x", note: "2.19x faster than Round 1 under simultaneous upload" },
+    { label: "1-stream DL (128M)", r2: 5746, r1: 4921, base: 212, badge: "27.1x", note: "3-run median; peak 5,930.7 MiB/s (49.8 Gbps)" },
+    { label: "1-stream UL (128M)", r2: 4427, r1: 4699, base: 2995, badge: "+47.8%", note: "Peak 4,561.6 MiB/s; bidir UL jumped 1,887 to 2,641" },
+  ]}
+/>
+
+Look at the Round 2 flamechart tab above: `vmm-vcpu` MMIO `handle_queue(0)` dropped from **`178` to `0` samples**, `vmm-net-egress` lock wait collapsed from **`638` to `41` samples (-93.6%)**, `_xzm_free` overflow churn dropped **`557` to `9` (-98.4%)**, and total host CPU fell **63.0%** (`5,227` to `1,933` samples) while bidirectional throughput nearly doubled to **8,527.2 MiB/s (71.5 Gbps)** — a **7.7x** jump in throughput per CPU sample over `v0.21.0`. Meanwhile, the `vmm-net` timer sweep (4 Hz `publish_flows` + `Box<TcpFlow>`) stays at **6.1 us** for 1,000 idle flows, **27.4 us** for 4,000, and **136.9 us** for 16,000.
+
+## 4. Flamechart #2: cutting VirtioFs spin burn by 81.5% while doubling throughput
+
+Next we profiled a 4-worker Linux guest walking and reading a 1,200-file Go source tree over Virtio-FS (`4 s` sustained).
+
+In `v0.21.0`, the host burned **5,437 active CPU samples** to deliver **13,383 files/s** (`36.6 MiB/s`). In Round 1, our `open_files_by_ino` lookup index and stack-allocated `fd_path_buf` lifted throughput to **22,105 files/s** (+65%) and dropped total CPU to **1,754 samples** — yet the flamechart showed **`vmm_virtio::virtiofs::VirtioFs::ensure_worker_started` still burning 455 self samples (25.9% of total CPU)** inside its adaptive spin-wait loop (`15 us` hot spin / `150 us` idle tail).
+
+Tightening `run_fs_queue_loop` to a `10 us` hot spin with `std::thread::yield_now()` after `15 us` and a `35 us` park ceiling (checked every 16 iterations) stopped the worker thread from pinning a P-core between bursts, freeing that core for the vCPUs and host syscalls.
+
+<FlameChart
+  title="Interactive FlameChart: VirtioFs 4-worker tree-walk & read storm (1,200 files)"
+  subtitle="Compare v0.21.0 against Round 2 — click Scale: Proportional CPU to watch total CPU shrink by 70.6% while file throughput rises 2.29x."
+  footer="Captured via macOS /usr/bin/sample (3 s @ 1 ms) on Apple M5 Max. Efficiency rose from 2.46 files/s/sample (v0.21.0) to 19.17 files/s/sample (Round 2, 7.8x)."
+  defaultIndex={0}
+  searchPlaceholder="Try: ensure_worker_started, ulock_wait2, openat..."
+  profiles={[
+    { id: "fs-base", label: "v0.21.0 Baseline", dataset: "baseline_v021_fs", badge: "13,383 files/s", badgeTone: "warn", metric: "5,437 CPU samples" },
+    { id: "fs-r1", label: "Round 1", dataset: "round1_fs", badge: "22,105 files/s", badgeTone: "neutral", metric: "1,754 CPU samples (-67.7%)" },
+    { id: "fs-r2", label: "Round 2 (Final)", dataset: "round2_fs", badge: "30,596 files/s · -70.6% CPU", badgeTone: "win", metric: "1,596 CPU samples (2.29x)" },
+  ]}
+/>
+
+<ProgressionChart
+  title="VirtioFs efficiency progression: throughput up 2.29x while host CPU drops 70.6%"
+  subtitle="4-worker 1,200-file tree-walk + read throughput (files/s, higher is better)."
+  footer="Efficiency (files/s per active CPU sample) climbed 7.8x: 2.46 (v0.21.0) to 12.60 (Round 1) to 19.17 (Round 2)."
+  unit="files/s"
+  seriesLabel="VirtioFs 4-worker walk+read"
+  higherIsBetter={true}
+  baselineLine={{ value: 13383, label: "v0.21.0 baseline" }}
+  points={[
+    { label: "v0.21.0", commit: "5,437 smp", value: 13383, note: "1,553 spin samples, 683 ulock_wait2, 219 openat" },
+    { label: "Round 1", commit: "1,754 smp", value: 22105, badge: "+65.2%", note: "open_files_by_ino + stack fd_path_buf (-67.7% CPU)" },
+    { label: "Round 2", commit: "1,596 smp", value: 30596, tone: "win", callout: "30.6k files/s (-70.6% CPU)", badge: "2.29x", note: "10/35 us adaptive spin + yield_now() (spin -81.5%)" },
+  ]}
+/>
+
+## 5. Flamechart #3: the 78.8% Go `pprof` surprise inside the live guest runner
+
+Host VMM flamecharts only tell half the story. Next we pointed `scripts/flamechart.py` at the **live Go container daemon (`guest/runner`)** while running 82 rapid container executions alongside dashboard/telemetry scrapes of `/micropod/caches?stats=1`.
+
+We expected containerd gRPC, overlayfs mounts, or JSON marshaling to top the profile. Instead, **one single call stack consumed 78.8% (`3,670 ms` of `4,660 ms`) of the entire guest daemon's CPU**:
+
+<FlameChart
+  title="Interactive FlameChart: Live guest runner Go pprof CPU capture (4.66 s total)"
+  subtitle="78.8% of total CPU sat in inspectCaches -> walkDirUsageCold -> filepath.WalkDir, dwarfing containerLifecycle (1.3%) and gRPC (1.3%) by 61x."
+  footer="Captured via live guest /debug/pprof/profile during 82 concurrent container starts + cache stats polling; parsed by scripts/flamechart.py."
+  defaultIndex={0}
+  searchPlaceholder="Try: WalkDir, inspectCaches, containerLifecycle, gc..."
+  profiles={[
+    { id: "runner", label: "Guest Runner (Before fix)", dataset: "guest_runner_profile", badge: "78.8% in WalkDir", badgeTone: "warn", metric: "4,660 ms CPU across 82 runs" },
+  ]}
+/>
+
+Every `/micropod/caches?stats=1` scrape called `filepath.WalkDir` across tens of thousands of sharded Go build cache and npm entries. Go's `filepath.WalkDir` sorts every directory slice alphabetically, allocates `fs.DirEntry` wrappers, and runs `filepathlite.Clean`/`Join` (`6.1%` CPU on path string manipulation alone!) — none of which we need just to sum `st_blocks` and file counts.
+
+We landed a two-part fix in `guest/runner/caches_manage_linux.go` and `docker_engine_linux.go`:
+
+1. **`dirfd`-relative `openat` + unsorted `Readdirnames(-1)` + `unix.Fstatat(..., AT_SYMLINK_NOFOLLOW)`:** eliminates path concatenation, alphabetical sorting, and `os.FileInfo` allocations. Benchmarked natively on ARM64 Linux across a 5,120-entry sharded Go build cache (10 runs), cold walks dropped from **`11.80 ms`** to **`10.37 ms`** (**1.14x faster** with zero heap sorting churn).
+2. **3-second TTL snapshot cache on `inspectCachesShared`:** repeated telemetry polls and UI refreshes return the cached usage snapshot in **under 0.1 ms** instead of re-walking ext4. Any `pruneCaches` call invalidates the cache immediately via `defer s.invalidateCacheInspect()`, and callers needing a forced walk can pass `?fresh=1`.
+
+## Summary of verified gains
+
+<DataTable
+  title="Verified before / after measurements on Gamma (Apple M5 Max, 128 GiB, Linux 7.3.5)"
+  columns={["Benchmark", "v0.21.0 Baseline", "Round 1", "Round 2 (Final)", "Net Change"]}
+  align={["left", "right", "right", "right", "right"]}
+  rows={[
+    ["eth0 bidirectional total (2 UL + 2 DL)", "1,890.9 MiB/s", "4,580.5 MiB/s", "8,527.2 MiB/s (71.5 Gbps)", "4.51x"],
+    ["eth0 bidirectional active host CPU", "3,321 samples", "5,227 samples", "1,933 samples", "-41.8% (-63% vs R1)"],
+    ["eth0 1-stream download (128 MiB median)", "211.7 MiB/s", "4,921.1 MiB/s", "5,745.6 MiB/s (peak 5,931)", "27.1x"],
+    ["eth0 1-stream upload (128 MiB median)", "2,995.2 MiB/s", "4,699.0 MiB/s", "4,427.0 MiB/s (peak 4,562)", "+47.8%"],
+    ["VirtioFs 4-worker walk+read (1,200 files)", "13,383 files/s", "22,105 files/s", "30,596 files/s", "2.29x"],
+    ["VirtioFs active host CPU samples", "5,437 samples", "1,754 samples", "1,596 samples", "-70.6% (7.8x eff.)"],
+    ["VM host physical RSS (4 vCPU / 1 GiB)", "150.97 MiB", "133.36 MiB", "134.58 MiB", "-10.9% (-16.4 MiB)"],
+    ["2 GiB ext4 sparse unpack (APFS blocks)", "2,049.0 MiB", "64.1 MiB", "64.1 MiB", "-96.9% (5.27x time)"],
+    ["Guest cache walk (5,120 Go cache entries)", "11.80 ms (78.8% CPU)", "11.80 ms", "10.37 ms cold / <0.1 ms TTL", "1.14x cold / ~0% poll"],
+    ["Kernel eBPF + PSI observability", "psi=false, 6 array tp", "psi=true, per-vCPU", "11 per-CPU raw tp + pprof", "Lock-free + flamecharts"],
+  ]}
+/>
+
+Every optimization in Round 2 came directly from reading our own flamecharts — and the single biggest regression we almost shipped (`EgressTxBuf` compacting 1.94 MiB per 60 KiB ACK) was caught only because we paired bidirectional stress profiles with single-stream A/B medians. With `micropod telemetry flamegraph`, lock-free 11-probe eBPF tracepoints, and `scripts/flamechart.py` checked straight into the repo, every future runtime change can be verified with the same before-and-after call trees.

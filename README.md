@@ -5,6 +5,13 @@ container engine from [github.com/apple/container](https://github.com/apple/cont
 Built with SwiftUI + Swift 6, data models in protobuf, and an MCP server for
 agent-driven container management.
 
+## Documentation & AI-Friendly Guides
+
+- **[Getting Started & Installation](docs/getting-started.md)** — macOS DMG, `install.sh | bash`, `--headless` CI rigs, sizing, first 5 minutes, sandboxes, persistent Linux VMs, and external APFS storage.
+- **[Full Docker Replacement](docs/docker-replacement.md)** — zero-Docker-Inc. `micropod-docker` CLI, migrating off Docker Desktop / OrbStack / Colima, Compose v2, Testcontainers + Ryuk, `kind`, `depproxy`, and parity matrix.
+- **[BuildKit & `docker buildx`](docs/buildkit.md)** — embedded BuildKit v0.34.1 over `/grpc` + `/session`, cache mounts, `--secret`, `--ssh`, strict `.dockerignore` isolation, multi-arch builds, exporters, and SBOM/provenance.
+- **[AI Agents, MCP & Skills](docs/ai-agents.md)** — `micropod-mcp` setup for Claude Code, Cursor, Codex, Antigravity, and Windsurf; `npx skills add castlemilk/micropod`; autonomous agent safety rules; and hosted [`llms.txt`](https://castlemilk.github.io/micropod/llms.txt) / [`llms-full.txt`](https://castlemilk.github.io/micropod/llms-full.txt).
+
 ## What it does
 
 - **Workspaces** — unified container and microVM inventory with project grouping,

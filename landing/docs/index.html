@@ -4,13 +4,80 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Documentation: Micropod</title>
-  <meta name="description" content="Install, operate, cache, isolate, and self-update Micropod on macOS Apple Silicon, including headless CI rigs and Cuttlefish runner integration." />
+  <meta name="description" content="Install, get started, replace Docker Desktop with BuildKit and Compose, run persistent Linux VMs and sandboxes, tune 16-tool caches, and connect AI agents via MCP and llms.txt on macOS Apple Silicon." />
   <link rel="canonical" href="https://castlemilk.github.io/micropod/docs/" />
+  <link rel="alternate" type="text/markdown" href="./index.md" title="Documentation (Markdown)" />
+  <link rel="alternate" type="text/markdown" href="../llms.txt" title="LLM documentation index (llms.txt)" />
   <link rel="icon" type="image/png" href="../icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="../site.css" />
+  <style>
+    .ai-doc-bar {
+      margin-top: var(--space-md);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+    }
+    .ai-doc-label {
+      color: var(--color-muted);
+      font-weight: 500;
+      margin-right: 4px;
+    }
+    .ai-doc-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      text-decoration: none;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+    .ai-doc-chip:hover {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .ai-doc-chip--primary {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-weight: 600;
+    }
+    .docs-section h3 {
+      font-size: var(--text-lg);
+      margin-top: var(--space-sm);
+      color: var(--color-ink);
+    }
+    .docs-list {
+      padding-left: var(--space-lg);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-xs);
+      color: var(--color-ink-2);
+    }
+    .docs-list li {
+      line-height: 1.65;
+    }
+    .docs-section-links {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+    .docs-section-links a {
+      color: var(--color-accent-deep);
+    }
+  </style>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -36,10 +103,20 @@
     <section class="page-intro field-band">
       <div class="container">
         <h1>Micropod Documentation</h1>
-        <p class="lead">Everything required to install the macOS app or headless CLI, run shared containers and VM sandboxes, wire GitHub Actions runners, tune 15-tool caches, and manage signed self-updates.</p>
-        <div style="margin-top: var(--space-lg)">
+        <p class="lead">Install Micropod, replace Docker Desktop with zero Docker Inc. binaries (including BuildKit, Compose v2, Testcontainers, and <code>kind</code>), boot persistent Linux VMs and micro-VM sandboxes, tune 16-tool caches, and drive the engine from AI coding agents.</p>
+        <div class="ai-doc-bar" aria-label="AI-friendly plain-Markdown documentation">
+          <span class="ai-doc-label">AI / LLM Docs:</span>
+          <a class="ai-doc-chip ai-doc-chip--primary" href="../llms.txt">llms.txt</a>
+          <a class="ai-doc-chip ai-doc-chip--primary" href="../llms-full.txt">llms-full.txt</a>
+          <a class="ai-doc-chip" href="./getting-started.md">getting-started.md</a>
+          <a class="ai-doc-chip" href="./docker-replacement.md">docker-replacement.md</a>
+          <a class="ai-doc-chip" href="./buildkit.md">buildkit.md</a>
+          <a class="ai-doc-chip" href="./ai-agents.md">ai-agents.md</a>
+          <button type="button" class="ai-doc-chip" id="copy-llms-btn">Copy llms-full URL</button>
+        </div>
+        <div style="margin-top: var(--space-md)">
           <label class="sr-only" for="docs-search">Filter documentation sections</label>
-          <input id="docs-search" class="search-input" type="search" placeholder="Filter topics (install, skills, npx, sandbox, runners, cache, update, cuttlefish)..." autocomplete="off" />
+          <input id="docs-search" class="search-input" type="search" placeholder="Filter topics (install, docker, buildkit, buildx, compose, kind, mcp, llms.txt, eBPF, cache, vm, sandbox)..." autocomplete="off" />
         </div>
       </div>
     </section>
@@ -47,85 +124,333 @@
     <div class="container docs-shell">
       <aside class="docs-nav" aria-label="Documentation topics">
         <span class="docs-nav-group">Getting started</span>
-        <a href="#install">Quick install</a>
-        <a href="#engine">Shared HVF engine</a>
-        <span class="docs-nav-group">Workloads</span>
+        <a href="#install">Installing Micropod</a>
+        <a href="#quickstart">First 5 minutes</a>
+        <span class="docs-nav-group">Full Docker replacement</span>
+        <a href="#docker-replacement">Docker CLI &amp; migration</a>
+        <a href="#buildkit">BuildKit &amp; buildx</a>
+        <a href="#compose-kind">Compose, Testcontainers &amp; kind</a>
+        <span class="docs-nav-group">Engine, VMs &amp; caches</span>
+        <a href="#engine">Shared HVF engine &amp; disk</a>
         <a href="#sandboxes">VM sandboxes</a>
         <a href="#linux-vms">Persistent Linux VMs</a>
-        <a href="#runners">GitHub Actions runners</a>
-        <a href="#caches">15-tool shared caches</a>
-        <span class="docs-nav-group">Operations</span>
-        <a href="#skills">Agent skills (npx)</a>
-        <a href="#updates">Self-updating &amp; releases</a>
-        <a href="#cuttlefish">Cuttlefish rig integration</a>
+        <a href="#caches">16-tool caches &amp; depproxy</a>
+        <span class="docs-nav-group">AI agents &amp; ops</span>
+        <a href="#ai-agents">AI docs, MCP &amp; skills</a>
+        <a href="#observability">eBPF, telemetry &amp; flamecharts</a>
+        <a href="#runners">CI runners &amp; Cuttlefish</a>
+        <a href="#updates">Updates &amp; troubleshooting</a>
         <a href="../api/">API &amp; MCP reference</a>
       </aside>
 
       <div class="docs-content">
-        <section class="docs-section" id="install" data-doc-topic="install dmg curl headless setup macos silicon">
-          <h2>Quick install</h2>
-          <p>Micropod ships as a signed macOS app bundle (DMG) and a single-command shell installer. Both bundle the CLI, the Rust HVF VMM, Linux kernel, compressed ext4 rootfs, e2fsprogs, and the 81-tool MCP server so installations finish offline without Homebrew or extra downloads.</p>
+        <!-- 1. INSTALLING -->
+        <section class="docs-section" id="install" data-doc-topic="install dmg curl bash headless setup macos silicon requirements sizing resize uninstall apfs">
+          <h2>Installing Micropod</h2>
+          <p>Micropod requires an <strong>Apple Silicon Mac (<code>arm64</code>) running macOS 26+</strong> on APFS. Both the signed desktop DMG and shell installer bundle every component (<code>micropod</code>, <code>micropod-docker</code>, <code>micropod-mcp</code>, <code>micropod-api</code>, <code>micropod-vmm</code>, Linux 7.3.5 kernel, initrd, sparse ext4 rootfs, and e2fsprogs) and verify the Ed25519-signed <code>release-manifest.json</code> — zero Homebrew or external downloads required.</p>
+          <p class="docs-section-links">Plain Markdown mirror: <a href="./getting-started.md">getting-started.md</a></p>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># 1. Interactive shell installer (verifies Ed25519 manifest signature)</span>
-$ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | sh
+<pre><span class="c-dim"># Option A: Desktop app — download signed DMG from GitHub Releases and drag to /Applications</span>
+https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg
 
-<span class="c-dim"># 2. Headless CI or Mac mini rig bootstrap (no GUI required)</span>
-$ micropod setup --headless
+<span class="c-dim"># Option B: One-command scripted install (verifies Ed25519 release signature)</span>
+$ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash
 
-<span class="c-dim"># 3. Confirm readiness and Docker socket link</span>
-$ micropod status
-$ docker info</pre>
+<span class="c-dim"># Option C: Headless Mac mini / SSH CI rig (installs LaunchAgents, zero GUI needed)</span>
+$ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash -s -- --headless
+
+<span class="c-dim"># Pin a specific version, skip setup, or uninstall cleanly</span>
+$ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash -s -- --version 0.22.0
+$ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash -s -- --uninstall</pre>
           </div>
-          <p>On desktop Macs, open <code>Micropod.app</code> from Applications to launch the menu-bar monitor and desktop dashboard. On headless rigs, <code>micropod setup --headless</code> installs the user LaunchAgents for the shared HVF machine and the local Connect/REST API daemon (<code>com.skunkworq.micropod.api</code>).</p>
+          <p>Ensure <code>~/.local/bin</code> is on your <code>PATH</code> (in <code>~/.zshrc</code> and <code>~/.zprofile</code> for SSH sessions):</p>
+          <div class="graphite code-pane">
+<pre>$ export PATH="$HOME/.local/bin:$PATH"</pre>
+          </div>
+
+          <h3>Sizing your shared HVF engine</h3>
+          <p>A new machine defaults to 4 vCPUs, 4 GiB RAM, a 4 GiB OS disk, and a 32 GiB cache disk. Preview setup with <code>micropod setup --dry-run</code>, size CPU/memory at setup, and grow the sparse disks offline with <code>micropod machine resize</code> (both disks are APFS sparse files and only consume blocks actually written):</p>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Mac Hardware</th>
+                  <th><code>--cpus</code></th>
+                  <th><code>--memory-mib</code></th>
+                  <th>Recommended Sparse Disks</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>10 cores, 16 GB</td>
+                  <td><code>8</code></td>
+                  <td><code>8192</code> (8 GiB)</td>
+                  <td>OS <code>64g</code>, cache <code>32g</code></td>
+                </tr>
+                <tr>
+                  <td>12 cores, 32 GB</td>
+                  <td><code>10</code></td>
+                  <td><code>22528</code> (22 GiB)</td>
+                  <td>OS <code>128g</code>, cache <code>64g</code></td>
+                </tr>
+                <tr>
+                  <td>14 cores, 64 GB</td>
+                  <td><code>12</code></td>
+                  <td><code>45056</code> (44 GiB)</td>
+                  <td>OS <code>128g</code>, cache <code>128g</code></td>
+                </tr>
+                <tr>
+                  <td>18 cores, 128 GB</td>
+                  <td><code>16</code></td>
+                  <td><code>90112</code> (88 GiB)</td>
+                  <td>OS <code>128g</code>, cache <code>128g</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Developer Mac onboarding</span>
+$ micropod setup --cpus 8 --memory-mib 16384 --docker --use --autostart
+$ micropod machine resize --disk 64g --restart
+
+<span class="c-dim"># Headless CI rig onboarding (e.g. 18-core / 128 GB Mac Studio)</span>
+$ micropod setup --headless --autostart --docker --use --cpus 16 --memory-mib 90112
+$ micropod machine resize --disk 128g --cache-disk 128g --restart
+$ micropod machine resources</pre>
+          </div>
         </section>
 
-        <section class="docs-section" id="engine" data-doc-topic="engine hvf vm machine capacity disk containerd amd64 qemu">
-          <h2>Shared HVF engine</h2>
-          <p>The core engine runs one rootless Hypervisor.framework Linux VM managed by <code>micropod-vmm</code> and containerd 2.2. Every container shares the guest kernel, page cache, Virtio-FS mount table, and containerd content store, yielding 271 ms cold boots and ~7 MiB guest RAM per idle container.</p>
+        <!-- 2. GETTING STARTED -->
+        <section class="docs-section" id="quickstart" data-doc-topic="getting started quickstart first 5 minutes tutorial run mount ports compose vm sandbox storage ssd">
+          <h2>Getting started (first 5 minutes)</h2>
+          <p>Verify the shared HVF engine, run your first container with host bind mounts and localhost ports, and test isolated sandboxes and persistent Linux VMs:</p>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Start, stop, resize disk, or read live capacity (0.2 ms RPC)</span>
-$ micropod machine start
-$ micropod machine capacity
-$ micropod machine disk grow --os 128g
+<pre><span class="c-dim"># 1. Check engine, Docker wiring, and caches</span>
+$ micropod status
+$ micropod docker status
+$ docker run --rm alpine:3.20 uname -a
 
-<span class="c-dim"># Multi-arch builds and linux/amd64 via QEMU 10.0.13 binfmt_misc</span>
-$ docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m</pre>
+<span class="c-dim"># 2. Bind-mount a project directory under $HOME (Virtio-FS with 1.33 ms live edits)</span>
+$ docker run --rm -it -v "$PWD:/work" -w /work golang:1.24 go test ./...
+
+<span class="c-dim"># 3. Publish a port to localhost</span>
+$ docker run --rm -d --name web -p 8080:80 nginx:alpine
+$ curl -I http://127.0.0.1:8080 &amp;&amp; docker stop web
+
+<span class="c-dim"># 4. Build an image with embedded BuildKit and boot a Compose stack</span>
+$ docker build -t myapp:dev .
+$ docker compose up -d --wait &amp;&amp; docker compose ps
+
+<span class="c-dim"># 5. Need hardware isolation or a persistent Linux devbox? Same VMM:</span>
+$ micropod sandbox run -v "$PWD:/src" -w /src node:22 -- npm test
+$ micropod vm create devbox ubuntu:24.04 --disk 16 &amp;&amp; micropod vm shell devbox</pre>
           </div>
           <div class="note-box">
-            <strong>Virtio-FS POSIX coherence:</strong> Host file edits, renames, unlinks, and atomic replaces propagate into the guest through kernel notifications in 1.33 to 1.44 ms without creating <code>.fseventsd</code> clutter.
+            <strong>Relocating to an external APFS SSD:</strong> Run <code>micropod storage volumes</code>, then <code>micropod storage set /Volumes/FastSSD/micropod --migrate</code>, verify with <code>micropod storage show</code>, and clean up the old location with <code>micropod storage remove-old</code>.
           </div>
         </section>
 
-        <section class="docs-section" id="sandboxes" data-doc-topic="sandbox vm isolation egress tls secret mitm snapshot cow fork checkpoint hvf vz">
-          <h2>VM sandboxes</h2>
-          <p>When workloads run untrusted code or autonomous agents, <code>micropod sandbox</code> allocates a separate micro-VM instead of sharing the container kernel. Ephemeral runs default to Micropod’s HVF backend (171.7 ms median on Apple M5 Max, 2.03x faster than Apple VZ) and automatically fall back to Apple VZ for host-side TLS secret substitution, <code>--allow-host</code> MITM egress, <code>-p</code> port publishing, or <code>--rootless-docker</code> (or when <code>MICROPOD_SANDBOX_BACKEND=vz</code> is set). Warm checkpoints save sparse memory via <code>mincore(2)</code> and clone over APFS copy-on-write in 10.7 ms median.</p>
-          <div class="graphite code-pane">
-<pre><span class="c-dim"># Fast ephemeral HVF sandbox (defaults to HVF; 2.03x faster than Apple VZ)</span>
-$ micropod sandbox run golang:1.27.4 -- go test ./...
+        <!-- 3. FULL DOCKER REPLACEMENT -->
+        <section class="docs-section" id="docker-replacement" data-doc-topic="docker replacement desktop orbstack colima rancher cli micropod-docker context socket var run docker.sock login keychain migration parity">
+          <h2>Using Micropod as a full Docker replacement</h2>
+          <p>Micropod ships its own standalone <code>docker</code> and <code>docker-compose</code> binary (<code>micropod-docker</code>, built from <code>dockercli/</code>) directly inside the signed bundle. A fresh Mac with <strong>no Docker Desktop, no Homebrew <code>docker</code>, no <code>docker-buildx</code> plugin, no <code>docker-compose</code> plugin, and no <code>docker-credential-desktop</code></strong> is fully served out of the box.</p>
+          <p class="docs-section-links">Plain Markdown mirror: <a href="./docker-replacement.md">docker-replacement.md</a></p>
 
-<span class="c-dim"># Run an isolated sandbox with host-side TLS secret substitution (auto VZ fallback)</span>
+          <h3>Migrating cleanly off Docker Desktop, OrbStack, or Colima</h3>
+          <p>On a fresh Mac with no other engine installed, <code>micropod setup --docker</code> links <code>docker</code> and <code>docker-compose</code> into <code>~/.local/bin</code> automatically. When Docker Desktop, OrbStack, Rancher Desktop, Colima, or Podman is already installed, Micropod never shadows it unasked — follow these steps to cut over:</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># 1. Quit Docker Desktop / OrbStack / Colima and check for stale shell overrides</span>
+$ env | grep -E '^(DOCKER_HOST|DOCKER_CONTEXT)' || true
+
+<span class="c-dim"># 2. Link Micropod's standalone docker + docker-compose CLI into ~/.local/bin</span>
+$ micropod docker cli install
+
+<span class="c-dim"># 3. Create and select the `micropod` Docker context + BuildKit builder wiring</span>
+$ micropod docker install --use
+$ micropod machine link-socket
+
+<span class="c-dim"># 4. Optional: print sudo symlink for legacy tools that hardcode /var/run/docker.sock</span>
+$ micropod docker install --use --system-socket
+
+<span class="c-dim"># 5. Verify wiring (or opt back out anytime with `micropod docker cli uninstall`)</span>
+$ micropod docker status
+$ micropod docker cli status
+$ docker info &amp;&amp; docker compose version &amp;&amp; docker buildx version</pre>
+          </div>
+
+          <h3>Keychain-native registry logins (zero credential helpers)</h3>
+          <p><code>docker login</code> and <code>docker logout</code> store registry credentials natively in the macOS login keychain without spawning external <code>docker-credential-*</code> helpers. Credentials are sent only after verifying the socket belongs to Micropod's signed engine.</p>
+
+          <h3>Docker API &amp; CLI parity matrix</h3>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Surface</th>
+                  <th>Status</th>
+                  <th>Details &amp; honest tradeoffs</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>run</code>, <code>create</code>, <code>exec</code>, <code>ps</code>, <code>logs</code>, <code>cp</code>, <code>stats</code>, <code>inspect</code>, <code>wait</code></td>
+                  <td><strong>Full</strong></td>
+                  <td>Docker 29 flag grammar, <code>--format</code> Go templates, <code>Ctrl-P Ctrl-Q</code> detach, strict symlink-safe <code>docker cp</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>build</code>, <code>buildx build|ls|inspect|prune</code>, <code>imagetools inspect</code></td>
+                  <td><strong>Full</strong></td>
+                  <td>Embedded BuildKit v0.34.1 over <code>/grpc</code> + <code>/session</code>; strict <code>.dockerignore</code> filtering before upload.</td>
+                </tr>
+                <tr>
+                  <td><code>compose</code> / <code>docker-compose</code> (v2)</td>
+                  <td><strong>Full</strong></td>
+                  <td>Built-in <code>compose-go</code> v2.17.0 (no CLI plugin), parallel DAG waves, healthcheck waits, standard Compose labels.</td>
+                </tr>
+                <tr>
+                  <td><code>login</code>, <code>pull</code>, <code>push</code>, <code>save</code>, <code>load</code>, <code>tag</code>, <code>images</code></td>
+                  <td><strong>Full</strong></td>
+                  <td>macOS Keychain credential store; zero-spool native <code>arm64</code> <code>docker load</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>network</code>, <code>volume</code>, <code>system df|prune|events</code></td>
+                  <td><strong>Full</strong></td>
+                  <td>Automatic <code>FITRIM</code> (<code>F_PUNCHHOLE</code>) returns pruned container/image space to APFS.</td>
+                </tr>
+                <tr>
+                  <td>Testcontainers + Ryuk 0.13.0, <code>kind</code>, <code>docker:dind</code></td>
+                  <td><strong>Full</strong></td>
+                  <td>5/5 Testcontainers suites passing; rootless cgroup v2 delegation + per-family socket isolation.</td>
+                </tr>
+                <tr>
+                  <td><code>linux/amd64</code> containers &amp; builds</td>
+                  <td><strong>QEMU 10.0.13</strong></td>
+                  <td>Automatic <code>binfmt_misc</code>; intentionally avoids Rosetta's undocumented VZ ioctls (prefer native <code>arm64</code> for heavy compiles).</td>
+                </tr>
+                <tr>
+                  <td><code>swarm</code>, <code>stack</code>, <code>plugin</code>, <code>buildx create|bake</code>, <code>compose watch</code></td>
+                  <td><strong>Not served</strong></td>
+                  <td>Refused loudly by name with standard Docker exit codes; never silently ignored.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>For single-developer Macs where all local containers are trusted, lift the default per-container 1 CPU / 1 GiB cap so containers use the full VM: <code>micropod cache policy --default-trust trusted --default-limits none</code>.</p>
+        </section>
+
+        <!-- 4. BUILDKIT & BUILDX -->
+        <section class="docs-section" id="buildkit" data-doc-topic="buildkit buildx docker build cache-from cache-to secret ssh platform multi-arch amd64 arm64 exporter oci sbom provenance dockerignore build-cache">
+          <h2>BuildKit, <code>docker buildx</code> &amp; multi-arch builds</h2>
+          <p>Micropod embeds <strong>BuildKit v0.34.1</strong> directly inside the HVF engine on containerd's snapshotter — there is no separate <code>moby/buildkit</code> builder container to create or babysit. Both <code>micropod-docker</code> and upstream <code>docker buildx</code> speak BuildKit gRPC over the Docker socket's <code>/grpc</code> and <code>/session</code> upgrade endpoints.</p>
+          <p class="docs-section-links">Plain Markdown mirror: <a href="./buildkit.md">buildkit.md</a></p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Standard BuildKit build with plain progress and multi-stage target</span>
+$ docker build --progress=plain --target release -t myapp:dev .
+
+<span class="c-dim"># Build-time secrets and SSH agent forwarding (never baked into image layers)</span>
+$ docker build \
+    --secret id=npmrc,src="$HOME/.npmrc" \
+    --ssh default \
+    -t myapp:private .
+
+<span class="c-dim"># Multi-platform ARM64 + AMD64 image index pushed directly with SBOM &amp; provenance</span>
+$ docker buildx build \
+    --platform linux/arm64,linux/amd64 \
+    --cache-from type=registry,ref=ghcr.io/org/myapp:buildcache \
+    --cache-to type=inline \
+    --sbom=true --provenance=mode=max \
+    --push -t ghcr.io/org/myapp:1.0.0 .
+
+<span class="c-dim"># Inspect pushed multi-arch manifest list</span>
+$ docker buildx imagetools inspect ghcr.io/org/myapp:1.0.0
+
+<span class="c-dim"># Export compiled artifacts directly to a local macOS folder (no image created)</span>
+$ docker build --target artifacts -o type=local,dest=./dist .</pre>
+          </div>
+          <h3>Dockerfile cache mounts, strict <code>.dockerignore</code> &amp; build-context cache</h3>
+          <ul class="docs-list">
+            <li><strong>Persistent <code>RUN --mount=type=cache</code>:</strong> BuildKit cache mounts persist on the VM's sparse ext4 disk across builds; prune anytime with <code>docker builder prune</code> (which triggers <code>FITRIM</code> to reclaim APFS blocks).</li>
+            <li><strong>Stricter <code>.dockerignore</code> boundary than upstream <code>buildx</code>:</strong> <code>micropod-docker</code> filters out every <code>.dockerignore</code>-excluded file on macOS <em>before</em> offering the context to BuildKit, and restricts the <code>dockerfile</code> local strictly to the Dockerfile itself so untrusted <code># syntax=</code> frontends cannot read sibling files on your Mac.</li>
+            <li><strong>Content-addressed build-context cache:</strong> inspect retained mtime-insensitive build contexts via <code>micropod build-cache stats</code> and <code>micropod build-cache inspect &lt;hash&gt;</code>.</li>
+            <li><strong>Crash resilience:</strong> torn BuildKit BoltDB metadata after an abrupt host power loss is detected and pruned automatically on boot so rebuilds never deadlock.</li>
+          </ul>
+          <p>To disable default BuildKit provenance attestations (matching upstream buildx), export <code>BUILDX_NO_DEFAULT_ATTESTATIONS=1</code>. When using upstream Docker CLI against Micropod, <code>micropod docker install --use --builder auto</code> configures the builder automatically.</p>
+        </section>
+
+        <!-- 5. COMPOSE, TESTCONTAINERS, KIND & NETWORKING -->
+        <section class="docs-section" id="compose-kind" data-doc-topic="compose docker-compose testcontainers ryuk kind kubernetes dind networking eth0 ports host.docker.internal depproxy">
+          <h2>Compose v2, Testcontainers, <code>kind</code> &amp; networking</h2>
+          <p><code>docker compose</code> and <code>docker-compose</code> are compiled straight into <code>micropod-docker</code> via <code>compose-go</code> v2.17.0 (matching Compose v5.8.1): multiple <code>-f</code> files, <code>.env</code> interpolation, <code>profiles</code>, <code>extends</code>, local <code>include</code>, <code>depends_on</code> health/completion conditions, parallel dependency waves, read-only file <code>secrets</code>/<code>configs</code>, and direct BuildKit service builds.</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Docker Compose v2 (no external compose plugin required)</span>
+$ docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
+$ docker compose logs -f --tail 50 api
+$ docker compose down -v --remove-orphans
+
+<span class="c-dim"># Testcontainers + Ryuk 0.13.0 (5/5 Go qualification suites passing)</span>
+$ docker pull testcontainers/ryuk:0.13.0
+$ export DOCKER_HOST="unix://$HOME/.micropod/docker.sock"
+$ go test ./...
+
+<span class="c-dim"># Kubernetes in Docker (`kind`) on the shared HVF engine</span>
+$ kind create cluster --name dev &amp;&amp; kubectl get nodes</pre>
+          </div>
+          <div class="note-box">
+            <strong>User-space <code>eth0</code> networking (71.5 Gbps bidirectional, zero TCC prompts):</strong> Micropod terminates guest TCP/UDP/ICMP cleanly in Rust without <code>vmnet</code> or macOS Local Network permission popups. Host LAN/loopback addresses are blocked from containers by default for security; opt in explicitly via <code>micropod machine host-access</code>.
+          </div>
+        </section>
+
+        <!-- 6. SHARED HVF ENGINE -->
+        <section class="docs-section" id="engine" data-doc-topic="engine hvf vm machine capacity disk containerd virtiofs fsevents spotlight fitrim sparse">
+          <h2>Shared HVF engine &amp; sparse storage</h2>
+          <p>The core engine runs one rootless Hypervisor.framework Linux 7.3.5 VM managed by <code>micropod-vmm</code> and containerd 2.2. Every container shares the guest kernel, page cache, Virtio-FS mount table, and containerd content store — delivering 98.4 ms quiet Linux boots, 271 ms cold engine starts, and ~7 MiB guest RAM per idle container (tested to 1,000 live containers).</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Lifecycle, capacity (0.2 ms RPC), live top, and sparse disk metrics</span>
+$ micropod machine start
+$ micropod machine capacity
+$ micropod machine top --families
+$ micropod machine disk --json
+$ micropod machine resize --disk 128g --cache-disk 64g --restart
+
+<span class="c-dim"># Mount an extra volume outside $HOME with explicit per-project grants</span>
+$ micropod machine volume share add data /Volumes/Data
+$ micropod machine restart
+$ micropod machine volume grant ml-data --source /Volumes/Data/ml --target /data --auto-mount --project ml</pre>
+          </div>
+          <ul class="docs-list">
+            <li><strong>Virtio-FS POSIX coherence:</strong> host edits, renames, unlinks, and atomic replaces propagate via kernel invalidation in 1.33 to 1.44 ms with <code>kFSEventStreamCreateFlagIgnoreSelf</code>, <code>$HOME</code> system exclusions, and zero <code>.fseventsd</code> clutter.</li>
+            <li><strong>96.9% leaner APFS disks:</strong> base images unpack with <code>zstd -d --sparse</code> (2,049 MiB → 64.1 MiB on a 2 GiB ext4 image, 5.27x faster), automatic <code>FITRIM</code> (<code>minlen=1 MiB</code>) punches freed holes back to APFS, and <code>StorageExclusion</code> stamps every data root against Spotlight (<code>mds_stores</code>) and Time Machine indexing.</li>
+          </ul>
+        </section>
+
+        <!-- 7. SANDBOXES -->
+        <section class="docs-section" id="sandboxes" data-doc-topic="sandbox vm isolation egress tls secret mitm snapshot cow fork checkpoint hvf vz">
+          <h2>Isolated VM sandboxes (<code>micropod sandbox</code>)</h2>
+          <p>When running untrusted code or autonomous AI agents, <code>micropod sandbox</code> boots a dedicated micro-VM instead of sharing the container kernel. Ephemeral runs default to Micropod's HVF backend (171.7 ms median on Apple M5 Max, 2.03x faster than Apple VZ) and automatically route to Apple VZ when you request host-side TLS secret substitution, <code>--allow-host</code> MITM egress, <code>-p</code> port publishing, or <code>--rootless-docker</code>. Warm checkpoints capture sparse memory via <code>mincore(2)</code> and clone over APFS CoW in 10.7 ms median.</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Fast ephemeral HVF sandbox (offline by default; rootfs discarded on exit)</span>
+$ micropod sandbox run -v "$PWD:/src:ro" -w /src golang:1.24 -- go test ./...
+
+<span class="c-dim"># Network-allowlisted agent sandbox with host-side TLS secret substitution</span>
 $ micropod sandbox run --allow-net \
     --allow-host api.openai.com --allow-host registry.npmjs.org \
     --secret OPENAI_API_KEY=OPENAI_API_KEY@api.openai.com \
     ghcr.io/org/devbox:latest -- npm test
 
-<span class="c-dim"># Save and fork warm checkpoints</span>
+<span class="c-dim"># Save and fork a warm APFS CoW checkpoint (~10.7 ms restore)</span>
 $ micropod sandbox checkpoint create warm-node --allow-net node:22 -- npm ci
 $ micropod sandbox run --from warm-node -- node script.js</pre>
           </div>
-          <p>Host-side TLS substitution injects real credentials on outbound requests matching the allowlist while exposing only placeholder tokens inside the guest, so compromised guest code cannot exfiltrate raw API keys.</p>
         </section>
 
+        <!-- 8. PERSISTENT LINUX VMS -->
         <section class="docs-section" id="linux-vms" data-doc-topic="linux vm persistent micropod vm create exec shell snapshot clone stop start rm inspect apfs hvf pl031 psci">
-          <h2>Persistent Linux VMs</h2>
-          <p><code>micropod vm</code> manages persistent, standalone Linux VMs directly on <code>micropod-vmm</code> with APFS copy-on-write sparse ext4 root disks, VirtioConsole (<code>hvc0</code>), ARM PL031 real-time clock, FDT <code>rng-seed</code>, <code>PSCI_CPU_OFF</code> hotplug, and vsock-backed <code>exec</code>/<code>shell</code>. A running 4 vCPU, 2 GiB Debian VM cold-boots in 154 to 273 ms internal, snapshots in 26.6 ms, stops gracefully via PSCI in 80.1 ms, and idles at 0.252% host CPU and 20.6 interrupt wakeups/s.</p>
+          <h2>Persistent Linux VMs (<code>micropod vm</code>)</h2>
+          <p><code>micropod vm</code> runs persistent, standalone Linux VMs directly on <code>micropod-vmm</code> with APFS sparse ext4 root disks, <code>VirtioConsole</code> (<code>hvc0</code>), ARM <code>PL031</code> RTC, FDT <code>rng-seed</code>, <code>PSCI_CPU_OFF</code> hotplug, and vsock-backed <code>exec</code>/<code>shell</code>. A 4 vCPU, 2 GiB Debian VM boots in 154–273 ms, snapshots in 26.6 ms, stops gracefully via PSCI in 80.1 ms, and idles at 0.252% host CPU.</p>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Create and boot a persistent Debian Linux VM from any OCI image</span>
-$ micropod vm create devbox golang:1.27.4 --disk 8
+<pre>$ micropod vm create devbox ubuntu:24.04 --disk 16
 $ micropod vm exec devbox -- uname -a
 $ micropod vm shell devbox
-
-<span class="c-dim"># APFS copy-on-write snapshot, clone, and lifecycle</span>
 $ micropod vm snapshot devbox clean
 $ micropod vm clone devbox devbox2 --snapshot clean
 $ micropod vm ls --json
@@ -133,78 +458,99 @@ $ micropod vm stop devbox &amp;&amp; micropod vm rm --force devbox devbox2</pre>
           </div>
         </section>
 
-        <section class="docs-section" id="runners" data-doc-topic="github actions runners docker socket testcontainers ryuk delegated family">
-          <h2>GitHub Actions runners</h2>
-          <p>Micropod exposes a full Docker Engine API over Unix sockets with delegated family sockets for runner containers, <code>dockerSocket: any</code> policies, and full Testcontainers + Ryuk 0.13.0 support (5/5 qualification suites passing).</p>
-          <div class="graphite code-pane">
-<pre><span class="c-dim"># Wire the Docker context and link ~/.micropod/docker.sock</span>
-$ micropod docker install --use
-$ micropod machine link-socket
-
-<span class="c-dim"># Inspect runner health, metrics, and live tracing</span>
-$ curl --unix-socket ~/.micropod/api.sock http://localhost/v1/rig/health
-$ curl --unix-socket ~/.micropod/api.sock http://localhost/v1/ci/metrics</pre>
-          </div>
-          <p>CRI CPU weight tuning keeps container starts below 0.50 s even while 32 parallel compiler jobs saturate the guest CPUs, preventing runner step timeouts during peak CI waves.</p>
-        </section>
-
-        <section class="docs-section" id="caches" data-doc-topic="cache caching ext4 gomod npm pnpm yarn pip uv cargo maven gradle bun sccache playwright acl volatile cow">
-          <h2>15-tool shared caches</h2>
-          <p>Micropod attaches a dedicated persistent <code>caches.ext4</code> disk into the shared VM and injects cache environment variables and mounts automatically across 15 ecosystems: <code>gomod</code>, <code>gobuild</code>, <code>npm</code>, <code>pnpm</code>, <code>yarn</code>, <code>yarnberry</code>, <code>pip</code>, <code>uv</code>, <code>cargo</code>, <code>corepack</code>, <code>maven</code>, <code>gradle</code>, <code>bun</code>, <code>sccache</code>, and <code>playwright</code>.</p>
+        <!-- 9. 16-TOOL SHARED CACHES & DEPPROXY -->
+        <section class="docs-section" id="caches" data-doc-topic="cache caching ext4 gomod gobuild golangcilint npm pnpm yarn pip uv cargo maven gradle bun sccache playwright acl volatile cow depproxy proxy">
+          <h2>16-tool shared caches &amp; built-in <code>depproxy</code></h2>
+          <p>Micropod attaches a dedicated persistent <code>caches.ext4</code> disk into the shared VM and injects warm caches automatically across <strong>16 ecosystems</strong>: <code>gomod</code>, <code>gobuild</code>, <code>golangcilint</code>, <code>npm</code>, <code>pnpm</code>, <code>yarn</code>, <code>yarnberry</code>, <code>pip</code>, <code>uv</code>, <code>cargo</code>, <code>corepack</code>, <code>maven</code>, <code>gradle</code>, <code>bun</code>, <code>sccache</code>, and <code>playwright</code>.</p>
           <div class="table-wrap">
             <table class="ruled-table">
               <thead>
                 <tr>
-                  <th>Safety layer</th>
                   <th>Mechanism</th>
+                  <th>What it does</th>
                   <th>Applies to</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td>L0 global sharing</td>
-                  <td>Content-hash-verified immutable store shared across all jobs</td>
-                  <td>gomod, npm, pnpm</td>
+                  <td>L0 global sharing &amp; partial L0</td>
+                  <td>Content-hash-verified immutable store shared across all jobs, including partial L0 hits</td>
+                  <td><code>gomod</code>, <code>npm</code>, <code>pnpm</code></td>
                 </tr>
                 <tr>
-                  <td>POSIX default ACLs</td>
-                  <td>Cross-UID readability and writeability across non-root images</td>
-                  <td>All 15 ecosystems</td>
+                  <td>Built-in <code>depproxy</code></td>
+                  <td>Read-through Go (<code>GOPROXY</code>) &amp; npm registry proxy on <code>10.42.0.1:7677</code> reading/writing <code>caches.ext4</code> directly with single-flight miss dedupe</td>
+                  <td>Go &amp; npm builds (zero duplicate disk)</td>
                 </tr>
                 <tr>
-                  <td>Volatile CoW views</td>
-                  <td>Overlayfs upperdir discarded on exit so untrusted PRs cannot poison caches</td>
-                  <td>Fork PRs and untrusted runners</td>
+                  <td>Byte + inode pressure eviction</td>
+                  <td>Janitor enforces both byte ceilings and ext4 inode headroom so dense <code>node_modules</code>/Go trees never exhaust inodes</td>
+                  <td>All 16 ecosystems</td>
+                </tr>
+                <tr>
+                  <td>POSIX ACLs + volatile CoW views</td>
+                  <td>Cross-UID access across non-root images; overlayfs upperdir discarded on exit for untrusted PRs</td>
+                  <td>All 16 ecosystems &amp; fork PRs</td>
                 </tr>
                 <tr>
                   <td>Crash fence</td>
-                  <td><code>.dirty</code> lock marks, <code>.meta/clean-stop</code> sentinel, and <code>.trash</code> recovery</td>
-                  <td>Power loss or forced VM kill</td>
+                  <td><code>.dirty</code> lock marks, <code>.meta/clean-stop</code> sentinel, and <code>.trash</code> recovery after abrupt host kill</td>
+                  <td>Power loss / forced kill</td>
                 </tr>
               </tbody>
             </table>
           </div>
           <div class="graphite code-pane">
-<pre>$ micropod cache status
+<pre><span class="c-dim"># Inspect cache health, container mounts, and built-in depproxy hit rate</span>
+$ micropod cache status
 $ micropod cache explain my-runner-container
-$ micropod cache prune --max-bytes 16g --dry-run</pre>
+$ micropod cache prune --max-bytes 16g --dry-run
+$ micropod telemetry proxy
+
+<span class="c-dim"># Point any container build at the zero-duplication Go/npm proxy</span>
+$ docker run --rm \
+    -e GOPROXY=http://10.42.0.1:7677/go,direct \
+    -e npm_config_registry=http://10.42.0.1:7677/npm \
+    golang:1.24 go test ./...</pre>
           </div>
         </section>
 
-        <section class="docs-section" id="skills" data-doc-topic="skills npx agent claude cursor codex antigravity optimize container cache setup onboarding mcp plugin">
-          <h2>Agent skills (npx)</h2>
-          <p>Micropod ships a four-skill library for AI coding agents (Claude Code, Cursor, Codex, Antigravity, Windsurf) under <code>plugins/micropod/skills/</code>. Install all four skills in one command with <code>npx skills</code>, or select individual skills with <code>--skill</code>.</p>
+        <!-- 10. AI AGENTS, LLMS.TXT, MCP & SKILLS -->
+        <section class="docs-section" id="ai-agents" data-doc-topic="ai agent llm llms.txt llms-full.txt mcp claude cursor codex antigravity windsurf skills npx plugin api connect grpc rest safety">
+          <h2>AI-friendly docs, MCP server &amp; agent skills</h2>
+          <p>Micropod publishes plain-Markdown documentation for LLM context windows, an 80+-tool native Swift STDIO MCP server (<code>micropod-mcp</code>), 12 typed Connect/gRPC services, REST <code>/v1/*</code> endpoints, and a 4-skill library for AI coding agents.</p>
+          <p class="docs-section-links">Machine-readable endpoints: <a href="../llms.txt">llms.txt</a> · <a href="../llms-full.txt">llms-full.txt</a> · <a href="./ai-agents.md">ai-agents.md</a> · <a href="../api/openapi.json">openapi.json</a> · <a href="../api/mcp-tools.json">mcp-tools.json</a></p>
+
+          <h3>1. Install the 4-skill library (<code>npx skills</code>)</h3>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Install the complete Micropod skill library (4 skills)</span>
+<pre><span class="c-dim"># Install all 4 skills across Claude Code, Cursor, Codex, Antigravity, Windsurf</span>
 $ npx skills add castlemilk/micropod
 
-<span class="c-dim"># Install globally without prompts, or pick a single skill</span>
+<span class="c-dim"># Non-interactive global install, or pick a single skill</span>
 $ npx skills add castlemilk/micropod -g -y
-$ npx skills add castlemilk/micropod --skill micropod-cache-optimizer
-
-<span class="c-dim"># Register the 81-tool MCP server in Claude Code</span>
-$ claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"</pre>
+$ npx skills add castlemilk/micropod --skill micropod-setup
+$ npx skills add castlemilk/micropod --skill micropod-cache-optimizer</pre>
           </div>
+
+          <h3>2. Register <code>micropod-mcp</code> in your AI editor</h3>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Claude Code (or install repo plugin `plugins/micropod` for skills + .mcp.json together)</span>
+$ claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"
+
+<span class="c-dim"># Cursor (.cursor/mcp.json), Antigravity, Windsurf &amp; generic MCP JSON</span>
+{
+  "mcpServers": {
+    "micropod": {
+      "command": "/Users/&lt;your-username&gt;/.local/bin/micropod-mcp"
+    }
+  }
+}
+
+<span class="c-dim"># OpenAI Codex (~/.codex/config.toml)</span>
+[mcp_servers.micropod]
+command = "/Users/&lt;your-username&gt;/.local/bin/micropod-mcp"</pre>
+          </div>
+
           <div class="table-wrap">
             <table class="ruled-table">
               <thead>
@@ -218,61 +564,99 @@ $ claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"</pre>
                 <tr>
                   <td><code>micropod</code></td>
                   <td>Core engine &amp; APIs</td>
-                  <td>81 MCP tools, 12 Connect/gRPC services, REST <code>/v1/*</code>, SDKs, sandboxes, and routing to specialized skills</td>
+                  <td>MCP tools, 12 Connect/gRPC services, REST <code>/v1/*</code>, SDKs, sandboxes, and read-only vs disruptive guardrails</td>
                 </tr>
                 <tr>
                   <td><code>micropod-setup</code></td>
                   <td>Setup &amp; onboarding</td>
-                  <td>Preflight checks, desktop/headless bootstrap, Docker CLI &amp; Buildx wiring, MCP registration, external APFS storage, Cuttlefish, self-updates</td>
+                  <td>Preflight checks, sizing, desktop/headless install, Docker/BuildKit/Testcontainers wiring, MCP registration, APFS storage migration, signed updates</td>
                 </tr>
                 <tr>
                   <td><code>micropod-container-optimizer</code></td>
                   <td>Container performance</td>
-                  <td>Audits Dockerfiles, Compose, Testcontainers, Virtio-FS mounts, <code>linux/amd64</code> emulation, BuildKit cache mounts, and sandbox placement</td>
+                  <td>Audits Dockerfiles, BuildKit cache mounts, Compose DAGs, Testcontainers, Virtio-FS mounts, and <code>linux/amd64</code> emulation</td>
                 </tr>
                 <tr>
                   <td><code>micropod-cache-optimizer</code></td>
                   <td>Cache audit &amp; options</td>
-                  <td>Runs read-only audits across <code>caches.ext4</code>, dedupe, HVF <code>df</code>, Prometheus/depproxy metrics, and disks; outputs an Options Report and observability gaps</td>
+                  <td>Read-only collector across <code>caches.ext4</code>, dedupe, <code>depproxy</code>, BuildKit cache, and dry-run eviction reports</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p><code>micropod-cache-optimizer</code> bundles a read-only collector script (<code>scripts/collect_cache_audit.sh</code>) and always simulates eviction with <code>--dry-run</code> before presenting optimization options. Claude Code users can also install <code>plugins/micropod</code> directly to load all four skills plus <code>.mcp.json</code> together.</p>
-        </section>
 
-        <section class="docs-section" id="updates" data-doc-topic="update self-update release manifest ed25519 signature sparkle rollback hvf payload">
-          <h2>Self-updating and releases</h2>
-          <p>Every Micropod release publishes an Ed25519-signed <code>release-manifest.json</code> (plus <code>release-manifest.json.sig</code>) pinning the exact SHA-256 digests of the DMG, standalone CLI tarball, and HVF runtime payload (<code>micropod-vmm</code>, Linux kernel, rootfs, guest tools, and manifest).</p>
-          <div class="graphite code-pane">
-<pre><span class="c-dim"># Check available version and verify manifest signature</span>
-$ micropod update check
-
-<span class="c-dim"># Stage host + HVF payload offline without interrupting running containers</span>
-$ micropod update stage
-
-<span class="c-dim"># Apply atomically (or roll back to the previous verified generation)</span>
-$ micropod update apply --disruptive
-$ micropod update hvf rollback --previous --force</pre>
+          <div class="note-box">
+            <strong>Safety guardrails for autonomous agents:</strong> Read-only inspection commands (<code>status</code>, <code>doctor</code>, <code>machine capacity|disk|top|logs</code>, <code>cache status|explain</code>, <code>telemetry health|issues</code>, and all <code>--dry-run</code> flags) are always safe. Never run <code>machine stop|restart</code>, <code>resize --force</code>, or <code>update apply --disruptive</code> on a host with active containers without explicit user confirmation, and never delete <code>~/.micropod</code>.
           </div>
-          <p>On desktop Macs, Sparkle handles GUI updates automatically and defers restart while containers are active unless you choose immediate restart. On headless rigs, <code>micropod update</code> runs without Sparkle and keeps the previous HVF generation ready for single-command rollback.</p>
         </section>
 
-        <section class="docs-section" id="cuttlefish" data-doc-topic="cuttlefish fleet orchestrator drain stage apply dependency install">
-          <h2>Cuttlefish rig integration</h2>
-          <p>When you install Cuttlefish on a Mac runner host, Cuttlefish owns its own signed CLI release channel and bootstraps its pinned Micropod version automatically via <code>cuttle micropod install</code> (also invoked by <code>cuttle setup</code>).</p>
+        <!-- 11. OBSERVABILITY, EBPF & FLAMECHARTS -->
+        <section class="docs-section" id="observability" data-doc-topic="observability telemetry ebpf btf psi pprof flamegraph flamechart prometheus otlp tracing profiling">
+          <h2>Observability, per-CPU eBPF &amp; flamecharts</h2>
+          <p>Micropod ships zero-idle-overhead profiling across all three layers: 128-byte cache-line-padded per-vCPU ARM64 exit counters in Rust, Linux <code>psi=1</code> + a lock-free 13-instruction <code>BPF_MAP_TYPE_PERCPU_ARRAY</code> profiler spanning <strong>11 kernel raw tracepoints</strong>, live Go <code>pprof</code>, and one-command HTML flamecharts.</p>
           <div class="graphite code-pane">
-<pre><span class="c-dim"># Bootstrap a fresh runner host with Cuttlefish + pinned Micropod</span>
+<pre><span class="c-dim"># Live health, issues, Prometheus metrics, and on-demand OTLP tracing</span>
+$ micropod telemetry health
+$ micropod telemetry issues
+$ micropod telemetry metrics --format prometheus
+$ micropod telemetry trace enable &amp;&amp; micropod telemetry trace dump --summary
+
+<span class="c-dim"># Probe &amp; capture lock-free per-CPU eBPF raw tracepoints + PSI stalls</span>
+$ micropod telemetry ebpf status
+$ micropod telemetry ebpf capture --seconds 5 --cpu-profile
+
+<span class="c-dim"># Capture interactive CPU flamecharts for host VMM (/usr/bin/sample) or guest runner (pprof)</span>
+$ micropod telemetry flamegraph --target vmm --seconds 5 -o vmm-cpu.html
+$ micropod telemetry flamegraph --target runner --seconds 5 -o runner-cpu.html
+
+<span class="c-dim"># Configure persistent Prometheus / OTLP export (~/.micropod/observability.yaml)</span>
+$ micropod telemetry init &amp;&amp; micropod telemetry enable prometheus</pre>
+          </div>
+          <p>See our <a href="../blog/flamechart-driven-vmm-caches-and-71gbps-networking/">flamechart-driven VMM optimization write-up</a> for live interactive before/after flamecharts captured with this exact toolchain.</p>
+        </section>
+
+        <!-- 12. CI RUNNERS & CUTTLEFISH -->
+        <section class="docs-section" id="runners" data-doc-topic="github actions runners cuttlefish fleet orchestrator delegated family socket cache policy drain">
+          <h2>GitHub Actions runners &amp; Cuttlefish fleets</h2>
+          <p>On multi-tenant Mac CI rigs, enable untrusted PR isolation and family-scoped delegated Docker sockets so sibling runner jobs share L0 caches safely without seeing each other's containers:</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Recommended multi-tenant CI rig policy</span>
+$ micropod cache policy \
+    --default-trust untrusted \
+    --docker-socket any \
+    --share-l0 on \
+    --max-bytes 40g \
+    --max-age-days 21 \
+    --min-free-bytes 4g
+
+<span class="c-dim"># Bootstrap a Cuttlefish-managed runner fleet with drain-safe upgrades</span>
 $ cuttle setup
 $ cuttle micropod install
+$ cuttle micropod upgrade
 
-<span class="c-dim"># Zero-downtime fleet upgrade sequence driven by Cuttlefish</span>
-1. cuttle runs: micropod update stage --version &lt;pinned&gt;   (jobs keep running)
-2. cuttle drains active GitHub runner jobs cleanly
-3. cuttle runs: micropod update apply --disruptive --already-drained
-4. cuttle verifies /v1/rig/health and resumes job intake</pre>
+<span class="c-dim"># Inspect rig health and live CI metrics over the local Unix API socket</span>
+$ curl -s --unix-socket ~/.micropod/api.sock http://localhost/v1/rig/health
+$ curl -s --unix-socket ~/.micropod/api.sock http://localhost/v1/ci/metrics</pre>
           </div>
-          <p>Staging artifacts before draining cuts maintenance windows to a few seconds: downloads, Ed25519 signature checks, and disk extraction finish while live jobs complete, and only the atomic binary/VM switchover happens during the drain window.</p>
+        </section>
+
+        <!-- 13. UPDATES & TROUBLESHOOTING -->
+        <section class="docs-section" id="updates" data-doc-topic="update self-update release manifest ed25519 signature sparkle rollback hvf payload troubleshooting doctor">
+          <h2>Self-updating, rollbacks &amp; troubleshooting</h2>
+          <p>Every Micropod release publishes an Ed25519-signed <code>release-manifest.json</code> (plus <code>.sig</code>) pinning SHA-256 digests for the DMG, CLI tarball, and HVF payload. Desktop Macs update via Sparkle; headless rigs stage offline while containers keep running and swap atomically with single-command rollback.</p>
+          <div class="graphite code-pane">
+<pre><span class="c-dim"># Check, stage offline, apply, or roll back to the previous verified HVF generation</span>
+$ micropod update check
+$ micropod update stage
+$ micropod update apply --disruptive
+$ micropod update hvf rollback --previous --force
+
+<span class="c-dim"># First-line diagnostics when anything misbehaves</span>
+$ micropod doctor
+$ micropod status
+$ micropod docker status --json
+$ micropod machine logs -n 100</pre>
+          </div>
         </section>
       </div>
     </div>
@@ -287,6 +671,7 @@ $ cuttle micropod install
         <a href="./">Docs</a>
         <a href="../api/">API Reference</a>
         <a href="../blog/">Blog</a>
+        <a href="../llms.txt">llms.txt</a>
         <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
       </div>
       <div class="mast-meta">
@@ -300,14 +685,26 @@ $ cuttle micropod install
     (function () {
       var input = document.getElementById('docs-search');
       var sections = document.querySelectorAll('[data-doc-topic]');
-      if (!input) return;
-      input.addEventListener('input', function () {
-        var q = input.value.trim().toLowerCase();
-        sections.forEach(function (sec) {
-          var hay = (sec.getAttribute('data-doc-topic') + ' ' + sec.textContent).toLowerCase();
-          sec.hidden = q.length > 0 && hay.indexOf(q) === -1;
+      if (input) {
+        input.addEventListener('input', function () {
+          var q = input.value.trim().toLowerCase();
+          sections.forEach(function (sec) {
+            var hay = (sec.getAttribute('data-doc-topic') + ' ' + sec.textContent).toLowerCase();
+            sec.hidden = q.length > 0 && hay.indexOf(q) === -1;
+          });
         });
-      });
+      }
+      var copyBtn = document.getElementById('copy-llms-btn');
+      if (copyBtn && navigator.clipboard) {
+        copyBtn.addEventListener('click', function () {
+          var url = new URL('../llms-full.txt', window.location.href).href;
+          navigator.clipboard.writeText(url).then(function () {
+            var prev = copyBtn.textContent;
+            copyBtn.textContent = 'Copied URL';
+            setTimeout(function () { copyBtn.textContent = prev; }, 1600);
+          });
+        });
+      }
     })();
   </script>
 </body>
