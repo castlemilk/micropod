@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 )
@@ -18,8 +19,21 @@ type dockerNetworkSettings struct {
 
 func (s *dockerEngine) inspectDockerContainer(c *dockerContainer) map[string]any {
 	value := c.inspect()
+	if c.Phase == "running" && c.RuntimeID != "" {
+		if raw, ok := s.statsCgroupCache.Load(c.RuntimeID); ok {
+			if st, ok := value["State"].(map[string]any); ok {
+				st["Pid"] = raw.(cachedStatsTask).pid
+			}
+		}
+	}
 	settings := value["NetworkSettings"].(map[string]any)
-	settings["Networks"] = s.dockerContainerNetworks(c)
+	nets := s.dockerContainerNetworks(c)
+	settings["Networks"] = nets
+	if primary, ok := nets[networkName(c.Config.HostConfig.NetworkMode)]; ok && primary.IPAddress != "" {
+		settings["Gateway"] = primary.Gateway
+		settings["IPPrefixLen"] = primary.IPPrefixLen
+		settings["MacAddress"] = primary.MacAddress
+	}
 	return value
 }
 
@@ -27,7 +41,11 @@ func (s *dockerEngine) inspectDockerContainer(c *dockerContainer) map[string]any
 // Offline addresses are reservations, so operational fields remain empty.
 func (s *dockerEngine) dockerContainerNetworks(c *dockerContainer) map[string]dockerEndpointView {
 	name := networkName(c.Config.HostConfig.NetworkMode)
-	primary := dockerEndpointView{NetworkID: c.NetworkID, Aliases: c.Config.Aliases}
+	netID := c.NetworkID
+	if netID == "" && name != "none" {
+		netID = networkID(name)
+	}
+	primary := dockerEndpointView{NetworkID: netID, Aliases: c.Config.Aliases}
 	if c.Phase == "running" {
 		primary.IPAddress, primary.MacAddress = c.IP, c.primaryMAC
 	}
@@ -35,6 +53,12 @@ func (s *dockerEngine) dockerContainerNetworks(c *dockerContainer) map[string]do
 		primary.IPPrefixLen = n.Subnet.Bits()
 		if !n.Internal {
 			primary.Gateway = n.gateway().String()
+		}
+	} else if primary.IPAddress != "" && name == "bridge" {
+		if addr, err := netip.ParseAddr(primary.IPAddress); err == nil && addr.Is4() {
+			b := addr.As4()
+			primary.IPPrefixLen = 24
+			primary.Gateway = netip.AddrFrom4([4]byte{b[0], b[1], b[2], 1}).String()
 		}
 	}
 	result := map[string]dockerEndpointView{name: primary}

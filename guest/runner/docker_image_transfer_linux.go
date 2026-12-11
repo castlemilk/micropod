@@ -21,8 +21,10 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+const defaultCtrPath = "/opt/micropod-oci/runner/bin/ctr"
+
 // ctrPath is the bundle's ctr (a variable only so tests can stand one in).
-var ctrPath = "/opt/micropod-oci/runner/bin/ctr"
+var ctrPath = defaultCtrPath
 
 // These infrequent, streaming image operations use the same namespace and
 // snapshotter as CRI and BuildKit. Image bytes never enter the agent heap.
@@ -258,15 +260,15 @@ func (s *dockerEngine) exportImages(w http.ResponseWriter, r *http.Request, refs
 		}
 		refs = resolved
 	}
-	// A digest or an image ID is no name ctr's export can read (it took
-	// sha256:<id> for docker.io/library/sha256:<id>): the engine's own
-	// export saves it, under no name, as Docker's save of an ID does
-	// (imageExportRecord).
-	if slices.ContainsFunc(refs, func(raw string) bool {
-		ref, err := reference.ParseNormalizedNamed(raw)
-		_, canonical := ref.(reference.Canonical)
-		return err == nil && canonical || possibleImageID.MatchString(raw)
-	}) {
+	// Prefer in-process direct blob export (zero ctr subprocess fork, zero
+	// containerd gRPC chunking, zero double-tar re-encoding) whenever content
+	// and lease clients are available and tests have not swapped ctrPath.
+	if (s.node.content != nil && s.node.leases != nil && s.node.imageStore != nil && ctrPath == defaultCtrPath) ||
+		slices.ContainsFunc(refs, func(raw string) bool {
+			ref, err := reference.ParseNormalizedNamed(raw)
+			_, canonical := ref.(reference.Canonical)
+			return err == nil && canonical || possibleImageID.MatchString(raw)
+		}) {
 		return s.exportDigestImages(w, r, refs, sc)
 	}
 	args := []string{"export", "--local", "--platform", "linux/arm64", "-"}

@@ -246,6 +246,15 @@ func (s *dockerEngine) monitorDockerHealth(ctx context.Context, c *dockerContain
 		if ctx.Err() != nil {
 			return
 		}
+		// Skip health probes while the container is paused (matching dockerd),
+		// so a paused container never accumulates false failing streaks.
+		s.mu.Lock()
+		paused := c.paused && c.healthMonitor == monitor
+		s.mu.Unlock()
+		if paused {
+			timer.Reset(interval)
+			continue
+		}
 		result, reapErr := s.runDockerHealthProbe(ctx, monitor.target, command, timeout)
 		s.mu.Lock()
 		if !s.recordDockerHealth(ctx, c, monitor, config, result) {

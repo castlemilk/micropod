@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	containers "github.com/containerd/containerd/api/services/containers/v1"
@@ -68,7 +69,20 @@ func (b dockerRootFSBinding) valid() bool {
 		(bootIDPattern.MatchString(b.BootID) || (b.BootID == "" && !b.AttachAcknowledged))
 }
 
+var (
+	guestBootIDMu sync.Mutex
+	guestBootID   string
+)
+
 func readGuestBootID() (string, error) {
+	guestBootIDMu.Lock()
+	if guestBootID != "" {
+		id := guestBootID
+		guestBootIDMu.Unlock()
+		return id, nil
+	}
+	guestBootIDMu.Unlock()
+
 	raw, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return "", fmt.Errorf("read guest boot ID: %w", err)
@@ -77,6 +91,9 @@ func readGuestBootID() (string, error) {
 	if !bootIDPattern.MatchString(id) {
 		return "", errors.New("invalid guest boot ID")
 	}
+	guestBootIDMu.Lock()
+	guestBootID = id
+	guestBootIDMu.Unlock()
 	return id, nil
 }
 

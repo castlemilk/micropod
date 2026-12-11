@@ -287,8 +287,17 @@ for _ in $(seq 1 240); do curl -s -m 2 --unix-socket "$SOCK" http://d/_ping 2>/d
 curl -s -m 5 --unix-socket "$SOCK" http://d/version >"$R/logs/version.json" || abort "the engine never answered"
 cp "$MROOT/run/guest-config/cache-policy.json" "$R/logs/cache-policy.json" 2>/dev/null
 log "engine $(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('GitCommit'))" "$R/logs/version.json")"
+pull_pids=()
 for image in alpine:3.20 busybox:1.36 redis:7-alpine nginx:alpine registry:2 docker:28-cli node:22-alpine testcontainers/ryuk:0.11.0; do
-    "$DOCKER" pull -q "$image" >>"$R/logs/pull.log" 2>&1 || abort "cannot pull $image"
+    "$DOCKER" pull -q "$image" >>"$R/logs/pull.log" 2>&1 &
+    pull_pids+=("$!")
+    if [ "${#pull_pids[@]}" -ge 4 ]; then
+        wait "${pull_pids[0]}" || abort "cannot pull images (see $R/logs/pull.log)"
+        pull_pids=("${pull_pids[@]:1}")
+    fi
+done
+for pid in "${pull_pids[@]}"; do
+    wait "$pid" || abort "cannot pull images (see $R/logs/pull.log)"
 done
 curl -s -m 10 --unix-socket "$SOCK" http://d/micropod/metrics >"$R/logs/metrics-before.json"
 

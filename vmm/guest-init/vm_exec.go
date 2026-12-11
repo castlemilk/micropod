@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"sync"
 )
 
 // AF_VSOCK port for multiplexed command execution & interactive PTY sessions
@@ -17,12 +19,14 @@ const (
 	frameStdinEOF byte = 0x03 // Client -> Guest: close child stdin
 	frameResize   byte = 0x04 // Client -> Guest: [cols:u16 BE][rows:u16 BE]
 	frameSignal   byte = 0x05 // Client -> Guest: [signum:u32 BE]
+	framePing     byte = 0x06 // Client -> Guest: readiness/liveness ping
 
 	frameExecAck byte = 0x10 // Guest -> Client: EXEC_REQ accepted, starting process
 	frameStdout  byte = 0x11 // Guest -> Client: stdout (or PTY output)
 	frameStderr  byte = 0x12 // Guest -> Client: stderr (non-TTY mode)
 	frameExit    byte = 0x13 // Guest -> Client: [exitCode:i32 BE]
 	frameError   byte = 0x14 // Guest -> Client: UTF-8 error text
+	framePong    byte = 0x16 // Guest -> Client: readiness/liveness pong
 
 	maxExecFrameLen = 4 << 20
 )
@@ -58,19 +62,52 @@ type VMShareSpec struct {
 	ReadOnly bool   `json:"read_only,omitempty"`
 }
 
-func writeExecFrame(w io.Writer, typ byte, payload []byte) error {
-	var hdr [5]byte
-	hdr[0] = typ
-	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
+var execFrameWritePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64*1024+5)
+		return &b
+	},
+}
+
+// decodeInlineVMSpec decodes a host-supplied `mp.spec_b64=<raw-url-base64>`
+// JSON VMSpec directly from the kernel command line, avoiding a Virtio-FS
+// `mp-spec` device and FUSE round-trips on fast sandbox/VM boots.
+func decodeInlineVMSpec(b64 string, dst *VMSpec) error {
+	raw, err := base64.RawURLEncoding.DecodeString(b64)
+	if err != nil {
 		return err
 	}
-	if len(payload) > 0 {
-		if _, err := w.Write(payload); err != nil {
-			return err
-		}
+	return json.Unmarshal(raw, dst)
+}
+
+// writeExecFrame coalesces the 5-byte frame header and payload into a single
+// Write call so each frame travels in one AF_VSOCK packet instead of two.
+func writeExecFrame(w io.Writer, typ byte, payload []byte) error {
+	total := 5 + len(payload)
+	if total <= 512 {
+		var stack [512]byte
+		stack[0] = typ
+		binary.BigEndian.PutUint32(stack[1:5], uint32(len(payload)))
+		copy(stack[5:], payload)
+		_, err := w.Write(stack[:total])
+		return err
 	}
-	return nil
+	if total <= 64*1024+5 {
+		bp := execFrameWritePool.Get().(*[]byte)
+		buf := (*bp)[:total]
+		buf[0] = typ
+		binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
+		copy(buf[5:], payload)
+		_, err := w.Write(buf)
+		execFrameWritePool.Put(bp)
+		return err
+	}
+	buf := make([]byte, total)
+	buf[0] = typ
+	binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
+	copy(buf[5:], payload)
+	_, err := w.Write(buf)
+	return err
 }
 
 func readExecFrame(r io.Reader) (byte, []byte, error) {

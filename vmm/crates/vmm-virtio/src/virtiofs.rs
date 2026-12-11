@@ -1754,6 +1754,12 @@ impl VirtioFs {
                 // FSEventStream + GCD queue unless explicitly opted in.
                 std::env::var_os("MICROPOD_VIRTIOFS_SANDBOX_NOTIFY").as_deref()
                     == Some(std::ffi::OsStr::new("1"))
+            } else if tag == "mac-home" {
+                // Persistent Linux VM `$HOME` shares span the entire user home
+                // tree; avoid attaching a macOS FSEventStream over `$HOME`
+                // unless explicitly opted in.
+                std::env::var_os("MICROPOD_VIRTIOFS_HOME_NOTIFY").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
             } else if tag == "workspace" {
                 match std::env::var_os("MICROPOD_VIRTIOFS_WORKSPACE_NOTIFY").as_deref() {
                     None => true,
@@ -5367,17 +5373,23 @@ impl FsShared {
                 }
             }
             if can_zero_copy && collected == size {
+                let single_queue = self.queues.len() <= 2;
                 let target = {
-                    let core = self.core.lock().unwrap();
+                    let mut core = self.core.lock().unwrap();
                     if core.read_only {
                         Err(LINUX_EROFS)
                     } else if let Some(open) = core.open_files.get(&fh) {
-                        Ok((
-                            open.file.clone(),
-                            open.nodeid,
-                            open.append,
-                            core.notify_enabled,
-                        ))
+                        let file = open.file.clone();
+                        let nodeid = open.nodeid;
+                        let append = open.append;
+                        let notify_enabled = core.notify_enabled;
+                        // On single-queue shares without FUSE notify, invalidate cached
+                        // content_sig right here under the single lock acquisition so
+                        // FUSE_WRITE avoids a second mutex acquire after pwritev.
+                        if single_queue && !notify_enabled {
+                            core.invalidate_node_content(nodeid);
+                        }
+                        Ok((file, nodeid, append, notify_enabled))
                     } else {
                         Err(LINUX_EBADF)
                     }
@@ -5402,12 +5414,12 @@ impl FsShared {
                         };
                         if rc >= 0 {
                             let n = rc as usize;
-                            let sig = if notify_enabled {
-                                fstat_fd(write_fd).ok().map(|st| content_sig(&st))
-                            } else {
-                                None
-                            };
-                            {
+                            if notify_enabled || !single_queue {
+                                let sig = if notify_enabled {
+                                    fstat_fd(write_fd).ok().map(|st| content_sig(&st))
+                                } else {
+                                    None
+                                };
                                 let mut core = self.core.lock().unwrap();
                                 core.invalidate_node_content(write_nodeid);
                                 if let Some(sig) = sig

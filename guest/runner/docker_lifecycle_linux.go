@@ -263,6 +263,11 @@ func (s *dockerEngine) containerLifecycle(w http.ResponseWriter, r *http.Request
 				if s.killRestarting(c, signal) {
 					return nil
 				}
+				// Thaw a paused container for termination signals so PID 1 can
+				// actually receive and act on SIGTERM/SIGINT/SIGHUP/SIGQUIT.
+				if signal == unix.SIGTERM || signal == unix.SIGINT || signal == unix.SIGHUP || signal == unix.SIGQUIT {
+					s.thawForStop(ctx, c)
+				}
 				return s.signalPID1(ctx, c, signal)
 			}
 			break

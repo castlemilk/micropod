@@ -634,8 +634,9 @@ def main(argv: list[str] | None = None) -> int:
     p_sample.add_argument("--html-out", type=Path)
     p_sample.add_argument("--title", default="Micropod VMM CPU Flamechart")
 
-    p_cap = sub.add_parser("capture-vmm", help="Sample a live macOS PID with /usr/bin/sample")
-    p_cap.add_argument("--pid", type=int, required=True)
+    p_cap = sub.add_parser("capture-vmm", help="Sample a live macOS PID or named `micropod vm` with /usr/bin/sample")
+    p_cap.add_argument("--pid", type=int, default=None)
+    p_cap.add_argument("--vm", default=None, help="Sample a running `micropod vm` by name (reads ~/.micropod/vms/<name>/run/vmm.pid)")
     p_cap.add_argument("--seconds", type=int, default=5)
     p_cap.add_argument("--interval-ms", type=int, default=1)
     p_cap.add_argument("--drop-idle", action="store_true")
@@ -684,8 +685,20 @@ def main(argv: list[str] | None = None) -> int:
         )
         emit_outputs(folded, args.title)
     elif args.cmd == "capture-vmm":
+        pid = args.pid
+        if pid is None:
+            if args.vm:
+                pid_path = Path.home() / ".micropod" / "vms" / args.vm / "run" / "vmm.pid"
+                if not pid_path.exists():
+                    raise SystemExit(f"vm '{args.vm}' is not running (missing {pid_path})")
+                pid = int(pid_path.read_text(encoding="utf-8").strip())
+            else:
+                state_path = Path.home() / ".micropod" / "hvf" / "run" / "state.json"
+                if not state_path.exists():
+                    raise SystemExit("pass --pid <PID> or --vm <NAME> (no running HVF machine found)")
+                pid = int(json.loads(state_path.read_text(encoding="utf-8"))["vmmPID"])
         res = subprocess.run(
-            ["/usr/bin/sample", str(args.pid), str(args.seconds), str(args.interval_ms)],
+            ["/usr/bin/sample", str(pid), str(args.seconds), str(args.interval_ms)],
             check=True,
             capture_output=True,
             text=True,

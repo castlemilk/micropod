@@ -9,12 +9,25 @@ import Foundation
 /// images AND prevents APFS local Time Machine snapshots from pinning blocks
 /// freed by `F_PUNCHHOLE` (`FITRIM`) or deleted APFS clones.
 public enum StorageExclusion {
+    private static let excludedLock = NSLock()
+    private nonisolated(unsafe) static var excludedPaths: Set<String> = []
+
     /// Marks `url` excluded from Time Machine backups (idempotent, best-effort).
     public static func excludeFromBackup(_ url: URL) {
         var mutable = url
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? mutable.setResourceValues(values)
+    }
+
+    /// Like ``excludeFromBackup(_:)``, but skips the `setResourceValues` xattr
+    /// syscall when `url` was already marked in this process.
+    public static func excludeFromBackupOnce(_ url: URL) {
+        let key = url.standardizedFileURL.path
+        let shouldRun = excludedLock.withLock { excludedPaths.insert(key).inserted }
+        if shouldRun {
+            excludeFromBackup(url)
+        }
     }
 
     /// Marks standard bulky Micropod runtime directories under `home` excluded

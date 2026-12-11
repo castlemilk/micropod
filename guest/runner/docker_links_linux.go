@@ -31,6 +31,19 @@ func rule(ctx context.Context, table, chain string, add bool, args ...string) er
 		argv := append([]string{"-w", "5", "-t", table, op, chain}, args...)
 		return exec.CommandContext(ctx, "iptables", argv...).CombinedOutput()
 	}
+	if !add {
+		// Direct -D skips the extra -C fork on every rule during network teardown
+		// (e.g., kind delete / compose down); exit 1 means the rule is already absent.
+		out, err := call("-D")
+		if err != nil {
+			var status *exec.ExitError
+			if errors.As(err, &status) && status.ExitCode() == 1 {
+				return nil
+			}
+			return fmt.Errorf("network rule %s: %w: %.512s", chain, err, out)
+		}
+		return nil
+	}
 	out, check := call("-C")
 	if check != nil {
 		var status *exec.ExitError
@@ -38,14 +51,10 @@ func rule(ctx context.Context, table, chain string, add bool, args ...string) er
 			return fmt.Errorf("inspect network rule %s: %w: %.512s", chain, check, out)
 		}
 	}
-	if (check == nil) == add {
+	if check == nil {
 		return nil
 	}
-	op := "-D"
-	if add {
-		op = "-I"
-	}
-	out, err := call(op)
+	out, err := call("-I")
 	if err != nil {
 		return fmt.Errorf("network rule %s: %w: %.512s", chain, err, out)
 	}

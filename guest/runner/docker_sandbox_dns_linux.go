@@ -178,7 +178,10 @@ COMMIT
 func installSandboxDNSRedirect(ctx context.Context, ns *os.File, udpPort, tcpPort int) error {
 	// Private, ephemeral listeners leave wildcard application port 53
 	// available. The four rules travel in one namespace-local transaction.
-	cmd := exec.CommandContext(ctx, "nsenter", "--net=/proc/self/fd/3", "--", "iptables-restore", "-w", "5", "--noflush")
+	// Each pod has an isolated network namespace, so bypass host /run/xtables.lock
+	// contention (XTABLES_LOCKFILE=/dev/null) so concurrent starts run in parallel.
+	cmd := exec.CommandContext(ctx, "nsenter", "--net=/proc/self/fd/3", "--", "iptables-restore", "--noflush")
+	cmd.Env = append(os.Environ(), "XTABLES_LOCKFILE=/dev/null")
 	cmd.ExtraFiles = []*os.File{ns}
 	cmd.Stdin = strings.NewReader(sandboxDNSRules(udpPort, tcpPort))
 	if out, err := cmd.CombinedOutput(); err != nil {

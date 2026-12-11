@@ -34,6 +34,24 @@ public enum HVFSandboxVM {
             case tmpSizeMiB = "tmp_size_mib"
             case fastPoweroff = "fast_poweroff"
         }
+
+        public init(
+            hostname: String,
+            network: Bool,
+            dns: [String],
+            tmpfsTmp: Bool,
+            tmpSizeMiB: UInt64,
+            fastPoweroff: Bool,
+            shares: [SharePayload]
+        ) {
+            self.hostname = hostname
+            self.network = network
+            self.dns = dns
+            self.tmpfsTmp = tmpfsTmp
+            self.tmpSizeMiB = tmpSizeMiB
+            self.fastPoweroff = fastPoweroff
+            self.shares = shares
+        }
     }
 
     public struct SharePayload: Codable, Sendable {
@@ -44,6 +62,12 @@ public enum HVFSandboxVM {
         private enum CodingKeys: String, CodingKey {
             case tag, target
             case readOnly = "read_only"
+        }
+
+        public init(tag: String, target: String, readOnly: Bool) {
+            self.tag = tag
+            self.target = target
+            self.readOnly = readOnly
         }
     }
 
@@ -102,10 +126,36 @@ public enum HVFSandboxVM {
         let backend = environment["MICROPOD_SANDBOX_BACKEND"]?.lowercased() ?? "auto"
         if backend == "vz" || backend == "apple" { return false }
         if options.rootlessDocker { return false }
+        if options.isolatedCIJob { return false }
         if !options.egress.isEmpty { return false }
         if !options.ports.isEmpty { return false }
         if options.guestTool != nil { return false }
         return resolveAssets(environment: environment) != nil
+    }
+
+    /// Base64url (no padding) encoding for passing a small `SpecPayload` inline
+    /// via `--cmdline-append mp.spec_b64=...` without creating a Virtio-FS `mp-spec` share.
+    public static func encodeInlineSpec(_ spec: SpecPayload, maxEncodedBytes: Int = 1400) throws -> String? {
+        let raw = try JSONEncoder().encode(spec)
+        let b64 = raw.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return b64.utf8.count <= maxEncodedBytes ? b64 : nil
+    }
+
+    /// Parses numeric OCI `Config.User` values (`"1000"` or `"1000:1000"`).
+    /// Non-numeric usernames fall back to `(0, 0)` (root) until guest passwd lookup is wired.
+    public static func parseNumericUser(_ raw: String?) -> (uid: UInt32, gid: UInt32) {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return (0, 0)
+        }
+        let parts = trimmed.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let uid = UInt32(parts[0]) else { return (0, 0) }
+        if parts.count == 2, let gid = UInt32(parts[1]) {
+            return (uid, gid)
+        }
+        return (uid, uid)
     }
 
     /// Boot an ephemeral HVF sandbox VM, execute the workload over vsock port 2380,
@@ -120,12 +170,13 @@ public enum HVFSandboxVM {
         let runDir = SandboxVM.runsDir.appendingPathComponent(id)
         let fm = FileManager.default
         try fm.createDirectory(at: runDir, withIntermediateDirectories: true)
-        StorageExclusion.excludeFromBackup(SandboxVM.runsDir.deletingLastPathComponent())
+        StorageExclusion.excludeFromBackupOnce(SandboxVM.runsDir.deletingLastPathComponent())
         defer { try? fm.removeItem(at: runDir) }
 
         let store = try SandboxVM.imageStore()
-        let (baseDisk, imageRef, diskBytes) = try await SandboxVM.resolveBase(options, store: store, progress: progress)
-        let image = try await store.get(reference: imageRef)
+        let (baseDisk, imageRef, diskBytes, resolvedImage) = try await SandboxVM.resolveBase(
+            options, store: store, progress: progress)
+        let image = if let resolvedImage { resolvedImage } else { try await store.get(reference: imageRef) }
         let imageConfig = try await image.config(for: .current).config
         trace.mark("resolve")
 
@@ -144,8 +195,6 @@ public enum HVFSandboxVM {
             specShares.append(SharePayload(tag: tag, target: parsed.guestPath, readOnly: parsed.readOnly))
         }
 
-        let specDir = runDir.appendingPathComponent("spec")
-        try fm.createDirectory(at: specDir, withIntermediateDirectories: true)
         let needsNet = options.network || !options.exposeHost.isEmpty
         let spec = SpecPayload(
             hostname: options.hostname,
@@ -156,9 +205,14 @@ public enum HVFSandboxVM {
             fastPoweroff: options.saveAs == nil,
             shares: specShares
         )
-        try JSONEncoder().encode(spec).write(to: specDir.appendingPathComponent("spec.json"), options: .atomic)
+        let inlineSpec = try encodeInlineSpec(spec)
+        let specDir = runDir.appendingPathComponent("spec")
+        if inlineSpec == nil {
+            try fm.createDirectory(at: specDir, withIntermediateDirectories: true)
+            try JSONEncoder().encode(spec).write(to: specDir.appendingPathComponent("spec.json"), options: .atomic)
+        }
 
-        // Build command argv, env, workdir from OCI image config + caller overrides.
+        // Build command argv, env, workdir, uid/gid from OCI image config + caller overrides.
         let argv: [String]
         if let entrypoint = options.entrypoint {
             argv = entrypoint + options.arguments
@@ -170,6 +224,7 @@ public enum HVFSandboxVM {
         }
         let env = SandboxVM.mergeEnv(imageConfig?.env ?? [], options.env)
         let workdir = options.workdir ?? imageConfig?.workingDir
+        let (uid, gid) = parseNumericUser(imageConfig?.user)
 
         let execSock = runDir.appendingPathComponent("exec.sock")
         let consoleLog = runDir.appendingPathComponent("console.log")
@@ -182,16 +237,22 @@ public enum HVFSandboxVM {
             "--disk", rootfsPath.path,
             "--cpus", String(max(1, options.cpus)),
             "--memory-mib", String(max(256, options.memoryMiB)),
-            "--share", "mp-spec:\(specDir.path):ro",
             "--vsock-expose", "\(execSock.path):\(HVFVsockExecClient.guestPort)",
             "--cmdline-append", "mp.mode=sandbox",
-            "--cmdline-append", "mp.spec=1",
-            "--cmdline-append", "rcupdate.rcu_expedited=1",
-            "--cmdline-append", "swiotlb=noforce",
-            "--cmdline-append", "workqueue.power_efficient=1",
             "--parent-pid", String(getpid()),
             "--quiet",
         ]
+        if let inlineSpec {
+            vmmArgs += ["--cmdline-append", "mp.spec_b64=\(inlineSpec)"]
+        } else {
+            vmmArgs += [
+                "--share", "mp-spec:\(specDir.path):ro",
+                "--cmdline-append", "mp.spec=1",
+            ]
+        }
+        if ProcessInfo.processInfo.environment["MICROPOD_SANDBOX_TRACE"] == "1" {
+            vmmArgs += ["--cmdline-append", "mp.timing=1"]
+        }
         if !needsNet {
             vmmArgs.append("--no-net")
         } else {
@@ -200,8 +261,9 @@ public enum HVFSandboxVM {
             }
         }
         if options.saveAs == nil {
-            // Ephemeral APFS clone deleted right after exit: avoid host F_BARRIERFSYNC stalls.
-            vmmArgs += ["--disk-flush", "fsync"]
+            // Ephemeral APFS clone deleted right after exit: skip VirtioBlk host fsync
+            // barriers and omit the memory balloon device.
+            vmmArgs += ["--disk-ephemeral", "--no-balloon"]
         }
         vmmArgs += vmmShareArgs
 
@@ -211,6 +273,8 @@ public enum HVFSandboxVM {
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = logHandle
         proc.standardError = logHandle
+        let exitWaiter = ProcessExitWaiter()
+        proc.terminationHandler = { _ in exitWaiter.markExited() }
         try proc.run()
         trace.mark("spawn")
 
@@ -233,6 +297,8 @@ public enum HVFSandboxVM {
             env: env,
             workdir: workdir,
             tty: options.tty,
+            uid: uid,
+            gid: gid,
             poweroffOnExit: true
         )
         let exitCode = try await HVFVsockExecClient.run(
@@ -245,17 +311,13 @@ public enum HVFSandboxVM {
         )
         trace.mark("exec")
 
-        // Wait for clean PSCI poweroff (remounts ext4 RO so checkpoints are crash-clean).
-        let poweroffDeadline = ContinuousClock.now + .seconds(5)
-        while proc.isRunning && ContinuousClock.now < poweroffDeadline {
-            try await Task.sleep(for: .milliseconds(5))
+        // Event-driven wait for clean PSCI poweroff (zero polling lag).
+        if proc.isRunning {
+            await exitWaiter.wait(timeout: .seconds(5))
         }
         if proc.isRunning {
             proc.terminate()
-            let termDeadline = ContinuousClock.now + .seconds(2)
-            while proc.isRunning && ContinuousClock.now < termDeadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            await exitWaiter.wait(timeout: .seconds(2))
         }
         trace.mark("stop")
 
@@ -278,7 +340,8 @@ public enum HVFSandboxVM {
         guard parts.count == 2 || (parts.count == 3 && ["ro", "rw", "overlay"].contains(parts[2])),
             !parts[0].isEmpty, parts[1].hasPrefix("/")
         else { throw MicropodError.message("mount '\(spec)' — want host:/guest[:ro|rw|overlay]") }
-        let host = URL(fileURLWithPath: parts[0]).standardizedFileURL.path
+        let expandedHost = (parts[0] as NSString).expandingTildeInPath
+        let host = URL(fileURLWithPath: expandedHost).standardizedFileURL.path
         guard FileManager.default.fileExists(atPath: host) else {
             throw MicropodError.message("mount source \(host) does not exist")
         }
@@ -295,5 +358,50 @@ public enum HVFSandboxVM {
             return ParsedShare(hostPath: cloneDst.path, guestPath: parts[1], readOnly: false)
         }
         return ParsedShare(hostPath: host, guestPath: parts[1], readOnly: mode == "ro")
+    }
+}
+
+private final class ProcessExitWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var exited = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func markExited() {
+        let toResume: [CheckedContinuation<Void, Never>] = lock.withLock {
+            exited = true
+            let w = waiters
+            waiters.removeAll()
+            return w
+        }
+        for c in toResume { c.resume() }
+    }
+
+    func wait(timeout: Duration) async {
+        let alreadyExited = lock.withLock { exited }
+        if alreadyExited { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    let shouldResume = self.lock.withLock { () -> Bool in
+                        if self.exited { return true }
+                        self.waiters.append(cont)
+                        return false
+                    }
+                    if shouldResume { cont.resume() }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+            }
+            _ = await group.next()
+            group.cancelAll()
+            // Wake any remaining continuation if the timeout won the race.
+            let pending: [CheckedContinuation<Void, Never>] = self.lock.withLock {
+                let w = self.waiters
+                self.waiters.removeAll()
+                return w
+            }
+            for c in pending { c.resume() }
+        }
     }
 }

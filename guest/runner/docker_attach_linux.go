@@ -55,6 +55,9 @@ func (s *dockerEngine) stream(w http.ResponseWriter, r *http.Request, c *dockerC
 	stdout, stderr := truth(q.Get("stdout")), truth(q.Get("stderr"))
 	var sel dockerLogSelection
 	if !attach {
+		if c.Config.HostConfig.LogConfig.Type == "none" {
+			return fail(http.StatusNotImplemented, "configured logging driver does not support reading")
+		}
 		var err error
 		if sel, err = parseDockerLogSelection(q); err != nil {
 			return err

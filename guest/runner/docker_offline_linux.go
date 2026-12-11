@@ -71,18 +71,26 @@ func (n node) podNamespace(ctx context.Context, id, kind string) (*os.File, erro
 	return f, nil
 }
 
-// Prepared pods already have a network namespace. Apply the requested limit to
-// the pinned, single-use pod before its service starts, including on restart.
-func (n node) setPodTCPQueue(ctx context.Context, podID, bytes string) error {
+// Prepared pods already have a network namespace. Apply all validated netns
+// sysctls in a single nsenter + sysctl call before the container starts.
+func (n node) setPodSysctls(ctx context.Context, podID string, sysctls map[string]string) error {
+	if len(sysctls) == 0 {
+		return nil
+	}
 	ns, err := n.podNetwork(ctx, podID)
 	if err != nil {
 		return err
 	}
 	defer ns.Close()
-	cmd := exec.CommandContext(ctx, "nsenter", "--net=/proc/self/fd/3", "--", "sysctl", "-qw", tcpQueueSysctl+"="+bytes)
+	args := make([]string, 0, 5+len(sysctls))
+	args = append(args, "--net=/proc/self/fd/3", "--", "sysctl", "-qw")
+	for k, v := range sysctls {
+		args = append(args, k+"="+v)
+	}
+	cmd := exec.CommandContext(ctx, "nsenter", args...)
 	cmd.ExtraFiles = []*os.File{ns}
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("set pod TCP queue: %w: %.1024s", err, output)
+		return fmt.Errorf("set pod sysctls: %w: %.1024s", err, output)
 	}
 	return nil
 }

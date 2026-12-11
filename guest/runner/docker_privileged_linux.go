@@ -433,32 +433,46 @@ func (p *privilegedSysctls) restore() {
 	log.Print(msg)
 }
 
+// hasOtherBusyPrivilegedLocked reports whether any privileged container other
+// than c is currently starting or running. Caller holds s.mu.
+func (s *dockerEngine) hasOtherBusyPrivilegedLocked(c *dockerContainer) bool {
+	for _, o := range s.containers {
+		if o != c && o.Config.HostConfig.Privileged && o.busy() {
+			return true
+		}
+	}
+	return false
+}
+
 // privilegedGone is told that c, a privileged container, has exited: once
 // no other privileged container is starting or running, the kernel settings
 // go back to the baseline.
 func (s *dockerEngine) privilegedGone(c *dockerContainer) {
 	s.recordSysctlBaseline() // recorded at its start: this orders the read
 	s.mu.Lock()
-	for _, o := range s.containers {
-		if o != c && o.Config.HostConfig.Privileged && o.busy() {
-			s.mu.Unlock()
-			return
-		}
-	}
+	busy := s.hasOtherBusyPrivilegedLocked(c)
 	s.mu.Unlock()
+	if busy {
+		return
+	}
 	s.sysctls.restore()
 }
 
 // containerCapabilities are the capabilities a container's process gets:
-// those every container has, or none after --cap-drop ALL, then what
-// --cap-add names ("ALL" for every one), as Docker gives them.
+// those every container has, minus any dropped via --cap-drop (ALL drops every
+// default), plus what --cap-add names ("ALL" for every one), as Docker gives them.
 func containerCapabilities(h dockerHost) []string {
 	if slices.Contains(h.CapAdd, "ALL") {
 		return []string{"ALL"}
 	}
 	caps := slices.Clone(defaultContainerCapabilities)
-	if len(h.CapDrop) > 0 {
+	if slices.ContainsFunc(h.CapDrop, func(c string) bool { return strings.EqualFold(c, "ALL") }) {
 		caps = slices.DeleteFunc(caps, func(c string) bool { return !slices.Contains(h.CapAdd, c) })
+	} else if len(h.CapDrop) > 0 {
+		dropped := capabilityNames(h.CapDrop)
+		caps = slices.DeleteFunc(caps, func(c string) bool {
+			return slices.Contains(dropped, c) && !slices.Contains(h.CapAdd, c)
+		})
 	}
 	for _, c := range h.CapAdd {
 		if !slices.Contains(defaultContainerCapabilities, c) && !slices.Contains(caps, c) {

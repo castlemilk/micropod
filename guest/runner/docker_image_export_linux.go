@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -98,7 +99,11 @@ func (s *dockerEngine) exportDigestImages(w http.ResponseWriter, r *http.Request
 		return err
 	}
 	response := &dockerImageExportWriter{ResponseWriter: w}
-	options = append(options, archive.WithPlatform(platforms.Ordered(ocispec.Platform{OS: "linux", Architecture: "arm64"})),
+	options = append(options,
+		archive.WithPlatform(platforms.Ordered(
+			ocispec.Platform{OS: "linux", Architecture: "arm64"},
+			ocispec.Platform{OS: "linux", Architecture: "amd64"},
+		)),
 		archive.WithSkipNonDistributableBlobs())
 	// The archive library skips roots on Info errors when copying source
 	// labels. Pass only the read interface so missing content fails the save.
@@ -158,6 +163,15 @@ func (s *dockerEngine) imageExportOptions(ctx context.Context, refs []string, le
 			(!containerdimages.IsManifestType(desc.MediaType) && !containerdimages.IsIndexType(desc.MediaType)) {
 			return nil, fail(http.StatusConflict, "image export target is not a valid manifest or index")
 		}
+		// Resolve a multi-platform index directly to its locally held single-platform
+		// manifest (preferring linux/arm64, falling back to linux/amd64) so the saved
+		// index.json names only the manifest the archive holds (matching dockerd and
+		// avoiding any post-hoc tar rewrite pass).
+		if containerdimages.IsIndexType(desc.MediaType) {
+			if single, ok := s.resolveSinglePlatformManifest(storeCtx, desc); ok {
+				desc = single
+			}
+		}
 		if !leased[desc.Digest.String()] {
 			info, err := s.node.content.Info(storeCtx, &contentapi.InfoRequest{Digest: desc.Digest.String()})
 			if err != nil {
@@ -184,6 +198,45 @@ func (s *dockerEngine) imageExportOptions(ctx context.Context, refs []string, le
 		}
 	}
 	return options, nil
+}
+
+// resolveSinglePlatformManifest resolves an image index to a locally present
+// single-platform manifest (linux/arm64 preferred, then linux/amd64) so
+// `archive.Export` emits a self-contained single-platform archive directly.
+func (s *dockerEngine) resolveSinglePlatformManifest(ctx context.Context, indexDesc ocispec.Descriptor) (ocispec.Descriptor, bool) {
+	if indexDesc.Size <= 0 || indexDesc.Size > registryManifestLimit {
+		return ocispec.Descriptor{}, false
+	}
+	ra, err := s.exportContentProvider().ReaderAt(ctx, indexDesc)
+	if err != nil {
+		return ocispec.Descriptor{}, false
+	}
+	raw := make([]byte, indexDesc.Size)
+	_, readErr := ra.ReadAt(raw, 0)
+	_ = ra.Close()
+	if readErr != nil && readErr != io.EOF {
+		return ocispec.Descriptor{}, false
+	}
+	var idx ocispec.Index
+	if json.Unmarshal(raw, &idx) != nil || len(idx.Manifests) == 0 {
+		return ocispec.Descriptor{}, false
+	}
+	for _, wantArch := range []string{"arm64", "amd64"} {
+		for _, m := range idx.Manifests {
+			if !containerdimages.IsManifestType(m.MediaType) || m.Platform == nil {
+				continue
+			}
+			if m.Platform.OS != "linux" || m.Platform.Architecture != wantArch {
+				continue
+			}
+			if _, err := s.node.content.Info(ctx, &contentapi.InfoRequest{Digest: m.Digest.String()}); err == nil {
+				resolved := m
+				resolved.Annotations = maps.Clone(indexDesc.Annotations)
+				return resolved, true
+			}
+		}
+	}
+	return ocispec.Descriptor{}, false
 }
 
 func (n node) imageExportRecord(ctx context.Context, raw string) (*images.Image, string, error) {

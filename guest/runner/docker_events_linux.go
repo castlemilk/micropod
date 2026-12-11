@@ -69,6 +69,14 @@ func matchesDockerEvent(event dockerEvent, filters map[string][]string) bool {
 					matched = slices.Contains(values, reference.FamiliarName(image))
 				}
 			}
+		case "network":
+			matched = event.Type == "network" && slices.ContainsFunc(values, func(value string) bool {
+				return strings.HasPrefix(event.Actor.ID, value) || event.Actor.Attributes["name"] == value
+			})
+		case "volume":
+			matched = event.Type == "volume" && slices.ContainsFunc(values, func(value string) bool {
+				return event.Actor.ID == value || event.Actor.Attributes["name"] == value
+			})
 		case "label":
 			matched = matchesLabels(event.Actor.Attributes, values)
 		}
@@ -95,5 +103,39 @@ func (s *dockerEngine) containerEvent(c *dockerContainer, action string, attribu
 		Type: "container", Action: action, Scope: "local",
 		Actor:  dockerEventActor{ID: c.ID, Attributes: attrs},
 		Status: action, ID: c.ID, From: c.Config.Image, family: c.family(),
+	})
+}
+
+func (s *dockerEngine) networkEvent(n *workerNetwork, action string, extra map[string]string) {
+	if n == nil {
+		return
+	}
+	attrs := map[string]string{"name": n.Name, "type": n.Driver}
+	for k, v := range extra {
+		attrs[k] = v
+	}
+	s.events.publish(dockerEvent{
+		Type: "network", Action: action, Scope: "local",
+		Actor:  dockerEventActor{ID: n.ID, Attributes: attrs},
+		family: n.CreatedBy,
+	})
+}
+
+func (s *dockerEngine) volumeEvent(name, action, driver, family string) {
+	if driver == "" {
+		driver = "local"
+	}
+	s.events.publish(dockerEvent{
+		Type: "volume", Action: action, Scope: "local",
+		Actor:  dockerEventActor{ID: name, Attributes: map[string]string{"driver": driver, "name": name}},
+		family: family,
+	})
+}
+
+func (s *dockerEngine) imageEvent(name, action, family string) {
+	s.events.publish(dockerEvent{
+		Type: "image", Action: action, Scope: "local",
+		Actor:  dockerEventActor{ID: name, Attributes: map[string]string{"name": name}},
+		Status: action, ID: name, family: family,
 	})
 }

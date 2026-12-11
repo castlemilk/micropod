@@ -81,8 +81,14 @@ func (c dockerLogConfig) withDefault() dockerLogConfig {
 }
 
 func (c dockerLogConfig) validate() error {
+	if c.Type == "none" {
+		if len(c.Config) > 0 {
+			return errors.New("log driver \"none\" does not accept log options")
+		}
+		return nil
+	}
 	if c.Type != dockerDefaultLogDriver {
-		return fmt.Errorf("Docker log driver %q is unsupported. Use json-file", c.Type)
+		return fmt.Errorf("Docker log driver %q is unsupported. Use json-file or none", c.Type)
 	}
 	for key, val := range c.Config {
 		switch key {
@@ -199,6 +205,10 @@ func (s *dockerEngine) appendDockerOutput(c *dockerContainer, f dockerOutputFile
 		mu.Lock()
 		times.close()
 		mu.Unlock()
+		if c.Config.HostConfig.LogConfig.Type == "none" {
+			_ = f.Truncate(0)
+			return 0, false
+		}
 		if c.Config.HostConfig.AutoRemove || offset == initialOffset {
 			return 0, false
 		}

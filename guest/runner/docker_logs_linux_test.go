@@ -24,8 +24,11 @@ func TestDockerLoggingDriverRejectsUnsupportedOptions(t *testing.T) {
 			t.Fatalf("invalid default %v: %v", cfg.HostConfig.LogConfig, err)
 		}
 	}
+	if cfg, err := parseDockerConfig([]byte(`{"Image":"a","HostConfig":{"LogConfig":{"Type":"none"}}}`)); err != nil || cfg.HostConfig.LogConfig.Type != "none" {
+		t.Fatalf("none log driver failed: %+v err=%v", cfg.HostConfig.LogConfig, err)
+	}
 	for _, tc := range []struct{ input, want string }{
-		{`{"Type":"none"}`, `driver "none"`},
+		{`{"Type":"none","Config":{"max-size":"1m"}}`, `does not accept log options`},
 		{`{"Type":"local"}`, `driver "local"`},
 		{`{"Type":"json-file","Config":{"max-size":"bogus"}}`, `log option "max-size"`},
 		{`{"Type":"json-file","Config":{"max-file":"0"}}`, `log option "max-file"`},

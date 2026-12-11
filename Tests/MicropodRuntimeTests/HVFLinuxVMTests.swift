@@ -23,6 +23,34 @@ struct HVFLinuxVMTests {
         #expect(sig.count == 9)
         #expect(sig[0] == 0x05)
         #expect(Array(sig[5..<9]) == [0, 0, 0, 9])
+
+        let ping = HVFVsockExecClient.encodeFrame(type: HVFVsockExecClient.framePing)
+        #expect(ping.count == 5)
+        #expect(ping[0] == 0x06)
+        #expect(Array(ping[1..<5]) == [0, 0, 0, 0])
+    }
+
+    @Test("HVFSandboxVM encodes inline spec as base64url and parses numeric OCI users")
+    func inlineSpecAndUserParsing() throws {
+        let spec = HVFSandboxVM.SpecPayload(
+            hostname: "sbx",
+            network: false,
+            dns: [],
+            tmpfsTmp: true,
+            tmpSizeMiB: 0,
+            fastPoweroff: true,
+            shares: [.init(tag: "sbx-0", target: "/work", readOnly: true)]
+        )
+        let encoded = try #require(try HVFSandboxVM.encodeInlineSpec(spec))
+        #expect(!encoded.contains("+"))
+        #expect(!encoded.contains("/"))
+        #expect(!encoded.contains("="))
+        #expect(try HVFSandboxVM.encodeInlineSpec(spec, maxEncodedBytes: 10) == nil)
+
+        #expect(HVFSandboxVM.parseNumericUser(nil) == (0, 0))
+        #expect(HVFSandboxVM.parseNumericUser("1000") == (1000, 1000))
+        #expect(HVFSandboxVM.parseNumericUser("1000:2000") == (1000, 2000))
+        #expect(HVFSandboxVM.parseNumericUser("nobody") == (0, 0))
     }
 
     @Test("HVFSandboxVM routes compatible runs to HVF and falls back to VZ for VZ-only options")

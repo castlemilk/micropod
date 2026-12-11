@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -290,43 +291,54 @@ func (s *dockerEngine) dockerExecProcessSpec(ctx context.Context, e *dockerExec,
 	if err := e.checkWorkingDir(); err != nil {
 		return nil, err
 	}
-	res, err := s.node.containers.Get(ctx, &containers.GetContainerRequest{ID: e.target})
-	if err != nil {
-		return nil, fmt.Errorf("read containerd exec spec: %w", err)
+	var base map[string]json.RawMessage
+	if cached, ok := s.execSpecCache.Load(e.target); ok {
+		base = cached.(map[string]json.RawMessage)
+	} else {
+		res, err := s.node.containers.Get(ctx, &containers.GetContainerRequest{ID: e.target})
+		if err != nil {
+			return nil, fmt.Errorf("read containerd exec spec: %w", err)
+		}
+		record := res.GetContainer()
+		if record.GetID() != e.target || record.GetSpec().GetTypeUrl() != dockerExecSpecType {
+			return nil, errors.New("invalid OCI spec for exec target")
+		}
+		var spec struct {
+			Process map[string]json.RawMessage
+		}
+		if err := json.Unmarshal(record.Spec.Value, &spec); err != nil || spec.Process == nil {
+			return nil, errors.New("invalid OCI process spec for exec target")
+		}
+		base = spec.Process
+		s.execSpecCache.Store(e.target, base)
 	}
-	record := res.GetContainer()
-	if record.GetID() != e.target || record.GetSpec().GetTypeUrl() != dockerExecSpecType {
-		return nil, errors.New("invalid OCI spec for exec target")
-	}
-	var spec struct {
-		Process map[string]json.RawMessage
-	}
-	if err := json.Unmarshal(record.Spec.Value, &spec); err != nil || spec.Process == nil {
-		return nil, errors.New("invalid OCI process spec for exec target")
-	}
+	// Clone the cached map (shallow copy of keys/RawMessage slices; overrides replace
+	// entries rather than mutating underlying slices).
+	proc := make(map[string]json.RawMessage, len(base)+4)
+	maps.Copy(proc, base)
 	// Retain the container's user, cwd, capabilities, security settings, and
 	// any process fields added by the runtime spec.
 	args, err := json.Marshal(e.cmd)
 	if err != nil {
 		return nil, err
 	}
-	spec.Process["args"] = args
-	delete(spec.Process, "commandLine")
-	delete(spec.Process, "consoleSize")
-	spec.Process["terminal"] = json.RawMessage("false")
+	proc["args"] = args
+	delete(proc, "commandLine")
+	delete(proc, "consoleSize")
+	proc["terminal"] = json.RawMessage("false")
 	if e.tty {
-		spec.Process["terminal"] = json.RawMessage("true")
+		proc["terminal"] = json.RawMessage("true")
 		if size == nil {
 			size = e.size
 		}
 		if len(size) == 2 {
-			spec.Process["consoleSize"] = fmt.Appendf(nil, `{"height":%d,"width":%d}`, size[0], size[1])
+			proc["consoleSize"] = fmt.Appendf(nil, `{"height":%d,"width":%d}`, size[0], size[1])
 		}
 	}
-	if err := e.applyProcessOverrides(spec.Process); err != nil {
+	if err := e.applyProcessOverrides(proc); err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(spec.Process)
+	raw, err := json.Marshal(proc)
 	if err != nil {
 		return nil, err
 	}

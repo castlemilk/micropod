@@ -274,8 +274,10 @@ public enum SandboxVM {
             rootfsPath = try await ciWorker.openDisk(image: image, bytes: diskBytes, progress: progress)
         } else {
             let baseDisk: URL
-            (baseDisk, imageRef, diskBytes) = try await resolveBase(options, store: store, progress: progress)
-            image = try await store.get(reference: imageRef)
+            let resolvedImage: Containerization.Image?
+            (baseDisk, imageRef, diskBytes, resolvedImage) = try await resolveBase(
+                options, store: store, progress: progress)
+            image = if let resolvedImage { resolvedImage } else { try await store.get(reference: imageRef) }
             trace.mark("resolve")
             rootfsPath = runDir.appendingPathComponent("rootfs.ext4")
             try clone(baseDisk, to: rootfsPath)
@@ -808,14 +810,14 @@ public enum SandboxVM {
 
     // MARK: - Base disks
 
-    /// (base disk to clone, image reference for config, disk size).
+    /// (base disk to clone, image reference for config, disk size, already-resolved image when `.image`).
     static func resolveBase(
         _ options: Options, store: ImageStore, progress: @Sendable (String) -> Void
-    ) async throws -> (URL, String, UInt64) {
+    ) async throws -> (URL, String, UInt64, Containerization.Image?) {
         switch options.base {
         case .checkpoint(let name):
             let meta = try loadCheckpoint(name)
-            return (checkpointsDir.appendingPathComponent("\(name).ext4"), meta.image, meta.diskBytes)
+            return (checkpointsDir.appendingPathComponent("\(name).ext4"), meta.image, meta.diskBytes, nil)
         case .image(let raw):
             let ref = try normalize(raw)
             let image = try await store.get(reference: ref, pull: true)
@@ -838,7 +840,7 @@ public enum SandboxVM {
                     throw MicropodError.message("caching rootfs: \(String(cString: strerror(errno)))")
                 }
             }
-            return (base, ref, options.diskBytes)
+            return (base, ref, options.diskBytes, image)
         }
     }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,16 +53,23 @@ func filteredArchive(dst io.Writer, filter func(dst io.Writer, src io.Reader) er
 func onePlatformArchive(dst io.Writer, src io.Reader, platform string) error {
 	goos, arch, _ := strings.Cut(platform, "/")
 	tr := tar.NewReader(src)
-	tw := tar.NewWriter(dst)
+	bw := bufio.NewWriterSize(dst, 256<<10)
+	tw := tar.NewWriter(bw)
+	copyBufPtr := archiveCopyBufPool.Get().(*[]byte)
+	defer archiveCopyBufPool.Put(copyBufPtr)
+	copyBuf := *copyBufPtr
 	present := map[string]bool{}
 	indexes := map[string]ocispec.Index{}
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			if _, err := io.Copy(io.Discard, src); err != nil {
+			if _, err := io.CopyBuffer(io.Discard, src, copyBuf); err != nil {
 				return err
 			}
-			return tw.Close()
+			if err := tw.Close(); err != nil {
+				return err
+			}
+			return bw.Flush()
 		}
 		if err != nil {
 			return fmt.Errorf("read the exported image archive: %w", err)
@@ -90,7 +98,7 @@ func onePlatformArchive(dst io.Writer, src io.Reader, platform string) error {
 		}
 		parts := strings.Split(name, "/")
 		if !regular || len(parts) != 3 || parts[0] != "blobs" {
-			if _, err := io.Copy(tw, tr); err != nil {
+			if _, err := io.CopyBuffer(tw, tr, copyBuf); err != nil {
 				return err
 			}
 			continue
@@ -98,7 +106,7 @@ func onePlatformArchive(dst io.Writer, src io.Reader, platform string) error {
 		digest := parts[1] + ":" + parts[2]
 		present[digest] = true
 		if hdr.Size > registryManifestLimit {
-			if _, err := io.Copy(tw, tr); err != nil {
+			if _, err := io.CopyBuffer(tw, tr, copyBuf); err != nil {
 				return err
 			}
 			continue

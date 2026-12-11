@@ -282,4 +282,12 @@ func TestPublishAllPortsUsesImageDefaults(t *testing.T) {
 	if ports, err := config.requestedPorts(); err != nil || len(ports) != 0 {
 		t.Fatalf("implicit offline publication returned %v, %v", ports, err)
 	}
+	// Wildcard 0.0.0.0 (used by stock `kind` extraPortMappings) is accepted
+	// and maps to loopback; explicit non-loopback LAN IPs remain refused.
+	if n, err := requestedPort(portBinding{HostIP: "0.0.0.0", HostPort: "8080"}); err != nil || n != 8080 {
+		t.Fatalf("wildcard 0.0.0.0 binding returned (%d, %v), want (8080, nil)", n, err)
+	}
+	if _, err := requestedPort(portBinding{HostIP: "192.0.2.1", HostPort: "8080"}); err == nil {
+		t.Fatal("non-loopback LAN HostIP 192.0.2.1 was accepted, want error")
+	}
 }

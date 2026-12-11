@@ -79,8 +79,8 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 	if strings.HasPrefix(path, "v1.") {
 		v, rest, _ := strings.Cut(path, "/")
 		minor, e := strconv.Atoi(strings.TrimPrefix(v, "v1."))
-		if e != nil || minor < 44 || minor > 47 {
-			return fail(400, "supported Docker API versions are 1.44 through "+dockerAPI)
+		if e != nil || minor < 41 || minor > 49 {
+			return fail(400, "supported Docker API versions are 1.41 through 1.49")
 		}
 		path = rest
 	}
@@ -113,7 +113,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		}
 		return nil
 	case path == "version" && method == "GET":
-		writeJSON(w, 200, map[string]any{"Version": "micropod", "ApiVersion": dockerAPI, "MinAPIVersion": "1.44", "Os": "linux", "Arch": "arm64", "Platform": map[string]string{"Name": "Micropod"}, "GitCommit": engineCommit, "MicropodCapabilities": s.socketCapabilities(r.Context(), engineCapabilities(s.buildkitSocket != ""))})
+		writeJSON(w, 200, map[string]any{"Version": "micropod", "ApiVersion": dockerAPI, "MinAPIVersion": "1.41", "Os": "linux", "Arch": "arm64", "Platform": map[string]string{"Name": "Micropod"}, "GitCommit": engineCommit, "MicropodCapabilities": s.socketCapabilities(r.Context(), engineCapabilities(s.buildkitSocket != ""))})
 		return nil
 	case path == "events" && method == "GET":
 		return s.serveEvents(w, r)
@@ -292,9 +292,21 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		case "GET archive", "HEAD archive", "PUT archive":
 			return s.serveArchive(w, r, c)
 		case "GET json":
+			wantSize := truth(r.URL.Query().Get("size"))
 			s.mu.Lock()
 			v := s.inspectDockerContainer(c)
+			var sizeRows []dockerContainerListRow
+			var sizeLayers map[string]string
+			if wantSize {
+				sizeRows = []dockerContainerListRow{{ID: c.ID, ImageID: c.ImageID}}
+				sizeLayers = map[string]string{c.ID: c.writableLayer()}
+			}
 			s.mu.Unlock()
+			if wantSize {
+				s.containerListSizes(r.Context(), sizeRows, sizeLayers)
+				v["SizeRw"] = sizeRows[0].SizeRw
+				v["SizeRootFs"] = sizeRows[0].SizeRootFs
+			}
 			writeJSON(w, 200, v)
 			return nil
 		case "POST start", "POST stop", "POST kill", "POST restart", "DELETE ":
@@ -388,6 +400,10 @@ func dockerFilterValues(raw string, setKeys, allowed []string) (map[string][]str
 	return out, nil
 }
 
+type dockerContainerListHostConfig struct {
+	NetworkMode string
+}
+
 type dockerContainerListRow struct {
 	ID              string `json:"Id"`
 	Names           []string
@@ -400,6 +416,7 @@ type dockerContainerListRow struct {
 	Labels          map[string]string
 	Ports           []dockerSummaryPort
 	Mounts          []map[string]any
+	HostConfig      dockerContainerListHostConfig
 	NetworkSettings dockerNetworkSettings
 	// With `size` (`docker ps -s`): containerListSizes. /system/df's rows
 	// carry their own, always present.
@@ -417,6 +434,7 @@ func (s *dockerEngine) containerListRowLocked(c *dockerContainer) dockerContaine
 		Command: strings.Join(append(append([]string{}, c.Config.Entrypoint...), c.Config.Cmd...), " "),
 		Created: c.Created.Unix(), State: status, Status: c.dockerListStatus(time.Now()), Labels: c.Config.Labels,
 		Ports: c.effectivePorts().summary(), Mounts: c.mountList(), created: c.Created,
+		HostConfig:      dockerContainerListHostConfig{NetworkMode: networkName(c.Config.HostConfig.NetworkMode)},
 		NetworkSettings: dockerNetworkSettings{Networks: s.dockerContainerNetworks(c)},
 	}
 }
@@ -599,7 +617,7 @@ func (s *dockerEngine) wait(w http.ResponseWriter, r *http.Request, c *dockerCon
 		return fail(400, "invalid wait condition")
 	}
 	s.mu.Lock()
-	ready := c.removed || c.Phase == "dead" || (condition != "removed" && condition != "next-exit" && !c.busy())
+	ready := c.removed || c.Phase == "dead" || (condition != "removed" && condition != "next-exit" && !c.busy() && c.restartPending == nil)
 	result := c.waitStatus()
 	var pending *dockerExitReceipt
 	if !ready && condition != "removed" {
@@ -863,6 +881,7 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		if err := imageSync.Sync(); err != nil {
 			return err
 		}
+		s.imageEvent(ref, "pull", viewerOf(r.Context()))
 		writeJSON(w, 200, map[string]string{"status": "Downloaded " + ref})
 		return nil
 	case r.Method == "DELETE":

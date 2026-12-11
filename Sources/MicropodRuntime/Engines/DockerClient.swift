@@ -116,6 +116,11 @@ public struct DockerClient: Sendable {
         timeout: Duration = .seconds(120), detachedExec: Bool
     ) async throws -> Response {
         let payload = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        if !detachedExec, case .unix(let socketPath) = endpoint {
+            return try await pooledUnixRequest(
+                socketPath: socketPath, method: method, path: path, query: query,
+                payload: payload, timeout: timeout)
+        }
         return try await withRequestSocket(method, path, query: query, length: payload?.count, timeout: timeout) {
             socket, head in
             try socket.write(head + (payload ?? Data()))
@@ -139,6 +144,88 @@ public struct DockerClient: Sendable {
             let body = noBody || (detachedExec && successful) ? Data() : try reader.readBody(headers: headers)
             if status == 400 { negotiation?.invalidate() }
             return Response(status: status, body: body)
+        }
+    }
+
+    /// Executes a standard HTTP/1.1 request over a pooled keep-alive Unix domain
+    /// socket (reusing the underlying vsock stream across sequential/concurrent
+    /// Docker API calls, with transparent one-shot reconnect on a stale pooled fd).
+    private func pooledUnixRequest(
+        socketPath: String, method: String, path: String, query: [String: String],
+        payload: Data?, timeout: Duration
+    ) async throws -> Response {
+        try Task.checkCancellation()
+        let box = SocketBox()
+        let traceparent = RuntimeTraceContext.traceparent
+        let endpoint = self.endpoint
+        let negotiation = self.negotiation
+        let apiVersion = self.apiVersion
+        return try await withTaskCancellationHandler {
+            let value = try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Response, Error>) in
+                DispatchQueue.global().async {
+                    let result = Result<Response, Error> {
+                        try box.checkCancellation()
+                        let version = try negotiation?.version(endpoint, cancellation: box) ?? apiVersion
+                        let headStr = Self.head(
+                            method, path, query: query, bodyLength: payload?.count,
+                            apiVersion: version, upgrade: false, keepAlive: true, traceparent: traceparent)
+                        var wire = Data(headStr.utf8)
+                        if let payload { wire.append(payload) }
+
+                        for attempt in 0..<2 {
+                            try box.checkCancellation()
+                            let pooled = attempt == 0 ? DockerUnixSocketPool.shared.checkout(path: socketPath) : nil
+                            let socket: Socket
+                            if let pooled {
+                                pooled.setTimeout(timeout)
+                                socket = pooled
+                            } else {
+                                socket = try Socket.connect(endpoint, timeout: timeout, cancellation: box)
+                            }
+                            box.set(socket)
+                            do {
+                                try box.checkCancellation()
+                                try socket.write(wire)
+                                var reader = HTTPReader(socket: socket)
+                                let (status, headers) = try reader.readHead()
+                                let noBody = method.uppercased() == "HEAD" || status == 204 || status == 304
+                                let body = noBody ? Data() : try reader.readBody(headers: headers)
+                                if status == 400 { negotiation?.invalidate() }
+                                let serverClosing = headers["connection"]?.lowercased().contains("close") == true
+                                let delimited =
+                                    noBody
+                                    || headers["content-length"] != nil
+                                    || headers["transfer-encoding"]?.lowercased().contains("chunked") == true
+                                if !box.cancelled && !serverClosing && delimited && reader.canReuseConnection {
+                                    if let reusable = box.releaseForPool() {
+                                        DockerUnixSocketPool.shared.checkin(path: socketPath, socket: reusable)
+                                    }
+                                } else {
+                                    box.close()
+                                }
+                                return Response(status: status, body: body)
+                            } catch {
+                                box.close()
+                                if pooled != nil && !box.cancelled {
+                                    continue
+                                }
+                                throw error
+                            }
+                        }
+                        throw MicropodError.message("unavailable: docker: exhausted connection attempts")
+                    }
+                    if box.cancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        continuation.resume(with: result)
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            return value
+        } onCancel: {
+            box.cancel()
         }
     }
 
@@ -325,7 +412,8 @@ public struct DockerClient: Sendable {
 
     static func head(
         _ method: String, _ path: String, query: [String: String], bodyLength: Int?,
-        apiVersion: String = defaultAPIVersion, upgrade: Bool = false, traceparent: String? = nil
+        apiVersion: String = defaultAPIVersion, upgrade: Bool = false, keepAlive: Bool = false,
+        traceparent: String? = nil
     ) -> String {
         var target = apiVersion.isEmpty ? path : "/\(apiVersion)\(path)"
         if !query.isEmpty {
@@ -334,7 +422,13 @@ public struct DockerClient: Sendable {
             target += "?" + (comps.percentEncodedQuery ?? "")
         }
         var head = "\(method) \(target) HTTP/1.1\r\nHost: docker\r\nUser-Agent: micropod\r\n"
-        head += upgrade ? "Connection: Upgrade\r\nUpgrade: tcp\r\n" : "Connection: close\r\n"
+        if upgrade {
+            head += "Connection: Upgrade\r\nUpgrade: tcp\r\n"
+        } else if keepAlive {
+            head += "Connection: keep-alive\r\n"
+        } else {
+            head += "Connection: close\r\n"
+        }
         if let traceparent = RuntimeTraceContext.validated(traceparent) {
             head += "traceparent: \(traceparent)\r\n"
         }
@@ -434,6 +528,68 @@ final class SocketBox: @unchecked Sendable {
             socket = nil
         }
     }
+
+    func releaseForPool() -> Socket? {
+        lock.withLock {
+            guard !didCancel, let s = socket else { return nil }
+            socket = nil
+            return s
+        }
+    }
+}
+
+/// Bounded HTTP/1.1 keep-alive connection pool for Unix domain Docker sockets.
+final class DockerUnixSocketPool: @unchecked Sendable {
+    static let shared = DockerUnixSocketPool()
+    private static let maxIdlePerPath = 8
+    private static let idleTTL: Duration = .seconds(15)
+
+    private struct Entry {
+        let socket: Socket
+        let storedAt: ContinuousClock.Instant
+    }
+
+    private let lock = NSLock()
+    private var idle: [String: [Entry]] = [:]
+
+    func checkout(path: String) -> Socket? {
+        let now = ContinuousClock.now
+        var stale: [Socket] = []
+        let chosen: Socket? = lock.withLock {
+            guard var list = idle[path], !list.isEmpty else { return nil }
+            var found: Socket?
+            while let entry = list.popLast() {
+                if now - entry.storedAt > Self.idleTTL || !entry.socket.isHealthyIdle() {
+                    stale.append(entry.socket)
+                    continue
+                }
+                found = entry.socket
+                break
+            }
+            if list.isEmpty {
+                idle.removeValue(forKey: path)
+            } else {
+                idle[path] = list
+            }
+            return found
+        }
+        for s in stale { s.close() }
+        return chosen
+    }
+
+    func checkin(path: String, socket: Socket) {
+        let now = ContinuousClock.now
+        var toClose: Socket?
+        lock.withLock {
+            var list = idle[path] ?? []
+            if list.count >= Self.maxIdlePerPath {
+                toClose = list.removeFirst().socket
+            }
+            list.append(Entry(socket: socket, storedAt: now))
+            idle[path] = list
+        }
+        toClose?.close()
+    }
 }
 
 final class Socket: @unchecked Sendable {
@@ -477,17 +633,38 @@ final class Socket: @unchecked Sendable {
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         if case .unix = endpoint {
-            // Raise macOS AF_UNIX socket buffers from the 8 KiB default to 256 KiB
-            // to avoid tiny chunk fragmentation over vsock/Docker API streams.
-            var bufSize: Int32 = 256 * 1024
-            setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
-            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+            // Raise macOS AF_UNIX socket buffers from the 8 KiB default to 512 KiB
+            // (falling back to 256 KiB) to avoid chunk fragmentation over vsock streams.
+            var bufSize: Int32 = 512 * 1024
+            var fallback: Int32 = 256 * 1024
+            if setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size)) != 0 {
+                setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &fallback, socklen_t(MemoryLayout<Int32>.size))
+            }
+            if setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size)) != 0 {
+                setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &fallback, socklen_t(MemoryLayout<Int32>.size))
+            }
         }
         if let timeout {
             var tv = timeval(tv_sec: Int(timeout.components.seconds), tv_usec: 0)
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         }
         return Socket(fd: fd)
+    }
+
+    func setTimeout(_ timeout: Duration?) {
+        var tv = timeval(
+            tv_sec: timeout.map { Int($0.components.seconds) } ?? 0,
+            tv_usec: 0
+        )
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    }
+
+    /// Zero-wait health check for an idle keep-alive socket: returns true iff no
+    /// EOF/HUP/ERR or unexpected unread bytes are pending.
+    func isHealthyIdle() -> Bool {
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0)
+        let rc = Darwin.poll(&pfd, 1, 0)
+        return rc == 0
     }
 
     static func posix(_ what: String) -> MicropodError {
@@ -552,6 +729,7 @@ struct HTTPReader {
     }
 
     private var availableCount: Int { buffer.count - readOffset }
+    var canReuseConnection: Bool { !eof && availableCount == 0 }
 
     private mutating func compactIfNeeded() {
         if readOffset == buffer.count {

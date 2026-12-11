@@ -34,7 +34,10 @@ func tcpPort(key string) (uint16, error) {
 	return uint16(n), nil
 }
 func requestedPort(b portBinding) (uint16, error) {
-	if b.HostIP != "" && b.HostIP != "127.0.0.1" {
+	// Accept wildcard 0.0.0.0 (used by stock `kind` extraPortMappings and
+	// `docker run -p 0.0.0.0:PORT:PORT`) while always binding the Mac's
+	// loopback address 127.0.0.1 so containers are never exposed on the LAN.
+	if b.HostIP != "" && b.HostIP != "127.0.0.1" && b.HostIP != "0.0.0.0" {
 		return 0, errors.New("published ports bind the Mac loopback address 127.0.0.1")
 	}
 	if b.HostPort == "" {

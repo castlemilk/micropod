@@ -156,10 +156,18 @@ func (s *dockerEngine) exec(w http.ResponseWriter, r *http.Request, path string)
 			s.mu.Unlock()
 			return err
 		}
+		execUserStr := ""
+		if e.user != nil {
+			execUserStr = strconv.FormatUint(uint64(e.user.UID), 10) + ":" + strconv.FormatUint(uint64(e.user.GID), 10)
+		}
 		v := map[string]any{
 			"ID": id, "ContainerID": e.container.ID, "Running": e.running, "ExitCode": e.exit, "Pid": e.pid,
+			"CanRemove": false,
 			"OpenStdin": e.stdin, "OpenStdout": e.stdout, "OpenStderr": e.stderr,
-			"ProcessConfig": map[string]any{"entrypoint": e.cmd[0], "arguments": e.cmd[1:], "tty": e.tty},
+			"ProcessConfig": map[string]any{
+				"entrypoint": e.cmd[0], "arguments": e.cmd[1:], "tty": e.tty,
+				"privileged": e.privileged, "user": execUserStr,
+			},
 		}
 		s.mu.Unlock()
 		writeJSON(w, 200, v)
@@ -295,7 +303,7 @@ func (s *dockerEngine) resizeExec(r *http.Request, id string, e *dockerExec) err
 	q := r.URL.Query()
 	h, hErr := strconv.ParseUint(q.Get("h"), 10, 16)
 	w, wErr := strconv.ParseUint(q.Get("w"), 10, 16)
-	if hErr != nil || wErr != nil {
+	if hErr != nil || wErr != nil || h == 0 || w == 0 {
 		return fail(400, "invalid exec resize dimensions")
 	}
 	if !e.tty {

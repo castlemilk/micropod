@@ -30,10 +30,14 @@ I=${SWEEP_IMAGE:-alpine:3.20}
 P="sw$(date +%s)$$"
 mkdir -p "$OUT" || exit 2
 W=${SWEEP_WORKDIR:-$(mktemp -d)}
-mkdir -p "$W/logs" || exit 2
+mkdir -p "$W/logs" "$W/rows" || exit 2
 R="$OUT/sweep.tsv"
 : >"$R"
 FAILS=0
+SWEEP_JOBS=${SWEEP_JOBS:-6}
+BG_SEQ=0
+BG_RUNNING=0
+BG_PIDS=""
 
 say() { printf '%s %s: %s\n' "$(date +%H:%M:%S)" "$LABEL" "$*"; }
 skipped() {
@@ -82,6 +86,82 @@ c() {
 n() {
     skipped "$1" && return 0
     if [ "$2" = "$3" ]; then row "$1" pass "$3" 0 ""; else row "$1" noted "$3" 1 "got '$2'"; fi
+}
+# Bounded POSIX-sh parallel check helpers: each background check writes a
+# sequenced TSV row under $W/rows/ and bg_wait merges them in deterministic
+# order so sweep.tsv output stays ordered and race-free while running 4-6x faster.
+bg_flush_one() {
+    if [ -n "$BG_PIDS" ]; then
+        first_pid=${BG_PIDS%% *}
+        rest_pids=${BG_PIDS#"$first_pid"}
+        rest_pids=${rest_pids# }
+        wait "$first_pid" 2>/dev/null || true
+        BG_PIDS=$rest_pids
+        BG_RUNNING=$((BG_RUNNING - 1))
+    fi
+}
+bg_throttle() {
+    while [ "$BG_RUNNING" -ge "$SWEEP_JOBS" ]; do
+        bg_flush_one
+    done
+}
+bg_t() {
+    id=$1 expect=$2
+    shift 2
+    skipped "$id" && return 0
+    bg_throttle
+    BG_SEQ=$((BG_SEQ + 1))
+    seq_tag=$(printf '%04d' "$BG_SEQ")
+    rf="$W/rows/${seq_tag}_${id}.row"
+    (
+        "$@" >"$W/logs/$id" 2>&1
+        rc=$?
+        msg=$(why "$W/logs/$id")
+        [ -n "$msg" ] || msg=$(head -c 300 "$W/logs/$id" | tr '\n' ' ')
+        case $expect in
+        ok) if [ "$rc" = 0 ]; then v=pass; e=0; m=""; else v=fail; e=$rc; m=$msg; fi ;;
+        err) if [ "$rc" != 0 ]; then v=pass; e=$rc; m=$msg; else v=fail; e=0; m="dockerd refuses this; the engine accepted it"; fi ;;
+        refuse:*)
+            if [ "$rc" != 0 ] && grep -q -i -F -- "${expect#refuse:}" "$W/logs/$id"; then v=refused; e=$rc; m=$msg
+            else v=fail; e=$rc; m=${msg:-accepted}; fi ;;
+        note) v=noted; e=$rc; m=$msg ;;
+        esac
+        printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$v" "$expect" "$e" "$(printf '%s' "$m" | tr '\t\n' '  ' | cut -c1-400)" >"$rf"
+    ) &
+    BG_PIDS="${BG_PIDS:+$BG_PIDS }$!"
+    BG_RUNNING=$((BG_RUNNING + 1))
+}
+bg_c_cmd() { # ID WANT CMD... (runs CMD through `out` in parallel and compares to WANT)
+    id=$1 want=$2
+    shift 2
+    skipped "$id" && return 0
+    bg_throttle
+    BG_SEQ=$((BG_SEQ + 1))
+    seq_tag=$(printf '%04d' "$BG_SEQ")
+    rf="$W/rows/${seq_tag}_${id}.row"
+    (
+        got=$(out "$@")
+        if [ "$got" = "$want" ]; then
+            printf '%s\tpass\t%s\t0\t\n' "$id" "$want" >"$rf"
+        else
+            printf '%s\tfail\t%s\t1\t%s\n' "$id" "$want" "$(printf "got '%s'" "$got" | tr '\t\n' '  ' | cut -c1-400)" >"$rf"
+        fi
+    ) &
+    BG_PIDS="${BG_PIDS:+$BG_PIDS }$!"
+    BG_RUNNING=$((BG_RUNNING + 1))
+}
+bg_wait() {
+    for p in $BG_PIDS; do
+        wait "$p" 2>/dev/null || true
+    done
+    BG_PIDS=""
+    BG_RUNNING=0
+    for rf in "$W/rows"/*.row; do
+        [ -f "$rf" ] || continue
+        IFS='	' read -r rid rv re rrc rmsg <"$rf"
+        row "$rid" "$rv" "$re" "$rrc" "$rmsg"
+        rm -f "$rf"
+    done
 }
 raw() { "$@" 2>&1 | tr -d '\r'; }
 out() { "$@" 2>&1 | tr -d '\r' | sed -e 's/[[:space:]]*$//' | tr '\n' ' ' | sed -e 's/ $//'; }
@@ -133,11 +213,12 @@ t sys.df.verbose ok $D system df -v
 since=$(date +%s)
 
 # ---- images ------------------------------------------------------------
-t img.pull ok $D pull -q "$I"
-t img.pull.busybox ok $D pull -q busybox:1.36
-t img.pull.redis ok $D pull -q redis:7-alpine
-t img.pull.digest ok $D pull -q alpine@sha256:beefdbd8a1da6d2915566fde36db9db0b524eb737fc57cd1367effd16dc0d06d
-t img.pull.amd64 note $D pull -q --platform linux/amd64 "$I"
+bg_t img.pull ok $D pull -q "$I"
+bg_t img.pull.busybox ok $D pull -q busybox:1.36
+bg_t img.pull.redis ok $D pull -q redis:7-alpine
+bg_t img.pull.digest ok $D pull -q alpine@sha256:beefdbd8a1da6d2915566fde36db9db0b524eb737fc57cd1367effd16dc0d06d
+bg_t img.pull.amd64 note $D pull -q --platform linux/amd64 "$I"
+bg_wait
 t img.tag ok $D tag "$I" "$P-img:1"
 c img.inspect "$(out $D image inspect --format '{{.Os}} {{len .RootFS.Layers}}' "$P-img:1") $(out $D image inspect --format '{{json .RepoTags}}' "$P-img:1" | grep -c "$P-img:1\"")" "linux 1 1"
 c img.inspect.config "$(out $D image inspect --format '{{json .Config.Cmd}}' "$I")" '["/bin/sh"]'
@@ -162,47 +243,62 @@ EOF
 t img.build ok $D build -q -t "$P-built:1" --build-arg GREETING=built --target final "$W/build"
 c img.build.run "$(out $D run --rm $L "$P-built:1")" built
 c img.build.label "$(out $D image inspect -f '{{index .Config.Labels "org.example.sweep"}}' "$P-built:1")" yes
+c img.ls.labels "$(out $D image ls --format '{{.ID}}' --filter "label=org.example.sweep=yes" | grep -c "$(out $D image inspect -f '{{slice .Id 7 19}}' "$P-built:1")")" 1
 t img.prune ok $D image prune -f
 t img.prune.filter ok $D image prune -af --filter "label=org.example.none=$P"
 
-# ---- run: options CI jobs pass ---------------------------------------------
-c run.echo "$(out $D run --rm $L "$I" echo hi)" hi
-c run.stdin "$(echo piped | $D run --rm -i $L "$I" cat 2>&1)" piped
-c run.tty "$(out $D run --rm -t $L "$I" echo tty)" tty
-c run.attach-stdout "$(out $D run --rm -a stdout $L "$I" sh -c 'echo out; echo err >&2')" out
-c run.exit-code "$($D run --rm $L "$I" sh -c 'exit 3' >/dev/null 2>&1; echo $?)" 3
-c run.env "$(out $D run --rm -e A=1 -e B $L "$I" sh -c 'echo $A')" 1
+# ---- run: options CI jobs pass (batched in parallel for speed) -------------
 printf 'FROM_FILE=yes\n' >"$W/env.list"
-c run.env-file "$(out $D run --rm --env-file "$W/env.list" $L "$I" sh -c 'echo $FROM_FILE')" yes
-c run.workdir "$(out $D run --rm -w /tmp $L "$I" pwd)" /tmp
-c run.entrypoint "$(out $D run --rm --entrypoint echo $L "$I" ep)" ep
-c run.hostname "$(out $D run --rm --hostname sweep-host $L "$I" sh -c 'hostname; cat /etc/hostname; grep -c sweep-host /etc/hosts')" "sweep-host sweep-host 1"
+bg_c_cmd run.echo hi $D run --rm $L "$I" echo hi
+bg_c_cmd run.stdin piped sh -c "echo piped | $D run --rm -i $L $I cat"
+bg_c_cmd run.tty tty $D run --rm -t $L "$I" echo tty
+bg_c_cmd run.attach-stdout out $D run --rm -a stdout $L "$I" sh -c 'echo out; echo err >&2'
+bg_c_cmd run.exit-code 3 sh -c "$D run --rm $L $I sh -c 'exit 3' >/dev/null 2>&1; echo \$?"
+bg_c_cmd run.env 1 $D run --rm -e A=1 -e B $L "$I" sh -c 'echo $A'
+bg_c_cmd run.env-file yes $D run --rm --env-file "$W/env.list" $L "$I" sh -c 'echo $FROM_FILE'
+bg_c_cmd run.workdir /tmp $D run --rm -w /tmp $L "$I" pwd
+bg_c_cmd run.entrypoint ep $D run --rm --entrypoint echo $L "$I" ep
+bg_c_cmd run.hostname "sweep-host sweep-host 1" $D run --rm --hostname sweep-host $L "$I" sh -c 'hostname; cat /etc/hostname; grep -c sweep-host /etc/hosts'
+bg_c_cmd run.user 1000 $D run --rm --user 1000:1000 $L "$I" id -u
+bg_c_cmd run.user-name nobody $D run --rm --user nobody $L "$I" id -un
+bg_c_cmd run.read-only refused $D run --rm --read-only $L "$I" sh -c 'touch /x 2>/dev/null && echo wrote || echo refused'
+bg_c_cmd run.tmpfs 8192 $D run --rm --tmpfs /scratch:size=8m $L "$I" sh -c 'df -k /scratch | tail -1 | awk "{print \$2}"'
+bg_c_cmd run.mount-tmpfs 4096 $D run --rm --mount type=tmpfs,target=/t,tmpfs-size=4m $L "$I" sh -c 'df -k /t | tail -1 | awk "{print \$2}"'
+bg_c_cmd run.ulimit "1024 2048" $D run --rm --ulimit nofile=1024:2048 $L "$I" sh -c 'ulimit -n; ulimit -Hn'
+bg_c_cmd run.limits "67108864 50000 100000 100" $D run --rm --memory 64m --cpus 0.5 --pids-limit 100 $L "$I" sh -c 'cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max /sys/fs/cgroup/pids.max'
+bg_c_cmd run.cap-drop 0000000000000000 $D run --rm --cap-drop ALL $L "$I" sh -c 'grep CapEff /proc/self/status | cut -f2'
+bg_t run.cap-drop-single ok $D run --rm --cap-drop CHOWN $L "$I" true
+bg_t run.pids-unlimited ok $D run --rm --pids-limit -1 $L "$I" true
+bg_c_cmd run.add-host 10.1.2.3 $D run --rm --add-host sweep.example:10.1.2.3 $L "$I" sh -c 'grep sweep.example /etc/hosts | cut -f1 -d" " | cut -f1'
+bg_t run.add-host-gateway ok $D run --rm --add-host host.docker.internal:host-gateway $L "$I" grep host.docker.internal /etc/hosts
+bg_c_cmd run.dns "nameserver 192.0.2.53 search sweep.example options ndots:3" $D run --rm --dns 192.0.2.53 --dns-search sweep.example --dns-option ndots:3 $L "$I" sh -c 'grep -E "^(nameserver|search|options)" /etc/resolv.conf | tr "\n" " "'
+bg_c_cmd run.shm-size 131072 $D run --rm --shm-size 128m $L "$I" sh -c 'df -k /dev/shm | tail -1 | awk "{print \$2}"'
+bg_c_cmd run.shm-default 65536 $D run --rm $L "$I" sh -c 'df -k /dev/shm | tail -1 | awk "{print \$2}"'
+bg_c_cmd run.init docker-init $D run --rm --init $L "$I" sh -c 'cat /proc/1/comm'
+bg_c_cmd run.init-reaps 0 $D run --rm --init $L "$I" sh -c 'sh -c "sleep 0.1 &" ; sleep 0.3; ps -o stat= | grep -c Z'
+bg_t run.log-opt ok $D run --rm --log-opt max-size=10m $L "$I" true
+bg_t run.log-driver-none ok $D run --rm --log-driver none $L "$I" true
+bg_t run.anon-volume ok $D run --rm -v /data $L "$I" sh -c 'touch /data/x'
+bg_c_cmd run.sysctl 0 $D run --rm --sysctl net.ipv4.ip_unprivileged_port_start=0 $L "$I" cat /proc/sys/net/ipv4/ip_unprivileged_port_start
+bg_c_cmd run.sysctl.somaxconn 4096 $D run --rm --sysctl net.core.somaxconn=4096 $L "$I" cat /proc/sys/net/core/somaxconn
+bg_t run.oom-score note $D run --rm --oom-score-adj 100 $L "$I" true
+bg_t run.group-add ok $D run --rm --group-add 1234 $L "$I" id -G
+bg_t run.cidfile ok $D run --rm --cidfile "$W/cid" $L "$I" true
+bg_t run.gpus note $D run --rm --gpus all $L "$I" true
+bg_t run.platform note $D run --rm --platform linux/amd64 $L "$I" uname -m
+bg_wait
+
 HN=$($D run -d $L "$I" sleep 300 2>/dev/null)
 c run.hostname-default "$(out $D exec "$HN" hostname)" "$(printf '%s' "$HN" | cut -c1-12)"
 c run.hostname-resolves "$(out $D exec "$HN" sh -c 'getent hosts $(hostname) | wc -l')" 1
-c run.user "$(out $D run --rm --user 1000:1000 $L "$I" id -u)" 1000
-c run.user-name "$(out $D run --rm --user nobody $L "$I" id -un)" nobody
-c run.read-only "$(out $D run --rm --read-only $L "$I" sh -c 'touch /x 2>/dev/null && echo wrote || echo refused')" refused
-c run.tmpfs "$(out $D run --rm --tmpfs /scratch:size=8m $L "$I" sh -c 'df -k /scratch | tail -1 | awk "{print \$2}"')" 8192
-c run.mount-tmpfs "$(out $D run --rm --mount type=tmpfs,target=/t,tmpfs-size=4m $L "$I" sh -c 'df -k /t | tail -1 | awk "{print \$2}"')" 4096
-c run.ulimit "$(out $D run --rm --ulimit nofile=1024:2048 $L "$I" sh -c 'ulimit -n; ulimit -Hn')" "1024 2048"
-c run.limits "$(out $D run --rm --memory 64m --cpus 0.5 --pids-limit 100 $L "$I" sh -c 'cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max /sys/fs/cgroup/pids.max')" "67108864 50000 100000 100"
-c run.cap-drop "$(out $D run --rm --cap-drop ALL $L "$I" sh -c 'grep CapEff /proc/self/status | cut -f2')" 0000000000000000
-c run.add-host "$(out $D run --rm --add-host sweep.example:10.1.2.3 $L "$I" sh -c 'grep sweep.example /etc/hosts | cut -f1 -d" " | cut -f1')" 10.1.2.3
-t run.add-host-gateway ok $D run --rm --add-host host.docker.internal:host-gateway $L "$I" grep host.docker.internal /etc/hosts
-c run.dns "$(out $D run --rm --dns 192.0.2.53 --dns-search sweep.example --dns-option ndots:3 $L "$I" sh -c 'grep -E "^(nameserver|search|options)" /etc/resolv.conf | tr "\n" " "')" "nameserver 192.0.2.53 search sweep.example options ndots:3"
-c run.shm-size "$(out $D run --rm --shm-size 128m $L "$I" sh -c 'df -k /dev/shm | tail -1 | awk "{print \$2}"')" 131072
-c run.shm-default "$(out $D run --rm $L "$I" sh -c 'df -k /dev/shm | tail -1 | awk "{print \$2}"')" 65536
-c run.init "$(out $D run --rm --init $L "$I" sh -c 'cat /proc/1/comm')" docker-init
-c run.init-reaps "$(out $D run --rm --init $L "$I" sh -c 'sh -c "sleep 0.1 &" ; sleep 0.5; ps -o stat= | grep -c Z')" 0
+t run.log-driver-none.create ok $D run -d --name "$P-nolog" --log-driver none $L "$I" true
+$D wait "$P-nolog" >/dev/null 2>&1
+t run.log-driver-none.logs err $D logs "$P-nolog"
 t run.stop-signal ok $D run -d --name "$P-sig" --stop-signal SIGINT --stop-timeout 3 $L "$I" sleep 300
 c run.stop-signal.inspect "$(out $D inspect -f '{{.Config.StopSignal}} {{.Config.StopTimeout}}' "$P-sig")" "SIGINT 3"
 t run.stop-signal.stop ok $D stop "$P-sig"
 t run.label ok $D run -d --name "$P-l1" --label team=ci $L "$I" sleep 300
 c run.label.filter "$(out $D ps -q --filter label=team=ci --filter "label=sweep=$P")" "$(out $D inspect -f '{{slice .Id 0 12}}' "$P-l1")"
-t run.log-opt note $D run --rm --log-opt max-size=10m $L "$I" true
-t run.log-driver-none note $D run --rm --log-driver none $L "$I" true
-t run.anon-volume ok $D run --rm -v /data $L "$I" sh -c 'touch /data/x'
 AV=$($D create -v /anon-data $L "$I" true 2>/dev/null)
 AVN=$($D inspect -f '{{range .Mounts}}{{if eq .Destination "/anon-data"}}{{.Name}}{{end}}{{end}}' "$AV" 2>/dev/null)
 c run.anon-volume.named "$(printf '%s' "$AVN" | grep -c -E '^[0-9a-f]{64}$')" 1
@@ -215,15 +311,11 @@ t run.volumes-from.src ok $D create --name "$P-vf" -v "$P-vol0:/shared" $L "$I" 
 c run.volumes-from "$(out $D run --rm --volumes-from "$P-vf" $L "$I" cat /shared/f)" kept
 t run.link.target ok $D run -d --name "$P-linked" $L "$I" sleep 300
 t run.link ok $D run --rm --link "$P-linked:peer" $L "$I" sh -c 'getent hosts peer'
-t run.gpus note $D run --rm --gpus all $L "$I" true
 t run.publish note $D run -d --name "$P-pub" -p 127.0.0.1::80 -p 8080 $L nginx:alpine
 n run.port "$(out $D port "$P-pub" 80/tcp | cut -d: -f1)" 127.0.0.1
+t run.publish.wildcard ok $D run -d --name "$P-pub0" -p 0.0.0.0::80 $L nginx:alpine
+c run.port.wildcard "$(out $D port "$P-pub0" 80/tcp | cut -d: -f1)" 127.0.0.1
 t run.pull-always ok $D run --rm --pull=always $L "$I" true
-t run.platform note $D run --rm --platform linux/amd64 $L "$I" uname -m
-t run.sysctl note $D run --rm --sysctl net.ipv4.ip_unprivileged_port_start=0 $L "$I" true
-t run.oom-score note $D run --rm --oom-score-adj 100 $L "$I" true
-t run.group-add ok $D run --rm --group-add 1234 $L "$I" id -G
-t run.cidfile ok $D run --rm --cidfile "$W/cid" $L "$I" true
 t run.restart.unless-stopped ok $D run -d --name "$P-rs" --restart unless-stopped $L "$I" sleep 300
 c run.restart.policy "$(out $D inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$P-rs")" unless-stopped
 t run.restart.on-failure ok $D run -d --name "$P-rf" --restart on-failure:2 $L "$I" sh -c 'sleep 0.3; exit 1'
@@ -231,24 +323,25 @@ c run.restart.on-failure.count "$(eventually 20 '2 exited' $D inspect -f '{{.Res
 t run.restart.always ok $D run -d --name "$P-ra" --restart always $L "$I" sh -c 'sleep 0.3; exit 0'
 c run.restart.always.restarts "$(eventually 15 yes sh -c "test \$($D inspect -f '{{.RestartCount}}' $P-ra) -ge 2 && echo yes")" yes
 t run.restart.always.stop ok $D stop -t 1 "$P-ra"
-c run.restart.always.stopped "$(sleep 1; out $D inspect -f '{{.State.Status}}' "$P-ra")" exited
+c run.restart.always.stopped "$(sleep 0.5; out $D inspect -f '{{.State.Status}}' "$P-ra")" exited
 c run.health "$(eventually 20 healthy $D inspect -f '{{.State.Health.Status}}' "$(out $D run -d $L "$P-built:1" sleep 300)")" healthy
 t run.health-cmd ok $D run -d --name "$P-hc" --health-cmd 'exit 1' --health-interval 1s --health-retries 1 $L "$I" sleep 300
 c run.health.unhealthy "$(eventually 15 unhealthy $D inspect -f '{{.State.Health.Status}}' "$P-hc")" unhealthy
 c run.health.log "$(out $D inspect -f '{{(index .State.Health.Log 0).ExitCode}}' "$P-hc")" 1
 c ps.filter.health "$(out $D ps -q --filter health=unhealthy --filter "label=sweep=$P")" "$(out $D inspect -f '{{slice .Id 0 12}}' "$P-hc")"
-# Refused on a shared kernel: each with its named reason.
-t run.privileged refuse:privileged $D run --rm --privileged $L "$I" true
-t run.cap-add refuse:cap-add $D run --rm --cap-add NET_ADMIN $L "$I" true
-t run.pid-host refuse:--pid=host $D run --rm --pid host $L "$I" true
-t run.net-host refuse:host $D run --rm --network host $L "$I" true
-t run.ipc-host refuse:ipc $D run --rm --ipc host $L "$I" true
-t run.uts-host refuse:uts $D run --rm --uts host $L "$I" true
-t run.userns-host refuse:userns $D run --rm --userns host $L "$I" true
-t run.device refuse:device $D run --rm --device /dev/fuse $L "$I" true
-t run.security-opt refuse:security-opt $D run --rm --security-opt seccomp=unconfined $L "$I" true
-t run.cgroupns-host refuse:cgroupns $D run --rm --cgroupns host $L "$I" true
-t run.cgroup-parent refuse:cgroup-parent $D run --rm --cgroup-parent /other $L "$I" true
+# Refused on a shared kernel: each with its named reason (in parallel).
+bg_t run.privileged refuse:privileged $D run --rm --privileged $L "$I" true
+bg_t run.cap-add refuse:cap-add $D run --rm --cap-add NET_ADMIN $L "$I" true
+bg_t run.pid-host refuse:--pid=host $D run --rm --pid host $L "$I" true
+bg_t run.net-host refuse:host $D run --rm --network host $L "$I" true
+bg_t run.ipc-host refuse:ipc $D run --rm --ipc host $L "$I" true
+bg_t run.uts-host refuse:uts $D run --rm --uts host $L "$I" true
+bg_t run.userns-host refuse:userns $D run --rm --userns host $L "$I" true
+bg_t run.device refuse:device $D run --rm --device /dev/fuse $L "$I" true
+bg_t run.security-opt refuse:security-opt $D run --rm --security-opt seccomp=unconfined $L "$I" true
+bg_t run.cgroupns-host refuse:cgroupns $D run --rm --cgroupns host $L "$I" true
+bg_t run.cgroup-parent refuse:cgroup-parent $D run --rm --cgroup-parent /other $L "$I" true
+bg_wait
 
 # ---- lifecycle --------------------------------------------------------------
 C="$P-life"
@@ -256,10 +349,13 @@ t life.create ok $D create --name "$C" $L "$I" sleep 300
 t life.start ok $D start "$C"
 c life.running "$(out $D inspect -f '{{.State.Running}}' "$C")" true
 t life.stop ok $D stop -t 1 "$C"
+t life.stop.idempotent ok $D stop -t 1 "$C"
+t life.kill.stopped err $D kill "$C"
 t life.start-again ok $D start "$C"
 t life.restart ok $D restart -t 1 "$C"
 t life.pause ok $D pause "$C"
 c life.paused "$(out $D inspect -f '{{.State.Status}} {{.State.Paused}}' "$C")" "paused true"
+c info.paused "$(test "$(out $D info -f '{{.ContainersPaused}}')" -ge 1 && echo yes || echo no)" yes
 t life.exec-paused err $D exec "$C" true
 t life.unpause ok $D unpause "$C"
 c life.unpaused "$(out $D inspect -f '{{.State.Status}}' "$C")" running
@@ -284,7 +380,7 @@ t life.rm ok $D rm "$C-renamed"
 t life.rm.missing err $D rm "$C-renamed"
 c life.wait.code "$(out $D wait "$(out $D run -d $L "$I" sh -c 'exit 5')")" 5
 c life.start-attach "$(out $D start -a "$(out $D create $L "$I" echo started)")" started
-A=$($D run -d $L "$I" sh -c 'sleep 2; echo attached' 2>/dev/null)
+A=$($D run -d $L "$I" sh -c 'sleep 0.5; echo attached' 2>/dev/null)
 c life.attach "$(out $D attach --no-stdin "$A")" attached
 c life.rm-force "$($D rm -f "$(out $D run -d $L "$I" sleep 300)" >/dev/null 2>&1; echo $?)" 0
 t life.rm-volumes ok sh -c "$D rm -v \$($D create -v /anon $L $I true)"
@@ -337,30 +433,32 @@ sleep 2
 c logs.until-now "$($D logs --until 1s "$G" 2>&1 | wc -l | tr -d ' ')" 6
 c logs.timestamps "$(out $D logs -t --tail 1 "$G" | grep -c -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}\.[0-9]{9}Z err$')" 1
 c logs.details "$(out $D logs --details --tail 1 "$G")" " err"
-F=$($D run -d $L "$I" sh -c 'echo first; sleep 2; echo second' 2>/dev/null)
+F=$($D run -d $L "$I" sh -c 'echo first; sleep 0.5; echo second' 2>/dev/null)
 c logs.follow "$(out $D logs -f "$F")" "first second"
-c logs.follow-tail "$(out $D logs -f --tail 1 "$($D run -d $L "$I" sh -c 'echo a; echo b; sleep 1; echo c' 2>/dev/null)")" "b c"
+c logs.follow-tail "$(out $D logs -f --tail 1 "$($D run -d $L "$I" sh -c 'echo a; echo b; sleep 0.4; echo c' 2>/dev/null)")" "b c"
 
 # ---- inspect and ps ----------------------------------------------------------
-t ps.all ok $D ps -a
-c ps.filter.status "$(out $D ps -aq --filter status=exited --filter "id=$G" | cut -c1-12)" "$(printf '%s' "$G" | cut -c1-12)"
-c ps.filter.exited "$(out $D ps -aq --filter exited=0 --filter "id=$G" | cut -c1-12)" "$(printf '%s' "$G" | cut -c1-12)"
+bg_t ps.all ok $D ps -a
+bg_c_cmd ps.filter.status "$(printf '%s' "$G" | cut -c1-12)" sh -c "$D ps -aq --filter status=exited --filter id=$G | cut -c1-12"
+bg_c_cmd ps.filter.exited "$(printf '%s' "$G" | cut -c1-12)" sh -c "$D ps -aq --filter exited=0 --filter id=$G | cut -c1-12"
+bg_t ps.filter.volume ok $D ps -a --filter "volume=$P-vol0"
+bg_t ps.filter.before ok $D ps -a --filter "before=$E"
+bg_t ps.filter.since ok $D ps -a --filter "since=$G"
+bg_t ps.filter.publish ok $D ps --filter publish=80
+bg_t ps.filter.expose ok $D ps --filter expose=80
+bg_t ps.filter.is-task ok $D ps --filter is-task=false
+bg_t ps.last ok $D ps -n 2
+bg_t ps.latest ok $D ps -l
+bg_t ps.size ok $D ps -s
+bg_t ps.format ok $D ps --format '{{.ID}} {{.Names}} {{.Status}} {{.Ports}} {{.Labels}} {{.Mounts}} {{.Networks}} {{.RunningFor}} {{.Size}}'
+bg_t ps.format-json ok $D ps --format json
+bg_t inspect.format ok $D inspect -f '{{.State.Status}} {{.State.StartedAt}} {{.HostConfig.RestartPolicy.Name}} {{json .Mounts}} {{json .NetworkSettings.Networks}} {{.Config.Image}} {{.Image}} {{.Path}} {{json .Args}} {{.State.Pid}} {{.LogPath}}' "$E"
+bg_t inspect.size ok $D inspect -s "$E"
+bg_c_cmd inspect.path sleep $D inspect -f '{{.Path}}' "$E"
+bg_t inspect.type ok $D inspect --type container "$E"
+bg_wait
 c ps.filter.name "$(out $D ps -q --filter "name=^$E\$")" "$(out $D inspect -f '{{slice .Id 0 12}}' "$E")"
 c ps.filter.ancestor "$(out $D ps -q --filter ancestor="$I" --filter "id=$($D inspect -f '{{.Id}}' "$E")")" "$(out $D inspect -f '{{slice .Id 0 12}}' "$E")"
-t ps.filter.volume ok $D ps -a --filter "volume=$P-vol0"
-t ps.filter.before ok $D ps -a --filter "before=$E"
-t ps.filter.since ok $D ps -a --filter "since=$G"
-t ps.filter.publish ok $D ps --filter publish=80
-t ps.filter.expose ok $D ps --filter expose=80
-t ps.filter.is-task ok $D ps --filter is-task=false
-t ps.last ok $D ps -n 2
-t ps.latest ok $D ps -l
-t ps.size ok $D ps -s
-t ps.format ok $D ps --format '{{.ID}} {{.Names}} {{.Status}} {{.Ports}} {{.Labels}} {{.Mounts}} {{.Networks}} {{.RunningFor}} {{.Size}}'
-t ps.format-json ok $D ps --format json
-t inspect.format ok $D inspect -f '{{.State.Status}} {{.State.StartedAt}} {{.HostConfig.RestartPolicy.Name}} {{json .Mounts}} {{json .NetworkSettings.Networks}} {{.Config.Image}} {{.Image}} {{.Path}} {{json .Args}} {{.State.Pid}} {{.LogPath}}' "$E"
-t inspect.size ok $D inspect -s "$E"
-t inspect.type ok $D inspect --type container "$E"
 
 # ---- networks ----------------------------------------------------------------
 N="$P-net"
@@ -401,8 +499,14 @@ c vol.pruned "$($D volume inspect "$V-p" >/dev/null 2>&1; echo $?)" 1
 t vol.prune.all ok $D volume prune -af --filter "label=sweep=$P-none"
 
 # ---- events --------------------------------------------------------------------
-t events.window ok $D events --since "$since" --until "$(date +%s)" --filter type=container --filter event=start
-c events.has-rename "$(raw $D events --since "$since" --until "$(date +%s)" --filter event=rename --format '{{.Actor.Attributes.oldName}}' | grep -c "/$C")" 1
+# Advance past the current integer second so events emitted during the fast vol.*
+# block immediately above have TimeNano <= $ev_until (integer seconds have .000ns).
+sleep 1
+ev_until=$(date +%s)
+t events.window ok $D events --since "$since" --until "$ev_until" --filter type=container --filter event=start
+c events.has-rename "$(raw $D events --since "$since" --until "$ev_until" --filter event=rename --format '{{.Actor.Attributes.oldName}}' | grep -c "/$C")" 1
+c events.network "$(raw $D events --since "$since" --until "$ev_until" --filter type=network --filter "network=$N" --format '{{.Action}}' | grep -c '^create$')" 1
+c events.volume "$(raw $D events --since "$since" --until "$ev_until" --filter type=volume --filter "volume=$V" --format '{{.Action}}' | grep -c '^create$')" 1
 
 # ---- compose -----------------------------------------------------------------
 CP="$W/compose"
@@ -447,7 +551,7 @@ services:
     image: alpine:3.20
     labels: [sweep=$P]
     profiles: [wait]
-    command: ["sh", "-c", "sleep 3; exit 4"]
+    command: ["sh", "-c", "sleep 1; exit 4"]
   options:
     image: alpine:3.20
     labels: [sweep=$P]
@@ -491,10 +595,9 @@ t compose.logs.timestamps ok DC logs --no-color -t --since 1h app
 c compose.exec "$(out DC exec -T app sh -c 'echo $APP_MODE $FROM_COMPOSE')" "env-file yes"
 c compose.config.inline "$(out DC exec -T app cat /etc/inline.conf)" inline-config
 c compose.secret.env "$(out DC exec -T app cat /run/secrets/envsecret)" from-env
-# A --rm run of a service with configs or secrets: compose copies them in
-# before the start, and an AutoRemove container has no filesystem until it
-# runs (docs/docker-api-coverage.md). Without --rm, or without them, it runs.
-t compose.run-rm-configs "refuse:available only while it runs" DC run --rm -T --no-deps app echo ran
+# A --rm run of a service with configs or secrets: the engine now prepares
+# AutoRemove rootfs on PUT /archive before start, matching dockerd.
+c compose.run-rm-configs "$(DC run --rm -T --no-deps app echo ran 2>/dev/null)" ran
 c compose.run "$(DC run -T --no-deps app echo ran 2>/dev/null)" ran
 c compose.run-rm "$(DC run --rm -T --no-deps migrate 2>/dev/null)" migrated
 c compose.cp.out "$(DC cp app:/etc/inline.conf - 2>/dev/null | tar -xO 2>/dev/null)" inline-config

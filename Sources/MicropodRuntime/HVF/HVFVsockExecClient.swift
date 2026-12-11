@@ -12,12 +12,14 @@ public enum HVFVsockExecClient {
     private static let frameStdinEOF: UInt8 = 0x03
     private static let frameResize: UInt8 = 0x04
     private static let frameSignal: UInt8 = 0x05
+    public static let framePing: UInt8 = 0x06
 
     private static let frameExecAck: UInt8 = 0x10
     private static let frameStdout: UInt8 = 0x11
     private static let frameStderr: UInt8 = 0x12
     private static let frameExit: UInt8 = 0x13
     private static let frameError: UInt8 = 0x14
+    public static let framePong: UInt8 = 0x16
 
     public struct ExecRequest: Codable, Sendable, Equatable {
         public var argv: [String]
@@ -92,6 +94,9 @@ public enum HVFVsockExecClient {
         }
         var one: Int32 = 1
         _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var sockBuf: Int32 = 256 * 1024
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sockBuf, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sockBuf, socklen_t(MemoryLayout<Int32>.size))
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -118,6 +123,60 @@ public enum HVFVsockExecClient {
             throw MicropodError.message("connect(\(path)): \(String(cString: strerror(err)))")
         }
         return fd
+    }
+
+    /// Wait until the guest exec daemon answers a zero-spawn `framePing` -> `framePong`
+    /// readiness probe on `socketPath` (used by `micropod vm start` to avoid forking `/bin/true`).
+    public static func ping(
+        socketPath: String,
+        bootTimeout: Duration = .seconds(15),
+        isVMAlive: (@Sendable () -> Bool)? = nil
+    ) async throws {
+        let deadline = ContinuousClock.now + bootTimeout
+        let pingFrame = encodeFrame(type: framePing)
+        var attempts = 0
+        while true {
+            if let isVMAlive, !isVMAlive() {
+                throw MicropodError.message("guest VM exited before exec daemon became ready")
+            }
+            if ContinuousClock.now >= deadline {
+                throw MicropodError.message("timed out waiting for guest VM exec daemon")
+            }
+            let retryDelay: Duration = attempts < 10 ? .microseconds(500) : .milliseconds(1)
+            attempts += 1
+            guard let fd = try? connectUnix(path: socketPath) else {
+                try await Task.sleep(for: retryDelay)
+                continue
+            }
+            defer { Darwin.close(fd) }
+            if writeAll(fd: fd, data: pingFrame) {
+                while ContinuousClock.now < deadline {
+                    if let isVMAlive, !isVMAlive() {
+                        throw MicropodError.message("guest VM exited before exec daemon became ready")
+                    }
+                    var pfd = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0)
+                    let prc = Darwin.poll(&pfd, 1, 20)
+                    if prc < 0 && errno == EINTR { continue }
+                    if prc == 0 { continue }
+                    if (pfd.revents & Int16(POLLIN)) != 0, let frame = readFrame(fd: fd) {
+                        if frame.0 == framePong {
+                            return
+                        }
+                        // Backwards-compatibility with older initrds that predate framePing (0x06):
+                        // receiving `expected EXEC_REQ` proves port 2380 is already bound & ready.
+                        if frame.0 == frameError {
+                            let msg = String(decoding: frame.1, as: UTF8.self)
+                            if msg.contains("expected EXEC_REQ") {
+                                return
+                            }
+                            throw MicropodError.message("guest exec ping: \(msg)")
+                        }
+                    }
+                    break
+                }
+            }
+            try await Task.sleep(for: retryDelay)
+        }
     }
 
     /// Wait until the guest exec daemon accepts a connection on `socketPath` and
@@ -151,6 +210,7 @@ public enum HVFVsockExecClient {
 
         var sockFD: Int32 = -1
         var firstFrame: (UInt8, Data)?
+        var connectAttempts = 0
         while true {
             if let isVMAlive, !isVMAlive() {
                 throw MicropodError.message("guest VM exited before exec daemon became ready")
@@ -158,8 +218,10 @@ public enum HVFVsockExecClient {
             if ContinuousClock.now >= deadline {
                 throw MicropodError.message("timed out waiting for guest VM exec daemon")
             }
+            let retryDelay: Duration = connectAttempts < 10 ? .microseconds(500) : .milliseconds(1)
+            connectAttempts += 1
             guard let fd = try? connectUnix(path: socketPath) else {
-                try await Task.sleep(for: .milliseconds(3))
+                try await Task.sleep(for: retryDelay)
                 continue
             }
             if writeAll(fd: fd, data: reqFrame) {
@@ -193,7 +255,7 @@ public enum HVFVsockExecClient {
                 }
             }
             Darwin.close(fd)
-            try await Task.sleep(for: .milliseconds(3))
+            try await Task.sleep(for: retryDelay)
         }
         let connectedFD = sockFD
         defer { if connectedFD >= 0 { Darwin.close(connectedFD) } }
@@ -245,11 +307,13 @@ public enum HVFVsockExecClient {
             sendFrame(encodeFrame(type: frameStdinEOF))
         }
 
-        // Forward SIGWINCH resizes in TTY mode.
-        var winchSource: DispatchSourceSignal?
+        // Forward SIGWINCH resizes in TTY mode and SIGTERM/SIGHUP (plus SIGINT when not raw TTY)
+        // to the guest process group over frameSignal.
+        var signalSources: [(Int32, DispatchSourceSignal)] = []
+        let sigQueue = DispatchQueue.global(qos: .userInteractive)
         if req.tty && isatty(STDIN_FILENO) == 1 {
             signal(SIGWINCH, SIG_IGN)
-            let src = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: .global(qos: .userInteractive))
+            let src = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: sigQueue)
             src.setEventHandler {
                 var ws = winsize()
                 if ioctl(STDIN_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0 {
@@ -257,11 +321,27 @@ public enum HVFVsockExecClient {
                 }
             }
             src.resume()
-            winchSource = src
+            signalSources.append((SIGWINCH, src))
+        }
+        var forwardedSignals: [Int32] = [SIGTERM, SIGHUP]
+        if !(req.tty && isatty(STDIN_FILENO) == 1) {
+            forwardedSignals.append(SIGINT)
+        }
+        for sig in forwardedSignals {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: sigQueue)
+            src.setEventHandler {
+                sendFrame(encodeSignal(sig))
+            }
+            src.resume()
+            signalSources.append((sig, src))
         }
         defer {
             stopStdin.set()
-            winchSource?.cancel()
+            for (sig, src) in signalSources {
+                src.cancel()
+                signal(sig, SIG_DFL)
+            }
             _ = stdinThread
         }
 

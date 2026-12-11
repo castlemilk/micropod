@@ -22,9 +22,22 @@ const vmSpecTag = "mp-spec"
 // fast ephemeral HVF sandbox (`mp.mode=sandbox`) without requiring containerd,
 // oci-tools, or start.sh. Ready in ~100 ms cold / ~10 ms snapshot restore.
 func stage2VMMode(mode string, params map[string]string) {
-	mustMount("devpts", "/dev/pts", "devpts", 0, "gid=5,mode=620")
-	mustMount("tmpfs", "/dev/shm", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=1777")
-	mustMount("cgroup2", "/sys/fs/cgroup", "cgroup2", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "")
+	timing := params["mp.timing"] == "1"
+	poweroffCh := make(chan struct{}, 2)
+	readyCh := make(chan struct{})
+
+	// Bind AF_VSOCK exec listener immediately so the host's first connect()
+	// succeeds without RST/retry backoff while mounts & network finish in parallel.
+	if lfd, err := vsockListen(portExec); err == nil {
+		go serveVsockExecListener(lfd, poweroffCh, readyCh)
+	} else {
+		fmt.Fprintf(os.Stderr, "[mp-hvf-init] vsock exec listen %d failed: %v\n", portExec, err)
+	}
+
+	// Register SIGCHLD/SIGTERM/SIGINT early so no child exit signal can be missed
+	// once readyCh closes and commands spawn.
+	sigCh := make(chan os.Signal, 8)
+	signal.Notify(sigCh, syscall.SIGCHLD, syscall.SIGTERM, syscall.SIGINT)
 
 	spec := VMSpec{
 		Hostname: "micropod-vm",
@@ -36,11 +49,18 @@ func stage2VMMode(mode string, params map[string]string) {
 		spec.Network = false
 	}
 
-	// Mount optional host-provided Virtio-FS spec share (`mp-spec`).
-	if params["mp.spec"] == "1" {
+	// Prefer inline kernel cmdline spec (`mp.spec_b64=...`) to avoid a Virtio-FS
+	// device + FUSE round-trips; fall back to `mp-spec` Virtio-FS share for large specs.
+	usedSpecShare := false
+	if b64 := params["mp.spec_b64"]; b64 != "" {
+		if err := decodeInlineVMSpec(b64, &spec); err != nil {
+			fmt.Fprintf(os.Stderr, "[mp-hvf-init] decode mp.spec_b64: %v\n", err)
+		}
+	} else if params["mp.spec"] == "1" {
 		_ = os.MkdirAll(vmSpecMount, 0755)
 		flags := uintptr(syscall.MS_RDONLY | syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC)
 		if err := syscall.Mount(vmSpecTag, vmSpecMount, "virtiofs", flags, ""); err == nil {
+			usedSpecShare = true
 			if raw, err := os.ReadFile(vmSpecMount + "/spec.json"); err == nil {
 				_ = json.Unmarshal(raw, &spec)
 			}
@@ -55,6 +75,9 @@ func stage2VMMode(mode string, params map[string]string) {
 		_ = syscall.Sethostname([]byte(spec.Hostname))
 	}
 
+	mustMount("devpts", "/dev/pts", "devpts", 0, "gid=5,mode=620")
+	mustMount("tmpfs", "/dev/shm", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=1777")
+	mustMount("cgroup2", "/sys/fs/cgroup", "cgroup2", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "")
 	if spec.TmpfsTmp {
 		opts := "mode=1777"
 		if spec.TmpSizeMiB > 0 {
@@ -62,9 +85,6 @@ func stage2VMMode(mode string, params map[string]string) {
 		}
 		mustMount("tmpfs", "/tmp", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, opts)
 	}
-
-	// Apply performance sysctls directly in Go (zero shell forks).
-	applyVMPerfSysctls()
 
 	// Parallelize network setup and Virtio-FS share mounts.
 	var wg sync.WaitGroup
@@ -106,20 +126,26 @@ func stage2VMMode(mode string, params map[string]string) {
 	}
 	wg.Wait()
 
-	configureSchedulerSlice(params)
+	// Unblock any host exec/ping request already waiting on port 2380!
+	close(readyCh)
+	if timing {
+		fmt.Printf("[mp-hvf-init] timing vm_ready=%dms\n", guestBoottimeMs())
+	}
+	fmt.Println("MICROPOD_VM_READY")
 
-	poweroffCh := make(chan struct{}, 2)
+	// Apply non-blocking sysctls, scheduler tuning, and host control loop
+	// asynchronously so they never delay first-command execution.
+	go func() {
+		applyVMPerfSysctls(spec.Network)
+		if !(mode == "sandbox" && spec.FastPoweroff && params[schedSliceArg] == "") {
+			configureSchedulerSlice(params)
+		}
+	}()
 	go runHostControlLoop(poweroffCh)
-	go serveVsockExec(portExec, poweroffCh)
 	if mode == "vm" {
 		startIdleTrim(params)
 		startIdleReclaim(params)
 	}
-
-	sigCh := make(chan os.Signal, 8)
-	signal.Notify(sigCh, syscall.SIGCHLD, syscall.SIGTERM, syscall.SIGINT)
-
-	fmt.Println("MICROPOD_VM_READY")
 
 	// Optional direct interactive shell on /dev/hvc0 (`mp.tty_shell=1`).
 	var shellDone chan struct{}
@@ -134,16 +160,16 @@ func stage2VMMode(mode string, params map[string]string) {
 	for {
 		select {
 		case <-poweroffCh:
-			vmGracefulStop(mountedShares, budget.Load(), spec.FastPoweroff)
+			vmGracefulStop(mountedShares, usedSpecShare, budget.Load(), spec.FastPoweroff)
 			return
 		case <-shellDone:
-			vmGracefulStop(mountedShares, budget.Load(), spec.FastPoweroff)
+			vmGracefulStop(mountedShares, usedSpecShare, budget.Load(), spec.FastPoweroff)
 			return
 		case sig := <-sigCh:
 			if sig == syscall.SIGCHLD {
 				reapTrackedChildren()
 			} else {
-				vmGracefulStop(mountedShares, budget.Load(), spec.FastPoweroff)
+				vmGracefulStop(mountedShares, usedSpecShare, budget.Load(), spec.FastPoweroff)
 				return
 			}
 		}
@@ -189,8 +215,8 @@ func writeVMNetFiles(hostname string, dns []string) {
 	_ = os.WriteFile("/etc/hosts", []byte(hosts), 0644)
 }
 
-func applyVMPerfSysctls() {
-	sysctls := [][2]string{
+func applyVMPerfSysctls(enableNet bool) {
+	baseSysctls := [][2]string{
 		{"/proc/sys/vm/compaction_proactiveness", "0\n"},
 		{"/proc/sys/vm/watermark_boost_factor", "0\n"},
 		{"/proc/sys/vm/overcommit_memory", "1\n"},
@@ -204,22 +230,29 @@ func applyVMPerfSysctls() {
 		{"/proc/sys/fs/inotify/max_user_instances", "8192\n"},
 		{"/proc/sys/fs/inotify/max_user_watches", "1048576\n"},
 		{"/proc/sys/vm/max_map_count", "262144\n"},
-		{"/proc/sys/net/core/rmem_max", "7500000\n"},
-		{"/proc/sys/net/core/wmem_max", "7500000\n"},
-		{"/proc/sys/net/core/somaxconn", "4096\n"},
-		{"/proc/sys/net/core/netdev_max_backlog", "8192\n"},
-		{"/proc/sys/net/ipv4/tcp_rmem", "4096 262144 7500000\n"},
-		{"/proc/sys/net/ipv4/tcp_wmem", "4096 262144 7500000\n"},
-		{"/proc/sys/net/ipv4/tcp_limit_output_bytes", "2097152\n"},
-		{"/proc/sys/net/ipv4/tcp_slow_start_after_idle", "0\n"},
-		{"/proc/sys/net/ipv4/tcp_tw_reuse", "1\n"},
-		{"/proc/sys/net/ipv4/tcp_fastopen", "3\n"},
-		{"/proc/sys/net/ipv4/tcp_notsent_lowat", "131072\n"},
-		{"/proc/sys/net/ipv4/tcp_fin_timeout", "15\n"},
 		{"/sys/kernel/mm/lru_gen/enabled", "y\n"},
 	}
-	for _, kv := range sysctls {
+	for _, kv := range baseSysctls {
 		_ = os.WriteFile(kv[0], []byte(kv[1]), 0644)
+	}
+	if enableNet {
+		netSysctls := [][2]string{
+			{"/proc/sys/net/core/rmem_max", "7500000\n"},
+			{"/proc/sys/net/core/wmem_max", "7500000\n"},
+			{"/proc/sys/net/core/somaxconn", "4096\n"},
+			{"/proc/sys/net/core/netdev_max_backlog", "8192\n"},
+			{"/proc/sys/net/ipv4/tcp_rmem", "4096 262144 7500000\n"},
+			{"/proc/sys/net/ipv4/tcp_wmem", "4096 262144 7500000\n"},
+			{"/proc/sys/net/ipv4/tcp_limit_output_bytes", "2097152\n"},
+			{"/proc/sys/net/ipv4/tcp_slow_start_after_idle", "0\n"},
+			{"/proc/sys/net/ipv4/tcp_tw_reuse", "1\n"},
+			{"/proc/sys/net/ipv4/tcp_fastopen", "3\n"},
+			{"/proc/sys/net/ipv4/tcp_notsent_lowat", "131072\n"},
+			{"/proc/sys/net/ipv4/tcp_fin_timeout", "15\n"},
+		}
+		for _, kv := range netSysctls {
+			_ = os.WriteFile(kv[0], []byte(kv[1]), 0644)
+		}
 	}
 	// Tune virtio_blk multi-queue knobs on all vd* disks.
 	if entries, err := os.ReadDir("/sys/block"); err == nil {
@@ -263,7 +296,7 @@ func runInteractiveConsoleShell() {
 	}
 }
 
-func vmGracefulStop(shares []string, total time.Duration, fast bool) {
+func vmGracefulStop(shares []string, usedSpecShare bool, total time.Duration, fast bool) {
 	if fast {
 		// Ephemeral sandbox whose cloned rootfs will be deleted immediately by the host:
 		// unmount writable Virtio-FS shares cleanly, skip unnecessary ext4 fsync, and power off.
@@ -288,8 +321,11 @@ func vmGracefulStop(shares []string, total time.Duration, fast bool) {
 	for _, s := range shares {
 		_ = syscall.Unmount(s, syscall.MNT_DETACH)
 	}
-	_ = syscall.Unmount(vmSpecMount, syscall.MNT_DETACH)
+	if usedSpecShare {
+		_ = syscall.Unmount(vmSpecMount, syscall.MNT_DETACH)
+	}
+	// MS_REMOUNT|MS_RDONLY commits the ext4 journal and flushes dirty buffers;
+	// a second sync(2) afterward would force a redundant VIRTIO_BLK_T_FLUSH.
 	_ = syscall.Mount("", "/", "", syscall.MS_REMOUNT|syscall.MS_RDONLY, "")
-	syscall.Sync()
 	_ = syscall.Reboot(syscall.LINUX_REBOOT_CMD_POWER_OFF)
 }

@@ -136,12 +136,14 @@ func waitTrackedExecCmd(cmd *exec.Cmd, ch <-chan syscall.WaitStatus) int32 {
 	return int32(ws.ExitStatus())
 }
 
-func serveVsockExec(port uint32, poweroffCh chan<- struct{}) {
-	lfd, err := vsockListen(port)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[mp-hvf-init] vsock exec listen %d failed: %v\n", port, err)
-		return
-	}
+var execReadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64*1024)
+		return &b
+	},
+}
+
+func serveVsockExecListener(lfd int, poweroffCh chan<- struct{}, readyCh <-chan struct{}) {
 	for {
 		cfd, err := vsockAccept(lfd)
 		if err != nil {
@@ -151,11 +153,11 @@ func serveVsockExec(port uint32, poweroffCh chan<- struct{}) {
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}
-		go handleExecConn(cfd, poweroffCh)
+		go handleExecConn(cfd, poweroffCh, readyCh)
 	}
 }
 
-func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
+func handleExecConn(cfd int, poweroffCh chan<- struct{}, readyCh <-chan struct{}) {
 	// Put AF_VSOCK into non-blocking mode and wrap with os.NewFile so Go's
 	// epoll netpoller handles reads/writes without pinning OS threads AND
 	// SetReadDeadline cleanly unblocks the stdin goroutine before Close().
@@ -175,6 +177,13 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
 	if err != nil {
 		return
 	}
+	if typ == framePing {
+		if readyCh != nil {
+			<-readyCh
+		}
+		_ = fw.write(framePong, nil)
+		return
+	}
 	if typ != frameExecReq {
 		_ = fw.write(frameError, []byte(fmt.Sprintf("expected EXEC_REQ (0x01), got 0x%02x", typ)))
 		return
@@ -183,6 +192,12 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
 	if err != nil {
 		_ = fw.write(frameError, []byte(fmt.Sprintf("decode EXEC_REQ: %v", err)))
 		return
+	}
+	// Ensure network, shares, /tmp, and /dev/pts are mounted before acknowledging
+	// and spawning the command, while already holding the accepted vsock stream
+	// so the host never retries or hits RST during boot.
+	if readyCh != nil {
+		<-readyCh
 	}
 	if err := fw.write(frameExecAck, nil); err != nil {
 		return
@@ -351,7 +366,9 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
 		var outWG sync.WaitGroup
 		pump := func(r io.Reader, frameType byte) {
 			defer outWG.Done()
-			buf := make([]byte, 64*1024)
+			bp := execReadBufPool.Get().(*[]byte)
+			defer execReadBufPool.Put(bp)
+			buf := *bp
 			for {
 				n, rerr := r.Read(buf)
 				if n > 0 {
@@ -408,16 +425,76 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
 	}
 
 	if req.PoweroffOnExit {
-		// Wait briefly for the host client to read frameExit and close the vsock
-		// stream (typically < 0.2 ms) so PSCI_SYSTEM_OFF never races delivery.
+		// Signal EOF on our write half so the host knows no more frames will follow,
+		// then block until the host finishes reading frameStdout/frameExit and closes
+		// its end of the stream (delivering EOF/ECONNRESET on read).
+		// NOTE: Never use vsockPeerClosedBoth() after local SHUT_WR: Linux's af_vsock
+		// returns EPIPE on zero-byte sendto immediately once local SEND_SHUTDOWN is set,
+		// which would trigger PSCI_SYSTEM_OFF before the kernel's virtio_vsock workqueue
+		// even submits frameStdout/frameExit to the virtqueue!
 		_ = syscall.Shutdown(cfd, syscall.SHUT_WR)
-		deadline := time.Now().Add(50 * time.Millisecond)
-		for !vsockPeerClosedBoth(cfd) && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
+		waitVsockPeerEOF(cfd, vf, 500*time.Millisecond)
 		select {
 		case poweroffCh <- struct{}{}:
 		default:
+		}
+	}
+}
+
+// waitVsockPeerEOF waits until the remote peer closes its write side (EOF or
+// ECONNRESET on read) or timeout expires, without issuing a sendto() that would
+// falsely return EPIPE after local SHUT_WR.
+func waitVsockPeerEOF(cfd int, vf *os.File, timeout time.Duration) {
+	if vf != nil {
+		_ = vf.SetReadDeadline(time.Now().Add(timeout))
+		var buf [64]byte
+		for {
+			n, err := vf.Read(buf[:])
+			if n == 0 || err != nil {
+				return
+			}
+		}
+	}
+	type pollfd struct {
+		Fd      int32
+		Events  int16
+		Revents int16
+	}
+	const (
+		pollIn  = 0x0001
+		pollErr = 0x0008
+		pollHup = 0x0010
+	)
+	deadline := time.Now().Add(timeout)
+	var buf [64]byte
+	for {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return
+		}
+		ts := syscall.NsecToTimespec(rem.Nanoseconds())
+		p := pollfd{Fd: int32(cfd), Events: pollIn}
+		n, _, errno := syscall.Syscall6(
+			syscall.SYS_PPOLL,
+			uintptr(unsafe.Pointer(&p)),
+			1,
+			uintptr(unsafe.Pointer(&ts)),
+			0,
+			0,
+			0,
+		)
+		if errno == syscall.EINTR {
+			continue
+		}
+		if errno != 0 || n <= 0 {
+			return
+		}
+		if p.Revents&(pollHup|pollErr) != 0 {
+			return
+		}
+		rn, rerr := syscall.Read(cfd, buf[:])
+		if rn <= 0 && rerr != syscall.EAGAIN && rerr != syscall.EINTR {
+			return
 		}
 	}
 }
