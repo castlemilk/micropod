@@ -8,28 +8,65 @@
 # the run URL and failing jobs when it ends badly. Dispatches are never
 # retried blindly: the callers look for the run a dispatch may have started.
 #
-# Tunables: RELEASE_POLL_INTERVAL (20s) between status polls,
-# RELEASE_WAIT_TIMEOUT (7200s) total wait for one run, RELEASE_NOT_FOUND_GRACE
-# (120s) before a run GitHub does not know ends the wait, RELEASE_API_ATTEMPTS
-# (6) tries of one read, RELEASE_RETRY_DELAY (2s, doubling to 30s) between them,
-# RELEASE_PURPOSE_WAIT (120s) for a new run to show what it is for, asked every
-# RELEASE_PURPOSE_POLL (5s).
+# A wait polls gently: hours-long waits (a publication waiting for its
+# environment's approval) shared the API's 5,000 requests an hour with every
+# other script and spent them. A rate-limited answer is waited out until the
+# limit resets, never counted as an error.
+#
+# Tunables: RELEASE_POLL_INTERVAL (60s) between status polls,
+# RELEASE_APPROVAL_POLL_INTERVAL (300s) while a run waits for a deployment
+# approval, RELEASE_WAIT_TIMEOUT (7200s) total wait for one run,
+# RELEASE_NOT_FOUND_GRACE (120s) before a run GitHub does not know ends the
+# wait, RELEASE_API_ATTEMPTS (6) tries of one read, RELEASE_RETRY_DELAY (2s,
+# doubling to 30s) between them, RELEASE_PURPOSE_WAIT (120s) for a new run to
+# show what it is for, asked every RELEASE_PURPOSE_POLL (5s),
+# RELEASE_RATE_LIMIT_MIN_WAIT (60s) after a secondary rate limit, which names
+# no reset time, and RELEASE_RATE_LIMIT_MAX_WAIT (3600s, the primary limit's
+# window) at most for one reset.
 # scripts/release_lib.test.mjs exercises these functions against a fake gh.
 
-: "${RELEASE_POLL_INTERVAL:=20}"
+: "${RELEASE_POLL_INTERVAL:=60}"
+: "${RELEASE_APPROVAL_POLL_INTERVAL:=300}"
 : "${RELEASE_WAIT_TIMEOUT:=7200}"
 : "${RELEASE_NOT_FOUND_GRACE:=120}"
 : "${RELEASE_API_ATTEMPTS:=6}"
 : "${RELEASE_RETRY_DELAY:=2}"
 : "${RELEASE_PURPOSE_WAIT:=120}"
 : "${RELEASE_PURPOSE_POLL:=5}"
+: "${RELEASE_RATE_LIMIT_MIN_WAIT:=60}"
+: "${RELEASE_RATE_LIMIT_MAX_WAIT:=3600}"
+
+# release_rate_limited <gh-stderr-file>: whether gh failed on one of
+# GitHub's rate limits (primary: "API rate limit exceeded", HTTP 403 or 429;
+# secondary: "secondary rate limit").
+release_rate_limited() {
+    grep -qiE 'rate limit exceeded|secondary rate limit|HTTP 429' "$1" 2>/dev/null
+}
+
+# release_rate_limit_wait: the seconds until GitHub's REST API answers again.
+# A spent primary limit resets at .resources.core.reset (gh api rate_limit,
+# which no limit counts); a secondary limit names no time, so
+# RELEASE_RATE_LIMIT_MIN_WAIT. At most RELEASE_RATE_LIMIT_MAX_WAIT.
+release_rate_limit_wait() {
+    local core now wait="$RELEASE_RATE_LIMIT_MIN_WAIT"
+    now="$(date +%s)"
+    core="$(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"' 2>/dev/null || true)"
+    if [[ "$core" =~ ^0\ ([0-9]+)$ ]]; then
+        wait=$((BASH_REMATCH[1] - now + 1))
+        [ "$wait" -ge 0 ] || wait=0
+    fi
+    [ "$wait" -le "$RELEASE_RATE_LIMIT_MAX_WAIT" ] || wait="$RELEASE_RATE_LIMIT_MAX_WAIT"
+    printf '%s\n' "$wait"
+}
 
 # gh_retry <gh arguments...>: a read-only gh call, retried with backoff when
 # it fails transiently. Not found, unauthorized and invalid requests fail
-# at once. Prints the successful attempt's stdout byte for byte (asset
-# downloads too); a failed attempt prints nothing.
+# at once. A rate limit is waited out (release_rate_limit_wait) without
+# spending an attempt, for RELEASE_RATE_LIMIT_MAX_WAIT in all. Prints the
+# successful attempt's stdout byte for byte (asset downloads too); a failed
+# attempt prints nothing.
 gh_retry() {
-    local attempt=1 delay="$RELEASE_RETRY_DELAY" outfile errfile status
+    local attempt=1 delay="$RELEASE_RETRY_DELAY" outfile errfile status limited=0 pause
     outfile="$(mktemp "${TMPDIR:-/tmp}/micropod-gh.XXXXXX")"
     errfile="$(mktemp "${TMPDIR:-/tmp}/micropod-gh.XXXXXX")"
     while :; do
@@ -39,6 +76,15 @@ gh_retry() {
             cat "$outfile"
             rm -f "$outfile" "$errfile"
             return 0
+        fi
+        if release_rate_limited "$errfile" && [ "$limited" -lt "$RELEASE_RATE_LIMIT_MAX_WAIT" ]; then
+            pause="$(release_rate_limit_wait)"
+            [ "$pause" -le $((RELEASE_RATE_LIMIT_MAX_WAIT - limited)) ] || pause=$((RELEASE_RATE_LIMIT_MAX_WAIT - limited))
+            echo "    (gh ${1:-} ${2:-} hit GitHub's rate limit; waiting ${pause}s for it to reset)" >&2
+            sleep "$pause"
+            # A limit that has already reset still counts a second, so this ends.
+            limited=$((limited + (pause > 0 ? pause : 1)))
+            continue
         fi
         if grep -qE 'HTTP (401|404|422)|Not Found|Bad credentials' "$errfile" || [ "$attempt" -ge "$RELEASE_API_ATTEMPTS" ]; then
             cat "$errfile" >&2
@@ -55,19 +101,22 @@ gh_retry() {
 # release_run_url <repo> <run-id>
 release_run_url() { printf 'https://github.com/%s/actions/runs/%s\n' "$1" "$2"; }
 
-# release_wait_run <repo> <run-id>: waits for the run to complete.
-# Returns 0 when it succeeded, 1 when it concluded otherwise (naming its
-# failing jobs) or GitHub kept answering that no such run exists for
-# RELEASE_NOT_FOUND_GRACE, 2 when RELEASE_WAIT_TIMEOUT passed first (the run
-# goes on; rerunning the calling script resumes). Other API errors only cost
+# release_wait_run <repo> <run-id>: waits for the run to complete, polling
+# every RELEASE_POLL_INTERVAL, or RELEASE_APPROVAL_POLL_INTERVAL while the
+# run waits for a deployment approval. Returns 0 when it succeeded, 1 when it
+# concluded otherwise (naming its failing jobs) or GitHub kept answering that
+# no such run exists for RELEASE_NOT_FOUND_GRACE, 2 when RELEASE_WAIT_TIMEOUT
+# passed first (the run goes on; rerunning the calling script resumes). A
+# rate-limited poll waits for the limit to reset; other API errors only cost
 # poll rounds.
 release_wait_run() {
-    local repo="$1" run="$2" url start now view status="" conclusion="" last="" errors=0 errfile missing=""
+    local repo="$1" run="$2" url start now view status="" conclusion="" last="" errors=0 errfile missing="" pause
     url="$(release_run_url "$repo" "$run")"
     start="$(date +%s)"
     errfile="$(mktemp "${TMPDIR:-/tmp}/micropod-gh.XXXXXX")"
     echo "==> Waiting for $url"
     while :; do
+        pause="$RELEASE_POLL_INTERVAL"
         if view="$(gh run view "$run" -R "$repo" --json status,conclusion 2>"$errfile")" &&
             status="$(jq -er .status <<<"$view" 2>/dev/null)"; then
             errors=0
@@ -82,6 +131,12 @@ release_wait_run() {
                 [ "$status" != waiting ] || echo "    (waiting for a deployment approval: $url)"
                 last="$status"
             fi
+            # An approval can take hours: ask less often meanwhile.
+            [ "$status" != waiting ] || pause="$RELEASE_APPROVAL_POLL_INTERVAL"
+        elif release_rate_limited "$errfile"; then
+            # No error: the run goes on, and GitHub asks for a pause.
+            pause="$(release_rate_limit_wait)"
+            echo "    (GitHub's rate limit stops polling run $run; waiting ${pause}s for it to reset)" >&2
         else
             errors=$((errors + 1))
             now="$(date +%s)"
@@ -104,7 +159,8 @@ release_wait_run() {
             echo "!! rerun the same command to resume: it finds this run instead of dispatching another" >&2
             return 2
         fi
-        sleep "$RELEASE_POLL_INTERVAL"
+        [ "$pause" -le $((RELEASE_WAIT_TIMEOUT - (now - start))) ] || pause=$((RELEASE_WAIT_TIMEOUT - (now - start)))
+        sleep "$pause"
     done
     rm -f "$errfile"
     if [ "$conclusion" = success ]; then
@@ -265,6 +321,54 @@ release_qualification_runs() {
             [ "$(release_run_dispatch "$repo" "$id" "$title")" = "qualification $tag" ] || continue
             printf '%s %s %s\n' "$id" "$status" "$conclusion"
         done
+}
+
+# release_publication_run <repo> <sha> <tag>: the release.yml publication
+# of <tag> at master <sha> that a rerun of scripts/release_publish.sh takes up
+# rather than dispatching another, as "<id> <status> <conclusion>": one not
+# completed, whatever its status (queued, in_progress, waiting for the
+# release-publication approval, pending behind another run of the release
+# concurrency group, requested) and however old it is; else the newest that
+# succeeded. Of several still going (dispatched again by an earlier version
+# of the script), the oldest: it holds the concurrency group, the others
+# wait behind it and each asks for an approval of its own; they are named on
+# stderr. Nothing when every one concluded otherwise (failed, cancelled) or
+# there is none: then a dispatch is due. The feed a publication goes to is
+# its record's policy at <sha>, so the same commit means the same feed. A run
+# of <sha> still going whose purpose GitHub does not show yet is waited for
+# (release_await_dispatch); if it still cannot be told, or the runs cannot be
+# listed, this fails: dispatching then could duplicate a publication.
+release_publication_run() {
+    local repo="$1" sha="$2" tag="$3" runs id status conclusion title purpose active="" others="" succeeded=""
+    runs="$(gh_retry api "repos/$repo/actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha=$sha&per_page=50" \
+        --jq '.workflow_runs[] | select(.head_branch == "master") | [.id, .status, (.conclusion // "none"), (.display_title // "")] | @tsv')" || {
+        echo "!! could not list the release.yml dispatches of $sha" >&2
+        return 1
+    }
+    # Newest first, as GitHub lists them.
+    while IFS=$'\t' read -r id status conclusion title; do
+        [ -n "$id" ] || continue
+        if [ "$status" = completed ]; then
+            [ -z "$succeeded" ] && [ "$conclusion" = success ] || continue
+            [ "$(release_run_dispatch "$repo" "$id" "$title" </dev/null)" = "publication $tag" ] || continue
+            succeeded="$id $status $conclusion"
+            continue
+        fi
+        purpose="$(release_await_dispatch "$repo" "$id" "$title" </dev/null)"
+        if [ -z "$purpose" ]; then
+            echo "!! release.yml run $(release_run_url "$repo" "$id") of $sha has not shown what it is for yet; rerun in a minute" >&2
+            return 1
+        fi
+        [ "$purpose" = "publication $tag" ] || continue
+        [ -z "$active" ] || others="$others ${active%% *}"
+        active="$id $status $conclusion"
+    done <<<"$runs"
+    if [ -n "$active" ]; then
+        [ -z "$others" ] || echo "    (more publication runs of $tag from $sha are going:$others; taking up the oldest, ${active%% *}. Cancel the others unless wanted: each asks for an approval of its own)" >&2
+        printf '%s\n' "$active"
+        return 0
+    fi
+    [ -z "$succeeded" ] || printf '%s\n' "$succeeded"
 }
 
 # release_state_file <tag> <name>: where one release step leaves its result

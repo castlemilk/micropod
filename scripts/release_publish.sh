@@ -44,7 +44,7 @@ done
 git fetch origin master --quiet
 HEAD_SHA="$(git rev-parse origin/master)"
 git cat-file -e "origin/master:$RECORD" 2>/dev/null || {
-    echo "!! $RECORD is not on origin/master; merge the reviewed record first (scripts/release_record.sh $VERSION)" >&2
+    echo "!! $RECORD is not on origin/master; merge the reviewed record first, as scripts/release_record.sh $VERSION writes it" >&2
     exit 1
 }
 POLICY="$(git show "origin/master:$RECORD" | jq -r .policy)"
@@ -58,23 +58,44 @@ release_ci_passed "$REPO" "$HEAD_SHA" || {
     exit 1
 }
 
-echo "==> Dispatching publication of $TAG ($POLICY -> $CHANNEL feed) from master $HEAD_SHA"
-PREV_ID="$(release_latest_run_id "$REPO" release.yml)"
-DISPATCHED=1
-gh workflow run release.yml -R "$REPO" --ref master -f publication_version="$TAG" || {
-    DISPATCHED=0
-    echo "!! the dispatch call failed; looking for a run it may have started anyway" >&2
+# Resume: a publication of this version from this commit (so to this feed)
+# that is still going, however long it has waited for its approval, is
+# waited for rather than dispatched again; one that succeeded is verified.
+# Only when every earlier one concluded otherwise, or there is none, is a
+# run dispatched.
+EXISTING="$(release_publication_run "$REPO" "$HEAD_SHA" "$TAG")" || {
+    echo "!! could not tell whether a publication of $TAG from $HEAD_SHA is already going; nothing dispatched, rerun this command" >&2
+    exit 1
 }
-if [ "$WATCH" -eq 0 ]; then
-    [ "$DISPATCHED" -eq 1 ] || exit 1
-    echo "==> Dispatched (not watching). Then: scripts/release_verify.sh --channel $CHANNEL $VERSION"
-    exit 0
+if [ -n "$EXISTING" ]; then
+    read -r RUN_ID RUN_STATUS _ <<<"$EXISTING"
+    if [ "$RUN_STATUS" = completed ]; then
+        echo "==> Publication run $RUN_ID of $TAG ($POLICY -> $CHANNEL feed) from master $HEAD_SHA already succeeded; verifying instead of dispatching"
+    else
+        echo "==> Publication run $RUN_ID of $TAG ($POLICY -> $CHANNEL feed) from master $HEAD_SHA is already $RUN_STATUS; waiting for it instead of dispatching"
+    fi
+    if [ "$WATCH" -eq 0 ]; then
+        echo "==> Not watching. Rerun without --no-watch to wait for $(release_run_url "$REPO" "$RUN_ID") and verify, or: scripts/release_verify.sh --channel $CHANNEL $VERSION"
+        exit 0
+    fi
+else
+    echo "==> Dispatching publication of $TAG ($POLICY -> $CHANNEL feed) from master $HEAD_SHA"
+    PREV_ID="$(release_latest_run_id "$REPO" release.yml)"
+    DISPATCHED=1
+    gh workflow run release.yml -R "$REPO" --ref master -f publication_version="$TAG" || {
+        DISPATCHED=0
+        echo "!! the dispatch call failed; looking for a run it may have started anyway" >&2
+    }
+    if [ "$WATCH" -eq 0 ]; then
+        [ "$DISPATCHED" -eq 1 ] || exit 1
+        echo "==> Dispatched (not watching). Rerun without --no-watch to wait for it and verify, or: scripts/release_verify.sh --channel $CHANNEL $VERSION"
+        exit 0
+    fi
+    RUN_ID="$(release_find_new_run "$REPO" release.yml "$HEAD_SHA" workflow_dispatch "$PREV_ID")"
+    [ -n "$RUN_ID" ] || { echo "!! could not locate the publication run for $TAG; rerun this command" >&2; exit 1; }
 fi
-RUN_ID="$(release_find_new_run "$REPO" release.yml "$HEAD_SHA" workflow_dispatch "$PREV_ID")"
-[ -n "$RUN_ID" ] || { echo "!! could not locate the publication run for $TAG" >&2; exit 1; }
 echo "==> Publication run $RUN_ID (approve the release-publication deployment if it waits)"
-# Publication is idempotent: if this wait gives up, rerunning dispatches a
-# run that finds the assets already public and only re-verifies.
+# If this wait gives up, rerunning this command finds the run and waits again.
 release_wait_run "$REPO" "$RUN_ID"
 # Pages deploys after the feed commit; give it time.
 bash "$ROOT/scripts/release_verify.sh" --repo "$REPO" --channel "$CHANNEL" --wait 900 "$VERSION"

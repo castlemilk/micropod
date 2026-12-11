@@ -3,7 +3,10 @@
 // waits that survive API errors but not a run GitHub does not know,
 // retries that stop on permanent errors, byte-exact downloads, telling a
 // qualification run from a publication run of the same commit by its
-// dispatch inputs, and the full ci.yml run a release source needs.
+// dispatch inputs, the full ci.yml run a release source needs, polls that
+// slow down while a run waits for an approval and wait out a rate limit, and
+// a rerun of release_publish.sh that takes up the publication already going
+// rather than dispatching another.
 //
 //   node --test scripts/release_lib.test.mjs
 import { test } from "node:test";
@@ -15,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const LIB = fileURLToPath(new URL("./release_lib.sh", import.meta.url));
+const PUBLISH = fileURLToPath(new URL("./release_publish.sh", import.meta.url));
 const FAKE_GH = `#!/bin/bash
 n=$(( $(cat "$FAKE_GH/count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" >"$FAKE_GH/count"
@@ -23,6 +27,10 @@ r="$FAKE_GH/responses/$n"
 [ ! -f "$r.out" ] || cat "$r.out"
 [ ! -f "$r.err" ] || cat "$r.err" >&2
 exit "$(cat "$r.code" 2>/dev/null || echo 0)"
+`;
+// Records each wait instead of waiting.
+const FAKE_SLEEP = `#!/bin/bash
+printf '%s\\n' "$1" >>"$FAKE_GH/sleeps"
 `;
 
 // responses: [{ out, err, code }] for gh's 1st, 2nd... call.
@@ -33,6 +41,8 @@ function withGh(responses, snippet, env = {}) {
         mkdirSync(join(dir, "responses"));
         writeFileSync(join(dir, "bin", "gh"), FAKE_GH);
         chmodSync(join(dir, "bin", "gh"), 0o755);
+        writeFileSync(join(dir, "bin", "sleep"), FAKE_SLEEP);
+        chmodSync(join(dir, "bin", "sleep"), 0o755);
         responses.forEach((r, i) => {
             if (r.out !== undefined) writeFileSync(join(dir, "responses", `${i + 1}.out`), r.out);
             if (r.err !== undefined) writeFileSync(join(dir, "responses", `${i + 1}.err`), r.err);
@@ -49,14 +59,17 @@ function withGh(responses, snippet, env = {}) {
         const result = spawnSync("/bin/bash", ["-c", script], {
             env: {
                 PATH: path, TEST_PATH: path, HOME: join(dir, "home"), TMPDIR: dir, FAKE_GH: dir,
-                RELEASE_POLL_INTERVAL: "0", RELEASE_RETRY_DELAY: "0", ...env,
+                RELEASE_POLL_INTERVAL: "0", RELEASE_APPROVAL_POLL_INTERVAL: "0", RELEASE_RETRY_DELAY: "0",
+                RELEASE_RATE_LIMIT_MIN_WAIT: "0", ...env,
             },
             timeout: 60_000,
         });
         assert.equal(result.error, undefined, `bash did not finish: ${result.error}`);
         let calls = [];
         try { calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n"); } catch { /* no calls */ }
-        return { status: result.status, stdout: result.stdout, out: result.stdout.toString(), err: result.stderr.toString(), calls };
+        let sleeps = [];
+        try { sleeps = readFileSync(join(dir, "sleeps"), "utf8").trim().split("\n").map(Number); } catch { /* none */ }
+        return { status: result.status, stdout: result.stdout, out: result.stdout.toString(), err: result.stderr.toString(), calls, sleeps };
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -242,4 +255,207 @@ test("a release source needs a ci.yml run in which every job ran", () => {
     assert.match(full.calls[0], /ci\.yml\/runs\?head_sha=abc&status=success/);
     const none = withGh([{ out: "11\n" }, { out: skippedSwift }], "release_ci_full_run castlemilk/micropod abc");
     assert.equal(none.out, "");
+});
+
+// GitHub's answers when a rate limit stops a call, as gh prints them.
+const rateLimited = { err: "HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/repos/x)", code: 1 };
+const secondaryLimited = { err: "HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes before you try again.", code: 1 };
+// `gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"'`, its reset in seconds from now.
+const coreLimit = (remaining, resetIn) => ({ out: `${remaining} ${Math.floor(Date.now() / 1000) + resetIn}\n` });
+
+test("a wait asks every minute, and every five while the run waits for an approval", () => {
+    const r = withGh([view("waiting"), view("waiting"), view("in_progress"), view("completed", "success")],
+        "release_wait_run castlemilk/micropod 48557227509", { RELEASE_POLL_INTERVAL: "60", RELEASE_APPROVAL_POLL_INTERVAL: "300" });
+    assert.equal(r.status, 0, r.err);
+    assert.deepEqual(r.sleeps, [300, 300, 60]);
+    assert.equal(r.out.match(/waiting for a deployment approval/g)?.length, 1);
+    // The defaults are the gentle ones.
+    const defaults = withGh([view("waiting"), view("queued"), view("completed", "success")],
+        "release_wait_run castlemilk/micropod 48557227509", { RELEASE_POLL_INTERVAL: undefined, RELEASE_APPROVAL_POLL_INTERVAL: undefined });
+    assert.deepEqual(defaults.sleeps, [300, 60]);
+});
+
+test("a wait never sleeps past its end", () => {
+    const r = withGh([view("waiting"), view("completed", "success")], "release_wait_run castlemilk/micropod 7",
+        { RELEASE_APPROVAL_POLL_INTERVAL: "300", RELEASE_WAIT_TIMEOUT: "100" });
+    assert.equal(r.status, 0, r.err);
+    assert.equal(r.sleeps.length, 1);
+    assert.ok(r.sleeps[0] <= 100 && r.sleeps[0] >= 98, `slept ${r.sleeps[0]}`);
+});
+
+test("a rate-limited poll waits until the limit resets and is no API error", () => {
+    const r = withGh([view("in_progress"), rateLimited, coreLimit(0, 600), view("completed", "success")],
+        "release_wait_run castlemilk/micropod 9", { RELEASE_POLL_INTERVAL: "60" });
+    assert.equal(r.status, 0, r.err);
+    assert.equal(r.sleeps.length, 2);
+    assert.equal(r.sleeps[0], 60);
+    assert.ok(r.sleeps[1] >= 595 && r.sleeps[1] <= 601, `waited ${r.sleeps[1]}s for a reset 600s away`);
+    assert.match(r.calls[2], /^api rate_limit --jq/);
+    assert.match(r.err, /GitHub's rate limit stops polling run 9; waiting [0-9]+s for it to reset/);
+    assert.doesNotMatch(r.err, /GitHub API error/);
+    // A secondary limit names no reset: RELEASE_RATE_LIMIT_MIN_WAIT.
+    const secondary = withGh([secondaryLimited, coreLimit(4999, 3000), view("completed", "success")],
+        "release_wait_run castlemilk/micropod 9", { RELEASE_RATE_LIMIT_MIN_WAIT: "60" });
+    assert.equal(secondary.status, 0, secondary.err);
+    assert.deepEqual(secondary.sleeps, [60]);
+    // A reset hours away is waited for an hour at most.
+    const far = withGh([rateLimited, coreLimit(0, 7200), view("completed", "success")], "release_wait_run castlemilk/micropod 9");
+    assert.deepEqual(far.sleeps, [3600]);
+});
+
+test("a read that hits the rate limit waits for the reset without spending an attempt", () => {
+    const r = withGh([rateLimited, coreLimit(0, 30), { out: "ok\n" }], "gh_retry api repos/x", { RELEASE_API_ATTEMPTS: "1" });
+    assert.equal(r.status, 0, r.err);
+    assert.equal(r.out, "ok\n");
+    assert.equal(r.sleeps.length, 1);
+    assert.ok(r.sleeps[0] >= 25 && r.sleeps[0] <= 31, `waited ${r.sleeps[0]}s`);
+    assert.match(r.err, /hit GitHub's rate limit; waiting [0-9]+s for it to reset/);
+    // A limit that outlasts RELEASE_RATE_LIMIT_MAX_WAIT in all is an error again.
+    const stuck = withGh([rateLimited, coreLimit(0, 3600), rateLimited, { out: "late" }],
+        'rc=0; gh_retry api repos/x || rc=$?; echo "rc=$rc"', { RELEASE_API_ATTEMPTS: "1", RELEASE_RATE_LIMIT_MAX_WAIT: "5" });
+    assert.match(stuck.out, /^rc=1$/m);
+    assert.deepEqual(stuck.sleeps, [5]);
+    assert.equal(stuck.calls.length, 3);
+});
+
+// A release.yml dispatch of the commit, as release_publication_run's --jq lists it.
+const dispatch = (id, status, conclusion, title) => [id, status, conclusion, title].join("\t");
+
+test("a publication still going is taken up whatever its status and age", () => {
+    for (const status of ["queued", "in_progress", "waiting", "pending", "requested"]) {
+        const r = withGh([{ out: dispatch("48557227509", status, "none", "Publish v0.22.0") + "\n" }],
+            "release_publication_run castlemilk/micropod b1f246c3d3 v0.22.0");
+        assert.equal(r.status, 0, r.err);
+        assert.equal(r.out, `48557227509 ${status} none\n`, status);
+        assert.equal(r.calls.length, 1, "a run-name tells the purpose without another call");
+        // No time window, no status filter: every dispatch of the commit on master.
+        assert.match(r.calls[0], /^api repos\/castlemilk\/micropod\/actions\/workflows\/release\.yml\/runs\?event=workflow_dispatch&head_sha=b1f246c3d3&per_page=50 --jq /);
+        assert.match(r.calls[0], /select\(\.head_branch == "master"\)/);
+        assert.doesNotMatch(r.calls[0], /created|status=/);
+    }
+});
+
+test("of several publications still going, the oldest is taken up and the others named", () => {
+    // 2026-12-10: the first waited hours for its approval; two reruns
+    // dispatched again, pending behind it in the release concurrency group.
+    const runs = [
+        dispatch("48658654345", "pending", "none", "Publish v0.22.0"),
+        dispatch("48600000000", "in_progress", "none", "Qualify v0.23.0"),
+        dispatch("48581514677", "pending", "none", "Publish v0.22.0"),
+        dispatch("48557227509", "waiting", "none", "Publish v0.22.0"),
+    ].join("\n") + "\n";
+    const r = withGh([{ out: runs }], "release_publication_run castlemilk/micropod b1f246c3d3 v0.22.0");
+    assert.equal(r.status, 0, r.err);
+    assert.equal(r.out, "48557227509 waiting none\n");
+    assert.match(r.err, /more publication runs of v0\.22\.0 from b1f246c3d3 are going: 48658654345 48581514677; taking up the oldest, 48557227509/);
+});
+
+test("a publication that succeeded is taken up; one of another version or a qualification is not", () => {
+    const runs = [
+        dispatch("48700000003", "in_progress", "none", "Publish v0.21.0"),
+        dispatch("48700000002", "in_progress", "none", "Qualify v0.22.0"),
+        dispatch("48700000001", "completed", "cancelled", "Publish v0.22.0"),
+        dispatch("48557227509", "completed", "success", "Publish v0.22.0"),
+        dispatch("48500000000", "completed", "success", "Publish v0.22.0"),
+    ].join("\n") + "\n";
+    const r = withGh([{ out: runs }], "release_publication_run castlemilk/micropod b1f246c3d3 v0.22.0");
+    assert.equal(r.status, 0, r.err);
+    assert.equal(r.out, "48557227509 completed success\n");
+});
+
+test("only publications that failed or were cancelled, or none, call for a dispatch", () => {
+    for (const runs of [
+        dispatch("2", "completed", "cancelled", "Publish v0.22.0") + "\n" + dispatch("1", "completed", "failure", "Publish v0.22.0") + "\n",
+        dispatch("3", "completed", "success", "Qualify v0.22.0") + "\n",
+        "",
+    ]) {
+        const r = withGh([{ out: runs }], 'release_publication_run castlemilk/micropod b1f246c3d3 v0.22.0; echo "rc=$?"');
+        assert.equal(r.out, "rc=0\n", runs);
+    }
+});
+
+test("a publication lookup that cannot tell fails rather than let a duplicate be dispatched", () => {
+    // A run still going that has not shown its title, nor its inputs, in time.
+    const untitled = withGh([{ out: dispatch("48700000009", "queued", "none", "Release") + "\n" }, { out: "" }],
+        'rc=0; release_publication_run castlemilk/micropod b1f246c3d3 v0.22.0 || rc=$?; echo "rc=$rc"', { RELEASE_PURPOSE_WAIT: "0" });
+    assert.equal(untitled.out, "rc=1\n");
+    assert.match(untitled.err, /run https:\/\/github\.com\/castlemilk\/micropod\/actions\/runs\/48700000009 of b1f246c3d3 has not shown what it is for yet/);
+    // The runs cannot be listed.
+    const unlisted = withGh([bad], 'rc=0; release_publication_run castlemilk/micropod b1f246c3d3 v0.22.0 || rc=$?; echo "rc=$rc"',
+        { RELEASE_API_ATTEMPTS: "1" });
+    assert.equal(unlisted.out, "rc=1\n");
+    assert.match(unlisted.err, /could not list the release\.yml dispatches of b1f246c3d3/);
+});
+
+// A master holding v0.22.0's reviewed record, pushed to a local origin:
+// what release_publish.sh reads with git. Its gh calls go to the fake gh, for
+// a repository that does not exist.
+function publishFixture(t) {
+    const dir = mkdtempSync(join(tmpdir(), "release-publish-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const work = join(dir, "work");
+    const env = { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (...args) => {
+        const r = spawnSync("git", args, { cwd: work, env, encoding: "utf8" });
+        assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+        return r.stdout.trim();
+    };
+    mkdirSync(join(work, "docs", "qualified-releases"), { recursive: true });
+    writeFileSync(join(work, "docs", "qualified-releases", "v0.22.0.json"), JSON.stringify({ policy: "stable" }));
+    git("init", "-q", "--bare", join(dir, "origin.git"));
+    git("init", "-q");
+    git("checkout", "-q", "-b", "master");
+    git("add", ".");
+    git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "record");
+    git("remote", "add", "origin", join(dir, "origin.git"));
+    git("push", "-q", "origin", "master");
+    const sha = git("rev-parse", "HEAD");
+    // ci.yml is not running, and passed on the record's commit.
+    const ciPassed = [{ out: "" }, { out: JSON.stringify([{ headSha: sha, status: "completed", conclusion: "success" }]) }];
+    const run = (responses, args = "--no-watch", env = {}) => withGh([...ciPassed, ...responses],
+        `cd "${work}"\nrc=0; bash "${PUBLISH}" --repo example-owner/no-such-repo ${args} 0.22.0 </dev/null || rc=$?; echo "rc=$rc"`, env);
+    return { sha, run };
+}
+
+const dispatched = (calls) => calls.filter((c) => c.startsWith("workflow run"));
+
+test("release_publish.sh rerun takes up the publication waiting for its approval instead of dispatching", (t) => {
+    const { sha, run } = publishFixture(t);
+    const r = run([{ out: dispatch("48557227509", "waiting", "none", "Publish v0.22.0") + "\n" }]);
+    assert.match(r.out, /rc=0\n$/, r.err);
+    assert.deepEqual(dispatched(r.calls), []);
+    assert.match(r.calls[2], new RegExp(`release\\.yml/runs\\?event=workflow_dispatch&head_sha=${sha}&per_page=50`));
+    assert.match(r.out, new RegExp(`Publication run 48557227509 of v0\\.22\\.0 \\(stable -> stable feed\\) from master ${sha} is already waiting; waiting for it instead of dispatching`));
+    // Watching, it waits for that run, which then succeeds; the feed check follows.
+    const watched = run([{ out: dispatch("48557227509", "waiting", "none", "Publish v0.22.0") + "\n" }, view("completed", "success")],
+        "", { RELEASE_POLL_INTERVAL: "0" });
+    assert.deepEqual(dispatched(watched.calls), []);
+    assert.match(watched.calls[3], /^run view 48557227509 -R example-owner\/no-such-repo --json status,conclusion/);
+    assert.match(watched.out, /Run 48557227509 succeeded\n==> Checking GitHub Release v0\.22\.0 on example-owner\/no-such-repo/);
+});
+
+test("release_publish.sh rerun after a publication succeeded verifies rather than dispatching", (t) => {
+    const { run } = publishFixture(t);
+    const r = run([{ out: dispatch("48557227509", "completed", "success", "Publish v0.22.0") + "\n" }]);
+    assert.match(r.out, /rc=0\n$/, r.err);
+    assert.deepEqual(dispatched(r.calls), []);
+    assert.match(r.out, /Publication run 48557227509 of v0\.22\.0 .* already succeeded; verifying instead of dispatching/);
+});
+
+test("release_publish.sh dispatches when every earlier publication failed or was cancelled", (t) => {
+    const { run } = publishFixture(t);
+    const runs = dispatch("48581514677", "completed", "cancelled", "Publish v0.22.0") + "\n" +
+        dispatch("48557227509", "completed", "failure", "Publish v0.22.0") + "\n";
+    const r = run([{ out: runs }, { out: "48681599887\n" }, { out: "" }]);
+    assert.match(r.out, /rc=0\n$/, r.err);
+    assert.deepEqual(dispatched(r.calls), ["workflow run release.yml -R example-owner/no-such-repo --ref master -f publication_version=v0.22.0"]);
+    assert.match(r.out, /Dispatching publication of v0\.22\.0 \(stable -> stable feed\)/);
+});
+
+test("release_publish.sh dispatches nothing when it cannot tell whether a publication is going", (t) => {
+    const { run } = publishFixture(t);
+    const r = run([bad], "--no-watch", { RELEASE_API_ATTEMPTS: "1" });
+    assert.match(r.out, /rc=1\n$/);
+    assert.deepEqual(dispatched(r.calls), []);
+    assert.match(r.err, /could not tell whether a publication of v0\.22\.0 .* is already going; nothing dispatched/);
 });

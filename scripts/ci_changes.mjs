@@ -62,8 +62,10 @@ export const JOB_INPUTS = {
     sdk: ["proto/", "sdk/", "api/", "Sources/MicropodCore/Generated/", "buf.yaml", "buf.lock", "buf.gen.yaml",
         "buf.gen.sdk.yaml", "scripts/gen-sdk.sh", ".go-version"],
     // MACOS_TESTS and every repository file they read or run.
-    macos: [...MACOS_TESTS, ".githooks/pre-push", ".nvmrc", "scripts/check_shell_syntax.sh", "scripts/e2e_hvf_caches.sh",
-        "scripts/fixtures/caches/", "scripts/make_dmg.sh", "scripts/package_app.sh", "scripts/release_lib.sh",
+    // release_lib.test.mjs runs release_publish.sh, which runs release_verify.sh, which runs appcast_policy.py.
+    macos: [...MACOS_TESTS, ".githooks/pre-push", ".nvmrc", "release/updater-policy.json", "scripts/appcast_policy.py",
+        "scripts/check_shell_syntax.sh", "scripts/e2e_hvf_caches.sh", "scripts/fixtures/caches/", "scripts/make_dmg.sh",
+        "scripts/package_app.sh", "scripts/release_lib.sh", "scripts/release_publish.sh", "scripts/release_verify.sh",
         "scripts/rig_cutover_hvf.sh", "scripts/stage_hvf_base_disk.sh", "scripts/verify_release_payload.sh", "signing/"],
     // cache-eval-fast's host layer runs bench_package_caches.py with go and npm.
     other: ["scripts/bench_ci_cache_eval.py", "scripts/bench_package_caches.py", "scripts/ci_benchmark_store.py",
