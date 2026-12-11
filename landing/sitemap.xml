@@ -52,6 +52,10 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://castlemilk.github.io/micropod/blog/why-micropod-on-mac/</loc>
+    <priority>0.85</priority>
+  </url>
+  <url>
     <loc>https://castlemilk.github.io/micropod/blog/flamechart-driven-vmm-caches-and-71gbps-networking/</loc>
     <priority>0.8</priority>
   </url>

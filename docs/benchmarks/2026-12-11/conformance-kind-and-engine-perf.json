@@ -1,0 +1,2785 @@
+{
+  "date": "2026-12-11",
+  "machine": "Gamma (Apple M5 Max, 18 cores, 128 GiB unified memory, macOS 26.5.1 build 25F80)",
+  "guest_kernel": "7.3.5-micropod-cc (aarch64, 16 KiB pages)",
+  "branch": "perf/caches-disk-net-ebpf-vmm",
+  "baseline_commit": "3327716f9",
+  "optimized_commit": "17dbaf64d",
+  "v022_reference": "0.22.0-2edb8836caf1",
+  "methodology": {
+    "isolation": "Throwaway HVF machine under /tmp/mpg-prof-* (8 vCPU, 16 GiB RAM, 8 GiB caches.ext4, osDiskFlush=fsync, --privileged host for kind) leaving live ~/.micropod/hvf untouched",
+    "profiling": "Simultaneous macOS /usr/bin/sample (1 ms), guest Go pprof CPU, and 11-probe lock-free per-CPU eBPF + Linux PSI capture",
+    "vm_sandbox_ab": "Strictly interleaved A/B pairs comparing v0.22.0-2edb8836caf1 release CLI+VMM+initrd against commit 17dbaf64d release VMM+initrd (both with identical release CLI and with debug Swift CLI)"
+  },
+  "shared_engine_and_kind": {
+    "baseline_release": {
+      "label": "baseline",
+      "timestamp": "2026-12-11T02:07:24Z",
+      "sandbox": {
+        "trials_ms": [
+          209.95,
+          156.91,
+          195.38,
+          150.68,
+          178.31
+        ],
+        "median_ms": 178.31,
+        "min_ms": 150.68,
+        "max_ms": 209.95,
+        "sample_trace": "sandbox trace: resolve=8ms clone=0ms spawn=0ms exec=129ms stop=6ms"
+      },
+      "vm": {
+        "create_ms": 163.3,
+        "exec_trials_ms": [
+          16.46,
+          13.85,
+          12.74,
+          12.81,
+          12.84
+        ],
+        "exec_median_ms": 12.84,
+        "snapshot_ms": 18.78,
+        "clone_ms": 164.64,
+        "stop_clone_ms": 39.0,
+        "stop_ms": 50.52,
+        "start_ms": 116.01,
+        "stop2_ms": 26.51
+      },
+      "machine_boot_ms": 1707.06,
+      "engine": {
+        "seq_run_rm_ms": {
+          "trials": [
+            3313.06,
+            63.54,
+            58.82,
+            53.97,
+            58.15,
+            71.33,
+            59.73,
+            56.19,
+            55.43,
+            72.94
+          ],
+          "median": 59.27
+        },
+        "par6_24_run_rm_ms": 479.89,
+        "fanout_vmm_top": [],
+        "fanout_runner_top": [],
+        "par4_40_exec_ms": 236.41,
+        "exec_vmm_top": [],
+        "exec_runner_top": [],
+        "save_64m_ms": 487.66,
+        "load_64m_ms": 343.47,
+        "cp_in_32m_ms": 105.82,
+        "cp_out_32m_ms": 56.2,
+        "vsock_vmm_top": [],
+        "vsock_runner_top": []
+      },
+      "sweep": {
+        "wall_s": 99.12,
+        "rc": 1,
+        "counts": {
+          "pass": 241,
+          "fail": 6,
+          "refused": 10,
+          "noted": 14
+        },
+        "fails": [
+          "run.privileged: accepted",
+          "run.cap-add: accepted",
+          "run.device: accepted",
+          "run.security-opt: accepted",
+          "exec.privileged: accepted",
+          "compose.run-rm-configs:  Container sw179695487311613c-app-run-628fa7cf560f Creating   Container sw179695487311613c-app-run-628fa7cf560f Created  ran "
+        ]
+      },
+      "kind": {
+        "mp_kind_1node": {
+          "create_s": 13.96,
+          "load_64m_s": 1.22,
+          "delete_s": 0.2,
+          "vmm_top": [],
+          "runner_top": []
+        },
+        "mp_kind_3node": {
+          "create_s": 17.16,
+          "load_64m_s": 0.83,
+          "delete_s": 0.43
+        },
+        "stock_kind_1node": {
+          "create_s": 9.57,
+          "ready_s": 25.67,
+          "stock_load_64m_s": 1.04,
+          "mp_load_64m_s": 0.37,
+          "delete_s": 0.32,
+          "vmm_top": [],
+          "runner_top": []
+        }
+      }
+    },
+    "baseline_pprof": {
+      "label": "baseline-pprof",
+      "timestamp": "2026-12-11T02:12:43Z",
+      "machine_boot_ms": 1580.41,
+      "engine": {
+        "seq_run_rm_ms": {
+          "trials": [
+            3531.08,
+            354.82,
+            252.66,
+            256.15,
+            325.93,
+            275.32,
+            369.88,
+            297.72,
+            228.3,
+            228.13
+          ],
+          "median": 286.52
+        },
+        "par6_24_run_rm_ms": 2640.94,
+        "fanout_vmm_top": [
+          {
+            "frame": "__recvfrom",
+            "samples": 3228,
+            "pct": 40.1,
+            "total": 8048
+          },
+          {
+            "frame": "hv_trap",
+            "samples": 2570,
+            "pct": 31.9,
+            "total": 8048
+          },
+          {
+            "frame": "fsync",
+            "samples": 1221,
+            "pct": 15.2,
+            "total": 8048
+          },
+          {
+            "frame": "pwrite",
+            "samples": 289,
+            "pct": 3.6,
+            "total": 8048
+          },
+          {
+            "frame": "__psynch_mutexwait",
+            "samples": 196,
+            "pct": 2.4,
+            "total": 8048
+          },
+          {
+            "frame": "pwritev",
+            "samples": 144,
+            "pct": 1.8,
+            "total": 8048
+          },
+          {
+            "frame": "__ulock_wait2",
+            "samples": 76,
+            "pct": 0.9,
+            "total": 8048
+          },
+          {
+            "frame": "vmm_virtio::VirtioBlk::ensure_worker_started",
+            "samples": 68,
+            "pct": 0.8,
+            "total": 8048
+          },
+          {
+            "frame": "__psynch_cvsignal",
+            "samples": 48,
+            "pct": 0.6,
+            "total": 8048
+          },
+          {
+            "frame": "mach_absolute_time",
+            "samples": 24,
+            "pct": 0.3,
+            "total": 8048
+          },
+          {
+            "frame": "preadv",
+            "samples": 23,
+            "pct": 0.3,
+            "total": 8048
+          },
+          {
+            "frame": "mincore",
+            "samples": 22,
+            "pct": 0.3,
+            "total": 8048
+          }
+        ],
+        "fanout_runner_top": [
+          {
+            "frame": "internal/runtime/syscall/linux.Syscall6",
+            "samples": 50000000,
+            "pct": 26.3,
+            "total": 190000000
+          },
+          {
+            "frame": "runtime.futex",
+            "samples": 20000000,
+            "pct": 10.5,
+            "total": 190000000
+          },
+          {
+            "frame": "golang.org/x/net/http2.(*Framer).ReadFrameHeader",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          },
+          {
+            "frame": "runtime.mallocgcSmallScanNoHeaderSC4",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          },
+          {
+            "frame": "runtime.memhash32",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          },
+          {
+            "frame": "google.golang.org/grpc/internal/transport.(*ClientStream).requestRead",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          },
+          {
+            "frame": "runtime.(*mspan).nextFreeIndex",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          },
+          {
+            "frame": "google.golang.org/protobuf/internal/impl.encoderFuncsForMap.func3",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          },
+          {
+            "frame": "runtime.nextFreeFast",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          },
+          {
+            "frame": "runtime.(*mheap).alloc.func1",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          },
+          {
+            "frame": "fmt.(*pp).printArg",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          },
+          {
+            "frame": "main.(*statusRecorder).Header",
+            "samples": 10000000,
+            "pct": 5.3,
+            "total": 190000000
+          }
+        ],
+        "par4_40_exec_ms": 366.28,
+        "exec_vmm_top": [
+          {
+            "frame": "__recvfrom",
+            "samples": 2573,
+            "pct": 93.6,
+            "total": 2748
+          },
+          {
+            "frame": "hv_trap",
+            "samples": 143,
+            "pct": 5.2,
+            "total": 2748
+          },
+          {
+            "frame": "mincore",
+            "samples": 9,
+            "pct": 0.3,
+            "total": 2748
+          },
+          {
+            "frame": "__ulock_wait2",
+            "samples": 8,
+            "pct": 0.3,
+            "total": 2748
+          },
+          {
+            "frame": "__psynch_cvsignal",
+            "samples": 3,
+            "pct": 0.1,
+            "total": 2748
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::handle_system_register_access_exit(Base::Bitfield<Arm::IssTrappedMsrMrsOrSystemInstructionExecution>)",
+            "samples": 2,
+            "pct": 0.1,
+            "total": 2748
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::sync_to_gic_state()",
+            "samples": 2,
+            "pct": 0.1,
+            "total": 2748
+          },
+          {
+            "frame": "HvCore::Hypervisor::EmulatedVgic::write_end_of_interrupt_register(HvCore::Hypervisor::Vgic::Interrupt, Base::Bitfield<Arm::IccEoirnEl1>)",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2748
+          },
+          {
+            "frame": "HvCore::Hypervisor::PhysicalVgic::read_ich_ap0rn_el2() const",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2748
+          },
+          {
+            "frame": "pthread_mutex_unlock",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2748
+          },
+          {
+            "frame": "__ulock_wake",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2748
+          },
+          {
+            "frame": "_platform_memset",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2748
+          }
+        ],
+        "exec_runner_top": [
+          {
+            "frame": "runtime.memequal64",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "internal/runtime/syscall/linux.Syscall6",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "runtime.(*itabTableType).find",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "google.golang.org/protobuf/internal/impl.consumeInt64",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "runtime.(*timer).modify",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "runtime.memequal",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "sync.(*Pool).pin",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "reflect.packIfaceValueIntoEmptyIface",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          }
+        ],
+        "save_64m_ms": 732.68,
+        "load_64m_ms": 428.26,
+        "cp_in_32m_ms": 147.84,
+        "cp_out_32m_ms": 70.01,
+        "vsock_vmm_top": [
+          {
+            "frame": "__recvfrom",
+            "samples": 2483,
+            "pct": 49.1,
+            "total": 5052
+          },
+          {
+            "frame": "hv_trap",
+            "samples": 1831,
+            "pct": 36.2,
+            "total": 5052
+          },
+          {
+            "frame": "__ulock_wait2",
+            "samples": 244,
+            "pct": 4.8,
+            "total": 5052
+          },
+          {
+            "frame": "__psynch_cvsignal",
+            "samples": 130,
+            "pct": 2.6,
+            "total": 5052
+          },
+          {
+            "frame": "pwritev",
+            "samples": 49,
+            "pct": 1.0,
+            "total": 5052
+          },
+          {
+            "frame": "__ulock_wake",
+            "samples": 35,
+            "pct": 0.7,
+            "total": 5052
+          },
+          {
+            "frame": "read",
+            "samples": 34,
+            "pct": 0.7,
+            "total": 5052
+          },
+          {
+            "frame": "writev",
+            "samples": 29,
+            "pct": 0.6,
+            "total": 5052
+          },
+          {
+            "frame": "__psynch_mutexwait",
+            "samples": 21,
+            "pct": 0.4,
+            "total": 5052
+          },
+          {
+            "frame": "fsync",
+            "samples": 20,
+            "pct": 0.4,
+            "total": 5052
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()",
+            "samples": 17,
+            "pct": 0.3,
+            "total": 5052
+          },
+          {
+            "frame": "vmm_virtio::VirtioBlk::ensure_worker_started",
+            "samples": 11,
+            "pct": 0.2,
+            "total": 5052
+          }
+        ],
+        "vsock_runner_top": [
+          {
+            "frame": "internal/runtime/syscall/linux.Syscall6",
+            "samples": 170000000,
+            "pct": 53.1,
+            "total": 320000000
+          },
+          {
+            "frame": "runtime.futex",
+            "samples": 50000000,
+            "pct": 15.6,
+            "total": 320000000
+          },
+          {
+            "frame": "runtime.nanotime",
+            "samples": 40000000,
+            "pct": 12.5,
+            "total": 320000000
+          },
+          {
+            "frame": "internal/poll.(*FD).Write",
+            "samples": 10000000,
+            "pct": 3.1,
+            "total": 320000000
+          },
+          {
+            "frame": "runtime.memmove",
+            "samples": 10000000,
+            "pct": 3.1,
+            "total": 320000000
+          },
+          {
+            "frame": "runtime.notewakeup",
+            "samples": 10000000,
+            "pct": 3.1,
+            "total": 320000000
+          },
+          {
+            "frame": "runtime.exitsyscall",
+            "samples": 10000000,
+            "pct": 3.1,
+            "total": 320000000
+          },
+          {
+            "frame": "internal/poll.(*FD).Read",
+            "samples": 10000000,
+            "pct": 3.1,
+            "total": 320000000
+          },
+          {
+            "frame": "runtime.write1",
+            "samples": 10000000,
+            "pct": 3.1,
+            "total": 320000000
+          }
+        ]
+      }
+    },
+    "optimized_release_clean": {
+      "label": "optimized-clean",
+      "timestamp": "2026-12-11T03:30:06Z",
+      "machine_boot_ms": 1388.96,
+      "engine": {
+        "seq_run_rm_ms": {
+          "trials": [
+            3416.67,
+            73.74,
+            87.63,
+            81.72,
+            75.49,
+            87.53,
+            71.39,
+            89.15,
+            80.52,
+            81.01
+          ],
+          "median": 81.37
+        },
+        "par6_24_run_rm_ms": 585.27,
+        "fanout_vmm_top": [
+          {
+            "frame": "__recvfrom",
+            "samples": 3467,
+            "pct": 85.6,
+            "total": 4048
+          },
+          {
+            "frame": "hv_trap",
+            "samples": 466,
+            "pct": 11.5,
+            "total": 4048
+          },
+          {
+            "frame": "fsync",
+            "samples": 26,
+            "pct": 0.6,
+            "total": 4048
+          },
+          {
+            "frame": "mincore",
+            "samples": 22,
+            "pct": 0.5,
+            "total": 4048
+          },
+          {
+            "frame": "__ulock_wait2",
+            "samples": 14,
+            "pct": 0.3,
+            "total": 4048
+          },
+          {
+            "frame": "__psynch_cvsignal",
+            "samples": 9,
+            "pct": 0.2,
+            "total": 4048
+          },
+          {
+            "frame": "vmm_virtio::VirtioBlk::ensure_worker_started",
+            "samples": 7,
+            "pct": 0.2,
+            "total": 4048
+          },
+          {
+            "frame": "pwritev",
+            "samples": 6,
+            "pct": 0.1,
+            "total": 4048
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()",
+            "samples": 4,
+            "pct": 0.1,
+            "total": 4048
+          },
+          {
+            "frame": "pwrite",
+            "samples": 4,
+            "pct": 0.1,
+            "total": 4048
+          },
+          {
+            "frame": "Hv::Vcpu::run()",
+            "samples": 3,
+            "pct": 0.1,
+            "total": 4048
+          },
+          {
+            "frame": "Hv::Vcpu::get_cpu_features()",
+            "samples": 2,
+            "pct": 0.0,
+            "total": 4048
+          }
+        ],
+        "fanout_runner_top": [
+          {
+            "frame": "internal/runtime/syscall/linux.Syscall6",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "runtime.memclrNoHeapPointers",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "runtime.mallocgcSmallScanNoHeaderSC5",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "reflect.directlyAssignable",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "reflect.(*rtype).Elem",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "runtime.(*gcControllerState).memoryLimitHeapGoal",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "runtime.(*_panic).start",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "internal/runtime/atomic.(*Int32).CompareAndSwap",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "main.(*dockerEngine).createFor",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "runtime.scanblock",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "runtime.scanObjectsSmall",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          },
+          {
+            "frame": "runtime.(*timers).wakeTime",
+            "samples": 10000000,
+            "pct": 8.3,
+            "total": 120000000
+          }
+        ],
+        "par4_40_exec_ms": 252.67,
+        "exec_vmm_top": [
+          {
+            "frame": "__recvfrom",
+            "samples": 2612,
+            "pct": 92.0,
+            "total": 2840
+          },
+          {
+            "frame": "hv_trap",
+            "samples": 184,
+            "pct": 6.5,
+            "total": 2840
+          },
+          {
+            "frame": "__ulock_wait2",
+            "samples": 13,
+            "pct": 0.5,
+            "total": 2840
+          },
+          {
+            "frame": "mincore",
+            "samples": 11,
+            "pct": 0.4,
+            "total": 2840
+          },
+          {
+            "frame": "__psynch_cvsignal",
+            "samples": 7,
+            "pct": 0.2,
+            "total": 2840
+          },
+          {
+            "frame": "os_unfair_lock_lock",
+            "samples": 2,
+            "pct": 0.1,
+            "total": 2840
+          },
+          {
+            "frame": "Hv::Vcpu::handle_exception_exit()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2840
+          },
+          {
+            "frame": "HvCore::Hypervisor::EmulatedVgic::can_signal_interrupt(Arm::IchLrnEl2)",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2840
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::read_icc_iar1_el1()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2840
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2840
+          },
+          {
+            "frame": "__bzero",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2840
+          },
+          {
+            "frame": "os_unfair_lock_unlock",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2840
+          }
+        ],
+        "exec_runner_top": [
+          {
+            "frame": "runtime.read",
+            "samples": 10000000,
+            "pct": 50.0,
+            "total": 20000000
+          },
+          {
+            "frame": "runtime.futex",
+            "samples": 10000000,
+            "pct": 50.0,
+            "total": 20000000
+          }
+        ],
+        "save_64m_ms": 88.43,
+        "load_64m_ms": 420.45,
+        "cp_in_32m_ms": 97.27,
+        "cp_out_32m_ms": 38.83,
+        "vsock_vmm_top": [
+          {
+            "frame": "__recvfrom",
+            "samples": 2577,
+            "pct": 68.2,
+            "total": 3779
+          },
+          {
+            "frame": "hv_trap",
+            "samples": 857,
+            "pct": 22.7,
+            "total": 3779
+          },
+          {
+            "frame": "__ulock_wait2",
+            "samples": 125,
+            "pct": 3.3,
+            "total": 3779
+          },
+          {
+            "frame": "__psynch_cvsignal",
+            "samples": 44,
+            "pct": 1.2,
+            "total": 3779
+          },
+          {
+            "frame": "read",
+            "samples": 41,
+            "pct": 1.1,
+            "total": 3779
+          },
+          {
+            "frame": "pwritev",
+            "samples": 41,
+            "pct": 1.1,
+            "total": 3779
+          },
+          {
+            "frame": "__ulock_wake",
+            "samples": 14,
+            "pct": 0.4,
+            "total": 3779
+          },
+          {
+            "frame": "mincore",
+            "samples": 7,
+            "pct": 0.2,
+            "total": 3779
+          },
+          {
+            "frame": "fsync",
+            "samples": 7,
+            "pct": 0.2,
+            "total": 3779
+          },
+          {
+            "frame": "vmm_virtio::VirtioBlk::ensure_worker_started",
+            "samples": 6,
+            "pct": 0.2,
+            "total": 3779
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()",
+            "samples": 4,
+            "pct": 0.1,
+            "total": 3779
+          },
+          {
+            "frame": "HvCore::Hypervisor::Gic::set_ppi(unsigned int, unsigned int, bool)",
+            "samples": 4,
+            "pct": 0.1,
+            "total": 3779
+          }
+        ],
+        "vsock_runner_top": [
+          {
+            "frame": "internal/runtime/syscall/linux.Syscall6",
+            "samples": 110000000,
+            "pct": 73.3,
+            "total": 150000000
+          },
+          {
+            "frame": "crypto/internal/fips140/sha256.blockSHA2",
+            "samples": 20000000,
+            "pct": 13.3,
+            "total": 150000000
+          },
+          {
+            "frame": "runtime.futex",
+            "samples": 10000000,
+            "pct": 6.7,
+            "total": 150000000
+          },
+          {
+            "frame": "runtime.stealWork",
+            "samples": 10000000,
+            "pct": 6.7,
+            "total": 150000000
+          }
+        ]
+      },
+      "sweep": {
+        "wall_s": 65.92,
+        "rc": 1,
+        "counts": {
+          "pass": 258,
+          "fail": 6,
+          "refused": 10,
+          "noted": 11
+        },
+        "fails": [
+          "run.privileged: accepted",
+          "run.cap-add: accepted",
+          "run.device: accepted",
+          "run.security-opt: accepted",
+          "exec.privileged: accepted",
+          "events.volume: got '0'"
+        ]
+      },
+      "kind": {
+        "mp_kind_1node": {
+          "create_s": 13.21,
+          "load_64m_s": 0.58,
+          "delete_s": 0.14,
+          "vmm_top": [
+            {
+              "frame": "__recvfrom",
+              "samples": 13340,
+              "pct": 71.0,
+              "total": 18792
+            },
+            {
+              "frame": "hv_trap",
+              "samples": 5076,
+              "pct": 27.0,
+              "total": 18792
+            },
+            {
+              "frame": "__ulock_wait2",
+              "samples": 71,
+              "pct": 0.4,
+              "total": 18792
+            },
+            {
+              "frame": "__psynch_cvsignal",
+              "samples": 64,
+              "pct": 0.3,
+              "total": 18792
+            },
+            {
+              "frame": "fsync",
+              "samples": 21,
+              "pct": 0.1,
+              "total": 18792
+            },
+            {
+              "frame": "HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()",
+              "samples": 18,
+              "pct": 0.1,
+              "total": 18792
+            },
+            {
+              "frame": "Hv::Vcpu::set_ppi(unsigned int, unsigned int, bool)",
+              "samples": 10,
+              "pct": 0.1,
+              "total": 18792
+            },
+            {
+              "frame": "os_unfair_lock_lock",
+              "samples": 9,
+              "pct": 0.0,
+              "total": 18792
+            }
+          ],
+          "runner_top": [
+            {
+              "frame": "internal/runtime/syscall/linux.Syscall6",
+              "samples": 20000000,
+              "pct": 66.7,
+              "total": 30000000
+            },
+            {
+              "frame": "runtime.(*timers).check",
+              "samples": 10000000,
+              "pct": 33.3,
+              "total": 30000000
+            }
+          ]
+        },
+        "mp_kind_3node": {
+          "create_s": 15.17,
+          "load_64m_s": 0.73,
+          "delete_s": 0.28
+        },
+        "stock_kind_1node": {
+          "create_s": 7.26,
+          "ready_s": 23.11,
+          "stock_load_64m_s": 0.9,
+          "mp_load_64m_s": 0.38,
+          "delete_s": 0.36,
+          "vmm_top": [
+            {
+              "frame": "__recvfrom",
+              "samples": 12974,
+              "pct": 65.1,
+              "total": 19925
+            },
+            {
+              "frame": "hv_trap",
+              "samples": 6108,
+              "pct": 30.7,
+              "total": 19925
+            },
+            {
+              "frame": "fsync",
+              "samples": 248,
+              "pct": 1.2,
+              "total": 19925
+            },
+            {
+              "frame": "__psynch_cvsignal",
+              "samples": 98,
+              "pct": 0.5,
+              "total": 19925
+            },
+            {
+              "frame": "pwritev",
+              "samples": 80,
+              "pct": 0.4,
+              "total": 19925
+            },
+            {
+              "frame": "__ulock_wait2",
+              "samples": 72,
+              "pct": 0.4,
+              "total": 19925
+            },
+            {
+              "frame": "vmm_virtio::VirtioBlk::ensure_worker_started",
+              "samples": 57,
+              "pct": 0.3,
+              "total": 19925
+            },
+            {
+              "frame": "pwrite",
+              "samples": 44,
+              "pct": 0.2,
+              "total": 19925
+            }
+          ],
+          "runner_top": [
+            {
+              "frame": "internal/runtime/syscall/linux.Syscall6",
+              "samples": 210000000,
+              "pct": 65.6,
+              "total": 320000000
+            },
+            {
+              "frame": "runtime.growslice",
+              "samples": 10000000,
+              "pct": 3.1,
+              "total": 320000000
+            },
+            {
+              "frame": "syscall.Syscall",
+              "samples": 10000000,
+              "pct": 3.1,
+              "total": 320000000
+            },
+            {
+              "frame": "runtime.reentersyscall",
+              "samples": 10000000,
+              "pct": 3.1,
+              "total": 320000000
+            },
+            {
+              "frame": "runtime.alignDown",
+              "samples": 10000000,
+              "pct": 3.1,
+              "total": 320000000
+            },
+            {
+              "frame": "runtime.(*sweepLocked).sweep",
+              "samples": 10000000,
+              "pct": 3.1,
+              "total": 320000000
+            },
+            {
+              "frame": "runtime.scanObjectsSmall",
+              "samples": 10000000,
+              "pct": 3.1,
+              "total": 320000000
+            },
+            {
+              "frame": "runtime.tryDeferToSpanScan",
+              "samples": 10000000,
+              "pct": 3.1,
+              "total": 320000000
+            }
+          ]
+        }
+      }
+    },
+    "optimized_profiling_loaded": {
+      "label": "optimized2",
+      "timestamp": "2026-12-11T03:15:41Z",
+      "sandbox": {
+        "trials_ms": [
+          408.83,
+          258.49,
+          299.01,
+          317.5,
+          282.38
+        ],
+        "median_ms": 299.01,
+        "min_ms": 258.49,
+        "max_ms": 408.83,
+        "sample_trace": "sandbox trace: resolve=6ms clone=0ms spawn=1ms exec=223ms stop=5ms"
+      },
+      "vm": {
+        "create_ms": 223.9,
+        "exec_trials_ms": [
+          40.2,
+          36.52,
+          25.36,
+          26.08,
+          27.18
+        ],
+        "exec_median_ms": 27.18,
+        "snapshot_ms": 36.93,
+        "clone_ms": 255.17,
+        "stop_clone_ms": 45.16,
+        "stop_ms": 54.59,
+        "start_ms": 204.02,
+        "stop2_ms": 48.38
+      },
+      "machine_boot_ms": 1704.99,
+      "engine": {
+        "seq_run_rm_ms": {
+          "trials": [
+            4827.57,
+            103.0,
+            107.35,
+            101.83,
+            136.29,
+            94.33,
+            96.29,
+            109.63,
+            113.15,
+            103.93
+          ],
+          "median": 105.64
+        },
+        "par6_24_run_rm_ms": 657.09,
+        "fanout_vmm_top": [
+          {
+            "frame": "__recvfrom",
+            "samples": 3432,
+            "pct": 98.0,
+            "total": 3501
+          },
+          {
+            "frame": "mincore",
+            "samples": 22,
+            "pct": 0.6,
+            "total": 3501
+          },
+          {
+            "frame": "hv_trap",
+            "samples": 20,
+            "pct": 0.6,
+            "total": 3501
+          },
+          {
+            "frame": "pwrite",
+            "samples": 18,
+            "pct": 0.5,
+            "total": 3501
+          },
+          {
+            "frame": "Arm::Emulator::check_system_register_access(Arm::SystemRegister, Arm::Emulator::SystemRegisterAccess, Base::Bitfield<Arm::IssTrappedMsrMrsOrSystemInstructionExecution>)",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 3501
+          },
+          {
+            "frame": "__psynch_cvsignal",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 3501
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 3501
+          },
+          {
+            "frame": "HvCore::Hypervisor::PhysicalVgic::write_ich_lrn_el2(unsigned int, Arm::IchLrnEl2)",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 3501
+          },
+          {
+            "frame": "Hv::Vcpu::get_physical_timer()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 3501
+          },
+          {
+            "frame": "HvCore::Hypervisor::Gic::set_ppi(unsigned int, unsigned int, bool)",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 3501
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::wait_for_interrupt()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 3501
+          },
+          {
+            "frame": "Hv::Vcpu::get_cpu_features()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 3501
+          }
+        ],
+        "fanout_runner_top": [
+          {
+            "frame": "runtime.futex",
+            "samples": 30000000,
+            "pct": 27.3,
+            "total": 110000000
+          },
+          {
+            "frame": "internal/runtime/syscall/linux.Syscall6",
+            "samples": 20000000,
+            "pct": 18.2,
+            "total": 110000000
+          },
+          {
+            "frame": "google.golang.org/grpc/internal/transport.(*http2Client).reader",
+            "samples": 10000000,
+            "pct": 9.1,
+            "total": 110000000
+          },
+          {
+            "frame": "google.golang.org/protobuf/internal/impl.(*stringConverter).GoValueOf",
+            "samples": 10000000,
+            "pct": 9.1,
+            "total": 110000000
+          },
+          {
+            "frame": "sync.(*Mutex).Lock",
+            "samples": 10000000,
+            "pct": 9.1,
+            "total": 110000000
+          },
+          {
+            "frame": "path.Join",
+            "samples": 10000000,
+            "pct": 9.1,
+            "total": 110000000
+          },
+          {
+            "frame": "encoding/json/internal/jsonwire.ConsumeSimpleString",
+            "samples": 10000000,
+            "pct": 9.1,
+            "total": 110000000
+          },
+          {
+            "frame": "runtime.(*gcControllerState).releaseNextGCMarkWorker",
+            "samples": 10000000,
+            "pct": 9.1,
+            "total": 110000000
+          }
+        ],
+        "par4_40_exec_ms": 300.15,
+        "exec_vmm_top": [
+          {
+            "frame": "__recvfrom",
+            "samples": 2577,
+            "pct": 92.5,
+            "total": 2787
+          },
+          {
+            "frame": "hv_trap",
+            "samples": 179,
+            "pct": 6.4,
+            "total": 2787
+          },
+          {
+            "frame": "mincore",
+            "samples": 8,
+            "pct": 0.3,
+            "total": 2787
+          },
+          {
+            "frame": "__ulock_wait2",
+            "samples": 8,
+            "pct": 0.3,
+            "total": 2787
+          },
+          {
+            "frame": "HvCore::Hypervisor::Gic::compute_list_registers(unsigned int, std::span<Arm::IchLrnEl2, 18446744073709551615ul>)",
+            "samples": 2,
+            "pct": 0.1,
+            "total": 2787
+          },
+          {
+            "frame": "Hv::Vcpu::handle_exception_exit()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2787
+          },
+          {
+            "frame": "Hv::Vcpu::has_gic() const",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2787
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::handle_system_register_access_exit(Base::Bitfield<Arm::IssTrappedMsrMrsOrSystemInstructionExecution>)",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2787
+          },
+          {
+            "frame": "__psynch_cvsignal",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2787
+          },
+          {
+            "frame": "__ulock_wake",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2787
+          },
+          {
+            "frame": "Hv::Vcpu::handle_exit()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2787
+          },
+          {
+            "frame": "HvCore::Hypervisor::EmulatedVgic::get_interrupt()",
+            "samples": 1,
+            "pct": 0.0,
+            "total": 2787
+          }
+        ],
+        "exec_runner_top": [
+          {
+            "frame": "internal/runtime/syscall/linux.Syscall6",
+            "samples": 20000000,
+            "pct": 25.0,
+            "total": 80000000
+          },
+          {
+            "frame": "runtime.wbBufFlush1",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "internal/poll.runtime_pollSetDeadline",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "runtime.readvarint",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "runtime.futex",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "runtime.goschedImpl",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          },
+          {
+            "frame": "runtime.checkTimersNoP",
+            "samples": 10000000,
+            "pct": 12.5,
+            "total": 80000000
+          }
+        ],
+        "save_64m_ms": 239.02,
+        "load_64m_ms": 759.38,
+        "cp_in_32m_ms": 197.45,
+        "cp_out_32m_ms": 264.97,
+        "vsock_vmm_top": [
+          {
+            "frame": "__recvfrom",
+            "samples": 2472,
+            "pct": 57.4,
+            "total": 4308
+          },
+          {
+            "frame": "hv_trap",
+            "samples": 1233,
+            "pct": 28.6,
+            "total": 4308
+          },
+          {
+            "frame": "__ulock_wait2",
+            "samples": 264,
+            "pct": 6.1,
+            "total": 4308
+          },
+          {
+            "frame": "__psynch_cvsignal",
+            "samples": 62,
+            "pct": 1.4,
+            "total": 4308
+          },
+          {
+            "frame": "pwritev",
+            "samples": 61,
+            "pct": 1.4,
+            "total": 4308
+          },
+          {
+            "frame": "read",
+            "samples": 43,
+            "pct": 1.0,
+            "total": 4308
+          },
+          {
+            "frame": "fsync",
+            "samples": 29,
+            "pct": 0.7,
+            "total": 4308
+          },
+          {
+            "frame": "__ulock_wake",
+            "samples": 26,
+            "pct": 0.6,
+            "total": 4308
+          },
+          {
+            "frame": "writev",
+            "samples": 10,
+            "pct": 0.2,
+            "total": 4308
+          },
+          {
+            "frame": "HvCore::Hypervisor::VcpuStateManager::sync_from_gic_state()",
+            "samples": 9,
+            "pct": 0.2,
+            "total": 4308
+          },
+          {
+            "frame": "mach_absolute_time",
+            "samples": 5,
+            "pct": 0.1,
+            "total": 4308
+          },
+          {
+            "frame": "pwrite",
+            "samples": 5,
+            "pct": 0.1,
+            "total": 4308
+          }
+        ],
+        "vsock_runner_top": [
+          {
+            "frame": "internal/runtime/syscall/linux.Syscall6",
+            "samples": 160000000,
+            "pct": 69.6,
+            "total": 230000000
+          },
+          {
+            "frame": "internal/poll.(*FD).Write",
+            "samples": 10000000,
+            "pct": 4.3,
+            "total": 230000000
+          },
+          {
+            "frame": "runtime.memmove",
+            "samples": 10000000,
+            "pct": 4.3,
+            "total": 230000000
+          },
+          {
+            "frame": "runtime.reentersyscall",
+            "samples": 10000000,
+            "pct": 4.3,
+            "total": 230000000
+          },
+          {
+            "frame": "runtime.netpollblock",
+            "samples": 10000000,
+            "pct": 4.3,
+            "total": 230000000
+          },
+          {
+            "frame": "internal/runtime/atomic.(*Uint32).CompareAndSwap",
+            "samples": 10000000,
+            "pct": 4.3,
+            "total": 230000000
+          },
+          {
+            "frame": "runtime.(*randomEnum).position",
+            "samples": 10000000,
+            "pct": 4.3,
+            "total": 230000000
+          },
+          {
+            "frame": "runtime.futex",
+            "samples": 10000000,
+            "pct": 4.3,
+            "total": 230000000
+          }
+        ]
+      },
+      "sweep": {
+        "wall_s": 131.77,
+        "rc": 1,
+        "counts": {
+          "pass": 259,
+          "fail": 5,
+          "refused": 10,
+          "noted": 11
+        },
+        "fails": [
+          "run.privileged: accepted",
+          "run.cap-add: accepted",
+          "run.device: accepted",
+          "run.security-opt: accepted",
+          "exec.privileged: accepted"
+        ]
+      },
+      "kind": {
+        "mp_kind_1node": {
+          "create_s": 20.5,
+          "load_64m_s": 2.55,
+          "delete_s": 0.67,
+          "vmm_top": [
+            {
+              "frame": "__recvfrom",
+              "samples": 12598,
+              "pct": 59.7,
+              "total": 21114
+            },
+            {
+              "frame": "hv_trap",
+              "samples": 7852,
+              "pct": 37.2,
+              "total": 21114
+            },
+            {
+              "frame": "HvCore::Hypervisor::VcpuStateManager::sync_to_gic_state()",
+              "samples": 88,
+              "pct": 0.4,
+              "total": 21114
+            },
+            {
+              "frame": "__ulock_wait2",
+              "samples": 66,
+              "pct": 0.3,
+              "total": 21114
+            },
+            {
+              "frame": "__psynch_cvsignal",
+              "samples": 52,
+              "pct": 0.2,
+              "total": 21114
+            },
+            {
+              "frame": "HvCore::Hypervisor::VcpuStateManager::update_physical_timer_ppis()",
+              "samples": 34,
+              "pct": 0.2,
+              "total": 21114
+            },
+            {
+              "frame": "Hv::Vcpu::run()",
+              "samples": 30,
+              "pct": 0.1,
+              "total": 21114
+            },
+            {
+              "frame": "HvCore::Hypervisor::Gic::set_ppi(unsigned int, unsigned int, bool)",
+              "samples": 29,
+              "pct": 0.1,
+              "total": 21114
+            }
+          ],
+          "runner_top": [
+            {
+              "frame": "internal/runtime/syscall/linux.Syscall6",
+              "samples": 50000000,
+              "pct": 71.4,
+              "total": 70000000
+            },
+            {
+              "frame": "context.WithCancel.func1",
+              "samples": 10000000,
+              "pct": 14.3,
+              "total": 70000000
+            },
+            {
+              "frame": "runtime.memmove",
+              "samples": 10000000,
+              "pct": 14.3,
+              "total": 70000000
+            }
+          ]
+        },
+        "mp_kind_3node": {
+          "create_s": 18.67,
+          "load_64m_s": 1.88,
+          "delete_s": 0.53
+        },
+        "stock_kind_1node": {
+          "create_s": 9.2,
+          "ready_s": 26.21,
+          "stock_load_64m_s": 1.5,
+          "mp_load_64m_s": 0.52,
+          "delete_s": 0.57,
+          "vmm_top": [
+            {
+              "frame": "__recvfrom",
+              "samples": 12724,
+              "pct": 61.2,
+              "total": 20791
+            },
+            {
+              "frame": "hv_trap",
+              "samples": 6999,
+              "pct": 33.7,
+              "total": 20791
+            },
+            {
+              "frame": "fsync",
+              "samples": 414,
+              "pct": 2.0,
+              "total": 20791
+            },
+            {
+              "frame": "__psynch_cvsignal",
+              "samples": 110,
+              "pct": 0.5,
+              "total": 20791
+            },
+            {
+              "frame": "pwritev",
+              "samples": 88,
+              "pct": 0.4,
+              "total": 20791
+            },
+            {
+              "frame": "__ulock_wait2",
+              "samples": 84,
+              "pct": 0.4,
+              "total": 20791
+            },
+            {
+              "frame": "pwrite",
+              "samples": 70,
+              "pct": 0.3,
+              "total": 20791
+            },
+            {
+              "frame": "vmm_virtio::VirtioBlk::ensure_worker_started",
+              "samples": 38,
+              "pct": 0.2,
+              "total": 20791
+            }
+          ],
+          "runner_top": [
+            {
+              "frame": "internal/runtime/syscall/linux.Syscall6",
+              "samples": 420000000,
+              "pct": 89.4,
+              "total": 470000000
+            },
+            {
+              "frame": "runtime.futex",
+              "samples": 10000000,
+              "pct": 2.1,
+              "total": 470000000
+            },
+            {
+              "frame": "net/http.(*chunkWriter).Write",
+              "samples": 10000000,
+              "pct": 2.1,
+              "total": 470000000
+            },
+            {
+              "frame": "runtime.(*spanInlineMarkBits).tryAcquire",
+              "samples": 10000000,
+              "pct": 2.1,
+              "total": 470000000
+            },
+            {
+              "frame": "runtime.schedule",
+              "samples": 10000000,
+              "pct": 2.1,
+              "total": 470000000
+            },
+            {
+              "frame": "runtime.(*timers).deleteMin",
+              "samples": 10000000,
+              "pct": 2.1,
+              "total": 470000000
+            }
+          ]
+        }
+      }
+    }
+  },
+  "ebpf_and_psi": {
+    "fanout": {
+      "baseline_pprof": {
+        "startedUnix": 1796955177,
+        "durationMs": 5005,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 4482,
+          "block_rq_issue": 3574,
+          "ext4_sync_file_enter": 926,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 672,
+          "sched_process_fork": 2334,
+          "sched_switch": 106147,
+          "sched_wakeup": 56714,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 0
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 197429,
+          "io_full": 443597,
+          "io_some": 508564,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 47,
+            "writeOps": 3353,
+            "readBytes": 1110016,
+            "writeBytes": 25120768,
+            "readAvgMs": 4.425531914893617,
+            "writeAvgMs": 1.5416045332538026,
+            "ioTimeMs": 2428,
+            "weightedWaitMs": 7773
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 13,
+            "readBytes": 0,
+            "writeBytes": 135168,
+            "readAvgMs": 0,
+            "writeAvgMs": 0.7692307692307693,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 11
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 210334,
+          "pgmajfault": 0,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 19,
+          "gc_pause_ns": 2237292,
+          "goroutines": 25,
+          "heap_alloc_b": 4892144,
+          "heap_inuse_b": 7823360,
+          "sys_bytes": 28195080
+        }
+      },
+      "optimized_prof": {
+        "startedUnix": 1796958341,
+        "durationMs": 5007,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 5180,
+          "block_rq_issue": 4126,
+          "ext4_sync_file_enter": 1060,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 672,
+          "sched_process_fork": 2327,
+          "sched_switch": 89828,
+          "sched_wakeup": 51306,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 0
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 162910,
+          "io_full": 74446,
+          "io_some": 90771,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 81,
+            "writeOps": 3851,
+            "readBytes": 1241088,
+            "writeBytes": 29024256,
+            "readAvgMs": 0.13580246913580246,
+            "writeAvgMs": 0.37470786808621137,
+            "ioTimeMs": 460,
+            "weightedWaitMs": 1818
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 0,
+            "readBytes": 0,
+            "writeBytes": 0,
+            "readAvgMs": 0,
+            "writeAvgMs": 0,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 0
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 211653,
+          "pgmajfault": 0,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 17,
+          "gc_pause_ns": 3177709,
+          "goroutines": 26,
+          "heap_alloc_b": 5092544,
+          "heap_inuse_b": 8101888,
+          "sys_bytes": 27941128
+        }
+      },
+      "optimized_clean": {
+        "startedUnix": 1796959818,
+        "durationMs": 5006,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 5219,
+          "block_rq_issue": 4165,
+          "ext4_sync_file_enter": 1062,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 672,
+          "sched_process_fork": 2335,
+          "sched_switch": 86758,
+          "sched_wakeup": 49498,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 0
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 142398,
+          "io_full": 30834,
+          "io_some": 44188,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 121,
+            "writeOps": 3830,
+            "readBytes": 1712128,
+            "writeBytes": 29306880,
+            "readAvgMs": 0.09090909090909091,
+            "writeAvgMs": 0.14308093994778068,
+            "ioTimeMs": 272,
+            "weightedWaitMs": 759
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 0,
+            "readBytes": 0,
+            "writeBytes": 0,
+            "readAvgMs": 0,
+            "writeAvgMs": 0,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 0
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 210643,
+          "pgmajfault": 0,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 18,
+          "gc_pause_ns": 2594377,
+          "goroutines": 26,
+          "heap_alloc_b": 5034264,
+          "heap_inuse_b": 7757824,
+          "sys_bytes": 27941128
+        }
+      }
+    },
+    "exec": {
+      "baseline_pprof": {
+        "startedUnix": 1796955183,
+        "durationMs": 5008,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 79,
+          "block_rq_issue": 79,
+          "ext4_sync_file_enter": 0,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 80,
+          "sched_process_fork": 121,
+          "sched_switch": 22496,
+          "sched_wakeup": 11896,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 0
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 17536,
+          "io_full": 1,
+          "io_some": 1,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 0,
+            "writeOps": 78,
+            "readBytes": 0,
+            "writeBytes": 589824,
+            "readAvgMs": 0,
+            "writeAvgMs": 3.717948717948718,
+            "ioTimeMs": 4,
+            "weightedWaitMs": 290
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 1,
+            "readBytes": 0,
+            "writeBytes": 4096,
+            "readAvgMs": 0,
+            "writeAvgMs": 1,
+            "ioTimeMs": 4,
+            "weightedWaitMs": 0
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 12308,
+          "pgmajfault": 0,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 24,
+          "gc_pause_ns": 2776542,
+          "goroutines": 30,
+          "heap_alloc_b": 8717384,
+          "heap_inuse_b": 11378688,
+          "sys_bytes": 28195080
+        }
+      },
+      "optimized_prof": {
+        "startedUnix": 1796958346,
+        "durationMs": 5004,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 13,
+          "block_rq_issue": 13,
+          "ext4_sync_file_enter": 0,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 80,
+          "sched_process_fork": 122,
+          "sched_switch": 18920,
+          "sched_wakeup": 10202,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 0
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 12180,
+          "io_full": 0,
+          "io_some": 0,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 0,
+            "writeOps": 0,
+            "readBytes": 0,
+            "writeBytes": 0,
+            "readAvgMs": 0,
+            "writeAvgMs": 0,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 0
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 13,
+            "readBytes": 0,
+            "writeBytes": 135168,
+            "readAvgMs": 0,
+            "writeAvgMs": 0.38461538461538464,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 4
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 12939,
+          "pgmajfault": 0,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 21,
+          "gc_pause_ns": 3589792,
+          "goroutines": 31,
+          "heap_alloc_b": 6214704,
+          "heap_inuse_b": 8994816,
+          "sys_bytes": 27941128
+        }
+      },
+      "optimized_clean": {
+        "startedUnix": 1796959823,
+        "durationMs": 5003,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 13,
+          "block_rq_issue": 13,
+          "ext4_sync_file_enter": 0,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 80,
+          "sched_process_fork": 122,
+          "sched_switch": 19855,
+          "sched_wakeup": 10837,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 0
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 16240,
+          "io_full": 0,
+          "io_some": 0,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 0,
+            "writeOps": 0,
+            "readBytes": 0,
+            "writeBytes": 0,
+            "readAvgMs": 0,
+            "writeAvgMs": 0,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 0
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 13,
+            "readBytes": 0,
+            "writeBytes": 135168,
+            "readAvgMs": 0,
+            "writeAvgMs": 0.3076923076923077,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 3
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 12483,
+          "pgmajfault": 0,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 21,
+          "gc_pause_ns": 2900335,
+          "goroutines": 31,
+          "heap_alloc_b": 6515000,
+          "heap_inuse_b": 9183232,
+          "sys_bytes": 27941128
+        }
+      }
+    },
+    "vsock": {
+      "baseline_pprof": {
+        "startedUnix": 1796955191,
+        "durationMs": 5017,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 652,
+          "block_rq_issue": 543,
+          "ext4_sync_file_enter": 107,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 2,
+          "sched_process_fork": 20,
+          "sched_switch": 179736,
+          "sched_wakeup": 93741,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 0
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 88329,
+          "io_full": 22242,
+          "io_some": 22472,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 0,
+            "writeOps": 487,
+            "readBytes": 0,
+            "writeBytes": 73654272,
+            "readAvgMs": 0,
+            "writeAvgMs": 11.852156057494867,
+            "ioTimeMs": 100,
+            "weightedWaitMs": 5803
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 2,
+            "readBytes": 0,
+            "writeBytes": 20480,
+            "readAvgMs": 0,
+            "writeAvgMs": 3,
+            "ioTimeMs": 4,
+            "weightedWaitMs": 13
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 30736,
+          "pgmajfault": 3,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 28,
+          "gc_pause_ns": 8682626,
+          "goroutines": 33,
+          "heap_alloc_b": 7257272,
+          "heap_inuse_b": 9764864,
+          "sys_bytes": 36591880
+        }
+      },
+      "optimized_prof": {
+        "startedUnix": 1796958354,
+        "durationMs": 5002,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 579,
+          "block_rq_issue": 473,
+          "ext4_sync_file_enter": 105,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 1,
+          "sched_process_fork": 11,
+          "sched_switch": 61493,
+          "sched_wakeup": 31722,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 0
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 26078,
+          "io_full": 16332,
+          "io_some": 16539,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 0,
+            "writeOps": 427,
+            "readBytes": 0,
+            "writeBytes": 73502720,
+            "readAvgMs": 0,
+            "writeAvgMs": 6.669789227166277,
+            "ioTimeMs": 92,
+            "weightedWaitMs": 2868
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 0,
+            "readBytes": 0,
+            "writeBytes": 0,
+            "readAvgMs": 0,
+            "writeAvgMs": 0,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 0
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 8944,
+          "pgmajfault": 0,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 23,
+          "gc_pause_ns": 3971835,
+          "goroutines": 34,
+          "heap_alloc_b": 8404784,
+          "heap_inuse_b": 10895360,
+          "sys_bytes": 27941128
+        }
+      },
+      "optimized_clean": {
+        "startedUnix": 1796959830,
+        "durationMs": 5002,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 775,
+          "block_rq_issue": 652,
+          "ext4_sync_file_enter": 120,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 2,
+          "sched_process_fork": 16,
+          "sched_switch": 90165,
+          "sched_wakeup": 46197,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 0
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 27956,
+          "io_full": 11325,
+          "io_some": 11425,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 0,
+            "writeOps": 595,
+            "readBytes": 0,
+            "writeBytes": 140849152,
+            "readAvgMs": 0,
+            "writeAvgMs": 5.280672268907563,
+            "ioTimeMs": 88,
+            "weightedWaitMs": 3164
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 1,
+            "readBytes": 0,
+            "writeBytes": 4096,
+            "readAvgMs": 0,
+            "writeAvgMs": 0,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 0
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 10289,
+          "pgmajfault": 1,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 23,
+          "gc_pause_ns": 3082335,
+          "goroutines": 34,
+          "heap_alloc_b": 7803784,
+          "heap_inuse_b": 10616832,
+          "sys_bytes": 27941128
+        }
+      }
+    },
+    "mpkind1": {
+      "optimized_clean": {
+        "startedUnix": 1796959910,
+        "durationMs": 5002,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 874,
+          "block_rq_issue": 710,
+          "ext4_sync_file_enter": 165,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 180,
+          "sched_process_fork": 345,
+          "sched_switch": 84203,
+          "sched_wakeup": 42641,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 52
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 31395,
+          "io_full": 11856,
+          "io_some": 11970,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 0,
+            "writeOps": 640,
+            "readBytes": 0,
+            "writeBytes": 5963776,
+            "readAvgMs": 0,
+            "writeAvgMs": 0.81875,
+            "ioTimeMs": 64,
+            "weightedWaitMs": 563
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 0,
+            "readBytes": 0,
+            "writeBytes": 0,
+            "readAvgMs": 0,
+            "writeAvgMs": 0,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 0
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 153994,
+          "pgmajfault": 0,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 63,
+          "gc_pause_ns": 6935169,
+          "goroutines": 44,
+          "heap_alloc_b": 10579008,
+          "heap_inuse_b": 14876672,
+          "sys_bytes": 36591880
+        }
+      }
+    },
+    "stockkind1": {
+      "optimized_clean": {
+        "startedUnix": 1796959951,
+        "durationMs": 5002,
+        "ebpfAttached": [
+          "sched_wakeup",
+          "sched_switch",
+          "sched_process_exec",
+          "sched_process_fork",
+          "block_rq_issue",
+          "block_rq_complete",
+          "ext4_sync_file_enter",
+          "tcp_retransmit_skb",
+          "tcp_send_reset",
+          "mm_vmscan_direct_reclaim_begin",
+          "mm_vmscan_kswapd_wake"
+        ],
+        "ebpfCounters": {
+          "block_rq_complete": 6632,
+          "block_rq_issue": 5390,
+          "ext4_sync_file_enter": 1251,
+          "mm_vmscan_direct_reclaim_begin": 0,
+          "mm_vmscan_kswapd_wake": 0,
+          "sched_process_exec": 262,
+          "sched_process_fork": 758,
+          "sched_switch": 137470,
+          "sched_wakeup": 72454,
+          "tcp_retransmit_skb": 0,
+          "tcp_send_reset": 62
+        },
+        "psiDeltaUs": {
+          "cpu_full": 0,
+          "cpu_some": 111841,
+          "io_full": 49231,
+          "io_some": 60686,
+          "memory_full": 0,
+          "memory_some": 0
+        },
+        "disks": [
+          {
+            "device": "vda",
+            "readOps": 202,
+            "writeOps": 4784,
+            "readBytes": 3502080,
+            "writeBytes": 43089920,
+            "readAvgMs": 0.37623762376237624,
+            "writeAvgMs": 0.1628344481605351,
+            "ioTimeMs": 392,
+            "weightedWaitMs": 1085
+          },
+          {
+            "device": "vdb",
+            "readOps": 0,
+            "writeOps": 0,
+            "readBytes": 0,
+            "writeBytes": 0,
+            "readAvgMs": 0,
+            "writeAvgMs": 0,
+            "ioTimeMs": 0,
+            "weightedWaitMs": 0
+          }
+        ],
+        "vmstatDelta": {
+          "allocstall_movable": 0,
+          "allocstall_normal": 0,
+          "compact_stall": 0,
+          "oom_kill": 0,
+          "pgfault": 200666,
+          "pgmajfault": 0,
+          "pgsteal_direct": 0,
+          "pgsteal_kswapd": 0
+        },
+        "tcpDelta": {
+          "ActiveOpens": 0,
+          "InErrs": 0,
+          "InSegs": 0,
+          "OutRsts": 0,
+          "OutSegs": 0,
+          "PassiveOpens": 0,
+          "RetransSegs": 0
+        },
+        "goRuntime": {
+          "gc_cycles": 73,
+          "gc_pause_ns": 8721754,
+          "goroutines": 50,
+          "heap_alloc_b": 9442952,
+          "heap_inuse_b": 13615104,
+          "sys_bytes": 40786184
+        }
+      }
+    }
+  },
+  "interleaved_vm_ab_median_3_rounds": {
+    "image": "docker.io/library/golang:1.27.4",
+    "vm_spec": {
+      "cpus": 4,
+      "memory_mib": 2048,
+      "disk_gib": 8
+    },
+    "old_v022_release": {
+      "create_ms": 329.6,
+      "exec_med_ms": 23.3,
+      "snap_ms": 47.2,
+      "clone_ms": 255.8,
+      "stop_c_ms": 55.1,
+      "stop_ms": 51.0,
+      "start_ms": 161.7,
+      "stop2_ms": 37.5
+    },
+    "new_vmm_init_same_release_cli": {
+      "create_ms": 252.4,
+      "exec_med_ms": 13.8,
+      "snap_ms": 29.9,
+      "clone_ms": 216.9,
+      "stop_c_ms": 51.3,
+      "stop_ms": 48.2,
+      "start_ms": 158.1,
+      "stop2_ms": 36.1
+    },
+    "new_full_debug_cli": {
+      "create_ms": 209.1,
+      "exec_med_ms": 18.7,
+      "snap_ms": 25.5,
+      "clone_ms": 186.1,
+      "stop_c_ms": 61.4,
+      "stop_ms": 85.5,
+      "start_ms": 155.7,
+      "stop2_ms": 41.0
+    }
+  },
+  "interleaved_sandbox_ab_10_rounds": {
+    "workload": "micropod sandbox run docker.io/library/golang:1.27.4 -- /bin/echo ok",
+    "old_v022_release": {
+      "wall_med_ms": 175.8,
+      "wall_min_ms": 162.1,
+      "exec_med_ms": 142.5,
+      "stop_med_ms": 5.0
+    },
+    "new_full_debug_cli": {
+      "wall_med_ms": 184.2,
+      "wall_min_ms": 165.6,
+      "exec_med_ms": 152.0,
+      "stop_med_ms": 3.0
+    },
+    "stress_reliability_30_runs": {
+      "passed": 30,
+      "failed": 0,
+      "median_ms": 219.1,
+      "min_ms": 191.2,
+      "max_ms": 338.5
+    }
+  }
+}
