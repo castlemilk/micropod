@@ -215,9 +215,11 @@ func TestPlatformsAreReadAsContainerdReadsThem(t *testing.T) {
 // Micropod's stored logins go only to this Mac's own engine, decided by
 // the socket's path, never by what the engine answers: an engine elsewhere
 // (here the same fake, answering Micropod-Engine: 1, on its own socket)
-// gets no stored login, one stderr line says so, and `login` through it is
-// refused. A login the user gave docker (config.json) is still sent: that
-// is their own choice.
+// gets no stored login from Micropod's keychain, and one stderr line says so.
+// A login the user gives docker (config.json, or `docker login` against that
+// engine) is sent to that engine without exposing Micropod's keychain.
+// An impostor bound under the machine's run directory (or behind the machine
+// socket's symlink) always fails closed on both pull and login.
 func TestStoredLoginsGoOnlyToThisMacsEngine(t *testing.T) {
 	f := newRegistryFixture(t)
 	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example"); r.code != 0 {
@@ -239,17 +241,14 @@ func TestStoredLoginsGoOnlyToThisMacsEngine(t *testing.T) {
 	if len(reqs) != 1 || string(reqs[0].Auth) != "{}" {
 		t.Fatalf("the engine elsewhere received %+v", reqs)
 	}
-	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example"); r.code != 1 ||
-		!strings.Contains(r.err, "is not this Mac's Micropod engine; Micropod logs in only through its own engine") {
-		t.Fatalf("login through an engine elsewhere: %+v", r)
-	}
-	// docker's own plaintext login is the user's choice: sent as set.
+	// docker's own plaintext login is the user's choice: sent as set, with no
+	// spurious withhold warning once config.json holds a login for that engine.
 	if err := os.WriteFile(filepath.Join(f.config, "config.json"),
 		[]byte(`{"auths":{"registry.example":{"auth":"b2stdXNlcjpvay1wYXNz"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	elsewhere.Reset()
-	if r := f.run("", "pull", "registry.example/team/app:1"); r.code != 0 {
+	if r := f.run("", "pull", "registry.example/team/app:1"); r.code != 0 || strings.Contains(r.err, "is not sent to") {
 		t.Fatalf("%+v", r)
 	}
 	if reqs := elsewhere.Requests(); len(reqs) != 1 || !strings.Contains(string(reqs[0].Auth), `"username":"ok-user"`) {
@@ -283,10 +282,156 @@ func TestStoredLoginsGoOnlyToThisMacsEngine(t *testing.T) {
 		!strings.Contains(r.err, "no login is sent to "+impostor.Host) {
 		t.Fatalf("login through the impostor: %+v", r)
 	}
-	// The machine's own socket (Micropod's engine): the login goes.
+	// Replacing the machine's own docker.sock symlink with one pointing at an
+	// untrusted socket outside hvf/run must still fail closed (never fall back
+	// to the external login path).
 	delete(f.env, "DOCKER_HOST")
+	machineSock := filepath.Join(f.env["MICROPOD_HVF_ROOT"], "run", "docker.sock")
+	if err := os.Remove(machineSock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere.Socket, machineSock); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example"); r.code != 1 ||
+		!strings.Contains(r.err, "its listener is not Micropod's signed engine") {
+		t.Fatalf("hijacked machine socket: %+v", r)
+	}
+	if err := os.Remove(machineSock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.engine.Socket, machineSock); err != nil {
+		t.Fatal(err)
+	}
+	// The machine's own socket (Micropod's engine): the login goes.
 	if r := f.run("", "pull", "registry.example/team/app:1"); r.code != 0 || r.err != "" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// Against a non-Micropod engine (Docker Desktop, OrbStack, Colima, a remote
+// daemon), `docker login` authenticates via that engine's POST /auth, keeps
+// the login in config.json (0600, keeping credsStore/currentContext intact),
+// and works even when Micropod's API and machine are not running. Subsequent
+// pull/push/login/logout use config.json without touching Micropod's keychain.
+func TestExternalEngineLoginPullPushLogout(t *testing.T) {
+	f := newRegistryFixture(t)
+	// Seed a Micropod keychain login first to verify external logout leaves it untouched.
+	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example"); r.code != 0 {
+		t.Fatalf("seed micropod login: %+v", r)
+	}
+
+	desktop, err := fakeengine.StartWith(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer desktop.Close()
+
+	// Configure a Docker Desktop-style context + config.json (with credsStore),
+	// and point Micropod's registry socket at a missing path so we prove
+	// Docker Desktop workflows do not require Micropod's API to be running.
+	if r := f.run("", "context", "create", "desktop-linux", "--docker", "host="+desktop.Host); r.code != 0 {
+		t.Fatalf("create desktop context: %+v", r)
+	}
+	if err := os.WriteFile(filepath.Join(f.config, "config.json"),
+		[]byte(`{"auths":{"https://index.docker.io/v1/":{}},"credsStore":"osxkeychain","currentContext":"desktop-linux"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.registry = filepath.Join(t.TempDir(), "no-micropod-api.sock")
+
+	// Rejected credentials write nothing.
+	if r := f.run("nope\n", "login", "-u", "bad", "--password-stdin", "registry.example"); r.code != 1 ||
+		!strings.Contains(strings.ToLower(r.err), "unauthorized") {
+		t.Fatalf("bad login: %+v", r)
+	}
+	data, _ := os.ReadFile(filepath.Join(f.config, "config.json"))
+	if strings.Contains(string(data), "registry.example") {
+		t.Fatalf("failed login wrote config.json: %s", data)
+	}
+
+	// Accepted password login writes config.json (0600), preserves credsStore
+	// and currentContext, and warns that the password is stored unencrypted.
+	r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin", "registry.example")
+	if r.code != 0 || r.out != "Login Succeeded\n" || !strings.Contains(r.err, "stored unencrypted") {
+		t.Fatalf("external login: %+v", r)
+	}
+	if st, _ := os.Stat(filepath.Join(f.config, "config.json")); st.Mode().Perm() != 0o600 {
+		t.Fatalf("config.json mode = %v, want 0600", st.Mode())
+	}
+	data, _ = os.ReadFile(filepath.Join(f.config, "config.json"))
+	if !strings.Contains(string(data), `"credsStore": "osxkeychain"`) ||
+		!strings.Contains(string(data), `"currentContext": "desktop-linux"`) ||
+		!strings.Contains(string(data), `"registry.example"`) {
+		t.Fatalf("unexpected config.json:\n%s", data)
+	}
+
+	// Pull and push against Docker Desktop send the saved login cleanly.
+	if r := f.run("", "pull", "registry.example/team/app:1"); r.code != 0 || r.err != "" {
+		t.Fatalf("external pull: %+v", r)
+	}
+	desktop.Reset()
+	if r := f.run("", "push", "registry.example/team/app:1"); r.code != 0 || !strings.Contains(r.out, "1: digest:") {
+		t.Fatalf("external push: %+v", r)
+	}
+	if reqs := desktop.Requests(); len(reqs) != 1 || !strings.Contains(string(reqs[0].Auth), `"username":"ok-user"`) {
+		t.Fatalf("external push sent %+v", reqs)
+	}
+
+	// Re-login with no flags authenticates with the stored config.json credentials.
+	if r := f.run("", "login", "registry.example"); r.code != 0 || r.out != "Login Succeeded\n" ||
+		!strings.Contains(r.err, "Authenticating with existing credentials... [Username: ok-user]") {
+		t.Fatalf("external stored login: %+v", r)
+	}
+
+	// IdentityToken login stores identitytoken rather than a plaintext password
+	// and prints no unencrypted password warning.
+	if r := f.run("token-pass\n", "login", "-u", "token-user", "--password-stdin", "registry.example"); r.code != 0 ||
+		r.out != "Login Succeeded\n" || strings.Contains(r.err, "stored unencrypted") {
+		t.Fatalf("external token login: %+v", r)
+	}
+	data, _ = os.ReadFile(filepath.Join(f.config, "config.json"))
+	if !strings.Contains(string(data), `"identitytoken"`) || strings.Contains(string(data), "token-pass") {
+		t.Fatalf("token login config.json:\n%s", data)
+	}
+
+	// Docker Hub login and logout map to https://index.docker.io/v1/.
+	if r := f.run("ok-pass\n", "login", "-u", "ok-user", "--password-stdin"); r.code != 0 || r.out != "Login Succeeded\n" {
+		t.Fatalf("external hub login: %+v", r)
+	}
+	data, _ = os.ReadFile(filepath.Join(f.config, "config.json"))
+	if !strings.Contains(string(data), `"https://index.docker.io/v1/"`) || !strings.Contains(string(data), `"auth":`) {
+		t.Fatalf("hub login config.json:\n%s", data)
+	}
+	if r := f.run("", "logout", "docker.io"); r.code != 0 || r.err != "" ||
+		r.out != "Removing login credentials for docker.io\n" {
+		t.Fatalf("external hub logout: %+v", r)
+	}
+	data, _ = os.ReadFile(filepath.Join(f.config, "config.json"))
+	if strings.Contains(string(data), "index.docker.io") {
+		t.Fatalf("hub logout left entry:\n%s", data)
+	}
+
+	// External logout removes registry.example from config.json, leaves
+	// credsStore/currentContext intact, and does NOT erase Micropod's keychain.
+	if r := f.run("", "logout", "registry.example"); r.code != 0 || r.err != "" ||
+		r.out != "Removing login credentials for registry.example\n" {
+		t.Fatalf("external logout: %+v", r)
+	}
+	desktop.Reset()
+	if r := f.run("", "pull", "registry.example/team/app:1"); r.code != 1 || !strings.Contains(r.err, "unauthorized") {
+		t.Fatalf("pull after external logout: %+v", r)
+	}
+	if reqs := desktop.Requests(); len(reqs) != 1 || string(reqs[0].Auth) != "{}" {
+		t.Fatalf("pull after external logout sent %+v", reqs)
+	}
+
+	// Switching back to Micropod's own engine still has its keychain login intact.
+	f.registry = f.creds.Registry
+	if r := f.run("", "context", "use", "default"); r.code != 0 {
+		t.Fatalf("switch back to default context: %+v", r)
+	}
+	if r := f.run("", "pull", "registry.example/team/app:1"); r.code != 0 || r.err != "" {
+		t.Fatalf("micropod pull after external logout: %+v", r)
 	}
 }
 

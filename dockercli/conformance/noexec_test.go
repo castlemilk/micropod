@@ -59,10 +59,10 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 
-	home, config, machine := filepath.Join(root, "h"), filepath.Join(root, "c"), filepath.Join(root, "m")
+	home, machine := filepath.Join(root, "h"), filepath.Join(root, "m")
 	trapDir, markers := filepath.Join(root, "t"), filepath.Join(root, "k")
-	for _, dir := range []string{home, config, filepath.Join(machine, "run"), trapDir, markers,
-		filepath.Join(home, ".micropod"), filepath.Join(config, "cli-plugins"), filepath.Join(home, ".docker", "cli-plugins")} {
+	for _, dir := range []string{home, filepath.Join(machine, "run"), trapDir, markers,
+		filepath.Join(home, ".micropod"), filepath.Join(home, ".docker", "cli-plugins")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -76,8 +76,6 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 	for _, name := range traps {
 		trap(filepath.Join(trapDir, name), name)
 	}
-	trap(filepath.Join(config, "cli-plugins", "docker-buildx"), "plugin-docker-buildx")
-	trap(filepath.Join(config, "cli-plugins", "docker-compose"), "plugin-docker-compose")
 	trap(filepath.Join(home, ".docker", "cli-plugins", "docker-buildx"), "home-plugin-docker-buildx")
 	// A trap that is started leaves its marker.
 	if exec.Command(filepath.Join(trapDir, "git"), "status").Run() == nil {
@@ -86,9 +84,6 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 	if err := os.Remove(filepath.Join(markers, "git")); err != nil {
 		t.Fatalf("a trap left no marker: %v", err)
 	}
-	// docker's CLI would ask these helpers for every login it sends.
-	writeFile(t, filepath.Join(config, "config.json"),
-		`{"credsStore":"osxkeychain","credHelpers":{"registry.example":"desktop"}}`)
 
 	// Whatever connects here is outbound: OpenTelemetry's exporter, or a
 	// client that takes a proxy from the environment.
@@ -161,9 +156,17 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 		fails map[string]string
 	}
 	steps := []trapStep{
-		{args: []string{"login", "-u", "ok-user", "--password-stdin", "registry.example"}, stdin: "ok-pass\n",
-			// Micropod logs in only through its own engine.
-			fails: map[string]string{"elsewhere": "is not this Mac's Micropod engine"}},
+		// Before logging in, the only login named for registry.example is the
+		// credential helper in config.json: never run, on either engine.
+		{args: []string{"pull", "registry.example/trap:pulled"},
+			fails: map[string]string{
+				"machine":   "which Micropod's docker command does not run",
+				"elsewhere": "which Micropod's docker command does not run",
+			}},
+		// Login works on both Micropod's engine (keychain via registry.sock)
+		// and another engine such as Docker Desktop (config.json), without
+		// starting any credential helper.
+		{args: []string{"login", "-u", "ok-user", "--password-stdin", "registry.example"}, stdin: "ok-pass\n"},
 		{args: []string{"build", "-t", "trap:local", ctxDir}},
 		{args: []string{"build", "--secret", "id=s,src=" + filepath.Join(home, "secret"), "--ssh", "default",
 			"-t", "trap:session", ctxDir}},
@@ -179,14 +182,11 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 		{args: []string{"export", "-o", filepath.Join(home, "exported.tar"), "web"}},
 		{args: []string{"commit", "web", "trap:committed"}},
 		{args: []string{"history", "busybox:1.36.1"}},
-		// Elsewhere, the only login for the registry is the credential
-		// helper's that config.json names: withheld, never run.
-		{args: []string{"pull", "registry.example/trap:pulled"},
-			fails: map[string]string{"elsewhere": "which Micropod's docker command does not run"}},
+		{args: []string{"pull", "registry.example/trap:pulled"}},
 		{args: []string{"pull", "busybox:1.36.1"}},
 		{args: []string{"tag", "busybox:1.36.1", "registry.example/trap:push"}},
-		{args: []string{"push", "registry.example/trap:push"},
-			fails: map[string]string{"elsewhere": "which Micropod's docker command does not run"}},
+		{args: []string{"push", "registry.example/trap:push"}},
+		{args: []string{"logout", "registry.example"}},
 		{args: []string{"run", "-d", "--name", "trapped", "busybox:1.36.1", "sleep", "1"}},
 		{args: []string{"cp", "web:/etc/hostname", filepath.Join(home, "hostname")}},
 		{args: []string{"cp", filepath.Join(home, "file.txt"), "web:/tmp/"}},
@@ -234,8 +234,18 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 			}
 			defer creds.Close()
 			creds.TrustEngine(fake.Socket)
+			// Each subtest gets its own config.json (with helper traps) so
+			// external login in one does not affect the other.
+			epConfig := filepath.Join(root, "c-"+endpoint)
+			if err := os.MkdirAll(filepath.Join(epConfig, "cli-plugins"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			trap(filepath.Join(epConfig, "cli-plugins", "docker-buildx"), "plugin-"+endpoint+"-docker-buildx")
+			trap(filepath.Join(epConfig, "cli-plugins", "docker-compose"), "plugin-"+endpoint+"-docker-compose")
+			writeFile(t, filepath.Join(epConfig, "config.json"),
+				`{"credsStore":"osxkeychain","credHelpers":{"registry.example":"desktop"}}`)
 			env := []string{
-				"HOME=" + home, "DOCKER_CONFIG=" + config, "MICROPOD_HVF_ROOT=" + machine, "TZ=UTC",
+				"HOME=" + home, "DOCKER_CONFIG=" + epConfig, "MICROPOD_HVF_ROOT=" + machine, "TZ=UTC",
 				"SHELL=" + filepath.Join(trapDir, "shell"),
 				"PATH=" + trapDir + ":/usr/bin:/bin:/usr/sbin:/sbin", "SSH_AUTH_SOCK=" + agentSock, "TMPDIR=" + root,
 				"OTEL_EXPORTER_OTLP_ENDPOINT=" + outbound, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=" + outbound,
@@ -279,11 +289,11 @@ func TestNothingStartsAndNothingIsReachedButTheEngine(t *testing.T) {
 			if s := solves[1]; s.Secrets["s"] != "s3cr3t\n" {
 				t.Errorf("the session's secrets: %v", s.Secrets)
 			}
-			// The stored login reaches the machine's builds; elsewhere, the
-			// helper's is withheld.
-			wantUser := map[string]string{"machine": "ok-user", "elsewhere": ""}[endpoint]
-			if s := solves[4]; s.Logins["registry.example"] != wantUser {
-				t.Errorf("the push build's login: %v, want %q", s.Logins, wantUser)
+			// The login reaches builds on both engines (from Micropod's
+			// keychain on machine, and from config.json on elsewhere), never
+			// by running a credential helper.
+			if s := solves[4]; s.Logins["registry.example"] != "ok-user" {
+				t.Errorf("the push build's login: %v, want %q", s.Logins, "ok-user")
 			}
 			if s := solves[5]; s.FrontendAttrs["context"] != "https://github.com/example/app.git#main" || len(s.Files) != 0 {
 				t.Errorf("the git context's build sent %v %v", s.FrontendAttrs, s.Files)

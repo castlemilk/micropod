@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,17 +23,22 @@ import (
 	"golang.org/x/term"
 
 	"github.com/castlemilk/micropod/dockercli/internal/credentials"
+	"github.com/castlemilk/micropod/dockercli/internal/endpoint"
 	"github.com/castlemilk/micropod/dockercli/internal/engine"
 	"github.com/castlemilk/micropod/dockercli/internal/stream"
 )
 
-// Registry logins. `docker login` stores in Micropod's store (the login
-// keychain, behind Micropod's API on the owner's socket), never in
-// config.json; pull, push, run and search send Micropod's login for the
-// registry, else DOCKER_AUTH_CONFIG's or config.json's (read, never
-// written). No docker-credential-* helper is run: a registry whose login
-// docker keeps in a helper is named, with the way to log in again, when
-// the registry refuses the request.
+// Registry logins. Against this Mac's Micropod engine, `docker login` stores
+// in Micropod's store (the login keychain, behind Micropod's API on the
+// registry socket), never in config.json; pull, push, run, build and search
+// send Micropod's login for the registry, else DOCKER_AUTH_CONFIG's or
+// config.json's. Against another engine (Docker Desktop, OrbStack, Colima, a
+// remote daemon), Micropod's stored logins are never read or sent: `docker
+// login` authenticates through that engine and keeps the login in docker's
+// config.json (0600, keeping every other key), and `docker logout` removes it
+// there. No docker-credential-* helper is run: a registry whose login docker
+// keeps in a helper is named, with the way to log in again, when the registry
+// refuses the request.
 
 const (
 	registerSuggest = "Log in with your Docker ID or email address to push and pull images from Docker Hub. " +
@@ -61,6 +67,43 @@ func (c *CLI) dockerAuth() *credentials.Docker {
 	return d
 }
 
+// isMachineHost reports whether host addresses this Mac's own Micropod
+// machine socket (or a socket under its run directory). A path directly
+// naming the machine socket or its run directory always returns true so that
+// login and secret checks fail closed in verifiedConn/GetFor rather than
+// falling back to a non-Micropod path.
+func (c *CLI) isMachineHost(host string) bool {
+	path, ok := strings.CutPrefix(host, "unix://")
+	if !ok {
+		return false
+	}
+	machine := strings.TrimPrefix(c.machineHost(), "unix://")
+	cleanPath := filepath.Clean(path)
+	cleanMachine := filepath.Clean(machine)
+	cleanDir := filepath.Clean(filepath.Dir(machine))
+	if cleanPath == cleanMachine || strings.HasPrefix(cleanPath, cleanDir+string(filepath.Separator)) {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	run, err := filepath.EvalSymlinks(filepath.Dir(machine))
+	if err != nil {
+		return false
+	}
+	inside := resolved == filepath.Join(run, filepath.Base(machine)) || strings.HasPrefix(resolved, run+string(filepath.Separator))
+	if m, err := filepath.EvalSymlinks(machine); err == nil && m == resolved {
+		inside = true
+	}
+	var st syscall.Stat_t
+	if !inside || syscall.Stat(resolved, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFSOCK ||
+		int(st.Uid) != os.Getuid() {
+		return false
+	}
+	return true
+}
+
 // machineEngine is a cheap first check of whether the engine this command
 // talks to may be this Mac's own Micropod engine: a unix socket that, its
 // links resolved, is the machine's Docker socket or lies under the
@@ -73,29 +116,21 @@ func (c *CLI) machineEngine(ctx context.Context) (bool, string) {
 	if err != nil {
 		return false, ""
 	}
-	path, ok := strings.CutPrefix(d.Host, "unix://")
-	if !ok {
-		return false, d.Host
+	return c.isMachineHost(d.Host), d.Host
+}
+
+// resolvedIsMachineEngine reports whether the configured endpoint addresses
+// this Mac's Micropod engine without contacting any engine (for `logout`,
+// which never pings the daemon).
+func (c *CLI) resolvedIsMachineEngine() bool {
+	r, err := c.resolved()
+	if err != nil || r.Err != nil {
+		return true
 	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false, d.Host
+	if r.Source == endpoint.SourceDefault && !c.passthrough() {
+		return true
 	}
-	machine := strings.TrimPrefix(c.machineHost(), "unix://")
-	run, err := filepath.EvalSymlinks(filepath.Dir(machine))
-	if err != nil {
-		return false, d.Host
-	}
-	inside := resolved == filepath.Join(run, filepath.Base(machine)) || strings.HasPrefix(resolved, run+string(filepath.Separator))
-	if m, err := filepath.EvalSymlinks(machine); err == nil && m == resolved {
-		inside = true
-	}
-	var st syscall.Stat_t
-	if !inside || syscall.Stat(resolved, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFSOCK ||
-		int(st.Uid) != os.Getuid() {
-		return false, d.Host
-	}
-	return true, d.Host
+	return c.isMachineHost(r.Host)
 }
 
 // withhold says, once per registry, that Micropod's login for it was not
@@ -194,8 +229,15 @@ func (c *CLI) registryRequest(ctx context.Context, client *engine.Client, domain
 			}
 			conn.Close()
 		}
-	} else if has, _ := store.Has(ctx, storeKey); has {
-		c.withhold(domain, host, "it is not this Mac's Micropod engine")
+	} else {
+		if a, ok := c.dockerLogin(domain, false); ok {
+			header.Set("X-Registry-Auth", a.Encode())
+			resp, err := client.Request(ctx, method, path, q, body, header)
+			return resp, "", err
+		}
+		if has, _ := store.Has(ctx, storeKey); has {
+			c.withhold(domain, host, "it is not this Mac's Micropod engine")
+		}
 	}
 	a, _ := c.dockerLogin(domain, false)
 	header.Set("X-Registry-Auth", a.Encode())
@@ -383,9 +425,7 @@ func (c *CLI) runLogin(cmd *cobra.Command, o loginOptions) error {
 	}
 	mine, host := c.machineEngine(ctx)
 	if !mine {
-		return fmt.Errorf("micropod docker: %s is not this Mac's Micropod engine; Micropod logs in only through its "+
-			"own engine, and does not send its stored logins to another (`docker context use micropod`, or unset "+
-			"DOCKER_HOST, addresses it)", host)
+		return c.runExternalLogin(ctx, client, o, address, key, hub)
 	}
 	store := c.credentialStore()
 	var stored credentials.AuthConfig
@@ -497,12 +537,11 @@ func (c *CLI) loginWithStored(ctx context.Context, client *engine.Client, conn *
 	return status, nil
 }
 
-func (c *CLI) loginUser(ctx context.Context, client *engine.Client, host string, store *credentials.Store, key string,
-	o loginOptions, defaultUser, address string, hub bool) (string, error) {
+func (c *CLI) promptCredentials(o loginOptions, defaultUser string, hub bool) (string, string, error) {
 	in := c.stdinFile()
 	terminal := in != nil && term.IsTerminal(int(in.Fd()))
 	if (o.user == "" || o.password == "") && !terminal {
-		return "", errors.New("error: cannot perform an interactive login from a non-TTY device")
+		return "", "", errors.New("error: cannot perform an interactive login from a non-TTY device")
 	}
 	user := strings.TrimSpace(o.user)
 	if user == "" {
@@ -520,14 +559,14 @@ func (c *CLI) loginUser(ctx context.Context, client *engine.Client, host string,
 		fmt.Fprint(c.streams.Out, msg)
 		line, err := readLine(in)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		user = line
 		if user == "" {
 			user = strings.TrimSpace(defaultUser)
 		}
 		if user == "" {
-			return "", errors.New("error: username is required")
+			return "", "", errors.New("error: username is required")
 		}
 	}
 	password := o.password
@@ -540,13 +579,22 @@ func (c *CLI) loginUser(ctx context.Context, client *engine.Client, host string,
 		fmt.Fprint(c.streams.Out, "Password: ")
 		b, err := term.ReadPassword(int(in.Fd()))
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		fmt.Fprintln(c.streams.Out)
 		password = strings.TrimSpace(string(b))
 		if password == "" {
-			return "", errors.New("error: password is required")
+			return "", "", errors.New("error: password is required")
 		}
+	}
+	return user, password, nil
+}
+
+func (c *CLI) loginUser(ctx context.Context, client *engine.Client, host string, store *credentials.Store, key string,
+	o loginOptions, defaultUser, address string, hub bool) (string, error) {
+	user, password, err := c.promptCredentials(o, defaultUser, hub)
+	if err != nil {
+		return "", err
 	}
 	auth := credentials.AuthConfig{Username: user, Password: password, ServerAddress: address}
 	conn, err := c.verifiedConn(ctx, client, host, store)
@@ -563,19 +611,139 @@ func (c *CLI) loginUser(ctx context.Context, client *engine.Client, host string,
 	return status, nil
 }
 
+// runExternalLogin authenticates through a non-Micropod engine (Docker
+// Desktop, OrbStack, Colima, a remote daemon, …) via POST /auth and stores the
+// login in docker's config.json (mode 0600, keeping every other key).
+// Micropod's keychain store (~/.micropod/registry.sock) is never read or
+// written: Micropod's stored logins never go to another engine, and this works
+// even when Micropod's API is not running.
+func (c *CLI) runExternalLogin(ctx context.Context, client *engine.Client, o loginOptions,
+	address, key string, hub bool) error {
+	var stored credentials.AuthConfig
+	if o.user == "" && o.password == "" {
+		if a, ok := credentials.LookupIn(c.dockerAuth().Auths, address); ok &&
+			(a.IdentityToken != "" || (a.Username != "" && a.Password != "")) {
+			a.ServerAddress = address
+			stored = a
+		}
+	}
+	var status string
+	err := errors.New("no stored login")
+	if stored.IdentityToken != "" || (stored.Username != "" && stored.Password != "") {
+		status, err = c.loginExternalStored(ctx, client, address, key, stored)
+	}
+	if err != nil {
+		status, err = c.loginExternalUser(ctx, client, o, stored.Username, address, key, hub)
+		if err != nil {
+			return err
+		}
+	}
+	if status != "" {
+		fmt.Fprintln(c.streams.Out, status)
+	}
+	return nil
+}
+
+func (c *CLI) loginExternalStored(ctx context.Context, client *engine.Client, address, key string,
+	auth credentials.AuthConfig) (string, error) {
+	fmt.Fprint(c.streams.Err, "Authenticating with existing credentials...")
+	if auth.Username != "" {
+		fmt.Fprintf(c.streams.Err, " [Username: %s]", auth.Username)
+	}
+	fmt.Fprint(c.streams.Err, "\n")
+	printNote(c.streams.Err, stream.IsTerminal(c.streams.Err), false,
+		"To login with a different account, run 'docker logout' followed by 'docker login'")
+	fmt.Fprint(c.streams.Err, "\n\n")
+	status, token, err := registryLogin(ctx, client, nil, auth)
+	if err != nil {
+		var api *engine.APIError
+		if errors.As(err, &api) && api.Status == http.StatusUnauthorized {
+			fmt.Fprintln(c.streams.Err, "Stored credentials invalid or expired")
+		} else {
+			fmt.Fprintln(c.streams.Err, "Login did not succeed, error:", err)
+		}
+		return "", err
+	}
+	if token != "" && token != auth.IdentityToken {
+		if err := c.saveConfigLogin(address, key, auth, token, false); err != nil {
+			return "", err
+		}
+	}
+	return status, nil
+}
+
+func (c *CLI) loginExternalUser(ctx context.Context, client *engine.Client, o loginOptions,
+	defaultUser, address, key string, hub bool) (string, error) {
+	user, password, err := c.promptCredentials(o, defaultUser, hub)
+	if err != nil {
+		return "", err
+	}
+	auth := credentials.AuthConfig{Username: user, Password: password, ServerAddress: address}
+	status, token, err := registryLogin(ctx, client, nil, auth)
+	if err != nil {
+		return "", err
+	}
+	if err := c.saveConfigLogin(address, key, auth, token, true); err != nil {
+		return "", err
+	}
+	return status, nil
+}
+
+// saveConfigLogin keeps a non-Micropod engine's verified login in docker's
+// config.json (0600, atomic write, keeping every other key such as credsStore
+// and currentContext). An identity token is stored in place of the password
+// when the registry returned one.
+func (c *CLI) saveConfigLogin(address, key string, auth credentials.AuthConfig, token string, warnUnencrypted bool) error {
+	cfg, err := c.Config()
+	if err != nil {
+		return fmt.Errorf("error saving credentials: %v", err)
+	}
+	cfg.RemoveAuth(func(k string) bool {
+		ck, ok := credentials.Key(k)
+		return k == address || (ok && ck == key)
+	})
+	var entry map[string]string
+	switch {
+	case token != "":
+		entry = map[string]string{"identitytoken": token}
+	case !strings.Contains(auth.Username, ":"):
+		entry = map[string]string{"auth": base64.StdEncoding.EncodeToString([]byte(auth.Username + ":" + auth.Password))}
+	default:
+		entry = map[string]string{"username": auth.Username, "password": auth.Password}
+	}
+	if err := cfg.SetAuth(address, entry); err != nil {
+		return fmt.Errorf("error saving credentials: %v", err)
+	}
+	if err := cfg.Save(); err != nil {
+		return fmt.Errorf("error saving credentials: %v", err)
+	}
+	if warnUnencrypted && token == "" {
+		fmt.Fprintf(c.streams.Err, "WARNING! Your password will be stored unencrypted in %s.\n", cfg.Path())
+	}
+	return nil
+}
+
 // registryLogin is POST /auth on conn (a verified connection to Micropod's
-// engine): the engine checks the login with the registry and answers its
-// status and, from some registries, an identity token to keep in place of
-// the password.
+// engine) when conn is non-nil, or on client for another engine: the engine
+// checks the login with the registry and answers its status and, from some
+// registries, an identity token to keep in place of the password.
 func registryLogin(ctx context.Context, client *engine.Client, conn *net.UnixConn,
 	auth credentials.AuthConfig) (status, token string, _ error) {
 	data, err := json.Marshal(auth)
 	if err != nil {
-		conn.Close()
+		if conn != nil {
+			conn.Close()
+		}
 		return "", "", err
 	}
-	resp, err := client.RequestOn(ctx, conn, http.MethodPost, "/auth", nil, bytes.NewReader(data),
-		http.Header{"Content-Type": {"application/json"}})
+	var resp *http.Response
+	if conn != nil {
+		resp, err = client.RequestOn(ctx, conn, http.MethodPost, "/auth", nil, bytes.NewReader(data),
+			http.Header{"Content-Type": {"application/json"}})
+	} else {
+		resp, err = client.Request(ctx, http.MethodPost, "/auth", nil, bytes.NewReader(data),
+			http.Header{"Content-Type": {"application/json"}})
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -665,17 +833,36 @@ func (c *CLI) runLogout(ctx context.Context, server string) error {
 	if !ok {
 		return nil
 	}
+	address := credentials.ConfigKey(key)
+	if key == credentials.DockerHub {
+		address = credentials.IndexServer
+	}
+	if !c.resolvedIsMachineEngine() {
+		cfg, err := c.Config()
+		if err != nil {
+			fmt.Fprintln(c.streams.Err, "WARNING: could not erase credentials:")
+			fmt.Fprintf(c.streams.Err, "%s: %s\n", shown, err)
+			return nil
+		}
+		if cfg.RemoveAuth(func(k string) bool {
+			ck, ok := credentials.Key(k)
+			return k == address || (ok && ck == key)
+		}) {
+			if err := cfg.Save(); err != nil {
+				fmt.Fprintln(c.streams.Err, "WARNING: could not erase credentials:")
+				fmt.Fprintf(c.streams.Err, "%s: %s\n", shown, err)
+			}
+		}
+		return nil
+	}
 	if _, err := c.credentialStore().Erase(ctx, key); err != nil {
 		fmt.Fprintln(c.streams.Err, "WARNING: could not erase credentials:")
 		fmt.Fprintf(c.streams.Err, "%s: %s\n", shown, err)
 		return nil
 	}
 	// docker would remove a plaintext login from config.json; this
-	// command never writes that file, so it says the login is still there.
-	address := credentials.ConfigKey(key)
-	if key == credentials.DockerHub {
-		address = credentials.IndexServer
-	}
+	// command never writes that file for Micropod's engine, so it says the
+	// login is still there.
 	if _, ok := credentials.LookupIn(c.dockerAuth().Auths, address); ok {
 		cfg, _ := c.Config()
 		fmt.Fprintf(c.streams.Err, "micropod docker: %s still holds a login for %s; Micropod's docker command "+

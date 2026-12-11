@@ -431,12 +431,19 @@ on PATH could. With moderate effort it can obtain a login by running its own gue
 
 ## Registry logins
 
-`docker login` checks a login with the registry through the engine (`POST /auth`, as docker does) and keeps it in
-Micropod's own store. That store is the login keychain, written by Micropod's API (the signed `MicropodAPI`, which owns
-the keychain items) and reached on its registry socket `~/.micropod/registry.sock`. The socket is a fixed path:
-`micropod-docker` reads no variable that moves it, and only development builds of the API honour
-`MICROPOD_REGISTRY_SOCK`. `micropod-docker` itself stays a static Go program with no cgo and links no keychain code. It
-never writes a login to `~/.docker/config.json` and never runs a `docker-credential-*` helper.
+Against this Mac's Micropod engine, `docker login` checks a login with the registry through the engine (`POST /auth`,
+as docker does) and keeps it in Micropod's own store. That store is the login keychain, written by Micropod's API (the
+signed `MicropodAPI`, which owns the keychain items) and reached on its registry socket `~/.micropod/registry.sock`.
+The socket is a fixed path: `micropod-docker` reads no variable that moves it, and only development builds of the API
+honour `MICROPOD_REGISTRY_SOCK`. `micropod-docker` itself stays a static Go program with no cgo and links no keychain
+code. For Micropod's engine it never writes a login to `~/.docker/config.json`, and it never runs a
+`docker-credential-*` helper for any engine.
+
+Against another engine (Docker Desktop, OrbStack, Colima, Rancher Desktop, a Cuttlefish runner socket, or a remote
+`tcp://` daemon), Micropod's keychain store is never read or written: `docker login` authenticates via that engine's
+`POST /auth` and saves the login in docker's `config.json` (mode `0600`, atomic write, keeping `credsStore`,
+`currentContext` and every other key untouched, and printing docker's unencrypted-storage warning for passwords), and
+`docker logout` removes it there. This works even when Micropod's API and HVF machine are not running.
 
 **What the checks give, and what they do not.** Separate macOS user accounts are the only real boundary. A process running
 as the same user can, with effort, obtain stored logins. What the checks prevent is the trivial read: one `curl` to a
@@ -466,9 +473,11 @@ Anything that is not Micropod's signed engine gets none of Micropod's stored log
 - a fake engine that answers `Micropod-Engine: 1`;
 - a Cuttlefish runner's per-job socket, which Cuttlefish's agent serves.
 
-On such an engine, `pull`, `push` and `search` send what the user gave docker (`DOCKER_AUTH_CONFIG`, `config.json`'s
-plaintext `auths`), and one stderr line says a stored login was held back and why. `login` there is refused. A rig whose
-VMM is signed ad hoc, or a CI job on a runner socket, therefore uses `DOCKER_AUTH_CONFIG` or `config.json`.
+On such an engine, `pull`, `push`, `build`, `compose` and `search` send what the user gave docker (`DOCKER_AUTH_CONFIG`,
+`config.json`'s `auths`), and when no `config.json` login is present for that registry one stderr line says a stored
+Micropod login was held back and why. `login` against an external engine (such as Docker Desktop or a Cuttlefish runner
+socket) authenticates through that engine and keeps the login in `config.json` (never in Micropod's keychain); an
+impostor socket bound under `~/.micropod/hvf/run` (or behind the machine socket) still fails closed and is refused.
 
 Keychain queries never prompt (`kSecUseAuthenticationUIFail`): a query that would need a prompt, for example on a
 headless rig, is the 503 that says to unlock the keychain. Development builds have one bypass of both checks for tests
@@ -505,8 +514,10 @@ three deliberate differences:
 - `docker logout docker.io` removes Micropod's Docker Hub login. docker 29.10.1 leaves its own entry
   (`https://index.docker.io/v1/`) in place.
 
-A login stays with Micropod. Neither `logout` nor anything else edits `config.json`; when it still holds a plaintext
-login for the server, `logout` says so.
+A login for Micropod's own engine stays in Micropod's keychain: `login` and `logout` against Micropod's engine never
+edit `config.json`, and when `config.json` still holds a plaintext login for the server, `logout` says so. Against
+another engine (such as Docker Desktop), `login` writes and `logout` removes that registry's entry in `config.json`
+without touching Micropod's keychain.
 
 The routes, on `~/.micropod/registry.sock`, are listed below. On `~/.micropod/api.sock` only the list is served. Loopback
 TCP gets 403 and never reaches the keychain.

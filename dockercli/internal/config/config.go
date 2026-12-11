@@ -103,6 +103,57 @@ func (f *File) SetCurrentContext(name string) {
 	f.CurrentContext = name
 }
 
+// SetAuth records entry under "auths"[server], keeping every other key in
+// config.json unchanged.
+func (f *File) SetAuth(server string, entry any) error {
+	auths := map[string]json.RawMessage{}
+	if v, ok := f.raw["auths"]; ok {
+		_ = json.Unmarshal(v, &auths)
+	}
+	if auths == nil {
+		auths = map[string]json.RawMessage{}
+	}
+	encoded, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	auths[server] = encoded
+	raw, err := json.Marshal(auths)
+	if err != nil {
+		return err
+	}
+	f.raw["auths"] = raw
+	return nil
+}
+
+// RemoveAuth deletes every key in "auths" for which match returns true,
+// keeping every other key in config.json unchanged. Reports whether any
+// key was removed.
+func (f *File) RemoveAuth(match func(string) bool) bool {
+	v, ok := f.raw["auths"]
+	if !ok {
+		return false
+	}
+	auths := map[string]json.RawMessage{}
+	if json.Unmarshal(v, &auths) != nil || len(auths) == 0 {
+		return false
+	}
+	removed := false
+	for k := range auths {
+		if match(k) {
+			delete(auths, k)
+			removed = true
+		}
+	}
+	if !removed {
+		return false
+	}
+	if raw, err := json.Marshal(auths); err == nil {
+		f.raw["auths"] = raw
+	}
+	return true
+}
+
 // Save writes the file atomically with mode 0600, tab-indented as docker
 // writes it. A config.json that is a symlink is written through.
 func (f *File) Save() error {

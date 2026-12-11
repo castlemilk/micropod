@@ -67,6 +67,55 @@ func TestSaveKeepsEveryOtherKey(t *testing.T) {
 	}
 }
 
+func TestSetAndRemoveAuthKeepEveryOtherKey(t *testing.T) {
+	dir := t.TempDir()
+	original := `{"auths":{"https://index.docker.io/v1/":{},"other.example":{"auth":"YTpi"}},"credsStore":"osxkeychain","currentContext":"desktop-linux","proxies":{"default":{"httpProxy":"p"}}}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetAuth("ghcr.io", map[string]string{"auth": "dXNlcjpwYXNz"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(filepath.Join(dir, "config.json")); st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode())
+	}
+	f2, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f2.String("credsStore") != "osxkeychain" || f2.CurrentContext != "desktop-linux" {
+		t.Fatalf("lost keys: credsStore=%q currentContext=%q", f2.String("credsStore"), f2.CurrentContext)
+	}
+	var auths map[string]map[string]string
+	if !f2.Decode("auths", &auths) || auths["ghcr.io"]["auth"] != "dXNlcjpwYXNz" || auths["other.example"]["auth"] != "YTpi" {
+		t.Fatalf("unexpected auths: %+v", auths)
+	}
+	if removed := f2.RemoveAuth(func(k string) bool { return k == "ghcr.io" }); !removed {
+		t.Fatal("expected ghcr.io to be removed")
+	}
+	if err := f2.Save(); err != nil {
+		t.Fatal(err)
+	}
+	f3, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auths = nil
+	if !f3.Decode("auths", &auths) || auths["ghcr.io"] != nil || auths["other.example"]["auth"] != "YTpi" {
+		t.Fatalf("after remove: %+v", auths)
+	}
+	if f3.String("credsStore") != "osxkeychain" || f3.CurrentContext != "desktop-linux" {
+		t.Fatalf("lost keys after remove: credsStore=%q currentContext=%q", f3.String("credsStore"), f3.CurrentContext)
+	}
+}
+
 func TestSaveWritesThroughASymlinkedConfig(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "dotfiles-config.json")
