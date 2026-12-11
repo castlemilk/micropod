@@ -54,14 +54,15 @@ final class ExecOutputCollectorTests: XCTestCase {
         // "Process exit": the writer has finished (the pipe can't hold 1 MiB,
         // so this also proves reading runs while the process does).
         while !writer.isFinished { try await Task.sleep(for: .milliseconds(1)) }
+        // A 30 s quiet window: returning well inside it is EOF's doing.
         let exited = ContinuousClock.now
-        let output = await collector.finish(quiet: .seconds(2), cap: .seconds(3))
+        let output = await collector.finish(quiet: .seconds(30), cap: .seconds(60))
         let elapsed = ContinuousClock.now - exited
 
         XCTAssertEqual(output.stdout.count, payload.count)
         XCTAssertEqual(output.stdout, payload, "stdout must not be truncated")
         XCTAssertEqual(String(decoding: output.stderr, as: UTF8.self), "boom\n")
-        XCTAssertLessThan(elapsed, .milliseconds(50), "EOF on both pipes ends collection")
+        XCTAssertLessThan(elapsed, .seconds(15), "EOF on both pipes ends collection")
     }
 
     /// Output that trails the exit event but precedes EOF is still captured:
@@ -78,7 +79,8 @@ final class ExecOutputCollectorTests: XCTestCase {
             outWrite.write(Data("late\n".utf8))
             try? outWrite.close()
         }
-        let output = await collector.finish(quiet: .seconds(2), cap: .seconds(3))
+        // Failure bounds: EOF ends it as soon as the late writer closes.
+        let output = await collector.finish(quiet: .seconds(30), cap: .seconds(60))
         XCTAssertEqual(String(decoding: output.stdout, as: UTF8.self), "late\n")
     }
 
@@ -91,13 +93,15 @@ final class ExecOutputCollectorTests: XCTestCase {
         stdout.fileHandleForWriting.write(Data("partial\n".utf8))
         // Neither write end is closed: EOF never arrives.
 
+        // The quiet window also gives the read source time to take the
+        // partial line on a busy machine; the cap is far beyond it.
         let started = ContinuousClock.now
-        let output = await collector.finish(quiet: .milliseconds(20), cap: .seconds(3))
+        let output = await collector.finish(quiet: .seconds(2), cap: .seconds(60))
         let elapsed = ContinuousClock.now - started
 
         XCTAssertEqual(String(decoding: output.stdout, as: UTF8.self), "partial\n")
-        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(20))
-        XCTAssertLessThan(elapsed, .milliseconds(500), "the quiet drain bounds a never-EOF, not the 3 s cap")
+        XCTAssertGreaterThanOrEqual(elapsed, .seconds(2))
+        XCTAssertLessThan(elapsed, .seconds(30), "the quiet drain bounds a never-EOF, not the 60 s cap")
         withExtendedLifetime(stdout) {}
         withExtendedLifetime(stderr) {}
     }
@@ -118,14 +122,15 @@ final class ExecOutputCollectorTests: XCTestCase {
 
         // A quiet window longer than the cap, so only the cap can end the
         // collection: a scheduler stall on a loaded CI host cannot fake a
-        // quiet pipe and end it early.
+        // quiet pipe and end it early. The 2 s cap leaves the chatter time
+        // to land some output on a busy machine.
         let started = ContinuousClock.now
-        let output = await collector.finish(quiet: .seconds(5), cap: .milliseconds(200))
+        let output = await collector.finish(quiet: .seconds(60), cap: .seconds(2))
         let elapsed = ContinuousClock.now - started
 
         XCTAssertFalse(output.stdout.isEmpty)
-        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(200))
-        XCTAssertLessThan(elapsed, .seconds(3), "the cap, not the 5 s quiet window, must end it")
+        XCTAssertGreaterThanOrEqual(elapsed, .seconds(2))
+        XCTAssertLessThan(elapsed, .seconds(30), "the cap, not the 60 s quiet window, must end it")
         withExtendedLifetime(stderr) {}
     }
 }

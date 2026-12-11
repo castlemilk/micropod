@@ -113,7 +113,7 @@ final class ShimServerTests: XCTestCase {
         // Poll until EventsHub observes the die and issues the delete — the
         // full suite's mock-CLI lock contention stretches poll intervals
         // (a loaded CI runner took >15s). The loop exits as soon as it's gone.
-        let deadline = Date().addingTimeInterval(45)
+        let deadline = Date().addingTimeInterval(RawHTTPClient.responseCeiling)
         var gone = false
         while Date() < deadline {
             let list =

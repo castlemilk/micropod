@@ -72,7 +72,9 @@ final class CommandAdmissionSettlementTests: XCTestCase {
             try await client.run(.init(arguments: ["-c", "touch \"$1\"; exec /bin/sleep 60", "fixture", marker.path]))
         }
         defer { task.cancel() }
-        for _ in 0..<300 where !FileManager.default.fileExists(atPath: marker.path) {
+        // A failure bound: returns as soon as the shell has started.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !FileManager.default.fileExists(atPath: marker.path), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))

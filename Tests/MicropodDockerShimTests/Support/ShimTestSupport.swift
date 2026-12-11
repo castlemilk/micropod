@@ -98,7 +98,9 @@ enum ShimTestSupport {
             await router.route(request, connection)
         })
         try server.listenTCP(host: "127.0.0.1", port: 0)
-        for _ in 0..<50 {
+        // A failure bound, not a budget: the loop ends once the port is in.
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline {
             if let port = server.boundPort, port > 0 {
                 Task { await server.awaitForever() }
                 Task { await events.start(state: state) }

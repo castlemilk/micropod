@@ -332,8 +332,9 @@ final class HVFMachineResourcesTests: XCTestCase {
             readiness: { _ in launcher.currentIsReady }, log: { log.append($0) }, pid: 4242)
     }
 
+    /// A failure bound: returns as soon as `condition` holds.
     private func waitFor(_ what: String, _ condition: () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !(try condition()) {
             guard ContinuousClock.now < deadline else { return XCTFail("timed out waiting for \(what)") }
             try await Task.sleep(for: .milliseconds(5))

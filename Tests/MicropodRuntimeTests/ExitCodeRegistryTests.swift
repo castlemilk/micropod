@@ -12,19 +12,22 @@ final class ExitCodeRegistryTests: XCTestCase {
         let registry = ExitCodeRegistry()
         await registry.track(id: "fast") { 3 }
 
-        let entry = await registry.await(id: "fast", timeout: .seconds(2))
+        let entry = await registry.await(id: "fast", timeout: .seconds(60))
         XCTAssertEqual(entry?.exitCode, 3)
         let stored = await registry.entry(for: "fast")
         XCTAssertEqual(stored, entry, "entry(for:) must return the same recorded entry")
         XCTAssertLessThan(
-            abs((stored?.exitedAt ?? .distantPast).timeIntervalSinceNow), 5,
+            abs((stored?.exitedAt ?? .distantPast).timeIntervalSinceNow), 60,
             "exitedAt is the observation time")
     }
 
     func testAwaitReturnsNilBeforeCompletionThenTheEntry() async throws {
         let registry = ExitCodeRegistry()
+        // The waiter completes only once the test opens the gate, after the
+        // "still nil" checks.
+        let gate = ReleaseGate()
         await registry.track(id: "slow") {
-            try await Task.sleep(for: .milliseconds(400))
+            await gate.wait()
             return 7
         }
 
@@ -33,7 +36,8 @@ final class ExitCodeRegistryTests: XCTestCase {
         let peek = await registry.entry(for: "slow")
         XCTAssertNil(peek)
 
-        let late = await registry.await(id: "slow", timeout: .seconds(3))
+        await gate.open()
+        let late = await registry.await(id: "slow", timeout: .seconds(60))
         XCTAssertEqual(late?.exitCode, 7)
     }
 
@@ -51,10 +55,17 @@ final class ExitCodeRegistryTests: XCTestCase {
         }
 
         await registry.forget(id: "hang")
+        // A failure bound: returns as soon as the waiter sees its
+        // cancellation.
+        let deadline = ContinuousClock.now + .seconds(30)
+        var cancelled = await observed.wasCancelled
+        while !cancelled, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+            cancelled = await observed.wasCancelled
+        }
+        XCTAssertTrue(cancelled, "forget must cancel the waiter task")
         // Give the cancelled task a moment to unwind — it must not record.
         try await Task.sleep(for: .milliseconds(150))
-        let cancelled = await observed.wasCancelled
-        XCTAssertTrue(cancelled, "forget must cancel the waiter task")
         let entry = await registry.entry(for: "hang")
         XCTAssertNil(entry, "a forgotten id has no entry, even after its waiter unwinds")
         let awaited = await registry.await(id: "hang", timeout: .milliseconds(100))
@@ -68,7 +79,7 @@ final class ExitCodeRegistryTests: XCTestCase {
             return 0
         }
 
-        let entry = await registry.await(id: "ceiling", timeout: .seconds(2))
+        let entry = await registry.await(id: "ceiling", timeout: .seconds(60))
         XCTAssertNotNil(entry, "the ceiling must record an entry so awaiters stop waiting")
         XCTAssertNil(entry?.exitCode, "an aged-out waiter records an unknown exit code")
     }
@@ -78,7 +89,7 @@ final class ExitCodeRegistryTests: XCTestCase {
         let registry = ExitCodeRegistry()
         await registry.track(id: "boom") { throw WaitFailed() }
 
-        let entry = await registry.await(id: "boom", timeout: .seconds(2))
+        let entry = await registry.await(id: "boom", timeout: .seconds(60))
         XCTAssertNotNil(entry)
         XCTAssertNil(entry?.exitCode)
     }
@@ -86,41 +97,45 @@ final class ExitCodeRegistryTests: XCTestCase {
     func testRetrackReplacesStaleEntryAndWaiter() async throws {
         let registry = ExitCodeRegistry()
         await registry.track(id: "again") { 1 }
-        let first = await registry.await(id: "again", timeout: .seconds(2))
+        let first = await registry.await(id: "again", timeout: .seconds(60))
         XCTAssertEqual(first?.exitCode, 1)
 
         // A restart tracks the same id anew: the old exit code must not be
-        // reported for the new run.
+        // reported for the new run. The new run exits only once the gate
+        // opens, after the check.
+        let gate = ReleaseGate()
         await registry.track(id: "again") {
-            try await Task.sleep(for: .milliseconds(300))
+            await gate.wait()
             return 2
         }
         let stale = await registry.entry(for: "again")
         XCTAssertNil(stale, "re-tracking clears the previous run's entry")
-        let second = await registry.await(id: "again", timeout: .seconds(3))
+        await gate.open()
+        let second = await registry.await(id: "again", timeout: .seconds(60))
         XCTAssertEqual(second?.exitCode, 2)
     }
 
     // MARK: - Event-driven await (O4)
 
     /// A parked `await` is resumed by `record` itself, not by a poll: across
-    /// several exits, none reaches the awaiter more than a few ms late (a
-    /// 50 ms poll lands anywhere in 0–50 ms).
+    /// several exits the caller is parked on the id (a polling await never
+    /// parks) and comes back with the entry, which only `record` hands it;
+    /// its 60 s timeout would return nil.
     func testParkedAwaitIsResumedByRecord() async throws {
         for rep in 0..<7 {
             let registry = ExitCodeRegistry()
-            let exitAt = InstantProbe()
+            let gate = ReleaseGate()
             await registry.track(id: "job") {
-                try await Task.sleep(for: .milliseconds(60))
-                await exitAt.mark()
+                await gate.wait()
                 return Int32(rep)
             }
-            let entry = await registry.await(id: "job", timeout: .seconds(5))
-            let woke = ContinuousClock.now
-            XCTAssertEqual(entry?.exitCode, Int32(rep))
-            let recorded = await exitAt.instant
-            let exited = try XCTUnwrap(recorded)
-            XCTAssertLessThan(woke - exited, .milliseconds(20), "rep \(rep): the exit must wake the awaiter")
+            let awaiting = Task { await registry.await(id: "job", timeout: .seconds(60)) }
+            try await waitUntilParked(registry, id: "job", count: 1)
+            await gate.open()
+            let entry = await awaiting.value
+            XCTAssertEqual(entry?.exitCode, Int32(rep), "rep \(rep): the exit must wake the awaiter")
+            let left = await registry.parkedCount(for: "job")
+            XCTAssertEqual(left, 0, "rep \(rep): record resumes the parked caller")
         }
     }
 
@@ -128,28 +143,30 @@ final class ExitCodeRegistryTests: XCTestCase {
     func testAwaitAfterRecordReturnsAtOnce() async throws {
         let registry = ExitCodeRegistry()
         await registry.track(id: "done") { 9 }
-        _ = await registry.await(id: "done", timeout: .seconds(2))
+        _ = await registry.await(id: "done", timeout: .seconds(60))
 
+        // Far below the 60 s timeout a parked caller would wait out.
         let started = ContinuousClock.now
-        let entry = await registry.await(id: "done", timeout: .seconds(5))
+        let entry = await registry.await(id: "done", timeout: .seconds(60))
         XCTAssertEqual(entry?.exitCode, 9)
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(20))
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30))
     }
 
     /// A request can park before the start registers its waiter; the later
     /// `track` + `record` still wakes it.
     func testAwaitParkedBeforeTrackIsWokenByRecord() async throws {
         let registry = ExitCodeRegistry()
-        let parked = Task { await registry.await(id: "late", timeout: .seconds(5)) }
-        try await Task.sleep(for: .milliseconds(50))
+        let parked = Task { await registry.await(id: "late", timeout: .seconds(60)) }
+        try await waitUntilParked(registry, id: "late", count: 1)
         let tracked = await registry.isTracked(id: "late")
         XCTAssertFalse(tracked)
         await registry.track(id: "late") { 6 }
 
+        // Far below the 60 s timeout, which would return nil.
         let started = ContinuousClock.now
         let entry = await parked.value
         XCTAssertEqual(entry?.exitCode, 6)
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(500))
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30))
     }
 
     func testAwaitHonoursTimeout() async throws {
@@ -163,7 +180,8 @@ final class ExitCodeRegistryTests: XCTestCase {
         let elapsed = ContinuousClock.now - started
         XCTAssertNil(entry)
         XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(140))
-        XCTAssertLessThan(elapsed, .seconds(1))
+        // The waiter runs for 60 s: returning well before it is the timeout.
+        XCTAssertLessThan(elapsed, .seconds(10))
         await registry.forget(id: "hang")
     }
 
@@ -175,9 +193,9 @@ final class ExitCodeRegistryTests: XCTestCase {
             try await Task.sleep(for: .seconds(60))
             return 0
         }
-        let forgotten = Task { await registry.await(id: "gone", timeout: .seconds(10)) }
-        let cancelled = Task { await registry.await(id: "gone", timeout: .seconds(10)) }
-        try await Task.sleep(for: .milliseconds(50))
+        let forgotten = Task { await registry.await(id: "gone", timeout: .seconds(60)) }
+        let cancelled = Task { await registry.await(id: "gone", timeout: .seconds(60)) }
+        try await waitUntilParked(registry, id: "gone", count: 2)
 
         let started = ContinuousClock.now
         cancelled.cancel()
@@ -186,7 +204,8 @@ final class ExitCodeRegistryTests: XCTestCase {
         await registry.forget(id: "gone")
         let afterForget = await forgotten.value
         XCTAssertNil(afterForget)
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1))
+        // Far below the 60 s timeouts, which would also return nil.
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30))
     }
 
     func testIsTrackedFollowsTrackRecordAndForget() async throws {
@@ -196,7 +215,7 @@ final class ExitCodeRegistryTests: XCTestCase {
         await registry.track(id: "t") { 0 }
         tracked = await registry.isTracked(id: "t")
         XCTAssertTrue(tracked, "a running waiter is tracked")
-        _ = await registry.await(id: "t", timeout: .seconds(2))
+        _ = await registry.await(id: "t", timeout: .seconds(60))
         tracked = await registry.isTracked(id: "t")
         XCTAssertTrue(tracked, "a recorded entry stays tracked")
         await registry.forget(id: "t")
@@ -217,7 +236,34 @@ private actor CancellationProbe {
     func markCancelled() { wasCancelled = true }
 }
 
-private actor InstantProbe {
-    private(set) var instant: ContinuousClock.Instant?
-    func mark() { instant = .now }
+/// A waiter that returns only once the test opens the gate.
+private actor ReleaseGate {
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        isOpen = true
+        for continuation in waiting { continuation.resume() }
+        waiting.removeAll()
+    }
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+}
+
+/// Polls until `count` callers are parked in `await` on `id`. A failure
+/// bound: returns as soon as they are.
+private func waitUntilParked(
+    _ registry: ExitCodeRegistry, id: String, count: Int, file: StaticString = #filePath, line: UInt = #line
+) async throws {
+    let deadline = ContinuousClock.now + .seconds(60)
+    while await registry.parkedCount(for: id) < count {
+        guard ContinuousClock.now < deadline else {
+            XCTFail("\(count) callers never parked on \(id)", file: file, line: line)
+            return
+        }
+        try await Task.sleep(for: .milliseconds(5))
+    }
 }

@@ -97,7 +97,8 @@ struct HVFWorkerTests {
         let stop = Task { try await worker.stop() }
         defer { stop.cancel() }
         let request = home.appendingPathComponent("stop-" + active.instance.uuidString)
-        let deadline = ContinuousClock.now + .seconds(5)
+        // A failure bound: returns as soon as the stop request is written.
+        let deadline = ContinuousClock.now + .seconds(60)
         while !FileManager.default.fileExists(atPath: request.path) {
             try #require(ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(5))

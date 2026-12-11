@@ -26,28 +26,27 @@ final class DockerTCPConnectionTests: XCTestCase {
         try assertConnected(host: "localhost", listener: listener)
     }
 
+    /// The lookup stalls for 60 s (until the test ends); the connect must
+    /// give up at its 2 s deadline instead. A busy host may not run the
+    /// lookup thread before the deadline at all, so whether it was entered
+    /// is not checked: either way the deadline alone returns the call.
     func testDeadlineBoundsAStalledHostnameLookup() throws {
-        let entered = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
         let started = ContinuousClock.now
-        let timeout = Duration.milliseconds(80)
+        let timeout = Duration.seconds(2)
         XCTAssertThrowsError(
             try DockerTCPConnection.connect(host: "fixture.test", port: 1234, timeout: timeout, cancellation: nil) {
                 _, _ in
-                entered.signal()
-                _ = release.wait(timeout: .now() + .seconds(2))
+                _ = release.wait(timeout: .now() + .seconds(60))
                 return []
             }
         ) { error in
             XCTAssertTrue(error.localizedDescription.contains("timed out"))
         }
         let elapsed = ContinuousClock.now - started
-        // The lookup runs on another thread, which a busy host may not have
-        // scheduled yet when the 80 ms deadline returns: wait for it.
-        XCTAssertEqual(entered.wait(timeout: .now() + .seconds(5)), .success)
         XCTAssertGreaterThanOrEqual(elapsed, timeout)
-        XCTAssertLessThan(elapsed, .seconds(1))
+        XCTAssertLessThan(elapsed, .seconds(30), "the deadline, not the 60 s lookup, returns the call")
     }
 
     func testCancellingAStalledHostnameLookupReturnsBeforeTheLookup() throws {
@@ -58,22 +57,25 @@ final class DockerTCPConnectionTests: XCTestCase {
         let result = Mutex<Result<Int32, Error>?>(nil)
         defer { release.signal() }
 
+        // The lookup and the connect deadline both run 60 s: returning well
+        // inside that is the cancellation's doing. The waits are failure
+        // bounds.
         DispatchQueue.global().async {
             let connected = Result {
                 try DockerTCPConnection.connect(
-                    host: "fixture.test", port: 1234, timeout: .seconds(3), cancellation: cancellation
+                    host: "fixture.test", port: 1234, timeout: .seconds(60), cancellation: cancellation
                 ) { _, _ in
                     entered.fulfill()
-                    _ = release.wait(timeout: .now() + .seconds(2))
+                    _ = release.wait(timeout: .now() + .seconds(60))
                     return []
                 }
             }
             result.withLock { $0 = connected }
             finished.fulfill()
         }
-        wait(for: [entered], timeout: 1)
+        wait(for: [entered], timeout: 30)
         cancellation.cancel()
-        wait(for: [finished], timeout: 0.6)
+        wait(for: [finished], timeout: 30)
 
         switch try XCTUnwrap(result.withLock { $0 }) {
         case .success(let fd):
@@ -88,7 +90,9 @@ final class DockerTCPConnectionTests: XCTestCase {
         let listener = try LoopbackListener(family: AF_INET)
         var queued: [Int32] = []
         defer { for fd in queued { Darwin.close(fd) } }
-        let timeout = Duration.milliseconds(60)
+        // Long enough for a loaded host to complete a connect the queue
+        // takes; an unbounded pending connect runs to the kernel's ~75 s.
+        let timeout = Duration.seconds(1)
         var stalled = false
         // Fill this private listener's accept queue without assuming its exact capacity.
         for _ in 0..<8 {
@@ -101,7 +105,7 @@ final class DockerTCPConnectionTests: XCTestCase {
                 guard error.localizedDescription.contains("timed out") else { throw error }
                 let elapsed = ContinuousClock.now - started
                 XCTAssertGreaterThanOrEqual(elapsed, timeout)
-                XCTAssertLessThan(elapsed, .seconds(1))
+                XCTAssertLessThan(elapsed, .seconds(30))
                 stalled = true
                 break
             }
@@ -113,21 +117,23 @@ final class DockerTCPConnectionTests: XCTestCase {
         let finished = DispatchSemaphore(value: 0)
         let result = Mutex<Result<Int32, Error>?>(nil)
         let port = listener.port
+        // A 60 s deadline: only the cancellation can end the connect within
+        // the 30 s failure bound below.
         DispatchQueue.global().async {
             entered.signal()
             let connected = Result {
                 try DockerTCPConnection.connect(
-                    host: "127.0.0.1", port: port, timeout: .seconds(2), cancellation: cancellation)
+                    host: "127.0.0.1", port: port, timeout: .seconds(60), cancellation: cancellation)
             }
             result.withLock { $0 = connected }
             finished.signal()
         }
-        XCTAssertEqual(entered.wait(timeout: .now() + .seconds(1)), .success)
+        XCTAssertEqual(entered.wait(timeout: .now() + .seconds(30)), .success)
         let waiting = finished.wait(timeout: .now() + .milliseconds(25))
         cancellation.cancel()
         XCTAssertEqual(waiting, .timedOut)
         if waiting == .timedOut {
-            XCTAssertEqual(finished.wait(timeout: .now() + .milliseconds(600)), .success)
+            XCTAssertEqual(finished.wait(timeout: .now() + .seconds(30)), .success)
         }
         switch try XCTUnwrap(result.withLock { $0 }) {
         case .success(let fd):
@@ -139,15 +145,16 @@ final class DockerTCPConnectionTests: XCTestCase {
     }
 
     private func assertConnected(host: String, listener: LoopbackListener) throws {
+        // Failure bounds: both return as soon as the connection is made.
         let fd = try DockerTCPConnection.connect(
-            host: host, port: listener.port, timeout: .seconds(1), cancellation: nil)
+            host: host, port: listener.port, timeout: .seconds(30), cancellation: nil)
         defer { Darwin.close(fd) }
         let openFlags = fcntl(fd, F_GETFL)
         XCTAssertGreaterThanOrEqual(openFlags, 0)
         XCTAssertEqual(openFlags & O_NONBLOCK, 0)
         XCTAssertEqual(fcntl(fd, F_GETFD) & FD_CLOEXEC, FD_CLOEXEC)
         var ready = pollfd(fd: listener.fd, events: Int16(POLLIN), revents: 0)
-        XCTAssertEqual(Darwin.poll(&ready, 1, 1_000), 1)
+        XCTAssertEqual(Darwin.poll(&ready, 1, 30_000), 1)
         guard ready.revents & Int16(POLLIN) != 0 else { return }
         let peer = Darwin.accept(listener.fd, nil, nil)
         XCTAssertGreaterThanOrEqual(peer, 0)

@@ -89,7 +89,7 @@ final class AppStoreLaunchTests: XCTestCase {
             return trace.contains("completed run ") && trace.contains("\nlist --all")
         }
         store.cancelOperation(operationID)
-        try await waitUntil(timeout: .seconds(5)) {
+        try await waitUntil {
             store.operationRegistry.operation(operationID)?.status != .running
         }
 
@@ -135,7 +135,7 @@ final class AppStoreLaunchTests: XCTestCase {
         defer { store.stopPollers() }
 
         store.bootstrap()
-        try await waitUntil(timeout: .seconds(5)) { store.localImageCount == 1 }
+        try await waitUntil { store.localImageCount == 1 }
 
         XCTAssertTrue(store.hasLoadedImages)
         XCTAssertEqual(store.images.first?.names, ["alpine:latest"])
@@ -166,14 +166,14 @@ final class AppStoreLaunchTests: XCTestCase {
         let store = AppStore(dependencies: AppDependencies(client: fixture.client))
         defer { store.stopPollers() }
         store.bootstrap()
-        // Let bootstrap's first pass finish, then empty the list so only a
-        // visibility-triggered poll can refill it.
-        try await waitUntil(timeout: .seconds(5)) { store.isRuntimeRunning }
-        try await Task.sleep(for: .milliseconds(300))
+        // Let bootstrap's first pass finish (its last step loads images),
+        // then empty the list so only a visibility-triggered poll can refill it.
+        try await waitUntil { store.isRuntimeRunning && store.hasLoadedImages }
         store.containers = []
 
         store.setPanelVisible(true)
-        try await waitUntil(timeout: .seconds(5)) { !store.containers.isEmpty }
+        // The hidden poller would wait 30 s; a visibility-triggered poll is prompt.
+        try await waitUntil(timeout: .seconds(20)) { !store.containers.isEmpty }
         XCTAssertEqual(store.containers.first?.image, "alpine")
     }
 
@@ -216,7 +216,9 @@ final class AppStoreLaunchTests: XCTestCase {
     }
 
     func testComposeCancellationCancelsRegisteredReadinessTask() async throws {
-        let fixture = try AppTestCLI.makeMock()
+        // Every readiness probe fails, so the stack cannot come up before the
+        // cancellation lands, however slowly this machine runs.
+        let fixture = try AppTestCLI.makeMock(failingExec: true)
         defer { AppTestCLI.cleanUp(fixture) }
         let store = makeRunningStore(client: fixture.client)
         let composeFile = fixture.directory.appendingPathComponent("docker-compose.yml")
@@ -229,6 +231,7 @@ final class AppStoreLaunchTests: XCTestCase {
             healthcheck:
               test: ["CMD", "true"]
               start_period: 1s
+              interval: 1s
           dependent:
             image: busybox:latest
             depends_on:
@@ -255,22 +258,29 @@ final class AppStoreLaunchTests: XCTestCase {
             return XCTFail("Expected a Compose operation")
         }
 
-        try await waitUntil(timeout: .seconds(8)) {
+        try await waitUntil {
             store.operationRegistry.operation(operationID)?.events.contains {
                 $0 == "Waiting for slow-service to be ready…"
             } == true
         }
         store.cancelOperation(operationID)
-        try await Task.sleep(for: .milliseconds(1_500))
-        let commandTrace = (try? String(contentsOf: fixture.traceURL, encoding: .utf8)) ?? ""
-        XCTAssertFalse(
-            commandTrace.split(separator: "\n").contains { $0.hasPrefix("exec ") },
-            "The Compose producer continued after cancellation: \(commandTrace)")
         try await waitUntil { store.operationRegistry.operation(operationID)?.status == .cancelled }
-
         XCTAssertEqual(store.operationRegistry.operation(operationID)?.status, .cancelled)
         let consumerSawCancellation = await consumer.value
         XCTAssertTrue(consumerSawCancellation)
+
+        // The stream ends only once the producer has reaped its last probe.
+        // Probes before the cancellation are expected; a producer still
+        // running would start another within about a second.
+        func probes() -> [Substring] {
+            let trace = (try? String(contentsOf: fixture.traceURL, encoding: .utf8)) ?? ""
+            return trace.split(separator: "\n").filter { $0.hasPrefix("exec ") }
+        }
+        let probesAtCancellation = probes()
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(
+            probes(), probesAtCancellation,
+            "The Compose producer continued after cancellation")
     }
 
     /// The runtime liveness probe (`container list` under an 8s ceiling)
@@ -310,6 +320,9 @@ final class AppStoreLaunchTests: XCTestCase {
         defer { AppTestCLI.cleanUp(fixture) }
         let store = AppStore(dependencies: AppDependencies(client: fixture.client))
         defer { store.stopPollers() }
+        // The first refresh stamps its result before slower follow-up reads;
+        // a window far longer than those keeps the second call inside it.
+        store.systemStatusFreshness = 60
 
         await store.refreshSystemStatus()
         await store.refreshSystemStatus()

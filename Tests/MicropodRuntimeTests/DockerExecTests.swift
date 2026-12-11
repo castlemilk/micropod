@@ -236,13 +236,14 @@ final class DockerExecTests: XCTestCase {
         let reply = Data("HTTP/1.1 101 Switching Protocols\r\nUpgrade: tcp\r\n\r\n".utf8)
         let server = try DockerExecFixture(path: path, startReply: reply)
         let input = Pipe()
-        // The timer also bounds a regression that waits for the caller to close stdin.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { try? input.fileHandleForWriting.close() }
+        // The timer also bounds a regression that waits for the caller to
+        // close stdin: that would take 60 s, far past the bound below.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60) { try? input.fileHandleForWriting.close() }
         let start = ContinuousClock.now
         let code = try await DockerEngine(endpoint: path, environment: ["DOCKER_API_VERSION": "1.43"]).execAttached(
             ContainerExecRequest(containerID: "web", arguments: ["true"], interactive: true),
             stdin: input.fileHandleForReading, stdout: .nullDevice, stderr: .nullDevice)
-        XCTAssertLessThan(start.duration(to: .now), .seconds(2))
+        XCTAssertLessThan(start.duration(to: .now), .seconds(30))
         XCTAssertEqual(code, 37)
         XCTAssertEqual(try server.requests().count, 3)
     }
@@ -295,7 +296,7 @@ final class DockerExecTests: XCTestCase {
                 ContainerExecRequest(containerID: "web", arguments: ["cat"], interactive: true),
                 stdin: input.fileHandleForReading, stdout: .nullDevice, stderr: .nullDevice)
         }
-        await fulfillment(of: [started], timeout: 2)
+        await fulfillment(of: [started], timeout: 30)
         exec.cancel()
         do {
             _ = try await exec.value
@@ -375,7 +376,7 @@ final class DockerExecTests: XCTestCase {
                 ContainerExecRequest(containerID: "web", arguments: ["true"]),
                 stdin: .nullDevice, stdout: .nullDevice, stderr: .nullDevice)
         }
-        await fulfillment(of: [inspecting], timeout: 2)
+        await fulfillment(of: [inspecting], timeout: 30)
         task.cancel()
         do {
             _ = try await task.value
@@ -405,11 +406,12 @@ final class DockerExecTests: XCTestCase {
                 ContainerExecRequest(containerID: "web", arguments: ["echo"]),
                 stdin: .nullDevice, stdout: output.fileHandleForWriting, stderr: .nullDevice)
         }
-        await fulfillment(of: [sent], timeout: 2)
+        await fulfillment(of: [sent], timeout: 30)
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(fcntl(fd, F_GETFL), flags)
-        // Release a regressed writer eventually so a failed assertion cannot hang the suite.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+        // Release a regressed writer eventually so a failed assertion cannot
+        // hang the suite; 60 s, far past the bound below.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
             _ = try? output.fileHandleForReading.read(upToCount: 8192)
         }
         let start = ContinuousClock.now
@@ -418,7 +420,7 @@ final class DockerExecTests: XCTestCase {
             _ = try await task.value
             XCTFail("Cancelled output writer returned success")
         } catch is CancellationError {}
-        XCTAssertLessThan(start.duration(to: .now), .seconds(1))
+        XCTAssertLessThan(start.duration(to: .now), .seconds(30))
         XCTAssertEqual(fcntl(fd, F_GETFL), flags)
         XCTAssertEqual(try server.requests().count, 2)
     }
@@ -606,7 +608,8 @@ private final class DockerExecFixture: @unchecked Sendable {
         let fd = accept(listener, nil, nil)
         guard fd >= 0 else { return }
         defer { Darwin.close(fd) }
-        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        // A failure bound: reads return as soon as the client sends or closes.
+        var timeout = timeval(tv_sec: 30, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var noSIGPIPE: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size))

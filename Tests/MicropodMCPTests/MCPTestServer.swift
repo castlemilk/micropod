@@ -5,16 +5,17 @@ import XCTest
 @testable import MicropodMCP
 
 /// An MCP server wired to a fake API daemon and, for the CLI fallback, to
-/// `cli` — by default `/usr/bin/false`.
+/// `cli` — by default `/usr/bin/false`. The default timeouts are failure
+/// bounds: a fake answers at once, so a call returns as soon as it has.
 enum MCPTestServer {
     static func make(
-        socketPath: String?, tcpPort: Int = 1, socketTimeoutSeconds: Int = 5, longCallSeconds: Int? = nil,
+        socketPath: String?, tcpPort: Int = 1, socketTimeoutSeconds: Int = 30, longCallSeconds: Int? = nil,
         cli: URL = URL(fileURLWithPath: "/usr/bin/false")
     ) -> MCPServer {
         let client = ContainerCLIClient(executableURL: cli)
         let api = LocalAPI(
             socketPath: socketPath, baseURL: URL(string: "http://127.0.0.1:\(tcpPort)")!,
-            socketTimeoutSeconds: socketTimeoutSeconds, httpTimeout: 5,
+            socketTimeoutSeconds: socketTimeoutSeconds, httpTimeout: 30,
             longCallSeconds: longCallSeconds ?? socketTimeoutSeconds)
         return MCPServer(
             client: client,

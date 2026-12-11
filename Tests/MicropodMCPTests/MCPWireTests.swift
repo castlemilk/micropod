@@ -185,8 +185,12 @@ final class MCPWireTests: XCTestCase {
         for _ in 0..<3 {
             let reply = try await MCPTestServer.call(server, "cache_policy_set", ["shared_l0": true])
             XCTAssertFalse(reply.isError, reply.text)
-            // Idle long enough for the server's close to arrive.
-            try await Task.sleep(for: .milliseconds(50))
+            // Idle until the server has closed the first reply's connection.
+            // A failure bound: ends as soon as it has.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while fake.closedConnections < 1, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
         }
         XCTAssertEqual(fake.requests.count, 3, "each write was sent once, none lost")
         XCTAssertEqual(fake.connections, 2, "the closed connection was replaced, the new one kept")

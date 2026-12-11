@@ -101,7 +101,8 @@ final class ContainerLifecycleClaimsTests: XCTestCase {
         }
         await waitUntilQueued(claims, id: "queued")
         caller.cancel()
-        await fulfillment(of: [completed], timeout: 2)
+        // A failure bound: the holder is released only after this wait.
+        await fulfillment(of: [completed], timeout: 30)
         let pending = await claims.queuedCount(for: "queued")
         let kind = await claims.kind(of: "queued")
         XCTAssertEqual(pending, 0)
@@ -137,14 +138,15 @@ final class ContainerLifecycleClaimsTests: XCTestCase {
         XCTAssertTrue(successor)
     }
 
+    /// A failure bound: returns as soon as a create waits for `id`.
     private func waitUntilQueued(_ claims: ContainerLifecycleClaims, id: String) async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while await claims.queuedCount(for: id) == 0 {
             if ContinuousClock.now >= deadline {
                 XCTFail("create did not enter the held ID's queue")
                 return
             }
-            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(1))
         }
     }
 }

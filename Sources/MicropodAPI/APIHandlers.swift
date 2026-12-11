@@ -30,8 +30,9 @@ final class APIHandlers: Sendable {
     /// What the version manifest reads (Ping, GetSystem, GetUpdateState).
     let versionEnvironment: VersionEnvironment
     let desktopObserver = DesktopObserver()
-    /// Ping's host-observed components, kept for 2 s (see the type).
-    let hostComponents = HostComponentCache()
+    /// Ping's host-observed components, kept for 2 s (see the type; tests
+    /// that count observations keep them longer).
+    let hostComponents: HostComponentCache
     /// The runtime's `vminit.image`, kept for five minutes: it only changes
     /// when the runtime is reconfigured. A failed read is kept 30 s, so a
     /// stopped runtime is not asked again on every Ping.
@@ -82,6 +83,7 @@ final class APIHandlers: Sendable {
             try await ManagedRuntimeControl.request($0)
         },
         versionEnvironment: VersionEnvironment? = nil,
+        hostComponents: HostComponentCache = HostComponentCache(),
         engineRegistry: EngineRegistry = .shared,
         metricsDatabase: URL = MetricsStore.sharedURL,
         machineAutostart: @escaping @Sendable (HVFMachineLayout) -> HVFMachineAutostartAgent = {
@@ -97,6 +99,7 @@ final class APIHandlers: Sendable {
         self.machineAutostart = machineAutostart
         let versionEnvironment = versionEnvironment ?? .live(client: client)
         self.versionEnvironment = versionEnvironment
+        self.hostComponents = hostComponents
         self.engineRegistry = engineRegistry
         self.initImage = RuntimeDefaultInitImage(
             ttl: .seconds(300), failureTTL: .seconds(30), read: versionEnvironment.vminitImage)

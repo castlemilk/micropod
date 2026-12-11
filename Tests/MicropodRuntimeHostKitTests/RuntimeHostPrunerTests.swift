@@ -258,7 +258,8 @@ final class RuntimeHostPrunerTests: XCTestCase {
         XCTAssertEqual(sign.terminationStatus, 0, "codesign --sign - \(executable.path)")
         let process = Process()
         process.executableURL = executable
-        process.arguments = ["60"]
+        // Outlives any test under load; teardown ends it.
+        process.arguments = ["3600"]
         // posix_spawn returns once the child runs the new image.
         try process.run()
         addTeardownBlock {

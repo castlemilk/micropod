@@ -62,7 +62,9 @@ final class PreStartArchivesTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let marker = dir.appendingPathComponent("ready").path
-        let script = PreStartArchives.wrapperScript(marker: marker, timeoutSeconds: 5)
+        // Far past the marker's arrival however slowly load runs this test:
+        // a timeout exits 125, never the command's 7.
+        let script = PreStartArchives.wrapperScript(marker: marker, timeoutSeconds: 60)
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")

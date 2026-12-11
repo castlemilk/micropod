@@ -580,6 +580,9 @@ public actor VolumeLocks {
         }
     }
 
+    // Queue depth is inspected by deterministic lock-ordering tests.
+    func queuedCount(for name: String) -> Int { waiters[name]?.count ?? 0 }
+
     private func acquire(_ name: String) async {
         if held.insert(name).inserted { return }
         await withCheckedContinuation { continuation in

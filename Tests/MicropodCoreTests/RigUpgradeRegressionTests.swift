@@ -482,24 +482,31 @@ final class RigAppProcessesTests: XCTestCase {
         main.arguments = ["600"]
         try main.run()
         let marker = root.appendingPathComponent("agent-saw")
+        let ready = root.appendingPathComponent("agent-ready")
         let agent = Process()
         agent.executableURL = macOS.appendingPathComponent("MicropodAPI")
         agent.arguments = [
             "-c",
-            "trap 'ps -o state= -p \(main.processIdentifier) > \(marker.path); exit 0' TERM; while :; do sleep 0.05; done",
+            "trap 'ps -o state= -p \(main.processIdentifier) > \(marker.path); exit 0' TERM; touch \(ready.path); "
+                + "while :; do sleep 0.05; done",
         ]
         try agent.run()
         defer {
             if main.isRunning { kill(main.processIdentifier, SIGKILL) }
             if agent.isRunning { kill(agent.processIdentifier, SIGKILL) }
         }
-        // Wait until both are visible under their bundle paths.
-        for _ in 0..<50 where !(await RigAppProcesses().isRunning(app)) { try await Task.sleep(for: .milliseconds(20)) }
-        try await Task.sleep(for: .milliseconds(200))
-        guard await RigAppProcesses().isRunning(app) else {
+        // Wait until the agent has set its TERM handler and the app is
+        // visible under its bundle path. A failure bound: returns as soon as
+        // both hold, or either process has exited.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline, main.isRunning, agent.isRunning {
+            if fm.fileExists(atPath: ready.path), await RigAppProcesses().isRunning(app) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard fm.fileExists(atPath: ready.path), await RigAppProcesses().isRunning(app) else {
             throw XCTSkip("this host does not run copied system binaries from a temporary directory")
         }
-        try await RigAppProcesses().stop(app, timeout: .seconds(5))
+        try await RigAppProcesses().stop(app, timeout: .seconds(30))
         main.waitUntilExit()
         agent.waitUntilExit()
         XCTAssertEqual(agent.terminationStatus, 0, "the agent stopped on its own TERM handler")

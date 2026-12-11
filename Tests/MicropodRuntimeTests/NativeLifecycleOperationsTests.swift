@@ -10,7 +10,7 @@ final class NativeLifecycleOperationsTests: XCTestCase {
         let operations = NativeLifecycleOperations(claims: claims)
         let exits = ExitCodeRegistry()
         await exits.track(id: "reused") { 0 }
-        _ = await exits.await(id: "reused", timeout: .seconds(2))
+        _ = await exits.await(id: "reused", timeout: .seconds(60))
         let queued = LifecycleLatch(), release = LifecycleLatch()
         let start = Task {
             try await operations.perform("reused", kind: .starting) { claim in
@@ -159,7 +159,7 @@ final class NativeLifecycleOperationsTests: XCTestCase {
         let beforeExit = await claims.kind(of: "lost-reply")
         XCTAssertEqual(beforeExit, .starting, "no exit yet; a stopped snapshot would not release ownership")
         await actualExit.open()
-        let observed = await exits.await(id: "lost-reply", timeout: .seconds(2))
+        let observed = await exits.await(id: "lost-reply", timeout: .seconds(60))
         XCTAssertEqual(observed?.exitCode, 7)
         await operations.reconcileKnownExit("lost-reply")
         let afterExit = await claims.kind(of: "lost-reply")
@@ -183,7 +183,7 @@ final class NativeLifecycleOperationsTests: XCTestCase {
                     throw MicropodError.transport("start reply lost")
                 })
         } catch {}
-        _ = await exits.await(id: "unknown-exit", timeout: .seconds(2))
+        _ = await exits.await(id: "unknown-exit", timeout: .seconds(60))
         await operations.reconcileKnownExit("unknown-exit")
         let retained = await claims.kind(of: "unknown-exit")
         XCTAssertEqual(retained, .starting)

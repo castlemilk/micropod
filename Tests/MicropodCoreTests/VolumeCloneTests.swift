@@ -712,13 +712,14 @@ final class VolumeCloneTests: XCTestCase {
         let sweeper = Task {
             await locks.withLocks(["c", "a", "b", "a"]) { await log.record("all-held") }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        // The sweeper waits for "b" only once it holds "a" (sorted order).
+        try await waitUntilQueued(locks, name: "b")
         var events = await log.events
         XCTAssertFalse(events.contains("all-held"), "ran while 'b' was held: \(events)")
         // "a" is already taken by the sweeper (sorted acquisition: a, then b
         // blocks), so a single-lock caller for "a" queues behind it …
         let aCaller = Task { await locks.withLock("a") { await log.record("a-ran") } }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitUntilQueued(locks, name: "a")
         events = await log.events
         XCTAssertFalse(events.contains("a-ran"), "\(events)")
 
@@ -746,6 +747,18 @@ final class VolumeCloneTests: XCTestCase {
         XCTAssertTrue(p && q)
         let none = await locks.withLocks([]) { true }
         XCTAssertTrue(none, "an empty set is a plain call")
+    }
+
+    /// A failure bound: returns as soon as one caller waits for `name`.
+    private func waitUntilQueued(_ locks: VolumeLocks, name: String) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while await locks.queuedCount(for: name) == 0 {
+            if ContinuousClock.now >= deadline {
+                XCTFail("no caller queued for '\(name)'")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
 }
 

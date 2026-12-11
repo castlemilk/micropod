@@ -184,11 +184,13 @@ final class CacheManagementTests: XCTestCase {
         let server = SharedFSServer(socketPath: socket, daemon: daemon)
         try server.start()
         defer { server.stop() }
-        let client = UnixSocketClient(socketPath: socket, timeout: 3)
-        // NWListener publishes its socket asynchronously; bounded retries
-        // avoid introducing a fixed startup sleep into the production path.
+        let client = UnixSocketClient(socketPath: socket, timeout: 30)
+        // NWListener publishes its socket asynchronously; retries avoid
+        // introducing a fixed startup sleep into the production path. A
+        // failure bound: returns as soon as the server answers.
         var response: SharedCacheSnapshot?
-        for _ in 0..<20 {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while response == nil, ContinuousClock.now < deadline {
             response = try? await client.cacheSnapshot()
             if response != nil { break }
             try await Task.sleep(nanoseconds: 25_000_000)

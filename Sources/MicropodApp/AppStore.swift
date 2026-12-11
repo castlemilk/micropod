@@ -423,6 +423,9 @@ final class AppStore {
     @ObservationIgnored private var systemStatusGeneration: UInt64 = 0
     @ObservationIgnored private var systemStatusCompletedGeneration: UInt64 = 0
     @ObservationIgnored private var systemStatusAt = Date.distantPast
+    /// How long a successful status read is reused, in seconds. A variable
+    /// for tests: a loaded machine can take longer than 2 s between two calls.
+    @ObservationIgnored var systemStatusFreshness: TimeInterval = 2.0
     @ObservationIgnored private var wasVisible = false
     private(set) var mainWindowVisible = false
     @ObservationIgnored private var visibleMainWindows: Set<UUID> = []
@@ -1046,7 +1049,7 @@ final class AppStore {
     /// mutation (start/stop/heal) where a cached result would be wrong.
     func refreshSystemStatus(force: Bool = false) async {
         if !force, systemStatusError == nil,
-            Date().timeIntervalSince(systemStatusAt) < 2.0
+            Date().timeIntervalSince(systemStatusAt) < systemStatusFreshness
         {
             return
         }

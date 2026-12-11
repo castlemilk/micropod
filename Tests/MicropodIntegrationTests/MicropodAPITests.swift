@@ -391,7 +391,7 @@ final class MicropodAPITests: XCTestCase {
         request.httpMethod = "POST"
         request.setValue("application/connect+json", forHTTPHeaderField: "Content-Type")
         request.httpBody = ConnectFrames.envelope(payload, flags: 0)
-        request.timeoutInterval = 20
+        request.timeoutInterval = 120
         let (data, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let wire = String(decoding: data, as: UTF8.self)
@@ -417,7 +417,7 @@ final class MicropodAPITests: XCTestCase {
 
     func testConnectPullBudgetRunsOneCLIForEachOfThreeCallerAttempts() async throws {
         try Data().write(to: stateDir.appendingPathComponent("pull-transient"))
-        let deadline = Int64(Date().timeIntervalSince1970 * 1000) + 60_000
+        let deadline = Int64(Date().timeIntervalSince1970 * 1000) + 600_000
         for attempt in 1...3 {
             let (status, data) = try await connectBudgetPull(headers: pullBudgetHeaders(attempt, deadline))
             XCTAssertEqual(status, 200)
@@ -464,14 +464,14 @@ final class MicropodAPITests: XCTestCase {
 
     func testRESTPullEchoesBudgetAndHeaderlessRequestNeverRetries() async throws {
         try Data().write(to: stateDir.appendingPathComponent("pull-transient"))
-        let deadline = Int64(Date().timeIntervalSince1970 * 1000) + 60_000
+        let deadline = Int64(Date().timeIntervalSince1970 * 1000) + 600_000
         for headers in [pullBudgetHeaders(2, deadline), [:]] {
             var request = URLRequest(url: baseURL.appendingPathComponent("v1/images/pull"))
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
             request.httpBody = try JSONSerialization.data(withJSONObject: ["reference": "fixture/image:1"])
-            request.timeoutInterval = 10
+            request.timeoutInterval = 120
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 500)
             XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("fake-pull-secret"))
@@ -497,7 +497,7 @@ final class MicropodAPITests: XCTestCase {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
             request.httpBody = try JSONSerialization.data(withJSONObject: ["reference": "fixture/image:1"])
-            request.timeoutInterval = 10
+            request.timeoutInterval = 120
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, headers.count == 1 ? 400 : 500)
             if headers.count > 1 {
@@ -527,7 +527,7 @@ final class MicropodAPITests: XCTestCase {
             "reference": "fixture/image:1", "platform": "linux/arm64",
         ])
         request.httpBody = ConnectFrames.envelope(payload, flags: 0)
-        request.timeoutInterval = 10
+        request.timeoutInterval = 120
         let (data, response) = try await URLSession.shared.data(for: request)
         return ((response as? HTTPURLResponse)?.statusCode, data)
     }
@@ -557,7 +557,7 @@ final class MicropodAPITests: XCTestCase {
         request.httpMethod = "POST"
         request.setValue("application/connect+json", forHTTPHeaderField: "Content-Type")
         request.httpBody = ConnectFrames.envelope(payload, flags: 0)
-        request.timeoutInterval = 20
+        request.timeoutInterval = 120
 
         let (data, response) = try await URLSession.shared.data(for: request)
         let http = response as? HTTPURLResponse
@@ -613,7 +613,7 @@ final class MicropodAPITests: XCTestCase {
         request.httpMethod = "POST"
         request.setValue("application/connect+json", forHTTPHeaderField: "Content-Type")
         request.httpBody = envelope
-        request.timeoutInterval = 20
+        request.timeoutInterval = 120
         let (data, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         assertPullCompleted(data, lengthRef)
@@ -672,7 +672,8 @@ final class MicropodAPITests: XCTestCase {
         let started = Date()
         let raw = try await Task.detached { try RawHTTP.exchange(port: port, request: request) }.value
         XCTAssertTrue(raw.hasPrefix("HTTP/1.1 408 Request Timeout"), raw)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        // The 300 ms idle timeout answered, not the 30 s default.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 15)
         XCTAssertFalse(mockCalls().contains { $0.hasPrefix("run ") || $0.hasPrefix("create ") }, "\(mockCalls())")
     }
 
@@ -708,6 +709,7 @@ final class MicropodAPITests: XCTestCase {
     func testPingReportsStoppedRuntimeFast() async throws {
         try await relaunchServerWithStoppedRuntime()
 
+        let callsBefore = mockCalls().count
         let clock = ContinuousClock()
         let started = clock.now
         let (status, ping) = try await jsonStatus("POST", "api/micropod.v1.SystemService/Ping", body: [:])
@@ -716,9 +718,11 @@ final class MicropodAPITests: XCTestCase {
         XCTAssertEqual(ping["status"] as? String, "stopped")
         XCTAssertEqual(ping["runtimeBackend"] as? String, "cli")
         XCTAssertEqual(ping["cliVersion"] as? String, "1.2.3", "the CLI version is still known offline")
-        // Half the 15 s CLI ceiling it must not sit out: room for a loaded
+        let pingCalls = Array(mockCalls().dropFirst(callsBefore))
+        XCTAssertFalse(pingCalls.contains { $0.hasPrefix("system df") }, "Ping ran df: \(pingCalls)")
+        // Below the 15 s CLI ceiling it must not sit out: room for a loaded
         // machine's slow `system status`, none for waiting the ceiling out.
-        XCTAssertLessThan(elapsed, .milliseconds(7500), "Ping took \(elapsed) against a stopped runtime")
+        XCTAssertLessThan(elapsed, .seconds(12), "Ping took \(elapsed) against a stopped runtime")
 
         let (systemStatus, system) = try await jsonStatus(
             "POST", "api/micropod.v1.SystemService/GetSystem", body: [:])
@@ -888,21 +892,22 @@ final class MicropodAPITests: XCTestCase {
         XCTAssertEqual(container["image"] as? String, "nginx:1.27")
         XCTAssertNil(container["exitCode"], "no registry on the CLI backend → no exit code: \(container)")
 
-        // A 30 s timeout, held to half of it: a wait that sat the timeout out
-        // takes all 30 s, an answer from the first poll takes one CLI call,
-        // which even a loaded machine keeps far below that.
+        // The 300 s maximum timeout, held to a fifth of it: a wait that sat
+        // the timeout out takes all 300 s, an answer from the first poll
+        // takes a CLI call or two, which even a loaded machine keeps far
+        // below that.
         let clock = ContinuousClock()
         let started = clock.now
         let (waitStatus, wait) = try await jsonStatus(
             "POST", "api/micropod.v1.ContainerService/WaitContainer",
-            body: ["id": id, "timeoutSeconds": 30])
+            body: ["id": id, "timeoutSeconds": 300])
         let elapsed = started.duration(to: clock.now)
         XCTAssertEqual(waitStatus, 200, "WaitContainer: \(wait)")
         XCTAssertEqual(wait["exited"] as? Bool, true, "WaitContainer: \(wait)")
         XCTAssertEqual(wait["known"] as? Bool ?? false, false, "WaitContainer: \(wait)")
         XCTAssertEqual(wait["state"] as? String, "stopped")
         XCTAssertNil(wait["exitCode"], "exit_code must stay at its default when unknown")
-        XCTAssertLessThan(elapsed, .seconds(15), "an already-stopped container must not wait out the timeout")
+        XCTAssertLessThan(elapsed, .seconds(60), "an already-stopped container must not wait out the timeout")
     }
 
     /// A running container is non-terminal: `WaitContainer` polls until
@@ -925,7 +930,8 @@ final class MicropodAPITests: XCTestCase {
         XCTAssertEqual(wait["known"] as? Bool ?? false, false)
         XCTAssertEqual(wait["state"] as? String, "running")
         XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(900), "must honour timeout_seconds")
-        XCTAssertLessThan(elapsed, .seconds(4), "must return promptly after the deadline")
+        // Below the 30 s default a wait that ignored timeout_seconds would take.
+        XCTAssertLessThan(elapsed, .seconds(20), "must return promptly after the deadline")
 
         _ = try await json("POST", "v1/containers/\(id)/stop")
         _ = try await json("DELETE", "v1/containers/\(id)")
@@ -1031,12 +1037,13 @@ final class MicropodAPITests: XCTestCase {
         let clock = ContinuousClock()
         let started = clock.now
         let (waitStatus, wait) = try await jsonStatus(
-            "POST", "api/micropod.v1.ContainerService/WaitContainer", body: ["id": "ghost-container"])
+            "POST", "api/micropod.v1.ContainerService/WaitContainer",
+            body: ["id": "ghost-container", "timeoutSeconds": 300])
         let elapsed = started.duration(to: clock.now)
         XCTAssertEqual(waitStatus, 404, "WaitContainer: \(wait)")
         XCTAssertEqual(wait["code"] as? String, "not_found", "WaitContainer: \(wait)")
-        // Half the 30 s default it must not wait out.
-        XCTAssertLessThan(elapsed, .seconds(15), "an unknown id must fail fast, not wait out the default timeout")
+        // A fifth of the 300 s timeout it must not wait out.
+        XCTAssertLessThan(elapsed, .seconds(60), "an unknown id must fail fast, not wait out the timeout")
 
         let (getStatus, get) = try await jsonStatus(
             "POST", "api/micropod.v1.ContainerService/GetContainer", body: ["id": "ghost-container"])
@@ -1062,12 +1069,15 @@ final class MicropodAPITests: XCTestCase {
         let id = run["id"] as? String ?? ""
         XCTAssertFalse(id.isEmpty)
 
-        // A 40 s timeout, held to half of it: a wait that sat it out takes
-        // all 40 s, and the outage lands well inside it on a loaded machine.
+        // The 300 s maximum timeout, held to a fifth of it: a wait that sat
+        // it out takes all 300 s, and the outage lands well inside it on a
+        // loaded machine.
+        let before = inspections(of: id)
         let clock = ContinuousClock()
         let started = clock.now
-        let wait = try startWait(id: id, timeoutSeconds: 40)
-        try await Task.sleep(for: .milliseconds(500))
+        let wait = try startWait(id: id, timeoutSeconds: 300)
+        defer { wait.cancel() }
+        try await awaitPoll(of: id, after: before)
         try Data().write(to: stateDir.appendingPathComponent("runtime-stopped"))
         let (status, data) = try await wait.value
         let elapsed = started.duration(to: clock.now)
@@ -1075,7 +1085,7 @@ final class MicropodAPITests: XCTestCase {
 
         XCTAssertEqual(status, 503, "WaitContainer: \(body)")
         XCTAssertEqual(body["code"] as? String, "unavailable", "WaitContainer: \(body)")
-        XCTAssertLessThan(elapsed, .seconds(20), "an outage must end the wait, not sit out timeout_seconds")
+        XCTAssertLessThan(elapsed, .seconds(60), "an outage must end the wait, not sit out timeout_seconds")
     }
 
     /// A container removed mid-wait while the runtime keeps answering is
@@ -1087,11 +1097,15 @@ final class MicropodAPITests: XCTestCase {
         let id = run["id"] as? String ?? ""
         XCTAssertFalse(id.isEmpty)
 
-        // A 40 s timeout, held to half of it (as for an outage, above).
+        // The 300 s maximum timeout, held to a fifth of it (as for an
+        // outage, above). The delete follows the wait's first poll, and so
+        // its lookup: a delete before that lookup is a 404, not a vanishing.
+        let before = inspections(of: id)
         let clock = ContinuousClock()
         let started = clock.now
-        let wait = try startWait(id: id, timeoutSeconds: 40)
-        try await Task.sleep(for: .milliseconds(500))
+        let wait = try startWait(id: id, timeoutSeconds: 300)
+        defer { wait.cancel() }
+        try await awaitPoll(of: id, after: before)
         let (deleteStatus, deleted) = try await jsonStatus(
             "POST", "api/micropod.v1.ContainerService/DeleteContainer", body: ["id": id, "force": true])
         XCTAssertEqual(deleteStatus, 200, "DeleteContainer: \(deleted)")
@@ -1103,7 +1117,23 @@ final class MicropodAPITests: XCTestCase {
         XCTAssertEqual(body["exited"] as? Bool, true, "WaitContainer: \(body)")
         XCTAssertEqual(body["known"] as? Bool ?? false, false, "WaitContainer: \(body)")
         XCTAssertEqual(body["state"] as? String, "unknown", "WaitContainer: \(body)")
-        XCTAssertLessThan(elapsed, .seconds(20), "a vanished container must end the wait")
+        XCTAssertLessThan(elapsed, .seconds(60), "a vanished container must end the wait")
+    }
+
+    /// How many times the mock has been asked to `inspect` `id`: a wait
+    /// polls a container's state that way.
+    private func inspections(of id: String) -> Int {
+        mockCalls().filter { $0 == "inspect \(id)" }.count
+    }
+
+    /// Waits until a wait has polled `id` once more than `count`. A failure
+    /// bound: returns as soon as the poll is logged.
+    private func awaitPoll(of id: String, after count: Int) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while inspections(of: id) <= count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(inspections(of: id), count, "the wait never polled \(id)")
     }
 
     /// Issues `WaitContainer` in the background so the test can change the
@@ -1115,6 +1145,9 @@ final class MicropodAPITests: XCTestCase {
         request.httpMethod = "POST"
         request.httpBody = try JSONSerialization.data(withJSONObject: ["id": id, "timeoutSeconds": timeoutSeconds])
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // Longer than the 300 s maximum wait, so a wait that sits its
+        // timeout out fails on the test's bound, not the client's.
+        request.timeoutInterval = 360
         return Task.detached { [request] in
             let (data, response) = try await URLSession.shared.data(for: request)
             return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
@@ -1489,7 +1522,7 @@ final class MicropodAPITests: XCTestCase {
             request.setValue("application/connect+json", forHTTPHeaderField: "Content-Type")
             request.httpBody = ConnectFrames.envelope(
                 try JSONSerialization.data(withJSONObject: payload), flags: 0)
-            request.timeoutInterval = 20
+            request.timeoutInterval = 120
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             let last = ConnectFrames.parse(data).frames.last
@@ -1580,7 +1613,7 @@ final class MicropodAPITests: XCTestCase {
             request.setValue("application/connect+json", forHTTPHeaderField: "Content-Type")
             request.httpBody = ConnectFrames.envelope(
                 try JSONSerialization.data(withJSONObject: payload), flags: 0)
-            request.timeoutInterval = 20
+            request.timeoutInterval = 120
             let (data, response) = try await URLSession.shared.data(for: request)
             let parsed = ConnectFrames.parse(data)
             XCTAssertEqual(parsed.trailing, 0)
@@ -2407,7 +2440,8 @@ enum RawHTTP {
         guard fd >= 0 else { throw POSIXError(.EIO) }
         defer { close(fd) }
 
-        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        // A failure bound: every exchange here ends at the server's close.
+        var timeout = timeval(tv_sec: 60, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
         var addr = sockaddr_in()

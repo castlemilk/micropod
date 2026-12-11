@@ -60,7 +60,9 @@ final class SystemStatusStoppedTests: XCTestCase {
         XCTAssertEqual(status.cliVersion, "1.2.3")
         XCTAssertEqual(status.apiServerVersion, "")
         XCTAssertEqual(status.appRoot, "")
-        XCTAssertLessThan(elapsed, .seconds(5), "a stopped runtime must not wait out the CLI timeout")
+        // Waiting out the CLI timeout takes 15 s; two mock spawns on a loaded
+        // machine take far less than this bound.
+        XCTAssertLessThan(elapsed, .seconds(10), "a stopped runtime must not wait out the CLI timeout")
     }
 
     /// Runtime-backed commands still fail — and classify as `unavailable`,

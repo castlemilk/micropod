@@ -267,13 +267,14 @@ final class ForcedCacheRefreshTests: XCTestCase {
         return root
     }
 
+    /// A failure bound: returns as soon as `condition` holds.
     @MainActor
     private func waitForClient(
         _ client: GatedCacheClient,
         _ condition: @Sendable (GatedCacheClient) async -> Bool
     ) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(3))
+        let deadline = clock.now.advanced(by: .seconds(30))
         while clock.now < deadline {
             if await condition(client) { return }
             try await clock.sleep(for: .milliseconds(10))

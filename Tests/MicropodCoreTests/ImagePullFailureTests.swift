@@ -307,7 +307,8 @@ final class ImagePullFailureTests: XCTestCase {
     func testAPIDeadlineCancelsStalledOwnedFixture() async throws {
         let fixture = try makeFixture("", failures: 100, stall: true)
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
-        let deadline = Int64(Date().timeIntervalSince1970 * 1000) + 2_000
+        // Leaves a loaded machine time to start the fixture and record its call.
+        let deadline = Int64(Date().timeIntervalSince1970 * 1000) + 10_000
         let budget = try ImagePullBudget.api(headers: budgetHeaders(attempt: 1, deadline: deadline))
         let started = Date()
         do {
@@ -318,7 +319,8 @@ final class ImagePullFailureTests: XCTestCase {
             XCTAssertEqual(receipt["category"] as? String, "deadline")
             XCTAssertEqual(receipt["retryAllowed"] as? Bool, false)
         }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 8)
+        // The stalled fixture sleeps 300 s: a pull that waits for it is far past this.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 60)
         XCTAssertEqual(try calls(fixture), ["image pull"])
     }
 
@@ -409,7 +411,7 @@ final class ImagePullFailureTests: XCTestCase {
         let script = """
             #!/bin/bash
             echo "$1 $2" >> "\(trace)"
-            \(stall ? "exec sleep 20" : "")
+            \(stall ? "exec sleep 300" : "")
             count=$(wc -l < "\(trace)")
             if [ "$count" -le \(failures) ]; then
               printf '%s\\n' '\(literal)'

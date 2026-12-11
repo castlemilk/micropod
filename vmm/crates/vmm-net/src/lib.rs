@@ -3998,10 +3998,12 @@ mod tests {
     #[test]
     fn port_broker_answers_the_stats_frame() {
         let bridge = published_bridge();
+        // Swept at the open's instant: the flow is counted, never judged.
+        let opened = Instant::now();
         bridge.shared.open_published_flow(18090, 5432, -1).unwrap();
         bridge.shared.note_refusal(FlowRefusal::NoSlot, 18090);
         let mut scratch = vec![0u8; 4096];
-        bridge.shared.sweep_timers(Instant::now(), &mut scratch);
+        bridge.shared.sweep_timers(opened, &mut scratch);
         let broker = bridge.port_broker().unwrap();
         let (mut guest, host) = UnixStream::pair().unwrap();
         let h = broker.vsock_handler();
@@ -4345,7 +4347,7 @@ mod tests {
 
         // Ten minutes of timer passes, 200 ms apart; the guest says nothing
         // for this flow while it answers on others (it is alive).
-        let t0 = Instant::now();
+        let t0 = owing_from(shared, slot);
         let mut released = None;
         for step in 1..=3000u64 {
             let now = t0 + Duration::from_millis(200 * step);
@@ -4458,6 +4460,19 @@ mod tests {
         None
     }
 
+    /// The instant a flow's stall is judged from: the later of when it began
+    /// owing the guest and the guest's last word for it. The flow takes both
+    /// from the real clock, so a test's timer passes count from here, not
+    /// from a later `Instant::now()` that a loaded machine may reach well
+    /// after the send.
+    fn owing_from(shared: &NetShared, slot: usize) -> Instant {
+        let g = shared.flows[slot].lock().unwrap();
+        let flow = g.as_ref().unwrap();
+        flow.owed_since
+            .expect("the flow owes the guest")
+            .max(flow.last_guest)
+    }
+
     /// #1: a pooled connection idle for an hour (its guest silent all that
     /// while, as it should be) on which the host sends: the flow owes from
     /// the send, not from the guest's last word an hour ago. Its guest's ACK
@@ -4479,7 +4494,7 @@ mod tests {
             vec![(LINK_IP, TCP_ACK | TCP_PSH)],
             "the query goes to the guest"
         );
-        let t0 = Instant::now();
+        let t0 = owing_from(shared, 21);
         assert_eq!(
             sweep_between(shared, 21, t0, t0 + Duration::from_millis(9900)),
             None,
@@ -4528,7 +4543,14 @@ mod tests {
             .last_guest = Instant::now() - Duration::from_secs(3600);
         let sent = host_sends(&bridge, &mut client, 22, true);
         assert_eq!(sent, vec![(LINK_IP, TCP_FIN | TCP_ACK)]);
-        let t0 = Instant::now();
+        // From the FIN's own instant (the real clock's), not a later now.
+        let t0 = shared.flows[22]
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .fin_time
+            .expect("the FIN went");
         // Within the 2 s the FIN-wait allows, and long before the stall bound.
         assert_eq!(
             sweep_between(shared, 22, t0, t0 + Duration::from_millis(1800)),
@@ -4579,7 +4601,7 @@ mod tests {
         let shared = &bridge.shared;
         let mut client = established_flow(&bridge, 12, 18080, 5432);
         host_sends(&bridge, &mut client, 12, false);
-        let t0 = Instant::now();
+        let t0 = owing_from(shared, 12);
         let mut scratch = vec![0u8; 4096];
         let at = |ms: u64| t0 + Duration::from_millis(ms);
         let mut reset = None;
@@ -4768,6 +4790,10 @@ mod tests {
     fn a_full_share_or_table_refuses_with_a_reset_a_counter_and_a_log_line() {
         let bridge = published_bridge();
         let shared = &bridge.shared;
+        // The sweep below runs at this instant, before any flow's handshake
+        // began, so none is past its SYN_HANDSHAKE_TIMEOUT however long a
+        // loaded machine takes to fill the table: it counts, judging nothing.
+        let opened = Instant::now();
         for _ in 0..PORT_SHARE {
             shared.open_published_flow(18083, 5432, -1).unwrap();
         }
@@ -4830,7 +4856,7 @@ mod tests {
             Some((18083, PORT_SHARE as u64))
         );
         let mut scratch = vec![0u8; 4096];
-        shared.sweep_timers(Instant::now(), &mut scratch);
+        shared.sweep_timers(opened, &mut scratch);
         let flows = shared.metrics.published_flows.lock().unwrap().clone();
         assert_eq!(
             (flows.in_use, flows.max, flows.high_water),
@@ -4968,6 +4994,12 @@ mod tests {
                     // A request the guest never acknowledges.
                     flow.tx_unacked.extend(b"SELECT 1");
                     shared.flush_tx_to_guest(flow, false);
+                    // On this test's clock: the flow took the real one,
+                    // which runs ahead of or behind `now` by however fast
+                    // the machine gets through the loop.
+                    flow.owed_since = Some(now);
+                    flow.last_guest = now;
+                    flow.last_tx = now;
                     silent += 1;
                     (0, 0, 0)
                 } else {

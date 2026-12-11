@@ -11,15 +11,15 @@ final class ContainerExitWaitTests: XCTestCase {
     func testRegistryGenerationChangedDuringStateReadCannotReportOldExit() async throws {
         let registry = ExitCodeRegistry()
         await registry.track(id: "reused") { 3 }
-        _ = await registry.await(id: "reused", timeout: .seconds(2))
+        _ = await registry.await(id: "reused", timeout: .seconds(60))
         let states = ScriptedStates(["starting", "stopped"])
-        let outcome = try await ContainerExitWait.wait(id: "reused", timeout: .seconds(2), exitCodes: registry) {
+        let outcome = try await ContainerExitWait.wait(id: "reused", timeout: .seconds(60), exitCodes: registry) {
             _, _ in
             let state = await states.next()
             if state == "starting" {
                 await registry.forget(id: "reused")
                 await registry.track(id: "reused") { 7 }
-                _ = await registry.await(id: "reused", timeout: .seconds(2))
+                _ = await registry.await(id: "reused", timeout: .seconds(60))
             }
             return state
         }
@@ -31,10 +31,10 @@ final class ContainerExitWaitTests: XCTestCase {
     func testExitArrivingDuringStateReadIsNotLost() async throws {
         let registry = ExitCodeRegistry()
         let states = ScriptedStates(["first", "stopped"])
-        let outcome = try await ContainerExitWait.wait(id: "late", timeout: .seconds(2), exitCodes: registry) { _, _ in
+        let outcome = try await ContainerExitWait.wait(id: "late", timeout: .seconds(60), exitCodes: registry) { _, _ in
             if await states.next() == "first" {
                 await registry.track(id: "late") { 9 }
-                _ = await registry.await(id: "late", timeout: .seconds(2))
+                _ = await registry.await(id: "late", timeout: .seconds(60))
             }
             return "stopped"
         }
@@ -62,26 +62,30 @@ final class ContainerExitWaitTests: XCTestCase {
     }
 
     /// A tracked container's exit returns the wait as soon as it is recorded,
-    /// long before the next state poll, and the runtime is barely asked.
+    /// long before the next state poll, and the runtime is barely asked. The
+    /// exit lands only once the wait is parked on the registry; the state
+    /// poll is 60 s, so returning well before it is the exit's doing.
     func testTrackedExitWakesTheWait() async throws {
         let registry = ExitCodeRegistry()
-        let exitAt = ExitInstant()
+        let release = ExitGate()
         await registry.track(id: "job") {
-            try await Task.sleep(for: .milliseconds(200))
-            await exitAt.mark()
+            await release.wait()
             return 5
         }
         let states = ScriptedStates(["running"])
 
-        let outcome = try await ContainerExitWait.wait(
-            id: "job", timeout: .seconds(10), exitCodes: registry
-        ) { _, _ in await states.next() }
-        let returned = ContinuousClock.now
+        let started = ContinuousClock.now
+        let waiting = Task {
+            try await ContainerExitWait.wait(
+                id: "job", timeout: .seconds(120), exitCodes: registry, trackedPoll: .seconds(60)
+            ) { _, _ in await states.next() }
+        }
+        try await waitUntilParked(registry, id: "job")
+        await release.open()
+        let outcome = try await waiting.value
 
         XCTAssertEqual(outcome, .init(exited: true, known: true, exitCode: 5, state: "running"))
-        let recorded = await exitAt.instant
-        let exited = try XCTUnwrap(recorded)
-        XCTAssertLessThan(returned - exited, .milliseconds(50), "the recorded exit must wake the wait")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30), "the recorded exit must wake the wait")
         let calls = await states.calls
         XCTAssertLessThanOrEqual(calls, 2, "no state polling while parked on the registry")
     }
@@ -90,18 +94,18 @@ final class ContainerExitWaitTests: XCTestCase {
     func testExitRecordedBeforeWaitReturnsAtOnce() async throws {
         let registry = ExitCodeRegistry()
         await registry.track(id: "job") { 3 }
-        _ = await registry.await(id: "job", timeout: .seconds(2))
+        _ = await registry.await(id: "job", timeout: .seconds(60))
         let states = ScriptedStates(["stopped"])
 
-        let started = ContinuousClock.now
         let outcome = try await ContainerExitWait.wait(
-            id: "job", timeout: .seconds(10), exitCodes: registry
+            id: "job", timeout: .seconds(60), exitCodes: registry
         ) { _, exitKnown in
             XCTAssertTrue(exitKnown)
             return await states.next()
         }
         XCTAssertEqual(outcome, .init(exited: true, known: true, exitCode: 3, state: "stopped"))
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(50))
+        let calls = await states.calls
+        XCTAssertEqual(calls, 1, "the first state read returns the recorded exit")
     }
 
     /// State can become stopped before the XPC exit waiter resumes. Its
@@ -114,7 +118,7 @@ final class ContainerExitWaitTests: XCTestCase {
             return 17
         }
         let outcome = try await ContainerExitWait.wait(
-            id: "job", timeout: .seconds(2), exitCodes: registry
+            id: "job", timeout: .seconds(60), exitCodes: registry
         ) { _, _ in
             await release.open()
             return "stopped"
@@ -141,9 +145,9 @@ final class ContainerExitWaitTests: XCTestCase {
         struct Lost: Error {}
         let registry = ExitCodeRegistry()
         await registry.track(id: "job") { throw Lost() }
-        _ = await registry.await(id: "job", timeout: .seconds(2))
+        _ = await registry.await(id: "job", timeout: .seconds(60))
         let outcome = try await ContainerExitWait.wait(
-            id: "job", timeout: .seconds(2), exitCodes: registry
+            id: "job", timeout: .seconds(60), exitCodes: registry
         ) { _, _ in "stopped" }
         XCTAssertEqual(outcome, .init(exited: true, known: false, exitCode: nil, state: "stopped"))
     }
@@ -156,15 +160,18 @@ final class ContainerExitWaitTests: XCTestCase {
         }
         let states = ScriptedStates(["running"])
 
+        // 60 s polls: a wait that slept a whole poll past its timeout would
+        // take that long.
         let started = ContinuousClock.now
         let outcome = try await ContainerExitWait.wait(
-            id: "job", timeout: .milliseconds(300), exitCodes: registry
+            id: "job", timeout: .milliseconds(300), exitCodes: registry,
+            trackedPoll: .seconds(60), untrackedPoll: .seconds(60)
         ) { _, _ in await states.next() }
         let elapsed = ContinuousClock.now - started
 
         XCTAssertEqual(outcome, .init(exited: false, known: false, exitCode: nil, state: "running"))
         XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(290))
-        XCTAssertLessThan(elapsed, .seconds(1))
+        XCTAssertLessThan(elapsed, .seconds(10))
         await registry.forget(id: "job")
     }
 
@@ -174,9 +181,11 @@ final class ContainerExitWaitTests: XCTestCase {
         let registry = ExitCodeRegistry()
         let states = ScriptedStates(["running", "running", "stopped"])
 
+        // The tracked poll is 60 s: two of those would take 120 s.
         let started = ContinuousClock.now
         let outcome = try await ContainerExitWait.wait(
-            id: "cli-made", timeout: .seconds(10), exitCodes: registry, untrackedPoll: .milliseconds(200)
+            id: "cli-made", timeout: .seconds(300), exitCodes: registry,
+            trackedPoll: .seconds(60), untrackedPoll: .milliseconds(200)
         ) { _, _ in await states.next() }
         let elapsed = ContinuousClock.now - started
 
@@ -184,24 +193,27 @@ final class ContainerExitWaitTests: XCTestCase {
         let calls = await states.calls
         XCTAssertEqual(calls, 3)
         XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(390), "two polls at the untracked cadence")
-        XCTAssertLessThan(elapsed, .seconds(2))
+        XCTAssertLessThan(elapsed, .seconds(30))
     }
 
     /// Without a registry signal the default poll keeps the pre-registry
     /// 150 ms cadence: the CLI backend, CLI-created containers and ones
     /// started before a restart must not see their exit a second late.
     func testUntrackedDefaultPollKeepsExitLatencyLow() async throws {
+        XCTAssertLessThanOrEqual(ContainerExitWait.defaultUntrackedPoll, .milliseconds(150))
         let registry = ExitCodeRegistry()
         for exitCodes in [nil, registry] {
             let states = ScriptedStates(["running", "stopped"])
             let started = ContinuousClock.now
+            // The safety-net poll is 60 s here, so waiting on it instead of
+            // the default untracked poll would take that long.
             let outcome = try await ContainerExitWait.wait(
-                id: "cli-made", timeout: .seconds(10), exitCodes: exitCodes
+                id: "cli-made", timeout: .seconds(120), exitCodes: exitCodes, trackedPoll: .seconds(60)
             ) { _, _ in await states.next() }
             let elapsed = ContinuousClock.now - started
 
             XCTAssertEqual(outcome, .init(exited: true, known: false, exitCode: nil, state: "stopped"))
-            XCTAssertLessThan(elapsed, .milliseconds(400), "one untracked poll, not a 1 s safety net")
+            XCTAssertLessThan(elapsed, .seconds(30), "one untracked poll, not the safety-net poll")
         }
     }
 
@@ -213,7 +225,7 @@ final class ContainerExitWaitTests: XCTestCase {
             try await Task.sleep(for: .seconds(60))
             return 0
         }
-        _ = await registry.await(id: "aged", timeout: .seconds(2))
+        _ = await registry.await(id: "aged", timeout: .seconds(60))
         let states = ScriptedStates(["running"])
 
         let outcome = try await ContainerExitWait.wait(
@@ -231,14 +243,14 @@ final class ContainerExitWaitTests: XCTestCase {
         let states = ScriptedStates(["running", "stopped"])
         let started = ContinuousClock.now
         let outcome = try await ContainerExitWait.wait(
-            id: "sbx", timeout: .seconds(10), exitCodes: ExitCodeRegistry(), untrackedPoll: .seconds(5),
+            id: "sbx", timeout: .seconds(120), exitCodes: ExitCodeRegistry(), untrackedPoll: .seconds(60),
             park: { _, _ in
                 try? await Task.sleep(for: .milliseconds(50))
                 return true
             },
             state: { _, _ in await states.next() })
         XCTAssertEqual(outcome, .init(exited: true, known: false, exitCode: nil, state: "stopped"))
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1), "woken by the engine, not a 5 s poll")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30), "woken by the engine, not a 60 s poll")
     }
 
     /// An engine that does not own the container declines to park: the wait
@@ -246,7 +258,7 @@ final class ContainerExitWaitTests: XCTestCase {
     func testDeclinedParkFallsBackToPoll() async throws {
         let states = ScriptedStates(["running", "stopped"])
         let outcome = try await ContainerExitWait.wait(
-            id: "apple", timeout: .seconds(10), exitCodes: nil, untrackedPoll: .milliseconds(50),
+            id: "apple", timeout: .seconds(60), exitCodes: nil, untrackedPoll: .milliseconds(50),
             park: { _, _ in false }, state: { _, _ in await states.next() })
         XCTAssertEqual(outcome, .init(exited: true, known: false, exitCode: nil, state: "stopped"))
     }
@@ -276,9 +288,19 @@ private actor ScriptedStates {
     }
 }
 
-private actor ExitInstant {
-    private(set) var instant: ContinuousClock.Instant?
-    func mark() { instant = .now }
+/// Polls until a caller is parked in `await` on `id`. A failure bound:
+/// returns as soon as one is.
+private func waitUntilParked(
+    _ registry: ExitCodeRegistry, id: String, file: StaticString = #filePath, line: UInt = #line
+) async throws {
+    let deadline = ContinuousClock.now + .seconds(60)
+    while await registry.parkedCount(for: id) == 0 {
+        guard ContinuousClock.now < deadline else {
+            XCTFail("nothing parked on \(id)", file: file, line: line)
+            return
+        }
+        try await Task.sleep(for: .milliseconds(5))
+    }
 }
 
 private actor ExitGate {

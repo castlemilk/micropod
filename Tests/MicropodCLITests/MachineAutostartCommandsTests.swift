@@ -151,7 +151,8 @@ final class MachineAutostartCommandsTests: XCTestCase {
         try HVFMachineState(phase: .running, supervisorPID: getpid(), vmmPID: getpid()).save(to: layout.state)
         let server = try UnixHTTPServer(path: layout.dockerSocket.path)
         defer { server.stop() }
-        let deadline = ContinuousClock.now + .seconds(5)
+        // A failure bound: the loop ends as soon as the link appears.
+        let deadline = ContinuousClock.now + .seconds(30)
         while (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil,
             ContinuousClock.now < deadline
         {

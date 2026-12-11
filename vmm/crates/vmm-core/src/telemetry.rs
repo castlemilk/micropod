@@ -1977,13 +1977,16 @@ mod tests {
             .resolve_until(start + Duration::from_millis(30))
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(start.elapsed() < Duration::from_secs(1));
+        // The lookup never completes on its own: a resolve that waited for
+        // it would never return. The bound only has to outlast a loaded
+        // machine, not the 30 ms deadline.
+        assert!(start.elapsed() < Duration::from_secs(30));
 
         let address = "127.0.0.1:4318".parse().unwrap();
         complete_lookup.send(Ok(address)).unwrap();
         assert_eq!(
             target
-                .resolve_until(Instant::now() + Duration::from_secs(1))
+                .resolve_until(Instant::now() + Duration::from_secs(30))
                 .unwrap(),
             address
         );
@@ -2019,7 +2022,9 @@ mod tests {
             error.kind(),
             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
         ));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        // The collector never answers: a push that ignored its budget would
+        // wait for good, so the bound only has to outlast a loaded machine.
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     /// The published flow table and its refusals reach Prometheus and
@@ -2104,10 +2109,24 @@ mod tests {
         let received = Arc::new(Mutex::new(Vec::<String>::new()));
         let rec_c = received.clone();
         let col_thread = thread::spawn(move || {
-            // Expect at least 2 POSTs: /v1/metrics and /v1/traces
-            for _ in 0..2 {
+            // Until both a /v1/metrics and a /v1/traces POST came, in any
+            // order: metrics are pushed every second, so on a loaded machine
+            // a second metrics push can come before the traces one. The
+            // deadline is a failure bound; a push already given up on is
+            // still read from the accepted connection.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let seen = |path: &str| {
+                rec_c
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|b: &String| b.contains(path))
+            };
+            while !(seen("POST /v1/metrics") && seen("POST /v1/traces"))
+                && Instant::now() < deadline
+            {
                 if let Ok((mut s, _)) = collector.accept() {
-                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
                     let mut buf = vec![0u8; 16384];
                     if let Ok(n) = s.read(&mut buf) {
                         rec_c

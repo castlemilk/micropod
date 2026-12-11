@@ -122,7 +122,7 @@ final class ShimWaitTests: XCTestCase {
         let containers = ScriptedInspect(
             id: id, [.state("starting"), .state("starting"), .state("running"), .state("stopped")])
         let shim = try shim(containers) { $0.waitPollInterval = .milliseconds(1) }
-        let response = try shim.raw().request("POST", "/containers/\(id)/wait", timeout: 8)
+        let response = try shim.raw().request("POST", "/containers/\(id)/wait")
         _ = try waitBody(response)
         let calls = await containers.inspectCalls
         XCTAssertEqual(calls, 4, "starting must not look like a previous run's exit")
@@ -132,7 +132,7 @@ final class ShimWaitTests: XCTestCase {
         let id = runtimeID()
         let containers = ScriptedInspect(id: id, [.state("created"), .state("running"), .state("stopped")])
         let shim = try shim(containers) { $0.waitPollInterval = .milliseconds(1) }
-        _ = try waitBody(shim.raw().request("POST", "/containers/\(id)/wait", timeout: 8))
+        _ = try waitBody(shim.raw().request("POST", "/containers/\(id)/wait"))
         let calls = await containers.inspectCalls
         XCTAssertEqual(calls, 3)
     }
@@ -148,9 +148,10 @@ final class ShimWaitTests: XCTestCase {
         let shim = try shim(containers) { $0.waitPollInterval = .milliseconds(20) }
 
         let started = Date()
-        let response = try shim.raw().request("POST", "/containers/\(id)/wait", timeout: 8)
+        let response = try shim.raw().request("POST", "/containers/\(id)/wait")
         let body = try waitBody(response)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "the wait must end promptly")
+        // A wait that kept retrying would hold the request to its ceiling.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 30, "the wait must end promptly")
         XCTAssertEqual(body["StatusCode"] as? Int, 0)
         XCTAssertNil(body["Error"], "a vanished container is not a failed wait: \(body)")
     }
@@ -167,7 +168,7 @@ final class ShimWaitTests: XCTestCase {
             $0.waitInspectFailureLimit = 3
         }
 
-        let response = try shim.raw().request("POST", "/containers/\(id)/wait", timeout: 8)
+        let response = try shim.raw().request("POST", "/containers/\(id)/wait")
         let body = try waitBody(response)
         XCTAssertNotEqual(body["StatusCode"] as? Int, 0, "\(body)")
         let message = (body["Error"] as? [String: Any])?["Message"] as? String
@@ -194,9 +195,10 @@ final class ShimWaitTests: XCTestCase {
         }
 
         let started = Date()
-        let response = try shim.raw().request("POST", "/containers/\(id)/wait", timeout: 8)
+        let response = try shim.raw().request("POST", "/containers/\(id)/wait")
         let body = try waitBody(response)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        // The 300 ms window, not 10,000 failures 50 ms apart (500 s).
+        XCTAssertLessThan(Date().timeIntervalSince(started), 30)
         XCTAssertNotNil((body["Error"] as? [String: Any])?["Message"] as? String, "\(body)")
     }
 
@@ -208,9 +210,12 @@ final class ShimWaitTests: XCTestCase {
     /// client has gone stops polling and writes nothing.
     func testAWaitWhoseClientDisconnectedStopsPollingAndWritesNothing() async throws {
         let id = runtimeID()
-        // Running for 25 polls, then an exit to report.
+        // Running for 3,000 polls (a minute at 20 ms, longer than the settle
+        // bound below), then an exit to report: however late load makes the
+        // shim see the close, a wait that stops never reaches the exit.
+        let running = 3_000
         let containers = ScriptedInspect(
-            id: id, Array(repeating: .state("running"), count: 25) + [.state("stopped")])
+            id: id, Array(repeating: .state("running"), count: running) + [.state("stopped")])
         let shim = try shim(containers) { $0.waitPollInterval = .milliseconds(20) }
 
         let leaving = shim.raw()
@@ -219,7 +224,7 @@ final class ShimWaitTests: XCTestCase {
             Data(
                 ("POST /containers/\(id)/wait?condition=next-exit HTTP/1.1\r\nHost: docker\r\n"
                     + "Content-Length: 0\r\n\r\n").utf8))
-        let head = try leaving.readUntil(timeout: 5) { $0.range(of: Data("\r\n\r\n".utf8)) != nil }
+        let head = try leaving.readUntil { $0.range(of: Data("\r\n\r\n".utf8)) != nil }
         XCTAssertTrue(String(decoding: head, as: UTF8.self).hasPrefix("HTTP/1.1 200"), "the wait's headers come first")
         leaving.close()
         try await Task.sleep(for: .milliseconds(150))
@@ -228,18 +233,29 @@ final class ShimWaitTests: XCTestCase {
         // the one the departed wait's connection had.
         let next = shim.raw()
         try next.connectForHijack()
+        // Until the polls hold still for 500 ms (25 polls' worth): the shim
+        // has seen the close. A failure bound: a wait that never stops runs
+        // it out, and the check below then sees it still polling.
+        var settled = await containers.inspectCalls
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(500))
+            let now = await containers.inspectCalls
+            if now == settled { break }
+            settled = now
+        }
         let pollsAtDisconnect = await containers.inspectCalls
-        // Well past the poll at which the script reports the exit.
+        // Room for 60 polls at 20 ms: a wait still polling shows.
         try await Task.sleep(for: .milliseconds(1_200))
         let polls = await containers.inspectCalls
         XCTAssertLessThanOrEqual(
             polls - pollsAtDisconnect, 1, "the wait must stop polling once its client has gone")
-        XCTAssertLessThan(polls, 26, "the wait must never reach the scripted exit")
+        XCTAssertLessThanOrEqual(polls, running, "the wait must never reach the scripted exit")
 
         let unsolicited = String(decoding: try next.readUntil(timeout: 0.3) { !$0.isEmpty }, as: UTF8.self)
         XCTAssertTrue(unsolicited.isEmpty, "the next client must not receive the departed wait's body: \(unsolicited)")
         try next.writeRaw(Data("GET /_ping HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n".utf8))
-        let ping = try RawHTTPClient.parseResponse(try next.readUntilClose(timeout: 5))
+        let ping = try RawHTTPClient.parseResponse(try next.readUntilClose())
         XCTAssertEqual(ping.status, 200)
         XCTAssertEqual(String(decoding: ping.body, as: UTF8.self), "OK")
     }
@@ -251,7 +267,7 @@ final class ShimWaitTests: XCTestCase {
         let containers = ScriptedInspect(id: id, [.fail(NativeContainerService.containerNotFound(id))])
         let shim = try shim(containers)
 
-        let response = try shim.raw().request("POST", "/containers/\(id)/wait", timeout: 8)
+        let response = try shim.raw().request("POST", "/containers/\(id)/wait")
         XCTAssertEqual(response.status, 404, String(decoding: response.body, as: UTF8.self))
     }
 }

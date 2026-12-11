@@ -2425,6 +2425,12 @@ impl Drop for VirtioBalloon {
 mod tests {
     use super::*;
 
+    /// How long a test waits for a device worker to complete a request: a
+    /// failure bound, not a budget. Each wait ends as soon as the used ring
+    /// moves; a loaded CI Mac can leave a worker thread unscheduled for
+    /// seconds.
+    const COMPLETION_BOUND: Duration = Duration::from_secs(30);
+
     #[test]
     fn split_ring_event_thresholds_cover_each_published_entry_across_wrap() {
         let mut backing = [0u64; 32];
@@ -2565,7 +2571,7 @@ mod tests {
                     assert_eq!(mem.read_u16_acquire(USED + 2), Some(seq - 1));
                     dev.snapshot_resume();
                 }
-                let limit = Instant::now() + Duration::from_secs(2);
+                let limit = Instant::now() + COMPLETION_BOUND;
                 while mem.read_u16_acquire(USED + 2) != Some(seq) {
                     assert!(
                         Instant::now() < limit,
@@ -2811,7 +2817,7 @@ mod tests {
         for done in 1..=2u16 {
             mem.write_u16_release(AVAIL + 2, done).unwrap();
             dev.mmio_write(0x050, 4, 0);
-            let limit = Instant::now() + Duration::from_secs(2);
+            let limit = Instant::now() + COMPLETION_BOUND;
             while mem.read_u16_acquire(USED + 2) != Some(done) {
                 assert!(Instant::now() < limit, "request {done} never completed");
                 thread::yield_now();
@@ -2849,7 +2855,7 @@ mod tests {
         mem.write_u16(AVAIL + 4 + 2 * 2, 1).unwrap();
         mem.write_u16_release(AVAIL + 2, 3).unwrap();
         dev.mmio_write(0x050, 4, 0);
-        let limit = Instant::now() + Duration::from_secs(2);
+        let limit = Instant::now() + COMPLETION_BOUND;
         while mem.read_u16_acquire(USED + 2) != Some(3) {
             assert!(
                 Instant::now() < limit,
@@ -2980,7 +2986,7 @@ mod tests {
             }
             mem.write_u16_release(AVAIL + 2, 1).unwrap();
             dev.mmio_write(0x050, 4, 0);
-            let limit = Instant::now() + Duration::from_secs(2);
+            let limit = Instant::now() + COMPLETION_BOUND;
             while mem.read_u16_acquire(USED + 2) != Some(1) {
                 assert!(
                     Instant::now() < limit,
@@ -3092,7 +3098,7 @@ mod tests {
                 *idx = idx.wrapping_add(1);
                 mem.write_u16_release(AVAIL + 2, *idx).unwrap();
                 dev.mmio_write(0x050, 4, 0);
-                let limit = Instant::now() + Duration::from_secs(2);
+                let limit = Instant::now() + COMPLETION_BOUND;
                 while mem.read_u16_acquire(USED + 2) != Some(*idx) {
                     assert!(Instant::now() < limit, "req {} stalled", *idx);
                     thread::yield_now();
@@ -3215,7 +3221,7 @@ mod tests {
         }
         mem.write_u16_release(AVAIL + 2, 2).unwrap();
         dev.mmio_write(0x050, 4, 2);
-        let limit = Instant::now() + Duration::from_secs(2);
+        let limit = Instant::now() + COMPLETION_BOUND;
         while mem.read_u16_acquire(USED + 2) != Some(2) {
             assert!(Instant::now() < limit, "queue 2 stalled");
             thread::yield_now();
@@ -3281,7 +3287,7 @@ mod tests {
         }
         mem.write_u16_release(AVAIL + 2, 1).unwrap();
         dev.mmio_write(0x050, 4, 0);
-        let limit = Instant::now() + Duration::from_secs(2);
+        let limit = Instant::now() + COMPLETION_BOUND;
         while mem.read_u16_acquire(USED + 2) != Some(1) {
             assert!(Instant::now() < limit, "balloon inflate stalled");
             thread::yield_now();

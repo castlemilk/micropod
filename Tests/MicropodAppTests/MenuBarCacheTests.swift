@@ -293,12 +293,15 @@ final class MenuBarCacheTests: XCTestCase {
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
     }
 
+    /// A failure bound: returns as soon as `predicate` holds.
     private func wait(_ predicate: @MainActor () -> Bool) async throws {
-        for _ in 0..<200 {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
             if predicate() { return }
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTFail("Expected native/cache observation event within one second")
+        if predicate() { return }
+        XCTFail("Expected native/cache observation event within 30 seconds")
     }
 
     private func volume(_ id: String, allocated: UInt64 = 0) -> Micropod_V1_Volume {

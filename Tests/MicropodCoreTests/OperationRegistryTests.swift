@@ -73,7 +73,8 @@ final class OperationRegistryTests: XCTestCase {
             _ = await task.result
             if task.isCancelled { expectation.fulfill() }
         }
-        wait(for: [expectation], timeout: 2)
+        // A failure bound: an uncancelled task ends uncancelled and never fulfills.
+        wait(for: [expectation], timeout: 30)
     }
 
     func testClearFinishedKeepsRunning() {

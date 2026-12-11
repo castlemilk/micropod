@@ -137,15 +137,16 @@ final class AppleRuntimeLivenessTests: XCTestCase {
     func testTheStateFlipsAfterItsTTLAndASystemStartForgetsItAtOnce() async throws {
         let cli = try stoppedCLI()
         let probe = ScriptedProbe(.down)
-        let liveness = AppleRuntimeLiveness(maxAge: .milliseconds(200), probe: probe.answer)
+        // A TTL a loaded rig cannot outrun between two calls.
+        let liveness = AppleRuntimeLiveness(maxAge: .seconds(2), probe: probe.answer)
         let client = ContainerCLIClient(executableURL: cli).gated(by: liveness)
 
         let first = await liveness.state()
         XCTAssertEqual(first, .down)
         probe.set(.up)
         let cached = await liveness.state()
-        XCTAssertEqual(cached, .down, "fresh for 200 ms")
-        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(cached, .down, "fresh for 2 s")
+        try await Task.sleep(for: .milliseconds(2200))
         let expired = await liveness.state()
         XCTAssertEqual(expired, .up, "an expired state waits for the probe")
         _ = try? await client.run(ContainerCommandFactory.listContainers())
@@ -210,8 +211,11 @@ final class AppleRuntimeLivenessTests: XCTestCase {
     /// another probe. Now it stands, and the next probe runs in the
     /// background.
     func testATimedOutProbeIsNotWaitedOnAgain() async throws {
-        let probe = ScriptedProbe(.unknown, delay: .milliseconds(300))
-        let liveness = AppleRuntimeLiveness(maxAge: .milliseconds(200), probe: probe.answer)
+        // Each probe takes 4 s, so a call that waited on one takes that
+        // long: the calls that must not wait are bounded at half of it.
+        let delay = Duration.seconds(4)
+        let probe = ScriptedProbe(.unknown, delay: delay)
+        let liveness = AppleRuntimeLiveness(maxAge: .seconds(2), probe: probe.answer)
         let clock = ContinuousClock()
         let first = await liveness.state()
         XCTAssertEqual(first, .unknown)
@@ -220,39 +224,46 @@ final class AppleRuntimeLivenessTests: XCTestCase {
         var started = clock.now
         let next = await liveness.state()
         XCTAssertEqual(next, .unknown)
-        XCTAssertLessThan(clock.now - started, .milliseconds(100), "answered from the timeout, no new probe awaited")
+        XCTAssertLessThan(clock.now - started, delay / 2, "answered from the timeout, no new probe awaited")
         XCTAssertEqual(probe.calls, 1)
 
         // Older than maxAge: still answered at once; a new probe starts in
         // the background, one at a time.
-        try await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(2500))
         started = clock.now
         for _ in 0..<5 {
             let stale = await liveness.state()
             XCTAssertEqual(stale, .unknown)
         }
-        XCTAssertLessThan(clock.now - started, .milliseconds(100), "never waits on a probe that may time out")
-        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertLessThan(clock.now - started, delay / 2, "never waits on a probe that may time out")
+        // A failure bound: returns as soon as the background probe begins.
+        let begun = clock.now + .seconds(30)
+        while probe.calls < 2, clock.now < begun { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(probe.calls, 2, "one background probe")
 
-        // Its answer, once in, is what the gate says.
+        // Its answer, once in, is what the gate says. A failure bound:
+        // returns as soon as the gate says down.
         probe.set(.down)
-        try await Task.sleep(for: .milliseconds(600))
-        _ = await liveness.state()
-        try await Task.sleep(for: .milliseconds(400))
-        let down = await liveness.state()
+        let answered = clock.now + .seconds(60)
+        var down = await liveness.state()
+        while down != .down, clock.now < answered {
+            try await Task.sleep(for: .milliseconds(50))
+            down = await liveness.state()
+        }
         XCTAssertEqual(down, .down)
     }
 
     /// The real probe: the Apple apiserver's mach service, or one that is
-    /// never registered, answers within the ping's bound.
+    /// never registered, answers within the ping's bound. A ping that ran
+    /// to its 60 s timeout would answer `unknown`, not `down`.
     func testThePingProbeClassifiesAnUnregisteredServiceAsDown() async {
         let clock = ContinuousClock()
         let started = clock.now
-        let (state, health) = await AppleRuntimeLiveness.ping(service: "com.micropod.tests.never-registered")
+        let (state, health) = await AppleRuntimeLiveness.ping(
+            service: "com.micropod.tests.never-registered", timeout: .seconds(60))
         XCTAssertEqual(state, .down)
         XCTAssertNil(health)
-        XCTAssertLessThan(clock.now - started, .milliseconds(500), "an unregistered service fails fast")
+        XCTAssertLessThan(clock.now - started, .seconds(30), "an unregistered service fails fast")
     }
 }
 

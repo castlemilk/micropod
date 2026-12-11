@@ -56,7 +56,8 @@ final class RootlessHVFAndBinaryProtoTests: XCTestCase {
                     with: Result {
                         let fd = try RuntimeUnixSocket.connect(sockPath, expectedUID: getuid())
                         defer { close(fd) }
-                        try RuntimeUnixSocket.timeout(fd, seconds: 3)
+                        // A failure bound: the read ends at the server's close.
+                        try RuntimeUnixSocket.timeout(fd, seconds: 30)
                         let body = try Micropod_V1_Empty().serializedData()
                         let head =
                             "POST /api/micropod.v1.VolumeService/GetVolumePolicy HTTP/1.1\r\n"

@@ -62,7 +62,14 @@ final class RawHTTPClient {
     }
 
     /// Reads until EOF or timeout; returns everything received.
-    func readUntilClose(timeout: TimeInterval = 10) throws -> Data {
+    func readUntilClose(timeout: TimeInterval = RawHTTPClient.responseCeiling) throws -> Data {
+        readToClose(timeout: timeout).data
+    }
+
+    /// Reads until the shim closes the connection; `closed` is false when
+    /// `timeout` ended the read first. A test that a stream ENDS asserts
+    /// `closed` rather than how long the read took.
+    func readToClose(timeout: TimeInterval = RawHTTPClient.responseCeiling) -> (data: Data, closed: Bool) {
         var received = Data()
         let deadline = Date().addingTimeInterval(timeout)
         var pollFD = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -71,15 +78,15 @@ final class RawHTTPClient {
             let ready = poll(&pollFD, 1, 200)
             if ready > 0 {
                 let n = recv(fd, &buffer, buffer.count, 0)
-                if n <= 0 { return received }
+                if n <= 0 { return (received, true) }
                 received.append(contentsOf: buffer[0..<n])
             }
         }
-        return received
+        return (received, false)
     }
 
     /// Reads at least `minBytes` without waiting for close (hijack mode).
-    func readAtLeast(_ minBytes: Int, timeout: TimeInterval = 10) throws -> Data {
+    func readAtLeast(_ minBytes: Int, timeout: TimeInterval = RawHTTPClient.responseCeiling) throws -> Data {
         var received = Data()
         let deadline = Date().addingTimeInterval(timeout)
         var pollFD = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -98,7 +105,7 @@ final class RawHTTPClient {
     /// Accumulates reads until `condition` is satisfied, EOF, or timeout.
     @discardableResult
     func readUntil(
-        timeout: TimeInterval = 10, _ condition: (Data) -> Bool
+        timeout: TimeInterval = RawHTTPClient.responseCeiling, _ condition: (Data) -> Bool
     ) throws -> Data {
         var received = Data()
         let deadline = Date().addingTimeInterval(timeout)

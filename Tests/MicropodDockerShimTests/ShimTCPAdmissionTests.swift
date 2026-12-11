@@ -85,7 +85,8 @@ final class ShimTCPAdmissionTests: XCTestCase {
         let request = "GET /_ping HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n"
         _ = request.withCString { send(fd, $0, strlen($0), 0) }
         var buffer = [UInt8](repeating: 0, count: 4096)
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        // A failure bound: recv returns as soon as the answer arrives.
+        var timeout = timeval(tv_sec: 30, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         let n = recv(fd, &buffer, buffer.count, 0)
         XCTAssertGreaterThan(n, 0)

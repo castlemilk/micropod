@@ -19,7 +19,9 @@ final class TerminalServiceLifecycleTests: XCTestCase {
     }
 
     func testCancellingAnIdleConsumerClosesItsShellAndSession() async throws {
-        let fixture = try makeFixture("printf 'ready\\n'\nexec /bin/sleep 30\n")
+        // The shell outlives the cleanup bound by far: only closing it on
+        // cancellation removes the session in time.
+        let fixture = try makeFixture("printf 'ready\\n'\nexec /bin/sleep 300\n")
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let connection = try await fixture.service.open(containerID: "fixture", shell: "/bin/sh")
         let consumedFirst = expectation(description: "reader attached")
@@ -32,7 +34,7 @@ final class TerminalServiceLifecycleTests: XCTestCase {
                 }
             }
         }
-        await fulfillment(of: [consumedFirst], timeout: 2)
+        await fulfillment(of: [consumedFirst], timeout: 30)
         consumer.cancel()
         _ = try? await consumer.value
         try await waitForCleanup(fixture.service)
@@ -84,8 +86,9 @@ final class TerminalServiceLifecycleTests: XCTestCase {
         return (TerminalService(client: ContainerCLIClient(executableURL: executable)), directory)
     }
 
+    /// A failure bound: returns as soon as no session is left.
     private func waitForCleanup(_ service: TerminalService) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(30)
         while await service.activeSessionCount > 0 {
             guard ContinuousClock.now < deadline else {
                 XCTFail("Terminal session survived EOF or cancellation")

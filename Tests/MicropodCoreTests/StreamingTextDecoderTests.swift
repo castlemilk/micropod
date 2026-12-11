@@ -93,9 +93,9 @@ final class StreamingTextDecoderTests: XCTestCase {
         }
         // Cancellation while awaiting the next line is the stream's supported
         // consumer cancellation boundary, including after bounded backlog flow.
-        await fulfillment(of: [backlogDrained], timeout: 5)
+        await fulfillment(of: [backlogDrained], timeout: 30)
         consumer.cancel()
         _ = try? await consumer.value
-        await fulfillment(of: [terminated], timeout: 2)
+        await fulfillment(of: [terminated], timeout: 30)
     }
 }

@@ -30,12 +30,14 @@ final class ReadThroughCacheTests: XCTestCase {
     }
 
     func testExpiry() async throws {
+        // Fixed instants, not the wall clock: a loaded machine cannot age
+        // the entry between the store and the warm read.
         let cache = ReadThroughCache(ttl: 0.05, disabled: false)
-        await cache.storeList([container("a")])
-        let warm = await cache.cachedList()
+        let stored = Date(timeIntervalSince1970: 1_800_000_000)
+        await cache.storeList([container("a")], now: stored)
+        let warm = await cache.cachedList(now: stored.addingTimeInterval(0.04))
         XCTAssertNotNil(warm)
-        try await Task.sleep(for: .seconds(0.15))
-        let cold = await cache.cachedList()
+        let cold = await cache.cachedList(now: stored.addingTimeInterval(0.15))
         XCTAssertNil(cold, "entry must expire past TTL")
     }
 

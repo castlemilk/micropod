@@ -84,7 +84,8 @@ final class StreamBufferTests: XCTestCase {
         XCTAssertEqual(snapshots.count, 1)
         XCTAssertEqual(snapshots.last?.lines.map(\.text), (19_990..<20_000).map { "line \($0)" })
         XCTAssertEqual(snapshots.last?.discardedLines, 19_990)
-        XCTAssertLessThan(clock.now - start, .seconds(5))
+        // Waiting for the timer would take 30 s.
+        XCTAssertLessThan(clock.now - start, .seconds(20))
     }
 
     func testQuietSourcePublishesWithinOneIntervalWhileSourceRemainsOpen() async throws {
@@ -120,7 +121,9 @@ final class StreamBufferTests: XCTestCase {
         }
         consumer.cancel()
         _ = try? await consumer.value
-        await fulfillment(of: [terminated], timeout: 2)
+        // A failure bound below the 30 s interval, so a cancellation that
+        // only lands with the next publication still fails.
+        await fulfillment(of: [terminated], timeout: 20)
     }
 
     func testCancellationAfterReceiveStillReachesUpstreamIterator() async throws {
@@ -136,7 +139,8 @@ final class StreamBufferTests: XCTestCase {
         } catch is CancellationError {
             // The regression also requires upstream to observe cancellation.
         }
-        await fulfillment(of: [terminated], timeout: 2)
+        // A failure bound below the 30 s interval, as above.
+        await fulfillment(of: [terminated], timeout: 20)
     }
 }
 

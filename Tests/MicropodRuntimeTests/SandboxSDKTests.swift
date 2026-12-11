@@ -48,7 +48,9 @@ final class SandboxSDKTests: XCTestCase {
 
     func testCommandSecretMintsOnceRefreshesAndServesWhileRefreshing() async throws {
         let mint = try MintScript()
-        let source = SecretSource(command: [mint.path], directory: nil, ttl: .seconds(1), log: { _ in })
+        // A ttl a busy rig cannot outrun between the mint and the cached
+        // read; a stall past it would start the refresh early.
+        let source = SecretSource(command: [mint.path], directory: nil, ttl: .seconds(3), log: { _ in })
 
         // A cold burst mints once.
         let values = try await withThrowingTaskGroup(of: String.self) { group in
@@ -60,7 +62,7 @@ final class SandboxSDKTests: XCTestCase {
 
         let cached = try await source.value()
         XCTAssertEqual(cached, "token-1", "cached until the ttl")
-        try await Task.sleep(for: .milliseconds(1200))
+        try await Task.sleep(for: .milliseconds(3200))
         let stale = try await source.value()
         XCTAssertEqual(stale, "token-1", "a due value still serves while the refresh runs")
         try await waitUntil { mint.runs == 2 }
@@ -340,27 +342,37 @@ final class SandboxSDKTests: XCTestCase {
         XCTAssertTrue(SandboxVM.isLostVM(SandboxVM.BootTimeout(message: "guest did not boot", limit: .seconds(1))))
     }
 
+    /// The timeout answers while the body is still stuck: the body ends
+    /// only when the test lets it, after `withTimeout` has returned, so a
+    /// `withTimeout` that waited for its body would see it finish (after a
+    /// 120 s failure bound) and fail here, however busy the machine.
     func testTimeoutReturnsWithoutWaitingForAStuckBody() async throws {
         let abandoned = expectation(description: "abandoned body finished later")
-        let started = ContinuousClock.now
+        let released = UpdateFlag(false)
+        let bodyEnded = UpdateFlag(false)
         do {
             // The body ignores cancellation, like a Virtualization callback
             // that never fires.
             try await SandboxVM.withTimeout(
                 .milliseconds(100), "stuck", abandoned: { abandoned.fulfill() },
                 {
-                    let until = ContinuousClock.now + .milliseconds(600)
-                    while ContinuousClock.now < until { try? await Task.sleep(for: .milliseconds(20)) }
+                    let bound = ContinuousClock.now + .seconds(120)
+                    while !released.value, ContinuousClock.now < bound {
+                        try? await Task.sleep(for: .milliseconds(20))
+                    }
+                    bodyEnded.value = true
                 })
             XCTFail("expected a timeout")
         } catch is SandboxVM.BootTimeout {}
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(400))
-        await fulfillment(of: [abandoned], timeout: 5)
+        XCTAssertFalse(bodyEnded.value, "the timeout must answer while the body is still stuck")
+        released.value = true
+        await fulfillment(of: [abandoned], timeout: 120)
 
-        try await SandboxVM.withTimeout(.seconds(5), "fast") {}
+        // Limits that must not run out: bounds for a loaded rig, not budgets.
+        try await SandboxVM.withTimeout(.seconds(120), "fast") {}
         struct Boom: Error {}
         do {
-            try await SandboxVM.withTimeout(.seconds(5), "err") { throw Boom() }
+            try await SandboxVM.withTimeout(.seconds(120), "err") { throw Boom() }
             XCTFail("expected the body's error")
         } catch is Boom {}
     }
@@ -395,8 +407,9 @@ final class SandboxSDKTests: XCTestCase {
         XCTAssertThrowsError(try SandboxEngine.options(from: request), "an allowlist needs a network")
     }
 
+    /// A failure bound: returns as soon as `condition` holds.
     private func waitUntil(_ condition: @escaping @Sendable () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !condition() {
             guard ContinuousClock.now < deadline else { return XCTFail("condition never held") }
             try await Task.sleep(for: .milliseconds(20))

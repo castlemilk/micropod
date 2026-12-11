@@ -137,11 +137,12 @@ final class HTTP2ExchangeTests: XCTestCase {
             await HTTP2Exchange.run(
                 streamHead, body: GRPCWire.message(message), context: context, writer: writer, slot: NoSlot())
         }
-        try await Task.sleep(for: .milliseconds(200))
+        // Streaming: the handler answered and a message went out.
+        try await eventually { fixture.count == 1 && pending().count == 1 && writer.events.count >= 2 }
         XCTAssertEqual(pending().count, 1, "the stream holds its receipt")
         exchange.cancel()
         await exchange.value
-        for _ in 0..<50 where fixture.streamsEnded == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await eventually { fixture.streamsEnded != 0 }
         XCTAssertEqual(fixture.streamsEnded, 1, "the source stopped")
         XCTAssertEqual(pending(), [], "the receipt was settled")
     }
@@ -202,24 +203,31 @@ final class HTTP2ExchangeTests: XCTestCase {
         let context = context(fixture)
         let writer = RecordingWriter()
         let started = Date()
+        // A deadline no loaded host reaches: the call ends long before it.
         await HTTP2Exchange.run(
-            head("/micropod.v1.SystemService/Ping", extra: ["grpc-timeout": "100m"]), body: GRPCWire.message(Data()),
+            head("/micropod.v1.SystemService/Ping", extra: ["grpc-timeout": "30S"]), body: GRPCWire.message(Data()),
             context: context, writer: writer, slot: NoSlot())
         XCTAssertEqual(writer.grpcStatus, "0", "a fast call ends before its deadline")
+        let late = RecordingWriter()
+        let finished = LockedBox(false)
         let slow = HTTP2ExchangeContext(
             admission: .ownerOnly, guardRejection: { _, _ in nil }, admissionClaim: { _ in nil },
             handler: { request in
-                try? await Task.sleep(for: .milliseconds(400))
-                return await fixture.handle(request)
+                // Outlives the deadline: returns only once DEADLINE_EXCEEDED
+                // was written (a failure bound of 30 s), not after a sleep
+                // that a loaded host could let the 50 ms deadline outlast.
+                let bound = Date().addingTimeInterval(30)
+                while late.events.isEmpty, Date() < bound { try? await Task.sleep(for: .milliseconds(20)) }
+                let answer = await fixture.handle(request)
+                finished.set(true)
+                return answer
             }, relay: { _ in .json(503, [:]) })
-        let late = RecordingWriter()
-        let timed = Date()
         await HTTP2Exchange.run(
             head("/micropod.v1.SystemService/Ping", extra: ["grpc-timeout": "50m"]), body: GRPCWire.message(Data()),
             context: slow, writer: late, slot: NoSlot())
         XCTAssertEqual(late.grpcStatus, "4")
         XCTAssertEqual(late.events.count, 1, "Trailers-Only, nothing after it")
-        XCTAssertGreaterThan(Date().timeIntervalSince(timed), 0.35, "the exchange waited for its handler")
+        XCTAssertTrue(finished.get(), "the exchange waited for its handler")
         XCTAssertEqual(fixture.count, 2, "the handler ran to its end")
         _ = started
     }

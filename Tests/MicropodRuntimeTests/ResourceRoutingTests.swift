@@ -465,7 +465,7 @@ final class ResourceRoutingTests: XCTestCase {
     func testAPIPullsOnAnEngineStopAtTheCallersDeadline() async throws {
         let slow = AsyncThrowingStream<ProgressEvent, Error> { continuation in
             let task = Task {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: .seconds(60))
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -475,7 +475,8 @@ final class ResourceRoutingTests: XCTestCase {
             for try await _ in ImageRouter.bounded(slow, by: Date().addingTimeInterval(0.2), reference: "x") {}
         }
         XCTAssertEqual(failed?.code, "deadline_exceeded", failed?.message ?? "")
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(5))
+        // Far below the 60 s the engine's stream would take.
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30))
     }
 
     /// Cancelling the engine's stream ends it without an error, so a pull

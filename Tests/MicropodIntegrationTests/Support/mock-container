@@ -43,10 +43,11 @@ mkdir -p "$STATE_DIR"
 # truncate files mid-read without this.
 MOCK_LOCK="$STATE_DIR/.invocation-lock"
 acquire_mock_lock() {
-    local attempt=0
+    # A failure bound in seconds, not polls: a loaded machine can hold the
+    # lock far longer than usual; the loop ends as soon as it is free.
+    local started=$SECONDS
     until mkdir "$MOCK_LOCK" 2>/dev/null; do
-        attempt=$((attempt + 1))
-        [ "$attempt" -gt 500 ] && { echo "Error: mock lock timeout" >&2; exit 1; }
+        [ $((SECONDS - started)) -ge 120 ] && { echo "Error: mock lock timeout" >&2; exit 1; }
         sleep 0.02
     done
 }

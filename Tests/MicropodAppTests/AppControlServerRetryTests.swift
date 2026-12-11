@@ -32,7 +32,7 @@ final class AppControlServerRetryTests: XCTestCase {
         defer { server.stop() }
         // Past the five attempts it once gave up after.
         do {
-            try await waitUntil(timeout: .seconds(5)) {
+            try await waitUntil {
                 (AppControlFailure.read(socketPath: socket)?.attempts ?? 0) >= 8
             }
         } catch {
@@ -47,12 +47,12 @@ final class AppControlServerRetryTests: XCTestCase {
 
         XCTAssertEqual(chmod(locked.path, 0o755), 0)
         try FileManager.default.removeItem(atPath: socket)
-        try await waitUntil(timeout: .seconds(5)) {
+        try await waitUntil {
             ComponentProbe.observeSocket(socket) == .accepting
         }
         try await waitUntil { server.lastFailure == nil && AppControlFailure.read(socketPath: socket) == nil }
         XCTAssertEqual(ready.value, 1, "the launch log is let go of once, at the first time the socket is up")
-        let reply = try await AppControlClient(socketPath: socket, requestTimeout: 2).call("ping")
+        let reply = try await AppControlClient(socketPath: socket).call("ping")
         XCTAssertEqual(reply["pong"] as? Bool, true)
     }
 

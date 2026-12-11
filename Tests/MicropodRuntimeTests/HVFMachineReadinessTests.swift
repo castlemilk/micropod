@@ -121,19 +121,20 @@ final class HVFMachineReadinessTests: XCTestCase {
         try install()
         try supervise(.running)
         let server = try guest()
-        let ready = await client.readiness()
+        // A failure bound for a ping the fake answers at once.
+        let ready = await client.readiness(pingTimeout: .seconds(30))
         XCTAssertEqual(ready.status, .running)
         XCTAssertTrue(ready.isReady)
         XCTAssertEqual(ready.features, ["hvf", "rootless", "proto-binary", "caches-v2", "buildkit"])
         XCTAssertEqual(ready.componentState, "running")
-        let again = await client.readiness()
+        let again = await client.readiness(pingTimeout: .seconds(30))
         XCTAssertEqual(again.status, .running)
         XCTAssertEqual(server.requests.map(\.path), ["/_ping"], "a fresh answer stands for the window")
 
         // Features follow the installed bundle, not a fixed list.
         try FileManager.default.removeItem(at: layout.tools.appendingPathComponent("runner/bin/buildkitd"))
         try FileManager.default.removeItem(at: layout.toolsManifest)
-        let plain = await client.readiness()
+        let plain = await client.readiness(pingTimeout: .seconds(30))
         XCTAssertEqual(plain.status, .running)
         XCTAssertEqual(plain.features, ["hvf", "rootless", "proto-binary"])
     }
@@ -287,8 +288,9 @@ final class HVFMachineReadinessTests: XCTestCase {
         XCTAssertEqual(starts.value, 1)
     }
 
+    /// A failure bound: returns as soon as `condition` holds.
     private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !condition() {
             guard ContinuousClock.now < deadline else { return XCTFail("timed out") }
             try await Task.sleep(for: .milliseconds(5))

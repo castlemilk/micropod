@@ -12,9 +12,12 @@ import XCTest
 final class HTTP2LimitsTests: HTTP2TestCase {
     private static let post = H2Raw.request("/echo", method: "POST") + [("content-type", "application/json")]
 
-    private static func raw(_ served: Served, settings: [(UInt16, UInt32)] = []) throws -> H2Raw {
+    /// `first`: the client's first frames, sent in the preface's own write.
+    private static func raw(
+        _ served: Served, settings: [(UInt16, UInt32)] = [], first: (H2Raw) -> Data = { _ in Data() }
+    ) throws -> H2Raw {
         let raw = H2Raw(try GoldenWire.unix(served.socket))
-        try raw.start(settings: settings)
+        try raw.start(settings: settings, then: first(raw))
         return raw
     }
 
@@ -24,14 +27,18 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     func testTheHundredAndFirstStreamEndsTheConnection() async throws {
         let fixture = H2Fixture()
         let served = try await serve(fixture)
-        let result = try await offPool { () -> (goAway: UInt32?, closed: Bool) in
+        let raw = try await offPool { () -> H2Raw in
             let raw = try Self.raw(served)
-            // Let the server's SETTINGS (and our ACK) land before exceeding them.
-            usleep(100_000)
+            // The server's SETTINGS (and our ACK) land before exceeding them.
+            try raw.awaitSettings()
             for index in 0..<100 { try raw.headers(stream: UInt32(2 * index + 1), H2Raw.request("/block")) }
-            usleep(200_000)
+            return raw
+        }
+        // Every admitted stream's handler runs before the 101st arrives.
+        try await eventually { fixture.inFlight == 100 }
+        let result = try await offPool { () -> (goAway: UInt32?, closed: Bool) in
             try raw.headers(stream: 201, H2Raw.request("/block"))
-            let drained = raw.drain(timeout: 3)
+            let drained = raw.drain()
             return (drained.goAway, drained.closed)
         }
         XCTAssertEqual(result.goAway, 0x1, "GOAWAY(PROTOCOL_ERROR)")
@@ -51,7 +58,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         let peak = LockedBox(0)
         let outcome = try await offPool { () -> (goAway: UInt32?, closed: Bool) in
             let raw = try Self.raw(served)
-            usleep(100_000)
+            try raw.awaitSettings()
             var stream: UInt32 = 1
             for _ in 0..<1000 {
                 guard (try? raw.headers(stream: stream, H2Raw.request("/block"))) != nil,
@@ -59,7 +66,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
                 else { break }
                 stream += 2
             }
-            let drained = raw.drain(timeout: 5)
+            let drained = raw.drain()
             peak.set(fixture.maxRunning)
             // HTTP/1.1 still answers on another connection.
             let wire = try GoldenWire.unix(socket)
@@ -72,9 +79,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         XCTAssertLessThanOrEqual(peak.get(), 100, "never more than 100 handlers in flight")
         XCTAssertGreaterThan(peak.get(), 0)
         fixture.open()
-        for _ in 0..<100 where served.server.http2?.handlers(.owner) != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { served.server.http2?.handlers(.owner) == 0 }
         XCTAssertEqual(served.server.http2?.handlers(.owner), 0, "every place came back once the handlers ended")
     }
 
@@ -91,25 +96,25 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             for piece in pieces.dropFirst().dropLast() {
                 try? continuation.wire.send(H2Raw.frame(type: 0x9, stream: 1, Data(piece)))
             }
-            XCTAssertTrue(continuation.drain(timeout: 3).closed, "CONTINUATION flood")
+            XCTAssertTrue(continuation.drain().closed, "CONTINUATION flood")
 
             // PING: over the control-frame bound.
             let ping = try Self.raw(served)
             for _ in 0..<200 { try? ping.ping() }
-            let pinged = ping.drain(timeout: 3)
+            let pinged = ping.drain()
             XCTAssertTrue(pinged.closed, "PING flood")
             XCTAssertEqual(pinged.goAway, 0xB)
 
             // SETTINGS: likewise.
             let settings = try Self.raw(served)
             for _ in 0..<200 { try? settings.wire.send(H2Raw.frame(type: 0x4)) }
-            XCTAssertTrue(settings.drain(timeout: 3).closed, "SETTINGS flood")
+            XCTAssertTrue(settings.drain().closed, "SETTINGS flood")
 
             // Empty DATA frames that never end a stream.
             let empty = try Self.raw(served)
             try empty.headers(stream: 1, Self.post, endStream: false)
             for _ in 0..<10 { try? empty.data(stream: 1, Data()) }
-            XCTAssertTrue(empty.drain(timeout: 3).closed, "empty DATA flood")
+            XCTAssertTrue(empty.drain().closed, "empty DATA flood")
         }
     }
 
@@ -124,7 +129,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
                 // The 64 KiB bound applies once the client acknowledged the
                 // server's SETTINGS (RFC 9113 §6.5.3); before it, NIO's
                 // HPACK default (16 KiB) does.
-                usleep(100_000)
+                try raw.awaitSettings()
                 let block = raw.block(H2Raw.request("/health") + [("x-pad", String(repeating: "a", count: padding))])
                 let pieces = stride(from: 0, to: block.count, by: 16_000).map {
                     Data(block[$0..<min($0 + 16_000, block.count)])
@@ -137,7 +142,10 @@ final class HTTP2LimitsTests: HTTP2TestCase {
                         : H2Raw.frame(type: 0x9, flags: last, stream: 1, piece)
                     try? raw.wire.send(frame)
                 }
-                let drained = raw.drain(timeout: 2) { type, stream in type == 0x0 && stream == 1 }
+                // The answer's DATA, or the refusal: GOAWAY, or RST_STREAM.
+                let drained = raw.drain { type, stream in
+                    type == 0x7 || (stream == 1 && (type == 0x0 || type == 0x3))
+                }
                 return (drained.types, drained.goAway, drained.resets.count)
             }
         }
@@ -184,7 +192,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             try raw.data(stream: 3, Data(repeating: 0x61, count: 16_000))
             try raw.data(stream: 3, Data(repeating: 0x61, count: 16_000))
             try raw.data(stream: 3, Data(repeating: 0x61, count: 16_000))
-            return raw.drain(timeout: 2) { type, stream in type == 0x3 && stream == 3 }.resets
+            return raw.drain { type, stream in type == 0x3 && stream == 3 }.resets
         }
         XCTAssertEqual(resets.first?.stream, 3)
         XCTAssertEqual(resets.first?.code, 0xB, "ENHANCE_YOUR_CALM")
@@ -200,31 +208,34 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         let fixture = H2Fixture()
         let served = try await serve(fixture, policy: policy, limits: limits)
         try await offPool {
+            // Each request goes in its preface's write: with 400 ms first-stream
+            // and idle deadlines, a client held between two writes would find
+            // its connection closed before its first stream.
+
             // Silence mid-request: RST_STREAM(CANCEL).
-            let quiet = try Self.raw(served)
-            try quiet.headers(stream: 1, Self.post, endStream: false)
-            let reset = quiet.drain(timeout: 3) { type, _ in type == 0x3 }.resets
+            let quiet = try Self.raw(served) { $0.headersFrame(stream: 1, Self.post, endStream: false) }
+            let reset = quiet.drain { type, _ in type == 0x3 }.resets
             XCTAssertEqual(reset.first?.stream, 1)
             XCTAssertEqual(reset.first?.code, 0x8, "CANCEL")
 
             // A connection that never opens a stream is closed.
             let started = Date()
             let idle = try Self.raw(served)
-            XCTAssertTrue(idle.drain(timeout: 3).closed, "no stream: closed")
+            XCTAssertTrue(idle.drain().closed, "no stream: closed")
             XCTAssertGreaterThan(Date().timeIntervalSince(started), 0.3)
 
             // Idle after a request: GOAWAY(NO_ERROR), then the close.
-            let done = try Self.raw(served)
-            try done.headers(stream: 1, H2Raw.request("/health"))
-            let goAway = done.drain(timeout: 3)
+            let done = try Self.raw(served) { $0.headersFrame(stream: 1, H2Raw.request("/health")) }
+            let goAway = done.drain()
             XCTAssertEqual(goAway.goAway, 0x0)
             XCTAssertTrue(goAway.closed)
 
             // A response the client's window never lets out: reset at the write-stall deadline.
-            let stalled = try Self.raw(served, settings: [(0x4, 0)])
-            try stalled.headers(stream: 1, Self.post, endStream: false)
-            try stalled.data(stream: 1, Data(repeating: 0x61, count: 1000), endStream: true)
-            let stall = stalled.drain(timeout: 3) { type, stream in type == 0x3 && stream == 1 }.resets
+            let stalled = try Self.raw(served, settings: [(0x4, 0)]) {
+                $0.headersFrame(stream: 1, Self.post, endStream: false)
+                    + H2Raw.frame(type: 0x0, flags: 0x1, stream: 1, Data(repeating: 0x61, count: 1000))
+            }
+            let stall = stalled.drain { type, stream in type == 0x3 && stream == 1 }.resets
             XCTAssertEqual(stall.first?.code, 0x8, "CANCEL at the write-stall deadline")
         }
     }
@@ -238,10 +249,11 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         policy.keepAliveIdle = .milliseconds(400)
         let served = try await serve(H2Fixture(), policy: policy)
         try await offPool {
-            let raw = try Self.raw(served)
+            // The head goes in the preface's write: with a 400 ms idle bound,
+            // a client held between two writes would find the connection idle.
             let fields = [(":method", "GET"), (":scheme", "https"), (":path", "/health")]
-            try raw.headers(stream: 1, fields, endStream: false)
-            let answer = raw.drain(timeout: 3)
+            let raw = try Self.raw(served) { $0.headersFrame(stream: 1, fields, endStream: false) }
+            let answer = raw.drain()
             XCTAssertEqual(answer.types.filter { $0 == 0x1 || $0 == 0x0 }, [0x1, 0x0], "the 400 and its body")
             XCTAssertEqual(answer.resets.first?.stream, 1)
             XCTAssertEqual(answer.resets.first?.code, 0x0, "NO_ERROR")
@@ -249,15 +261,12 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             XCTAssertTrue(answer.closed)
 
             // A refused head that did end its stream needs no reset.
-            let ended = try Self.raw(served)
-            try ended.headers(stream: 1, fields)
-            let whole = ended.drain(timeout: 3)
+            let ended = try Self.raw(served) { $0.headersFrame(stream: 1, fields) }
+            let whole = ended.drain()
             XCTAssertTrue(whole.resets.isEmpty)
             XCTAssertEqual(whole.goAway, 0x0)
         }
-        for _ in 0..<50 where served.server.http2?.connections(.owner) != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { served.server.http2?.connections(.owner) == 0 }
         XCTAssertEqual(served.server.http2?.connections(.owner), 0, "neither connection kept its place")
     }
 
@@ -294,29 +303,44 @@ final class HTTP2LimitsTests: HTTP2TestCase {
                 }
             ),
         ]
-        for (name, misbehave) in cases {
-            let outcome = try await offPool { () -> (resets: [UInt32], goAway: UInt32?, answered: Bool) in
+        /// A connection whose stream 1 is in its handler, held at the gate.
+        func blocked() async throws -> H2Raw {
+            fixture.shut()
+            let entered = fixture.count
+            let raw = try await offPool { () -> H2Raw in
                 let raw = try Self.raw(served)
-                try raw.headers(stream: 1, H2Raw.request("/slow?ms=600"))
-                usleep(100_000)
+                try raw.headers(stream: 1, H2Raw.request("/block"))
+                return raw
+            }
+            try await eventually { fixture.count > entered }
+            return raw
+        }
+        for (name, misbehave) in cases {
+            let raw = try await blocked()
+            let outcome = try await offPool { () -> (resets: [UInt32], goAway: UInt32?, answered: Bool) in
                 try misbehave(raw)
-                // Stream 1's answer (HEADERS then DATA) still comes.
-                let drained = raw.drain(timeout: 3) { type, stream in type == 0x0 && stream == 1 }
-                return (drained.resets.map(\.stream), drained.goAway, !drained.closed && drained.types.last == 0x0)
+                let fault = raw.drain { type, _ in type == 0x3 || type == 0x7 }
+                // Stream 1's answer (HEADERS then DATA) still comes, released
+                // only once the fault was answered.
+                fixture.open()
+                let rest = raw.drain { type, stream in type == 0x7 || (type == 0x0 && stream == 1) }
+                return (
+                    (fault.resets + rest.resets).map(\.stream), fault.goAway ?? rest.goAway,
+                    !rest.closed && rest.types.last == 0x0
+                )
             }
             XCTAssertEqual(outcome.resets, [3], "\(name): only the stream at fault is reset")
             XCTAssertNil(outcome.goAway, "\(name): no GOAWAY")
             XCTAssertTrue(outcome.answered, "\(name): the other stream got its answer")
         }
         for (name, increment) in [("zero", UInt32(0)), ("past the window", 0x7FFF_FFFF)] {
+            let raw = try await blocked()
             let drained = try await offPool { () -> (goAway: UInt32?, closed: Bool) in
-                let raw = try Self.raw(served)
-                try raw.headers(stream: 1, H2Raw.request("/slow?ms=600"))
-                usleep(100_000)
                 try raw.wire.send(update(0, increment))
-                let drained = raw.drain(timeout: 3)
+                let drained = raw.drain()
                 return (drained.goAway, drained.closed)
             }
+            fixture.open()
             XCTAssertNotNil(drained.goAway, "WINDOW_UPDATE(0, \(name)): the connection's error")
             XCTAssertNotEqual(drained.goAway, 0)
             XCTAssertTrue(drained.closed, "WINDOW_UPDATE(0, \(name)): closed after its GOAWAY")
@@ -364,7 +388,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         let socket = served.socket
         try await offPool {
             let third = try Self.raw(served)
-            let refused = third.drain(timeout: 3)
+            let refused = third.drain()
             XCTAssertEqual(refused.types, [0x4, 0x7], "SETTINGS, GOAWAY")
             XCTAssertEqual(refused.goAway, 0xB)
             XCTAssertTrue(refused.closed)
@@ -386,7 +410,9 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     /// is still working on the same connection holds it open as before.
     func testAHealthWatchDoesNotHoldItsConnectionOpen() async throws {
         var policy = Self.policy
-        policy.keepAliveIdle = .milliseconds(400)
+        // Seconds wide: the cap is seen holding while both Watches are
+        // within the idle bound, however slowly a loaded host runs this.
+        policy.keepAliveIdle = .seconds(5)
         var limits = HTTP2Limits(policy: policy)
         limits.maxConnections = 2
         limits.goAwayGrace = .milliseconds(300)
@@ -400,20 +426,18 @@ final class HTTP2LimitsTests: HTTP2TestCase {
                 try raw.headers(stream: 1, watch, endStream: false)
                 try raw.data(stream: 1, GRPCWire.message(Data()), endStream: true)
             }
-            let status = watchers[0].drain(timeout: 2) { type, stream in type == 0x0 && stream == 1 }
+            let status = watchers[0].drain { type, stream in type == 0x0 && stream == 1 }
             // Both places are taken while the Watches are young.
-            let refused = try Self.raw(served).drain(timeout: 1).goAway == 0xB
-            let idle = watchers[0].drain(timeout: 3)
-            _ = watchers[1].drain(timeout: 3)
+            let refused = try Self.raw(served).drain().goAway == 0xB
+            let idle = watchers[0].drain()
+            _ = watchers[1].drain()
             return (status.types.filter { $0 == 0x1 || $0 == 0x0 }, idle.goAway, idle.closed, refused)
         }
         XCTAssertEqual(outcome.first, [0x1, 0x0], "the Watch got its status")
         XCTAssertTrue(outcome.refused, "the cap held while both connections were within the idle bound")
         XCTAssertEqual(outcome.goAway, 0x0, "idle with nothing but a Watch: GOAWAY(NO_ERROR)")
         XCTAssertTrue(outcome.closed)
-        for _ in 0..<50 where served.server.http2?.connections(.owner) != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { served.server.http2?.connections(.owner) == 0 }
         XCTAssertEqual(served.server.http2?.connections(.owner), 0, "both places are free again")
         let client = try await H2Client.unix(served.socket)
         defer { client.close() }
@@ -421,13 +445,14 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         XCTAssertEqual(answer.status, 200, "another client is served")
 
         // A working stream beside the Watch keeps the connection: no GOAWAY
-        // while /block runs, well past the idle bound.
+        // while /block runs, past the idle bound (5 s): the silence checked
+        // must outlast it to mean anything.
         let held = try await offPool { () -> (goAway: UInt32?, closed: Bool) in
             let raw = try Self.raw(served)
             try raw.headers(stream: 1, watch, endStream: false)
             try raw.data(stream: 1, GRPCWire.message(Data()), endStream: true)
             try raw.headers(stream: 3, H2Raw.request("/block"))
-            let drained = raw.drain(timeout: 1.2)
+            let drained = raw.drain(timeout: 8)
             return (drained.goAway, drained.closed)
         }
         XCTAssertNil(held.goAway, "a stream still working holds the connection")
@@ -451,24 +476,26 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             ]
         let stalled = try await offPool { () -> H2Raw in
             let raw = try Self.raw(served, settings: [(0x4, 0)])
-            usleep(100_000)
-            // One at a time: each handler returns before the next starts,
-            // so none is refused for the four places themselves.
+            try raw.awaitSettings()
+            // One at a time: an answer's HEADERS is written once its handler
+            // returned and gave its place back (or kept it), so none is
+            // refused for the four places themselves; a refusal (RST_STREAM)
+            // ends the wait too.
+            func answered(_ stream: UInt32) {
+                _ = raw.drain { type, id in id == stream && (type == 0x1 || type == 0x3) }
+            }
             for index in 0..<6 {
-                try raw.headers(stream: UInt32(2 * index + 1), H2Raw.request("/health"))
-                usleep(30_000)
+                let stream = UInt32(2 * index + 1)
+                try raw.headers(stream: stream, H2Raw.request("/health"))
+                answered(stream)
             }
             for stream in [UInt32(13), 15] {
                 try raw.headers(stream: stream, ping, endStream: false)
                 try raw.data(stream: stream, GRPCWire.message(Data()), endStream: true)
-                usleep(30_000)
+                answered(stream)
             }
             return raw
         }
-        for _ in 0..<100 where fixture.count < 8 || fixture.inFlight > 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.count, 8, "every stalled request reached its handler")
         XCTAssertEqual(served.server.http2?.handlers(.owner), 0, "answers waiting for a window hold no handler place")
         let client = try await H2Client.unix(served.socket)
@@ -491,19 +518,21 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         let served = try await serve(fixture, limits: limits)
         let stalled = try await offPool { () -> H2Raw in
             let raw = try Self.raw(served, settings: [(0x4, 0)])
-            usleep(100_000)
+            try raw.awaitSettings()
             for index in 0..<3 { try raw.headers(stream: UInt32(2 * index + 1), H2Raw.request("/big?bytes=400")) }
+            // An answer's HEADERS is written once its place was given back
+            // or kept: with all three in, the count of places is final.
+            var heads: Set<UInt32> = []
+            _ = raw.drain { type, stream in
+                if type == 0x1 { heads.insert(stream) }
+                return heads.count == 3
+            }
             return raw
         }
-        for _ in 0..<100 where fixture.count < 3 || fixture.inFlight > 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.count, 3)
         XCTAssertEqual(served.server.http2?.handlers(.owner), 1, "two answers fit the bound, the third keeps its place")
         stalled.wire.shutdownWrite()
-        for _ in 0..<400 where served.server.http2?.handlers(.owner) != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { served.server.http2?.handlers(.owner) == 0 }
         XCTAssertEqual(served.server.http2?.handlers(.owner), 0, "released when the connection went")
     }
 
@@ -515,28 +544,38 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         try await offPool {
             let raw = try Self.raw(served)
             for _ in 0..<40 { try raw.ping() }
-            usleep(200_000)
+            // Every PING was read, and counted, once its ACK came back.
+            var pongs = 0
+            _ = raw.drain { type, _ in
+                if type == 0x6 { pongs += 1 }
+                return pongs == 40
+            }
             raw.wire.shutdownWrite()
-            _ = raw.drain(timeout: 2)
+            _ = raw.drain()
         }
-        for _ in 0..<50 where HTTP2ControlFrameMeter.lastPeak.value < 40 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { HTTP2ControlFrameMeter.lastPeak.value >= 40 }
         XCTAssertEqual(HTTP2ControlFrameMeter.lastPeak.value, 42, "40 PINGs, SETTINGS and its ACK")
     }
 
     /// `stop()` sends GOAWAY; the unary call in flight is still answered.
     func testStopSendsGoAwayAndAnswersTheCallInFlight() async throws {
         let fixture = H2Fixture()
-        let served = try await serve(fixture)
+        var limits = HTTP2Limits(policy: Self.policy)
+        // A failure bound: the call is answered as soon as its gate opens.
+        limits.goAwayGrace = .seconds(30)
+        let served = try await serve(fixture, limits: limits)
         let client = try await H2Client.unix(served.socket)
         defer { client.close() }
-        let call = Task { try await client.request(path: "/slow?ms=500") }
-        try await Task.sleep(for: .milliseconds(150))
+        defer { fixture.open() }
+        // In its handler, held at the fixture's gate, when the server stops.
+        let call = Task { try await client.request(path: "/block") }
+        try await eventually { fixture.inFlight == 1 }
+        XCTAssertEqual(fixture.inFlight, 1)
         served.server.stop()
+        fixture.open()
         let answer = try await call.value
         XCTAssertEqual(answer.status, 200)
-        XCTAssertEqual(String(decoding: answer.body, as: UTF8.self), "slow")
+        XCTAssertEqual(String(decoding: answer.body, as: UTF8.self), "unblocked")
     }
 
     /// A client that sends its requests and ends its side (shutdown
@@ -544,13 +583,17 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     /// HTTP/1.1, then gets GOAWAY and the close.
     func testAClientThatHalfClosesIsStillAnswered() async throws {
         let fixture = H2Fixture()
-        let served = try await serve(fixture)
+        var limits = HTTP2Limits(policy: Self.policy)
+        // A failure bound: the request in flight at the half-close is
+        // answered, and the connection closed, as soon as it is done.
+        limits.goAwayGrace = .seconds(30)
+        let served = try await serve(fixture, limits: limits)
         for path in ["/health", "/slow?ms=300"] {
             let drained = try await offPool { () -> (types: [UInt8], goAway: UInt32?, closed: Bool) in
                 let raw = try Self.raw(served)
                 try raw.headers(stream: 1, H2Raw.request(path))
                 raw.wire.shutdownWrite()
-                let drained = raw.drain(timeout: 4)
+                let drained = raw.drain()
                 return (drained.types, drained.goAway, drained.closed)
             }
             XCTAssertEqual(
@@ -558,9 +601,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             XCTAssertEqual(drained.goAway, 0x0, "\(path): GOAWAY(NO_ERROR)")
             XCTAssertTrue(drained.closed, path)
         }
-        for _ in 0..<50 where served.server.http2?.connections(.owner) != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { served.server.http2?.connections(.owner) == 0 }
         XCTAssertEqual(served.server.http2?.connections(.owner), 0)
     }
 
@@ -575,10 +616,12 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             let raw = try Self.raw(served)
             try raw.headers(stream: 1, Self.post, endStream: false)
             raw.wire.shutdownWrite()
-            return raw.drain(timeout: 4).closed
+            return raw.drain().closed
         }
         XCTAssertTrue(closed)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        // The grace (300 ms), not the request's 30 s idle bound (which would
+        // reset the stream and so close the connection) nor the idle one.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 15)
     }
 
     /// The socketpair bridge leaves no descriptor behind, and carries a
@@ -591,7 +634,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         let warm = try await H2Client.unix(served.socket)
         _ = try await warm.request(path: "/health")
         warm.close()
-        for _ in 0..<50 where served.server.http2?.openConnections != 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await eventually { served.server.http2?.openConnections == 0 }
         let before = descriptors()
         for _ in 0..<200 {
             let client = try await H2Client.unix(served.socket)
@@ -599,16 +642,11 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             XCTAssertEqual(health.status, 200)
             client.close()
         }
-        for _ in 0..<150 where served.server.http2?.openConnections != 0 || HTTP2Bridge.live.value != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { served.server.http2?.openConnections == 0 && HTTP2Bridge.live.value == 0 }
         XCTAssertEqual(served.server.http2?.openConnections, 0)
         XCTAssertEqual(HTTP2Bridge.live.value, 0)
-        var after = descriptors()
-        for _ in 0..<50 where after > before {
-            try await Task.sleep(for: .milliseconds(20))
-            after = descriptors()
-        }
+        try await eventually { descriptors() <= before }
+        let after = descriptors()
         XCTAssertLessThanOrEqual(after, before, "200 connections later, no descriptor is left open")
     }
 
@@ -620,10 +658,13 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     /// `closeDrain` all the same, and holds its places until then.
     func testAClientThatStoppedReadingIsCutOffAfterTheCloseDrain() async throws {
         var policy = Self.policy
-        policy.keepAliveIdle = .milliseconds(200)
+        // Seconds wide, however slowly a loaded host runs the test: the
+        // connection is seen open before its idle GOAWAY, and its places
+        // still held after NIO's side closed, before `closeDrain` cuts it.
+        policy.keepAliveIdle = .seconds(3)
         var limits = HTTP2Limits(policy: policy)
         limits.goAwayGrace = .milliseconds(200)
-        limits.closeDrain = .seconds(1)
+        limits.closeDrain = .seconds(10)
         let served = try await serve(H2Fixture(), policy: policy, limits: limits)
         let http2 = try XCTUnwrap(served.server.http2)
 
@@ -637,17 +678,18 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             try raw.headers(stream: 1, H2Raw.request("/big?bytes=\(128 * 1024)"))
             return raw
         }
-        for _ in 0..<100 where http2.openConnections != 1 { try await Task.sleep(for: .milliseconds(20)) }
+        try await eventually { http2.openConnections == 1 }
         XCTAssertEqual(http2.openConnections, 1)
-        for _ in 0..<250 where http2.openConnections != 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await eventually { http2.openConnections == 0 }
         XCTAssertEqual(http2.openConnections, 0, "NIO's side closed")
         XCTAssertEqual(http2.connections(.owner), 1, "the client's descriptor is still open: so is its place")
         XCTAssertEqual(served.server.keptConnections, 1)
 
-        // Still nothing read: a write fails once the server closed its descriptor.
+        // Still nothing read: a write fails once the server closed its
+        // descriptor (a failure bound well past `closeDrain`).
         let closed = try await offPool { () -> Bool in
             let ping = H2Raw.frame(type: 0x6, Data(count: 8))
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = Date().addingTimeInterval(30)
             while Date() < deadline {
                 let sent = ping.withUnsafeBytes { send(raw.wire.fd, $0.baseAddress, $0.count, MSG_DONTWAIT) }
                 if sent < 0, errno == EPIPE || errno == ECONNRESET { return true }
@@ -656,9 +698,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             return false
         }
         XCTAssertTrue(closed, "the client's connection was cancelled without its reading a byte")
-        for _ in 0..<100 where http2.connections(.owner) != 0 || served.server.keptConnections != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { http2.connections(.owner) == 0 && served.server.keptConnections == 0 }
         XCTAssertEqual(http2.connections(.owner), 0)
         XCTAssertEqual(served.server.keptConnections, 0)
     }
@@ -684,8 +724,11 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     func testAClientThatStopsReadingMidResponseIsCutOffAtTheConnectionWriteStall() async throws {
         var limits = HTTP2Limits(policy: Self.policy)
         limits.writeStall = .milliseconds(300)
-        limits.connectionWriteStall = .seconds(2)
-        let served = try await serve(H2Fixture(), limits: limits)
+        // Seconds wide: the connection is seen still open past the stream's
+        // own deadline, however slowly a loaded host runs the test.
+        limits.connectionWriteStall = .seconds(10)
+        let fixture = H2Fixture()
+        let served = try await serve(fixture, limits: limits)
         let http2 = try XCTUnwrap(served.server.http2)
         func descriptors() -> Int {
             (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1
@@ -694,14 +737,15 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         let warm = try await H2Client.unix(served.socket)
         _ = try await warm.request(path: "/health")
         warm.close()
-        for _ in 0..<100 where http2.connections(.owner) != 0 || HTTP2Bridge.live.value != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { http2.connections(.owner) == 0 && HTTP2Bridge.live.value == 0 }
         XCTAssertEqual(http2.connections(.owner), 0)
         let before = descriptors()
+        let asked = fixture.count
 
         let raw = try await offPool { try Self.wideOpen(served, bytes: 4 << 20) }
-        for _ in 0..<100 where http2.openConnections != 1 { try await Task.sleep(for: .milliseconds(20)) }
+        // The handler returned: the response's write, and the stream's
+        // write-stall clock, start then.
+        try await eventually { http2.openConnections == 1 && fixture.count > asked && fixture.inFlight == 0 }
         XCTAssertEqual(http2.openConnections, 1)
         // Past the stream's own deadline the connection is still there.
         try await Task.sleep(for: .milliseconds(700))
@@ -709,34 +753,32 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         XCTAssertEqual(http2.connections(.owner), 1)
         XCTAssertEqual(served.server.keptConnections, 1)
 
-        // Still nothing read: a write fails once the server closed its descriptor.
+        // Still nothing read: a write fails once the server closed its
+        // descriptor (a failure bound well past the stall). Every PING is
+        // answered into NIO's buffer, so they go out slowly enough to stay
+        // far below its bound on buffered control frames.
         let closed = try await offPool { () -> Bool in
             let ping = H2Raw.frame(type: 0x6, Data(count: 8))
-            let deadline = Date().addingTimeInterval(6)
+            let deadline = Date().addingTimeInterval(30)
             while Date() < deadline {
                 let sent = ping.withUnsafeBytes { send(raw.wire.fd, $0.baseAddress, $0.count, MSG_DONTWAIT) }
                 if sent < 0, errno == EPIPE || errno == ECONNRESET { return true }
-                usleep(20_000)
+                usleep(100_000)
             }
             return false
         }
         XCTAssertTrue(closed, "the client's connection was cancelled without its reading past the stall")
-        for _ in 0..<100
-        where http2.connections(.owner) != 0 || served.server.keptConnections != 0 || http2.openConnections != 0
-            || HTTP2Bridge.live.value != 0
-        {
-            try await Task.sleep(for: .milliseconds(20))
+        try await eventually {
+            http2.connections(.owner) == 0 && served.server.keptConnections == 0 && http2.openConnections == 0
+                && HTTP2Bridge.live.value == 0
         }
         XCTAssertEqual(http2.connections(.owner), 0, "its connection count is given back")
         XCTAssertEqual(served.server.keptConnections, 0, "and its kept place")
         XCTAssertEqual(http2.openConnections, 0, "NIO's side closed")
         XCTAssertEqual(HTTP2Bridge.live.value, 0)
         // The client's own end is this process's too, and still open.
-        var after = descriptors()
-        for _ in 0..<50 where after > before + 1 {
-            try await Task.sleep(for: .milliseconds(20))
-            after = descriptors()
-        }
+        try await eventually { descriptors() <= before + 1 }
+        let after = descriptors()
         XCTAssertLessThanOrEqual(after, before + 1, "the server's three descriptors are closed")
         // The places are given back once: the next connection counts as one.
         let next = try await H2Client.unix(served.socket)
@@ -832,7 +874,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         }
         let cut = try XCTUnwrap(since, "no cut within 10 stall bounds of a client that reads nothing")
         XCTAssertGreaterThanOrEqual(cut, .seconds(1), "cut before a whole stall bound passed without progress")
-        for _ in 0..<500 where served.server.keptConnections != 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await eventually { served.server.keptConnections == 0 }
         XCTAssertEqual(served.server.keptConnections, 0, "the cut connection gave its place back")
         withExtendedLifetime(raw) {}
     }

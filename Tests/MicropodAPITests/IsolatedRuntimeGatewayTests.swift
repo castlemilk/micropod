@@ -47,7 +47,7 @@ final class IsolatedRuntimeGatewayTests: XCTestCase {
                     with: Result {
                         let client = try RuntimeUnixSocket.connect(path, expectedUID: getuid())
                         defer { close(client) }
-                        try RuntimeUnixSocket.timeout(client, seconds: 3)
+                        try RuntimeUnixSocket.timeout(client, seconds: 30)
                         try RuntimeUnixSocket.write(
                             Data(
                                 ("POST /stream HTTP/1.1\r\nHost: localhost:45454\r\nContent-Type: application/json\r\n"
@@ -108,7 +108,7 @@ final class IsolatedRuntimeGatewayTests: XCTestCase {
                 upstream.fulfill()
             }
             guard peer >= 0 else { return }
-            try? RuntimeUnixSocket.timeout(peer, seconds: 2)
+            try? RuntimeUnixSocket.timeout(peer, seconds: 30)
             var data = [UInt8](repeating: 0, count: 4096)
             let count = Darwin.read(peer, &data, data.count)
             guard count > 0 else { return }
@@ -124,7 +124,7 @@ final class IsolatedRuntimeGatewayTests: XCTestCase {
         defer { gateway.stop() }
         let client = try RuntimeUnixSocket.connect(path, expectedUID: getuid())
         defer { close(client) }
-        try RuntimeUnixSocket.timeout(client, seconds: 2)
+        try RuntimeUnixSocket.timeout(client, seconds: 30)
         try RuntimeUnixSocket.write(
             Data("GET /health HTTP/1.1\r\nHost: localhost\r\nAuthorization: \(session.authorization)\r\n\r\n".utf8),
             to: client)
@@ -132,7 +132,7 @@ final class IsolatedRuntimeGatewayTests: XCTestCase {
         let count = Darwin.read(client, &bytes, bytes.count)
         XCTAssertGreaterThan(count, 0)
         XCTAssertTrue(String(decoding: bytes.prefix(max(0, count)), as: UTF8.self).hasSuffix("ok"))
-        wait(for: [upstream], timeout: 3)
+        wait(for: [upstream], timeout: 30)
     }
     func testCapabilityForAnotherProcessCannotReachPrivateListener() throws {
         let root = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("gw-" + UUID().uuidString)
@@ -167,7 +167,7 @@ final class IsolatedRuntimeGatewayTests: XCTestCase {
         defer { gateway.stop() }
         let client = try RuntimeUnixSocket.connect(path, expectedUID: getuid())
         defer { close(client) }
-        try RuntimeUnixSocket.timeout(client, seconds: 2)
+        try RuntimeUnixSocket.timeout(client, seconds: 30)
         try RuntimeUnixSocket.write(
             Data("GET /health HTTP/1.1\r\nAuthorization: \(session.authorization)\r\n\r\n".utf8), to: client)
         var byte: UInt8 = 0

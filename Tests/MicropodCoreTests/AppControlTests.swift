@@ -126,7 +126,7 @@ final class AppControlTests: XCTestCase {
         defer { stub.stop() }
         let client = AppControlClient(socketPath: socketPath)
         let request = Task { _ = try await client.updateStatus() }
-        await fulfillment(of: [received], timeout: 2)
+        await fulfillment(of: [received], timeout: 30)
         request.cancel()
         await XCTAssertThrowsErrorAsync(try await request.value) { error in
             XCTAssertTrue(error is CancellationError)

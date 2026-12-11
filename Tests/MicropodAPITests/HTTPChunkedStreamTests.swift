@@ -175,7 +175,7 @@ final class HTTPChunkedStreamTests: XCTestCase {
             XCTAssertNil(stream.headers["transfer-encoding"], "no chunks to an HTTP/1.0 client")
             XCTAssertEqual(stream.headers["connection"], "close")
             XCTAssertEqual(Self.payloads(stream.body), ["one", "two", "{}"])
-            XCTAssertTrue(try client.closed(within: 2), "the stream ends with the close")
+            XCTAssertTrue(try client.closed(within: 30), "the stream ends with the close")
         }
         XCTAssertEqual(owner.keptConnections, 0)
     }
@@ -186,12 +186,12 @@ final class HTTPChunkedStreamTests: XCTestCase {
         try await blocking {
             let client = try RawConnection.unix(path)
             try client.write(Self.post("/forever"))
-            XCTAssertTrue(try client.hasBytes(within: 2))
+            XCTAssertTrue(try client.hasBytes(within: 30))
             client.close()
         }
-        for _ in 0..<100 where !Self.ended.value { try await Task.sleep(for: .milliseconds(20)) }
+        try await eventually { Self.ended.value }
         XCTAssertTrue(Self.ended.value, "the source kept running for a client that left")
-        for _ in 0..<100 where owner.keptConnections != 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await eventually { owner.keptConnections == 0 }
         XCTAssertEqual(owner.keptConnections, 0)
     }
 
@@ -223,7 +223,7 @@ final class HTTPChunkedStreamTests: XCTestCase {
         try await blocking {
             let client = try RawConnection.unix(path)
             try client.write(Self.post("/slow"))
-            XCTAssertTrue(try client.hasBytes(within: 2), "the stream's head came")
+            XCTAssertTrue(try client.hasBytes(within: 30), "the stream's head came")
             try client.write("GET /echo HTTP/1.1\r\nHost: localhost\r\n\r\n")
             let stream = try client.reply()
             XCTAssertEqual(stream.headers["transfer-encoding"], "chunked")
@@ -263,7 +263,7 @@ final class HTTPChunkedStreamTests: XCTestCase {
             try client.write(Self.post("/slow") + "GET /echo HTTP/1.1\r\nHost: localhost\r\n\r\n")
             let stream = try client.reply()
             XCTAssertEqual(Self.payloads(stream.body), ["late", "{}"])
-            XCTAssertTrue(try client.closed(within: 2), "the request behind the stream was not answered")
+            XCTAssertTrue(try client.closed(within: 30), "the request behind the stream was not answered")
         }
     }
 }

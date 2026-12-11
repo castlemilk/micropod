@@ -33,10 +33,11 @@ final class EventsHubReconcileTests: XCTestCase {
     }
 
     /// Scripted ContainerServing: each list() returns the next script step
-    /// (holding the last). Everything else is unimplemented.
+    /// (holding the last), and `calls` counts them. Everything else is
+    /// unimplemented.
     final actor ScriptedContainers: ContainerServing {
         private let scripts: [[Micropod_V1_Container]]
-        private var calls = 0
+        private(set) var calls = 0
         private(set) var deleted: [String] = []
 
         init(_ scripts: [[Micropod_V1_Container]]) {
@@ -124,6 +125,20 @@ final class EventsHubReconcileTests: XCTestCase {
         DockerCreateRequest(Image: "alpine:3.20")
     }
 
+    /// Waits until `serving` has been listed `count` times. The hub lists,
+    /// reconciles, then sleeps: once list `n + 1` has begun, list `n` has
+    /// been reconciled. A failure bound: returns as soon as the lists have
+    /// happened.
+    private func awaitLists(_ serving: ScriptedContainers, _ count: Int) async {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while ContinuousClock.now < deadline {
+            if await serving.calls >= count { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let calls = await serving.calls
+        XCTFail("the hub listed \(calls) times, not \(count)")
+    }
+
     /// Collect decoded events for up to `seconds` (AsyncStream iteration
     /// ends when the collector task is cancelled at the deadline).
     private func collect(
@@ -161,11 +176,16 @@ final class EventsHubReconcileTests: XCTestCase {
         let loop = Task { await hub.start(state: state) }
         defer { loop.cancel() }
 
-        // Let polls run while vetoed (create emitted, die deferred).
+        // Let polls run while vetoed (create emitted, die deferred), at
+        // least one of them a sighting of the stopped container (list [2]).
         try? await Task.sleep(for: .seconds(0.4))
-        // Attach clears: the very next polls must produce the die.
+        await awaitLists(serving, 4)
+        // Attach clears: the very next polls must produce the die. Two
+        // whole polls after it, however slowly load lets them run.
         await state.clearAttachRunning(id: id)
+        let cleared = await serving.calls
         try? await Task.sleep(for: .seconds(0.4))
+        await awaitLists(serving, cleared + 3)
         loop.cancel()
 
         let events = await collect(stream, seconds: 0.1)
@@ -277,12 +297,16 @@ final class EventsHubReconcileTests: XCTestCase {
         defer { loop.cancel() }
 
         // Polls absorb the never-started "stopped" container: no die yet.
+        // At least one of them sees it (list [2]).
         try? await Task.sleep(for: .seconds(0.3))
+        await awaitLists(serving, 4)
         // A detached /start the runtime accepted; the container ran and
-        // exited before any poll caught it running.
+        // exited before any poll caught it running. Two whole polls after it.
         await state.markStarted(id: id)
         await state.noteStartSettled(id: id)
+        let started = await serving.calls
         try? await Task.sleep(for: .seconds(0.5))
+        await awaitLists(serving, started + 3)
         loop.cancel()
 
         let actions = await collect(stream, seconds: 0.1).map(\.Action)
@@ -304,7 +328,9 @@ final class EventsHubReconcileTests: XCTestCase {
         let (_, stream) = await hub.subscribe(filters: [:], state: state)
         let loop = Task { await hub.start(state: state) }
         defer { loop.cancel() }
+        // Polls see the stopped container (list [2]) and settle it.
         try? await Task.sleep(for: .seconds(0.5))
+        await awaitLists(serving, 4)
         loop.cancel()
 
         let events = await collect(stream, seconds: 0.1)
@@ -329,12 +355,16 @@ final class EventsHubReconcileTests: XCTestCase {
         let state = ShimState()
         await state.remember(id: id, name: id, request: body())
 
-        // Subscribe FIRST (snapshot absorbs created silently), then start.
+        // Subscribe FIRST (snapshot absorbs created silently), then start,
+        // before the hub's first poll: a loaded machine cannot let a poll
+        // see "stopped" ahead of the start.
         let (_, stream) = await hub.subscribe(filters: [:], state: state)
+        await state.markStarted(id: id)
         let loop = Task { await hub.start(state: state) }
         defer { loop.cancel() }
-        await state.markStarted(id: id)
+        // Polls see the stopped container (list [2]) after the start.
         try? await Task.sleep(for: .seconds(0.6))
+        await awaitLists(serving, 4)
         loop.cancel()
 
         let events = await collect(stream, seconds: 0.1)

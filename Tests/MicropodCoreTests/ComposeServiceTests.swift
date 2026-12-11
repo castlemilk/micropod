@@ -277,7 +277,8 @@ final class ComposeServiceTests: XCTestCase {
         execution.task.cancel()
         await execution.task.value
 
-        XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(1))
+        // Waiting out the start period instead would take 30 s.
+        XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(10))
         do {
             _ = try await iterator.next()
             XCTFail("Expected the stream to finish with cancellation")
@@ -292,7 +293,7 @@ final class ComposeServiceTests: XCTestCase {
         let executable = try executableFixture(
             """
             #!/bin/sh
-            sleep 5
+            exec sleep 300
             """)
         defer { try? FileManager.default.removeItem(at: executable) }
         let service = ComposeService(client: ContainerCLIClient(executableURL: executable))
@@ -394,8 +395,18 @@ extension ComposeServiceTests {
     func testStartUpBatchesImageListAndRunsPullsInParallel() async throws {
         let logFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("compose-parallel-log-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: logFile) }
+        let gate = FileManager.default.temporaryDirectory
+            .appendingPathComponent("compose-parallel-gate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: gate, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: logFile)
+            try? FileManager.default.removeItem(at: gate)
+        }
 
+        // Concurrency is proven by overlap, not by how long the pulls took:
+        // each pull marks that it started, then finishes only once all three
+        // have started. Pulls run one at a time never get past the first
+        // one's wait, which gives up (and fails the pull) after 120 s.
         let executable = try executableFixture(
             """
             #!/bin/sh
@@ -405,7 +416,17 @@ extension ComposeServiceTests {
                 exit 0
             fi
             if [ "$1" = "image" ] && [ "$2" = "pull" ]; then
-                sleep 0.25
+                for image in "$@"; do :; done
+                : > "\(gate.path)/$image"
+                deadline=$(( $(date +%s) + 120 ))
+                while [ "$(ls "\(gate.path)" | wc -l)" -lt 3 ]; do
+                    if [ "$(date +%s)" -ge "$deadline" ]; then
+                        echo "pull of $image never saw the other pulls start" >&2
+                        exit 1
+                    fi
+                    sleep 0.05
+                done
+                echo "overlap $image" >> "\(logFile.path)"
                 exit 0
             fi
             exit 0
@@ -422,23 +443,26 @@ extension ComposeServiceTests {
             ],
             composeName: "parallel-stack")
 
-        let clock = ContinuousClock()
-        let start = clock.now
         var events: [String] = []
-        for try await event in service.up(plan: plan) {
-            events.append(event)
+        do {
+            for try await event in service.up(plan: plan) {
+                events.append(event)
+            }
+        } catch {
+            return XCTFail("expected concurrent pulls, each waiting for the others to start: \(error)")
         }
-        let elapsed = start.duration(to: clock.now)
 
         XCTAssertTrue(events.contains("Image present:1 already present"))
         XCTAssertTrue(events.contains("Pulled missing:a"))
         XCTAssertTrue(events.contains("Pulled missing:b"))
         XCTAssertTrue(events.contains("Pulled missing:c"))
-        // 3 × 250ms pulls running concurrently should finish well under 650ms (serial would be >750ms).
-        XCTAssertLessThan(elapsed, .milliseconds(650), "expected concurrent pulls, took \(elapsed)")
 
-        let log = try String(contentsOf: logFile, encoding: .utf8)
-        let listCalls = log.split(separator: "\n").filter { $0.contains("image list") }
+        let log = try String(contentsOf: logFile, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(
+            Set(log.filter { $0.hasPrefix("overlap ") }),
+            ["overlap missing:a", "overlap missing:b", "overlap missing:c"],
+            "every pull was still running when the last one started")
+        let listCalls = log.filter { $0.contains("image list") }
         XCTAssertEqual(listCalls.count, 1, "expected one cached image list call across 4 pull steps, got \(listCalls)")
     }
 }
