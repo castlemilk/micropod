@@ -211,6 +211,8 @@ final class MachineModelTests: XCTestCase {
         try await waitUntil { fake.calls.count(where: { $0 == "status" }) >= 3 }
         model.stopPolling()
         XCTAssertFalse(model.isPolling)
+        // Let any already-in-flight refresh finish before sampling the quiescent count.
+        try await Task.sleep(for: .milliseconds(40))
         let seen = fake.calls.count
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fake.calls.count, seen, "nothing polls once stopped")
