@@ -22,6 +22,12 @@ extension APIHandlers {
     /// Route `/api/micropod.v1.<Service>/*`. Returns nil for methods that
     /// don't exist so the caller can fall through to 404.
     func connectRPC(method: String, body: Data, headers: [String: String]) async -> HTTPResponse? {
+        await RuntimeTraceContext.withTraceparent(headers["traceparent"]) {
+            await dispatchConnectRPC(method: method, body: body, headers: headers)
+        }
+    }
+
+    private func dispatchConnectRPC(method: String, body: Data, headers: [String: String]) async -> HTTPResponse? {
         let contentType = headers["content-type"]?.lowercased() ?? "application/json"
         let useBinaryProto =
             contentType.hasPrefix("application/proto") || contentType.hasPrefix("application/connect+proto")

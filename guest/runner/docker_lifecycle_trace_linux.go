@@ -58,17 +58,19 @@ func lifecycleProvider(ctx context.Context, metrics *apiMetrics) *sdk.TracerProv
 }
 
 func (s *dockerEngine) traceLifecycleRequest(r *http.Request) (*http.Request, trace.Span) {
-	if s.lifecycle == nil || !cacheOriginOf(r.Context()).hostFacing || r.Method != http.MethodPost {
+	if s.lifecycle == nil || !cacheOriginOf(r.Context()).hostFacing {
 		return r, nil
 	}
 	route := normalizeDockerRoute(r.URL.Path)
-	switch route {
-	case "/containers/create", "/containers/{id}/start", "/containers/{id}/restart", "/volumes/create":
+	switch r.Method + " " + route {
+	case "POST /containers/create", "POST /containers/{id}/start", "POST /containers/{id}/restart",
+		"POST /containers/{id}/stop", "POST /volumes/create", "POST /images/create",
+		"DELETE /containers/{id}", "DELETE /volumes/{id}":
 	default:
 		return r, nil
 	}
 	ctx := propagation.TraceContext{}.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-	ctx, span := s.lifecycle.Start(ctx, "POST "+route, trace.WithSpanKind(trace.SpanKindServer),
+	ctx, span := s.lifecycle.Start(ctx, r.Method+" "+route, trace.WithSpanKind(trace.SpanKindServer),
 		trace.WithAttributes(attribute.String("http.route", route), attribute.String("http.request.method", r.Method)))
 	return r.WithContext(ctx), span
 }

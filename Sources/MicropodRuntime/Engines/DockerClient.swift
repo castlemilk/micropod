@@ -148,13 +148,15 @@ public struct DockerClient: Sendable {
     ) async throws -> T {
         try Task.checkCancellation()
         let box = SocketBox()
+        let traceparent = RuntimeTraceContext.traceparent
         return try await withTaskCancellationHandler {
             let value = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
                 DispatchQueue.global().async {
                     let result = Result {
                         try box.checkCancellation()
                         let head = try requestHead(
-                            method, path, query: query, length: length, upgrade: upgrade, cancellation: box)
+                            method, path, query: query, length: length, upgrade: upgrade, cancellation: box,
+                            traceparent: traceparent)
                         try box.checkCancellation()
                         let socket = try Socket.connect(endpoint, timeout: timeout, cancellation: box)
                         box.set(socket)
@@ -280,11 +282,13 @@ public struct DockerClient: Sendable {
         -> AsyncThrowingStream<Data, Error>
     {
         let endpoint = self.endpoint
+        let traceparent = RuntimeTraceContext.traceparent
         return AsyncThrowingStream { continuation in
             let box = SocketBox()
             DispatchQueue.global().async {
                 do {
-                    let head = try requestHead(method, path, query: query, length: nil, cancellation: box)
+                    let head = try requestHead(
+                        method, path, query: query, length: nil, cancellation: box, traceparent: traceparent)
                     let socket = try Socket.connect(endpoint, timeout: nil, cancellation: box)
                     box.set(socket)
                     defer { box.close() }
@@ -311,15 +315,16 @@ public struct DockerClient: Sendable {
     /// Called on the blocking I/O queue because a new external endpoint may need a handshake.
     func requestHead(
         _ method: String, _ path: String, query: [String: String] = [:], length: Int?, upgrade: Bool = false,
-        cancellation: SocketBox? = nil
+        cancellation: SocketBox? = nil, traceparent: String? = nil
     ) throws -> String {
         let version = try negotiation?.version(endpoint, cancellation: cancellation) ?? apiVersion
-        return Self.head(method, path, query: query, bodyLength: length, apiVersion: version, upgrade: upgrade)
+        return Self.head(method, path, query: query, bodyLength: length, apiVersion: version, upgrade: upgrade,
+            traceparent: traceparent)
     }
 
     static func head(
         _ method: String, _ path: String, query: [String: String], bodyLength: Int?,
-        apiVersion: String = defaultAPIVersion, upgrade: Bool = false
+        apiVersion: String = defaultAPIVersion, upgrade: Bool = false, traceparent: String? = nil
     ) -> String {
         var target = apiVersion.isEmpty ? path : "/\(apiVersion)\(path)"
         if !query.isEmpty {
@@ -329,6 +334,9 @@ public struct DockerClient: Sendable {
         }
         var head = "\(method) \(target) HTTP/1.1\r\nHost: docker\r\nUser-Agent: micropod\r\n"
         head += upgrade ? "Connection: Upgrade\r\nUpgrade: tcp\r\n" : "Connection: close\r\n"
+        if let traceparent = RuntimeTraceContext.validated(traceparent) {
+            head += "traceparent: \(traceparent)\r\n"
+        }
         if let bodyLength {
             head += "Content-Type: application/json\r\nContent-Length: \(bodyLength)\r\n"
         }
