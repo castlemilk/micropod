@@ -151,7 +151,11 @@ environment is locked down as below. To enable it:
    that job.
 
 Once the environment requires reviewers, every publication waits for a
-reviewer's approval, whether or not it needs the token. The token is masked in
+reviewer's approval, whether or not it needs the token. Both publication jobs
+check out the exact dispatch commit, so a newer master commit cannot change
+the verifier or manifest during approval. Workflow parity still checks current
+master before publishing, and the feed update still preserves newer commits.
+The token is masked in
 logs and never reaches the verification or feed steps. Remove it, or let it
 expire, when the publication is done.
 

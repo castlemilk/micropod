@@ -125,7 +125,10 @@ jobs:
           SPARKLE_ED25519_KEY: ${{ secrets.SPARKLE_ED25519_KEY }}
         run: |
           set -euo pipefail
-          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || exit 1
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "::error::publication checkout does not match dispatch commit $GITHUB_SHA"
+            exit 1
+          fi || exit 1
           # Canonical vX.Y.Z only, as the policy parsers require (no leading zeros).
           [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
           [ "$GITHUB_REF" = "refs/heads/master" ] || exit 1
@@ -644,12 +647,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
       - name: Qualify the release payload verifier
         run: node --test scripts/verify_release_payload.test.mjs
       - name: Verify the frozen assets carry the full HVF runtime
         run: |
           set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "::error::publication checkout does not match dispatch commit $GITHUB_SHA"
+            exit 1
+          fi
           manifest="docs/qualified-releases/$VERSION.json"
           [ -f "$manifest" ]
           source=$(jq -r .source "$manifest")
@@ -685,7 +692,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Verify publication source and frozen qualification
