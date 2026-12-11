@@ -1,0 +1,209 @@
+---
+title: "Why Micropod on Mac: one native Apple Silicon engine for Docker, Kubernetes, Linux VMs, and AI sandboxes"
+date: "2026-12-11"
+reading: "11 min read"
+tags: [macos, apple-silicon, docker, kind, linux-vms, sandboxes, benchmarks, flamecharts]
+image: assets/why-micropod-on-mac-hero.webp
+description: "Why running Linux workloads on a Mac usually costs battery, disk space, and build speed — and how Micropod combines a rootless Rust Hypervisor.framework VMM, 259-check Docker API parity, fast kind/k3s clusters, 209 ms APFS-cloned Linux VMs, hardware-isolated sandboxes, and built-in eBPF/flamechart profiling into one quiet macOS runtime."
+standfirst: "Most Mac developers end up juggling Docker Desktop or OrbStack for containers, another tool for local Kubernetes, Lima or UTM for Linux VMs, and ad-hoc wrappers for AI coding agents — while losing battery to idle wakeups and minutes to cold caches. Here is how Micropod collapses all four workloads onto one native Apple Silicon Hypervisor.framework engine, backed by measured benchmarks and live flamecharts."
+---
+
+<StatGrid
+  title="Measured on Apple Silicon (Gamma: Apple M5 Max, 128 GiB, macOS 26.5.1)"
+  items={[
+    { value: "0.30% CPU", label: "Quiet idle VM overhead (27.5 wakeups/s, 115.7 MiB RAM, Spotlight & Time Machine silent)" },
+    { value: "3.99x faster", label: "Full Go + npm + Postgres CI edit pass vs OrbStack (5.65 s vs 22.55 s via caches.ext4)" },
+    { value: "13.2 s / 0.58 s", label: "micropod kind k3s Ready & 64 MiB zero-vsock image load (stock kind: 7.26 s create / 23.1 s Ready)" },
+    { value: "13.8 ms", label: "Warm micropod vm exec over hybrid try_lock() vsock TX (209 ms create, 25.5 ms APFS CoW snapshot)" },
+  ]}
+/>
+
+## The everyday Mac container tax
+
+If you write backend services, infrastructure code, or full-stack web apps on Apple Silicon, Linux is still your target environment. On macOS, bridging that gap usually accumulates four quiet taxes over a normal work week:
+
+1. **Battery and thermal tax when nothing is running.** Many Linux VM runtimes poll devices on 5–20 ms timers, waking macOS hundreds of times per second even when every container is idle. Add Spotlight (`mds_stores`) indexing gigabytes of VM disk images and `fseventsd` churning over bind mounts, and a laptop warms up while sitting at a shell prompt.
+2. **File-mount and cache tax on every edit.** Mounting a Go monorepo or `node_modules` tree across a slow shared filesystem turns `go test`, `npm ci`, and Testcontainers database initialization into coffee breaks. Worse, ephemeral containers throw away compiler, linter, and package caches between runs unless you wire up brittle volume hacks for every language.
+3. **Tool sprawl across four separate silos.** Containers live in Docker Desktop or OrbStack. Local Kubernetes lives in `kind` or a separate cluster VM. General-purpose Linux environments live in Lima, Colima, or UTM. And untrusted AI agent runs either execute directly on your macOS host (risky) or pay heavy VM startup overhead per command.
+4. **Black-box troubleshooting.** When a build stalls or disk usage explodes to 80 GiB, most desktop container tools offer a spinning icon and a "Reset to factory defaults" button instead of telling you whether host disk `fsync`, guest I/O pressure, virtio lock contention, or an unpruned cache is actually responsible.
+
+Micropod was engineered from scratch for **Apple Silicon macOS (`Hypervisor.framework` + APFS)** to eliminate those four taxes together — replacing a pile of overlapping runtimes with one rootless, inspectable Rust VMM and Swift host stack.
+
+## One native Apple Silicon engine, four daily workloads
+
+Instead of wrapping third-party hypervisors or bundling Docker Inc. proprietary binaries, Micropod drives Apple's `Hypervisor.framework` directly from its own Rust VMM (`micropod-vmm`), paired with a custom `aarch64` Linux `7.3.5` guest kernel (16 KiB pages matching Apple Silicon's native page size) and a single signed macOS app/CLI.
+
+<Flow
+  title="One Rust Hypervisor.framework VMM serving four Mac developer workflows"
+  lanes={[
+    { steps: ["docker / compose / buildx / Testcontainers", "DockerUnixSocketPool + Hybrid Vsock TX", "Shared HVF VM (259-check Engine + BuildKit v0.34.1)", "caches.ext4 + depproxy"], accent: 2 },
+    { steps: ["micropod kind / stock kind v0.32", "Zero-vsock single-export image fanout", "Multi-node k3s or kindest/node", "0.58–0.73 s 64 MiB load"], accent: 1 },
+    { steps: ["micropod vm / micropod sandbox", "APFS clonefile(2) + inline mp.spec_b64", "209 ms persistent VM or 172 ms micro-VM", "13.8 ms vm exec · 25.5 ms snapshot"], accent: 1 },
+  ]}
+/>
+
+### 1. Drop-in Docker, Compose v2, BuildKit, and Testcontainers — with zero Docker Inc. binaries
+
+Micropod ships `micropod-docker` (alongside embedded BuildKit `v0.34.1` over `/grpc` + `/session`) inside the signed app and headless install. Existing scripts, `docker compose up -d --wait`, `docker buildx`, and Testcontainers + Ryuk work straight off `docker.sock` without installing Docker Desktop or Homebrew plugins.
+
+In our December 11 conformance and engine pass (`17dbaf64d`), we widened API negotiation to `v1.41`–`v1.49` and expanded our live Docker API conformance sweep (`scripts/gates/docker-api/sweep.sh`) from **241** to **259 passing checks** — adding wildcard `0.0.0.0` port mapping parity (critical for stock `kind` `extraPortMappings`), `GET /containers/{id}/json?size=1`, `Path`/`Args`/`State.Pid`, default bridge gateway fields, individual `--cap-drop`, `--pids-limit=-1`, safe per-netns `--sysctl`s (`ip_unprivileged_port_start`, `somaxconn`, `ping_group_range`, TCP keepalives), `--log-driver none`, opaque overlay dir detection in `docker diff`, pause-aware healthchecks, and a 2,048-entry event ring with `network`, `volume`, and `image` filtering — while cutting total sweep runtime **-33.5%** (`99.12 s` down to **`65.92 s`**).
+
+At the same time, eliminating `ctr` subprocess spawning from `docker save` (streaming directly from local containerd blobs with a 256 KiB buffer) and pooling host Unix keep-alive connections cut 64 MiB `docker save` **5.5x** (`487.7 ms` down to **`88.4 ms`**, **~724 MiB/s**) and 32 MiB `docker cp` out **1.45x** (`56.2 ms` down to **`38.8 ms`**, **~824 MiB/s**).
+
+### 2. Local Kubernetes that feels instant (`micropod kind` and stock `kind v0.32`)
+
+Whether your team standardizes on stock `kind` YAML configs or wants the fastest local k3s cluster possible, Micropod accelerates both:
+
+- **`micropod kind` (HVF k3s driver):** parses standard `kind.x-k8s.io/v1alpha4` configs (including `extraPortMappings`, `hostPort: 0`, `extraMounts`, `nodes[].labels`, `kubeadmConfigPatches` node labels, `containerdConfigPatches` registry mirrors, `disableDefaultCNI`, `--retain`, `export kubeconfig --internal`, `export logs`, and `get nodes -A`). By preloading `pause` on every node, overlapping worker container boot with control-plane apiserver startup, polling `/proc/net/tcp*` (`:192B`) instead of forking 70 MiB `k3s` binaries during readiness checks, mounting `tmpfs` over `/var/log` and `/var/lib/cni`, and fanning out a single in-guest OCI export concurrently to all nodes (`POST /micropod/containers/import-image`), a **1-node cluster reaches Ready in `13.21 s`** (`0.58 s` 64 MiB image load, `0.14 s` delete) and a **3-node cluster reaches all-Ready in `15.17 s`** (`0.73 s` 64 MiB fanout load across all 3 nodes, `0.28 s` parallel delete) — while idling at just `8.8%` of one CPU core and `409 MiB` RSS.
+- **Stock `kind v0.32` (`kindest/node:v1.36.1`):** runs unmodified against Micropod's Docker API with **`7.26 s` create** (`-24.1%` vs `9.57 s` baseline), **`23.11 s` Ready** (`-10.0%` vs `25.67 s`, ahead of Docker Desktop `25.8 s`, Colima `26.7 s`, and OrbStack `29.9 s`), **`0.90 s` stock `kind load`** (or **`0.38 s`** via `micropod kind load`), zero extra steps inside CI jobs, and strict neighbour container isolation (`0/2` leaked visibility to other jobs on the same machine).
+
+### 3. Persistent APFS-backed Linux VMs (`micropod vm`) that clone in 25 ms
+
+Need a full Debian or Ubuntu Linux environment for kernel tooling, system packages, cross-compilation, or stateful testing? `micropod vm` boots real persistent Linux VMs directly on `micropod-vmm` backed by sparse APFS-cloned ext4 disks, with ARM PL031 real-time clocks, device-tree `rng-seed` entropy, and working `PSCI_CPU_OFF` vCPU hotplug.
+
+On our December 11 strictly interleaved A/B benchmark (4 vCPU, 2 GiB Debian VM, median of 3 rounds against `v0.22.0`), combining in-process stage1-to-stage2 guest init, inline `mp.spec_b64` kernel command-line specs (skipping a Virtio-FS spec mount), zero-spawn `framePing`/`framePong` readiness probes, and a hybrid `try_lock()` vsock TX fast path cut:
+
+- **`vm create`**: `329.6 ms` → **`209.1 ms`** (**-36.6%**)
+- **`vm exec -- /bin/echo hi`**: `23.3 ms` → **`13.8 ms`** on the same release CLI (**-40.8%**)
+- **`vm snapshot` (APFS `clonefile(2)`)**: `47.2 ms` → **`25.5 ms`** (**-46.0%**)
+- **`vm clone` (independent writable CoW VM)**: `255.8 ms` → **`186.1 ms`** (**-27.2%**)
+
+You can snapshot a clean Linux environment in 25 milliseconds, experiment recklessly in a cloned VM, and delete it without touching your Mac's filesystem.
+
+### 4. Hardware-isolated ephemeral sandboxes (`micropod sandbox`) for CI and AI agents
+
+When an AI coding agent runs `npm install`, executes generated Python, or runs untrusted test scripts, containers alone share the host engine kernel; running directly on macOS exposes `~/.ssh`, Keychain, and your home directory. `micropod sandbox run` boots a disposable, air-gapped micro-VM on `Hypervisor.framework` from any OCI image with `--disk-ephemeral` (skipping host `fsync` barriers on throwaway APFS clones), `--no-balloon`, and clean `waitVsockPeerEOF` poweroff (verified **30/30 consecutive runs, 0 failures**).
+
+On a quiet Apple M5 Max, ephemeral HVF sandboxes complete in **`171.7 ms`** (**2.03x faster** than Apple's own `Virtualization.framework` at `348.3 ms`), with `3.0 ms` teardown. Combined with Micropod's **84-tool STDIO MCP server (`micropod-mcp`)** and installable agent skills (`npx skills add castlemilk/micropod`), Claude Code, Cursor, Codex, and Antigravity can safely build, test, inspect logs, and execute untrusted code inside real Linux micro-VMs.
+
+## Keeping a Mac quiet, cool, and lean
+
+Raw peak speed means little if your MacBook loses two hours of battery life or fills its internal SSD with bloated disk images. Micropod treats macOS host ergonomics as a first-class engineering budget:
+
+<MetricRings
+  title="Mac host efficiency gains built into Micropod's HVF stack"
+  subtitle="Inner Cobalt arc shows remaining cost relative to the 100% baseline ring; hover any gauge for exact before/after figures."
+  footer="Idle VM metrics from Dec 10 paired A/B (4 vCPU, 1 GiB, v0.20.0 vs HVF optimizations); APFS sparse unpack from Dec 11 (2 GiB ext4 with 64 MiB populated); fanout I/O PSI from Dec 11 (17dbaf64d vs 3327716f9)."
+  items={[
+    { label: "Idle wakeups / s", before: 423.5, after: 27.5, beforeLabel: "423.5/s", afterLabel: "27.5/s", delta: "15.4x", deltaSub: "lower", detail: "Event-driven kqueue + GIC SPI deduplication + EVENT_IDX drops idle wakeups to the guest NO_HZ_IDLE floor" },
+    { label: "Quiet idle CPU", before: 0.805, after: 0.299, beforeLabel: "0.805%", afterLabel: "0.299%", delta: "2.69x", deltaSub: "lower", detail: "4 vCPU Linux 7.3.5 VM idling in WFI (115.7 MiB host RAM via zero-copy mmap kernel load)" },
+    { label: "APFS disk unpack", before: 2049.0, after: 64.1, beforeLabel: "2,049 MiB", afterLabel: "64.1 MiB", delta: "-96.9%", deltaSub: "5.27x faster", detail: "Sparse zstd unpack punches APFS zero holes instead of allocating 2 GiB of literal zeros" },
+    { label: "Fanout I/O stall", before: 443.6, after: 40.9, beforeLabel: "443.6 ms", afterLabel: "40.9 ms", delta: "-90.8%", deltaSub: "10.9x less", detail: "Guest Linux PSI io_full during 6-way 24-container run --rm fanout (vda writeAvgMs: 1.54 -> 0.37 ms)" },
+  ]}
+/>
+
+- **Spotlight & Time Machine silence (`StorageExclusion`):** Every machine directory and ext4 image is automatically stamped with `isExcludedFromBackup`, `.metadata_never_index`, and `.noindex`, so `mds_stores` and Time Machine never churn over container storage.
+- **Automatic disk reclaim (`FITRIM` + `F_PUNCHHOLE`):** Deleted layers and pruned caches punch holes directly back to APFS instead of leaving a permanently swollen `.ext4` file.
+- **Zero `fseventsd` storms:** Host file watches skip noisy `$HOME` system subtrees, filter `.DS_Store` churn before acquiring mount locks, and leave `mac-home` FSEvent watching off by default unless opted in.
+- **External APFS drive relocation:** Running low on internal SSD? `micropod storage move` relocates images, caches, and VM disks cleanly onto an external Thunderbolt APFS volume.
+
+## Where minutes turn into seconds in real Mac workflows
+
+Across real developer loops — editing Go and TypeScript code over Virtio-FS, spinning up Testcontainers Postgres databases, running parallel container bursts, and loading images into local Kubernetes — the gains compound across storage, networking, and caching:
+
+<BarChart
+  title="Day-to-day Mac developer workloads: Micropod vs OrbStack & Dec 11 engine gains"
+  subtitle="Lower is better (time in seconds or milliseconds as labeled). Hover any bar for exact figures and provenance."
+  footer="OrbStack 2.2.5 comparisons on Gamma (Apple M5 Max); Dec 11 engine & kind A/B comparing 3327716f9 vs 17dbaf64d on isolated 8 vCPU / 16 GiB HVF machines."
+  unit="s"
+  orientation="horizontal"
+  higherIsBetter={false}
+  series={[
+    { key: "mp", label: "Micropod (17dbaf64d)" },
+    { key: "ref", label: "OrbStack 2.2.5 / Prior Baseline" },
+  ]}
+  data={[
+    { label: "Full CI edit pass (Go+npm+PG)", mp: 5.65, ref: 22.55, badge: "3.99x", sub: "vs OrbStack 2.2.5" },
+    { label: "Testcontainers Postgres+Ryuk", mp: 0.86, ref: 2.78, badge: "3.22x", sub: "vs OrbStack 2.2.5" },
+    { label: "32 concurrent Go CI jobs", mp: 5.97, ref: 9.42, badge: "1.58x", sub: "vs OrbStack 2.2.5" },
+    { label: "24x docker run --rm fanout", mp: 0.59, ref: 2.64, badge: "4.51x", sub: "vs 3327716f9 (profiled)" },
+    { label: "docker save 64 MiB image", mp: 0.088, ref: 0.488, badge: "5.5x", sub: "vs 3327716f9 (~724 MiB/s)" },
+    { label: "micropod kind 3-node Ready", mp: 15.17, ref: 17.16, badge: "-11.6%", sub: "vs 3327716f9 (0.73 s load)" },
+    { label: "Stock kind v0.32 1-node Ready", mp: 23.11, ref: 29.90, badge: "-22.7%", sub: "vs OrbStack 2.2.5 (25.7 s prior)" },
+  ]}
+/>
+
+Why does a full Go + npm + Postgres edit pass drop from **`22.55 s` to `5.65 s` (3.99x faster)**? Three pieces reinforce each other:
+
+1. **Persistent 15-ecosystem `caches.ext4` + built-in `depproxy`:** Go build/module caches, `golangci-lint`, npm, pnpm, Cargo, pip, uv, Maven, Gradle, and BuildKit layers live on a crash-safe, inode-aware ext4 cache disk that survives OS upgrades and container churn. The built-in `depproxy` Go/npm proxy serves packages straight from `caches.ext4` with single-flight deduplication so parallel builds never double-download or double-store dependencies.
+2. **Fast, coherent Virtio-FS (`6.98 µs` warm `readdir`, 11.1x faster than OrbStack):** Host editor saves are immediately visible inside Linux containers via `kqueue` invalidation, with `30.6k files/s` 4-worker walks and zero stale-read surprises.
+3. **71.5 Gbps (`8,527 MiB/s`) bidirectional `eth0` and 11.4 GiB/s published TCP:** Pulling large artifacts, hammering local Postgres or Redis over `localhost`, or running multi-service Compose stacks never bottlenecks on user-space virtual networking.
+
+<DataTable
+  title="December 11 engine, conformance, kind, and persistent VM scorecard (Gamma, Apple M5 Max)"
+  columns={["Workload", "Before (3327716f9 / v0.22.0)", "After (17dbaf64d)", "Improvement"]}
+  align={["left", "right", "right", "right"]}
+  rows={[
+    ["Shared HVF machine cold boot (8 vCPU / 16 GiB)", "1,707.1 ms", "1,389.0 ms", "-18.6%"],
+    ["docker save (64 MiB image)", "487.7 ms", "88.4 ms", "5.5x faster (~724 MiB/s)"],
+    ["docker cp out / in (32 MiB)", "56.2 / 105.8 ms", "38.8 / 97.3 ms", "1.45x / 1.09x faster"],
+    ["24x docker run --rm (6-way fanout, profiled)", "2,640.9 ms", "585.3 ms", "4.51x faster"],
+    ["40x docker exec (4-way fanout, profiled)", "366.3 ms", "214.5–252.7 ms", "1.45x–1.71x faster"],
+    ["Docker API conformance sweep (sweep.sh)", "99.12 s (241 pass)", "65.92 s (259 pass)", "-33.5% wall · +18 checks"],
+    ["micropod kind 1-node load (64 MiB) / delete", "1.22 s / 0.20 s", "0.58 s / 0.14 s", "2.10x / 1.43x faster"],
+    ["micropod kind 3-node create / load / delete", "17.16 / 0.83 / 0.43 s", "15.17 / 0.73 / 0.28 s", "-11.6% / -12.0% / -34.9%"],
+    ["Stock kind v0.32 1-node create / Ready / load", "9.57 / 25.67 / 1.04 s", "7.26 / 23.11 / 0.90 s", "-24.1% / -10.0% / -13.5%"],
+    ["micropod vm create (interleaved, 4 vCPU / 2 GiB)", "329.6 ms", "209.1 ms", "-36.6%"],
+    ["micropod vm exec (interleaved, same release CLI)", "23.3 ms", "13.8 ms", "-40.8%"],
+    ["micropod vm snapshot / clone (APFS CoW)", "47.2 / 255.8 ms", "25.5 / 186.1 ms", "-46.0% / -27.2%"],
+  ]}
+/>
+
+## Built-in flamecharts, eBPF, and PSI — so you never fly blind
+
+Most container runtimes treat the boundary between macOS and Linux as an opaque black box. Micropod ships full-stack observability right in the CLI and native SwiftUI app:
+
+- **Host VMM CPU flamecharts** (`micropod telemetry flamegraph --target vmm` or `--vm <name>`) with symbolicated Rust frames via `/usr/bin/sample`.
+- **Guest container engine Go `pprof`** (`--target runner` or `--target containerd`).
+- **11 lock-free per-CPU eBPF kernel raw tracepoints + Linux PSI** (`sched_switch`, `block_rq_issue`, `ext4_sync_file_enter`, `tcp_retransmit_skb`, memory reclaim, and CPU/IO/memory pressure stalls).
+
+That instrumentation is exactly how we delivered the December 11 4.51x parallel fanout speedup. Look at the live before/after VMM flamechart from our 24-container parallel `docker run --rm` storm — toggling between **Baseline** (`8,048` active samples) and **Optimized** (`4,048` active samples, **-49.7% CPU**) shows `vmm-blk-io` `fsync` samples collapsing **-97.9%** (`1,221 → 26`) and `__psynch_mutexwait` dropping from `196` straight to **`0`**:
+
+<FlameChart
+  title="Interactive FlameChart: 6-way 24-container docker run --rm fanout (Rust VMM)"
+  subtitle="Switch between Baseline (3327716f9) and Optimized (17dbaf64d), toggle Proportional CPU scale, or search for fsync, vmm-blk-io, or mutex."
+  footer="Captured via macOS /usr/bin/sample (4 s @ 1 ms) on Gamma during 6-way 24-container fanout. VMM active samples fell 49.7% (8,048 to 4,048); wall time fell 4.51x (2,640.9 ms to 585.3 ms)."
+  defaultIndex={0}
+  searchPlaceholder="Try: fsync, vmm-blk-io, hv_trap, mutex..."
+  profiles={[
+    { id: "base", label: "Baseline (3327716f9)", dataset: "baseline_fanout_vmm", badge: "2,641 ms · 1,221 fsync", badgeTone: "warn", metric: "8,048 active VMM samples" },
+    { id: "opt", label: "Optimized (17dbaf64d)", dataset: "optimized_fanout_vmm", badge: "585 ms · 4.51x faster", badgeTone: "win", metric: "4,048 samples (-49.7% CPU, 0 mutexwait)" },
+  ]}
+/>
+
+Even better, profiling caught two subtle bugs before they ever shipped:
+
+1. **Hybrid `try_lock()` vsock TX:** Making guest TX kicks purely asynchronous eliminated mutex contention during bulk streaming, but added `+2.4 ms` of kqueue scheduling latency to single-stream `vm exec` under host load. Trying `inner.try_lock()` inline first and falling back to lock-free async wakeup only when contended kept `__psynch_mutexwait` at **0** under fanout while slashing `vm exec` to **`13.8 ms`** (`-40.8%`).
+2. **Eliminating a latent sandbox `PoweroffOnExit` race:** Once in-process stage1-to-stage2 init made sandbox boot faster, calling `sendto(0)` after `shutdown(SHUT_WR)` returned `EPIPE` immediately and could trigger `PSCI_SYSTEM_OFF` before Linux's `virtio_vsock` workqueue flushed `frameExit`. Waiting cleanly on peer EOF (`waitVsockPeerEOF`) eliminated the race completely (**30/30** stress passes, backed by `TestWaitVsockPeerEOFAfterLocalShutWR`).
+
+## Honest tradeoffs
+
+We publish caveats alongside wins on the [benchmarks page](/micropod/benchmarks/):
+
+- **Apple Silicon + macOS 26+ only:** Micropod targets modern Apple Silicon `Hypervisor.framework` and APFS primitives directly rather than supporting Intel Macs or older macOS releases.
+- **`linux/amd64` runs under QEMU user-mode emulation:** Native `linux/arm64` workloads run at full bare-metal speed; foreign `linux/amd64` containers run via QEMU rather than Rosetta, which is slower on CPU-heavy x86 compiles.
+- **Privileged containers are opt-in:** Stock `kind` and `docker:dind` require opting in with `--privileged host` (disabled by default for multi-tenant CI safety).
+- **Sandbox VZ fallback for MITM egress:** `micropod sandbox run` defaults to the fast HVF backend and automatically falls back to Apple `Virtualization.framework` when VZ-only flags (`--rootless-docker`, `--allow-host` TLS MITM, `--secret`, `-p`) are requested.
+
+## Getting started on your Mac in 60 seconds
+
+Install the signed macOS app and CLI (or headless binary for a Mac mini CI rig), bootstrap the HVF machine once, and keep using your normal commands:
+
+```bash
+# 1. Install (Ed25519-verified shell installer or Homebrew Cask)
+curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash
+# or: brew tap castlemilk/micropod https://github.com/castlemilk/micropod && brew install --cask castlemilk/micropod/micropod
+
+# 2. Bootstrap the HVF engine and wire up `docker`, `buildx`, and `compose`
+micropod setup --docker --use --autostart
+
+# 3. Run all four workloads on one quiet Apple Silicon engine
+docker compose up -d --wait
+micropod kind create cluster --name dev --nodes 3
+micropod vm create linux-dev ubuntu:24.04 && micropod vm exec linux-dev -- uname -a
+micropod sandbox run python:3.13-slim -- python3 -c "print('isolated micro-VM')"
+```
+
+<Callout title="raw receipts & reproducibility" tone="note">
+Every December 11 measurement in this post — including raw JSON timings, differential flamecharts, eBPF counters, PSI deltas, and interleaved VM/sandbox rounds — is published in <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-11/conformance-kind-and-engine-perf.json">docs/benchmarks/2026-12-11/conformance-kind-and-engine-perf.json</a> and summarized in <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-11/conformance-kind-and-engine-perf.md">docs/benchmarks/2026-12-11/conformance-kind-and-engine-perf.md</a>.
+</Callout>

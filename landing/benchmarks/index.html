@@ -62,8 +62,8 @@
             <span class="expander-tag">M5 Max · 18 cores · 128 GB</span>
           </summary>
           <div class="expander-body">
-            <p>All runs were captured on Gamma (Apple M5 Max, 18 CPU cores, 128 GB unified memory, macOS 26.5.1) between 20 November and 10 December 2026 on named builds and commits (listed in each suite’s expander), in VMs whose sizing varies by suite.</p>
-            <p>Comparisons: OrbStack 2.2.5 (Docker 29.8.2), Apple Virtualization.framework (VZ), Micropod <code>v0.20.0</code> (<code>c6dbe1837</code>, for the December 10 VMM paired A/B), and for <code>kind</code>, Docker Desktop 4.101.0 and Colima 0.10.3.</p>
+            <p>All runs were captured on Gamma (Apple M5 Max, 18 CPU cores, 128 GB unified memory, macOS 26.5.1) between 20 November and 11 December 2026 on named builds and commits (listed in each suite’s expander), in VMs whose sizing varies by suite.</p>
+            <p>Comparisons: OrbStack 2.2.5 (Docker 29.8.2), Apple Virtualization.framework (VZ), Micropod <code>v0.20.0</code> (<code>c6dbe1837</code>), <code>v0.22.0</code> (<code>2edb8836caf1</code>), and <code>3327716f9</code> vs <code>17dbaf64d</code> (December 11 conformance, <code>kind</code>, and engine pass), plus Docker Desktop 4.101.0 and Colima 0.10.3 for <code>kind</code>.</p>
             <p>Most rows link directly to raw JSON/Markdown receipts in <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks" target="_blank" rel="noopener">docs/benchmarks</a>. Rows marked “reported, no published receipt” come from a repository doc or blog post without raw JSON checked in. Known regressions and tradeoffs are listed in the <a href="#caveats">regressions section</a> below.</p>
           </div>
         </details>
@@ -165,6 +165,113 @@
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-filter="scale">1,000-Pod Scale</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-filter="cache">Caches &amp; CI</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-filter="amd64">linux/amd64</button>
+        </div>
+
+        <!-- Suite 0: Dec 11 Engine, Conformance, kind & Linux VM Optimization Pass -->
+        <div class="bench-section" data-cat="vmm" style="margin-top: var(--space-xl)">
+          <div class="band-head" style="margin-bottom: var(--space-md)">
+            <h3>Dec 11 core engine, Docker conformance, <code>kind</code> &amp; <code>micropod vm</code> pass (<code>17dbaf64d</code>)</h3>
+            <p>Flamechart + eBPF/PSI-driven pass covering hybrid <code>try_lock()</code> vsock TX, in-process <code>docker save</code>, single-export multi-node <code>kind</code> image fanout, 259-check Docker API parity, and interleaved <code>micropod vm</code> A/B.</p>
+          </div>
+          <details class="expander expander--compact">
+            <summary>
+              <span class="expander-left">
+                <span class="expander-chev" aria-hidden="true">▸</span>
+                <span>Methodology, eBPF/PSI deltas &amp; raw JSON receipt</span>
+              </span>
+              <span class="expander-tag">11 Dec 2026 · JSON receipt</span>
+            </summary>
+            <div class="expander-body">
+              <p>Captured on Gamma (Apple M5 Max, 128 GB, macOS 26.5.1, Linux <code>7.3.5-micropod-cc</code>) on an isolated throwaway 8 vCPU / 16 GiB HVF machine comparing <code>3327716f9</code> against <code>17dbaf64d</code>, plus strictly interleaved 3-round persistent <code>micropod vm</code> A/B against <code>v0.22.0-2edb8836caf1</code> (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-11/conformance-kind-and-engine-perf.json" target="_blank" rel="noopener">JSON receipt</a> · <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-11/conformance-kind-and-engine-perf.md" target="_blank" rel="noopener">write-up</a> · <a href="../blog/why-micropod-on-mac/">blog post</a>).</p>
+              <p>Under simultaneous macOS <code>/usr/bin/sample</code>, guest Go <code>pprof</code>, and 11-probe per-CPU eBPF + PSI telemetry, 6-way 24-container fanout VMM samples fell <strong>−49.7%</strong> (8,048 to 4,048), VMM <code>fsync</code> fell <strong>−97.9%</strong> (1,221 to 26), VMM <code>__psynch_mutexwait</code> hit <strong>0</strong> (down from 196), guest <code>vda</code> write latency fell <strong>−75.7%</strong> (1.54 to 0.37 ms), and guest I/O PSI <code>io_full</code> dropped <strong>−83.2% to −90.8%</strong> (443.6 to 74.4 / 40.9 ms).</p>
+            </div>
+          </details>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Shared Engine, Conformance, kind &amp; Persistent VM</th>
+                  <th class="num">Baseline (3327716 / v0.22.0)</th>
+                  <th class="num">Optimized (17dbaf64d)</th>
+                  <th class="num">Delta</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Shared HVF machine cold boot (8 vCPU, 16 GiB)</td>
+                  <td class="num">1,707.1 ms</td>
+                  <td class="num win">1,389.0 ms</td>
+                  <td class="num win">−18.6%</td>
+                </tr>
+                <tr>
+                  <td><code>docker save</code> 64 MiB image (in-process local blobs)</td>
+                  <td class="num">487.7 ms (732.7 ms pprof)</td>
+                  <td class="num win">88.4 ms (135.3 ms pprof)</td>
+                  <td class="num win">5.5× faster (~724 MiB/s)</td>
+                </tr>
+                <tr>
+                  <td><code>docker cp</code> out / in (32 MiB tarball)</td>
+                  <td class="num">56.2 ms / 105.8 ms</td>
+                  <td class="num win">38.8 ms / 97.3 ms</td>
+                  <td class="num win">1.45× / 1.09× faster</td>
+                </tr>
+                <tr>
+                  <td>24× <code>docker run --rm</code> (6-way fanout, triple-profiled)</td>
+                  <td class="num">2,640.9 ms</td>
+                  <td class="num win">585.3 ms</td>
+                  <td class="num win">4.51× faster</td>
+                </tr>
+                <tr>
+                  <td>40× <code>docker exec</code> (4-way fanout, triple-profiled)</td>
+                  <td class="num">366.3 ms</td>
+                  <td class="num win">214.5–252.7 ms</td>
+                  <td class="num win">1.45×–1.71× faster</td>
+                </tr>
+                <tr>
+                  <td>Docker API conformance sweep (<code>sweep.sh</code>)</td>
+                  <td class="num">99.12 s (241 pass)</td>
+                  <td class="num win">65.92 s (259 pass)</td>
+                  <td class="num win">−33.5% wall · +18 checks</td>
+                </tr>
+                <tr>
+                  <td><code>micropod kind</code> 1-node load (64 MiB) / delete</td>
+                  <td class="num">1.22 s / 0.20 s</td>
+                  <td class="num win">0.58 s / 0.14 s</td>
+                  <td class="num win">2.10× / 1.43× faster</td>
+                </tr>
+                <tr>
+                  <td><code>micropod kind</code> 3-node create / load 64 MiB / delete</td>
+                  <td class="num">17.16 s / 0.83 s / 0.43 s</td>
+                  <td class="num win">15.17 s / 0.73 s / 0.28 s</td>
+                  <td class="num win">−11.6% / −12.0% / −34.9%</td>
+                </tr>
+                <tr>
+                  <td>Stock <code>kind v0.32</code> 1-node create / Ready / load 64 MiB</td>
+                  <td class="num">9.57 s / 25.67 s / 1.04 s</td>
+                  <td class="num win">7.26 s / 23.11 s / 0.90 s</td>
+                  <td class="num win">−24.1% / −10.0% / −13.5%</td>
+                </tr>
+                <tr>
+                  <td><code>micropod vm create</code> (interleaved 3× median, 4 vCPU / 2 GiB)</td>
+                  <td class="num">329.6 ms</td>
+                  <td class="num win">209.1 ms (252.4 ms same CLI)</td>
+                  <td class="num win">−36.6%</td>
+                </tr>
+                <tr>
+                  <td><code>micropod vm exec</code> (interleaved 11× median, same release CLI)</td>
+                  <td class="num">23.3 ms</td>
+                  <td class="num win">13.8 ms (18.7 ms debug CLI)</td>
+                  <td class="num win">−40.8%</td>
+                </tr>
+                <tr>
+                  <td><code>micropod vm snapshot</code> / <code>clone</code> (interleaved 3× median)</td>
+                  <td class="num">47.2 ms / 255.8 ms</td>
+                  <td class="num win">25.5 ms / 186.1 ms</td>
+                  <td class="num win">−46.0% / −27.2%</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <!-- Suite 1: HVF VMM & Linux VMs -->
@@ -1449,19 +1556,19 @@
           items: [
             {
               label: "micropod kind",
-              sub: "k3s (c50af68)",
+              sub: "k3s (c50af68 / 17dbaf6)",
               val: 12.72,
-              text: "12.7 s",
+              text: "12.7–13.2 s",
               tone: "win",
-              note: "8.8% idle CPU, 409 MiB RSS, 0.16 s delete, 0.83 s zero-vsock image load",
+              note: "8.8% idle CPU, 409 MiB RSS, 0.14 s delete, 0.58 s 64 MiB zero-vsock image load; 3-node Ready 15.2 s",
             },
             {
               label: "Micropod",
-              sub: "stock kind",
-              val: 25.2,
-              text: "25.2 s",
+              sub: "stock kind (17dbaf6)",
+              val: 23.11,
+              text: "23.1 s",
               tone: "win",
-              note: "Ahead of OrbStack 11/11 rounds; 0/2 neighbour container visibility",
+              note: "7.26 s create, 23.11 s Ready (17dbaf64d); 0/2 neighbour container visibility",
             },
             {
               label: "Docker Desktop",
