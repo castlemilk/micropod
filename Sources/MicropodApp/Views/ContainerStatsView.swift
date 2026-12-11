@@ -40,9 +40,18 @@ struct ContainerStatsView: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                HStack {
+                HStack(spacing: 8) {
                     Spacer()
                     ChartTimeWindowPicker(window: $window)
+                    Button {
+                        DocsLinks.open(DocsLinks.uiTroubleshooting)
+                    } label: {
+                        Label("Troubleshoot", systemImage: "questionmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .foregroundStyle(Tokens.Palette.secondary)
+                    .help("Open metrics & troubleshooting guide")
                 }
                 if let stats {
                     LazyVGrid(
@@ -79,6 +88,16 @@ struct ContainerStatsView: View {
                 PanelCard(title: "CPU %", icon: "cpu") {
                     Chart {
                         ForEach(chartSamples, id: \.timestamp) { point in
+                            AreaMark(
+                                x: .value("Time", point.timestamp),
+                                y: .value("CPU %", point.cpu)
+                            )
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [Tokens.Chart.cpu.opacity(0.22), Tokens.Chart.cpu.opacity(0.02)],
+                                    startPoint: .top, endPoint: .bottom)
+                            )
+                            .interpolationMethod(.catmullRom)
                             LineMark(
                                 x: .value("Time", point.timestamp),
                                 y: .value("CPU %", point.cpu)
@@ -94,6 +113,16 @@ struct ContainerStatsView: View {
                 PanelCard(title: "Memory", icon: "memory") {
                     Chart {
                         ForEach(chartSamples, id: \.timestamp) { point in
+                            AreaMark(
+                                x: .value("Time", point.timestamp),
+                                y: .value("Memory", Double(point.memoryBytes) / 1_048_576)
+                            )
+                            .foregroundStyle(
+                                LinearGradient(
+                                    colors: [Tokens.Chart.memory.opacity(0.22), Tokens.Chart.memory.opacity(0.02)],
+                                    startPoint: .top, endPoint: .bottom)
+                            )
+                            .interpolationMethod(.catmullRom)
                             LineMark(
                                 x: .value("Time", point.timestamp),
                                 y: .value("Memory", Double(point.memoryBytes) / 1_048_576)

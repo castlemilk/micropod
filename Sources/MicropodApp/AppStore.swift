@@ -351,6 +351,11 @@ final class AppStore {
         statsByID = Dictionary(snapshot.containers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         diskBytesByID = diskBytes
     }
+
+    /// Test/preview seam: seed the rolling dashboard resource chart history.
+    func applyForPreview(statsHistory samples: [ResourceSample]) {
+        statsHistory = samples
+    }
     /// id → allocated rootfs bytes for running containers (native backend
     /// only; absent under the CLI backend). Refreshed at most every
     /// `diskUsageInterval` while a surface is visible — each id is a runtime

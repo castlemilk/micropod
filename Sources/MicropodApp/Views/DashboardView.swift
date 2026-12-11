@@ -208,7 +208,42 @@ struct DashboardView: View {
                         .font(Tokens.Typography.metadata)
                         .foregroundStyle(Tokens.Palette.warning)
                         .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Troubleshoot ↗") { DocsLinks.open(DocsLinks.uiTroubleshooting) }
+                        .buttonStyle(.link)
+                        .font(Tokens.Typography.metadata)
                 }
+            }
+
+            Divider()
+            HStack(spacing: Tokens.Spacing.md) {
+                if store.showsRigPanel {
+                    Button {
+                        store.activeTab = .rig
+                    } label: {
+                        Label("Live Rig Metrics", systemImage: "waveform.path.ecg")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("micropod doctor && micropod telemetry issues", forType: .string)
+                } label: {
+                    Label("Copy Doctor Command", systemImage: "stethoscope")
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Copy `micropod doctor && micropod telemetry issues` to the clipboard")
+                Spacer(minLength: 4)
+                Button {
+                    DocsLinks.open(DocsLinks.uiTroubleshooting)
+                } label: {
+                    Label("Troubleshooting Docs", systemImage: "questionmark.circle")
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .foregroundStyle(Tokens.Palette.secondary)
             }
         }
     }
@@ -541,7 +576,27 @@ struct DashboardView: View {
                         Text(String(localized: "Live Resources")).font(Tokens.Typography.section)
                     }
                     Spacer()
+                    if let hovered = hoveredSample(
+                        in: resourceWindow.needsStore ? storedSamples : store.statsHistory.within(resourceWindow))
+                    {
+                        Text(
+                            "\(hovered.timestamp.formatted(date: .omitted, time: .standard)) · CPU \(String(format: "%.1f%%", hovered.cpuPercent)) · RAM \(ByteFormat.string(hovered.memoryUsedBytes))"
+                        )
+                        .font(Tokens.Typography.micro.monospacedDigit())
+                        .foregroundStyle(Tokens.Palette.accentText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Tokens.Palette.accent.opacity(0.12), in: Capsule())
+                    }
                     ChartTimeWindowPicker(window: $resourceWindow)
+                    Button {
+                        DocsLinks.open(DocsLinks.uiTroubleshooting)
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(Tokens.Palette.secondary)
+                    .help("How to read live CPU, memory, and PSI metrics")
                 }
                 chartBody
                     .task(id: ResourceHistoryRequest(window: resourceWindow, visible: store.mainWindowVisible)) {
@@ -619,6 +674,16 @@ struct DashboardView: View {
                 }
                 Chart {
                     ForEach(chartSamples, id: \.timestamp) { sample in
+                        AreaMark(
+                            x: .value("Time", sample.timestamp),
+                            y: .value("CPU %", sample.cpuPercent)
+                        )
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [Tokens.Chart.cpu.opacity(0.22), Tokens.Chart.cpu.opacity(0.02)],
+                                startPoint: .top, endPoint: .bottom)
+                        )
+                        .interpolationMethod(.catmullRom)
                         LineMark(
                             x: .value("Time", sample.timestamp),
                             y: .value("CPU %", sample.cpuPercent)
@@ -627,16 +692,27 @@ struct DashboardView: View {
                         .interpolationMethod(.catmullRom)
                         .lineStyle(StrokeStyle(lineWidth: 1.5))
                     }
+                    if let hoverTime = resourceHoverTime {
+                        RuleMark(x: .value("Inspect", hoverTime))
+                            .foregroundStyle(Tokens.Palette.tertiary)
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    }
                 }
+                .chartXSelection(value: $resourceHoverTime)
                 .chartYScale(domain: 0...max(100, (chartSamples.lazy.map(\.cpuPercent).max() ?? 0) + 10))
-                .frame(height: 80)
+                .frame(height: 84)
                 Chart {
                     ForEach(chartSamples, id: \.timestamp) { sample in
                         AreaMark(
                             x: .value("Time", sample.timestamp),
                             y: .value("Memory", Double(sample.memoryUsedBytes))
                         )
-                        .foregroundStyle(Tokens.Chart.memory.opacity(0.18))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [Tokens.Chart.memory.opacity(0.22), Tokens.Chart.memory.opacity(0.02)],
+                                startPoint: .top, endPoint: .bottom)
+                        )
+                        .interpolationMethod(.catmullRom)
                         LineMark(
                             x: .value("Time", sample.timestamp),
                             y: .value("Memory", Double(sample.memoryUsedBytes))
@@ -645,7 +721,13 @@ struct DashboardView: View {
                         .interpolationMethod(.catmullRom)
                         .lineStyle(StrokeStyle(lineWidth: 1.5))
                     }
+                    if let hoverTime = resourceHoverTime {
+                        RuleMark(x: .value("Inspect", hoverTime))
+                            .foregroundStyle(Tokens.Palette.tertiary)
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    }
                 }
+                .chartXSelection(value: $resourceHoverTime)
                 .chartYAxis {
                     AxisMarks(position: .leading) { value in
                         AxisGridLine()
@@ -656,12 +738,20 @@ struct DashboardView: View {
                         }
                     }
                 }
-                .frame(height: 80)
+                .frame(height: 84)
             }
         }
     }
 
     @State private var resourceWindow: ChartTimeWindow = .fifteenMinutes
+    @State private var resourceHoverTime: Date?
+
+    private func hoveredSample(in samples: [ResourceSample]) -> ResourceSample? {
+        guard let target = resourceHoverTime, !samples.isEmpty else { return nil }
+        return samples.min {
+            abs($0.timestamp.timeIntervalSince(target)) < abs($1.timestamp.timeIntervalSince(target))
+        }
+    }
 
     private func spanText(_ samples: [ResourceSample]) -> String {
         guard let first = samples.first, let last = samples.last else { return "—" }
