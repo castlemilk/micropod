@@ -16,12 +16,16 @@ import (
 // tmpfs (Shmem), dirty pages, and dentries/inodes untouched while returning
 // gigabytes of idle host footprint to macOS.
 const (
-	idleReclaimArg             = "mp.idle_reclaim"
-	defaultIdleReclaimInterval = 60 * time.Second
+	idleReclaimArg = "mp.idle_reclaim"
+	// Keep warm Go/npm/golangci-lint file page cache resident between back-to-back
+	// CI jobs (< 5 min apart) while still releasing gigabytes of idle cache and
+	// slab dentries back to macOS once a VM is genuinely idle.
+	defaultIdleReclaimInterval = 5 * time.Minute
 	minIdleReclaimInterval     = 10 * time.Second
-	// Only reclaim when clean file cache exceeds 256 MiB so small working sets
-	// stay hot in RAM.
-	idleReclaimMinBytes = 256 << 20
+	// Only reclaim when clean file cache exceeds 256 MiB (or reclaimable slab
+	// dentries/inodes exceed 64 MiB) so small working sets stay hot in RAM.
+	idleReclaimMinBytes     = 256 << 20
+	idleReclaimSlabMinBytes = 64 << 20
 	// Stricter idle thresholds than fstrim so active workloads never lose cache.
 	reclaimBusyCPUs     = 0.25
 	reclaimIOStallShare = 0.02
@@ -45,10 +49,11 @@ func idleReclaimInterval(params map[string]string) (interval time.Duration, ok b
 	)
 }
 
-// parseReclaimableFileCacheBytes parses /proc/meminfo and returns an estimate
-// of clean reclaimable file page cache: (Buffers + Cached - Shmem - Dirty - Writeback).
-func parseReclaimableFileCacheBytes(meminfo []byte) uint64 {
-	var buffers, cached, shmem, dirty, writeback uint64
+// parseReclaimableMemory parses /proc/meminfo and returns clean reclaimable
+// file page cache (Buffers + Cached - Shmem - Dirty - Writeback) and
+// reclaimable kernel slab (SReclaimable: dentries and inodes).
+func parseReclaimableMemory(meminfo []byte) (fileCacheBytes, slabBytes uint64) {
+	var buffers, cached, shmem, dirty, writeback, sreclaimable uint64
 	for line := range bytes.Lines(meminfo) {
 		fields := strings.Fields(string(line))
 		if len(fields) < 2 {
@@ -70,12 +75,21 @@ func parseReclaimableFileCacheBytes(meminfo []byte) uint64 {
 			dirty = bytesVal
 		case "Writeback:":
 			writeback = bytesVal
+		case "SReclaimable:":
+			sreclaimable = bytesVal
 		}
 	}
 	total := buffers + cached
 	pinned := shmem + dirty + writeback
-	if total <= pinned {
-		return 0
+	if total > pinned {
+		fileCacheBytes = total - pinned
 	}
-	return total - pinned
+	return fileCacheBytes, sreclaimable
+}
+
+// parseReclaimableFileCacheBytes parses /proc/meminfo and returns an estimate
+// of clean reclaimable file page cache: (Buffers + Cached - Shmem - Dirty - Writeback).
+func parseReclaimableFileCacheBytes(meminfo []byte) uint64 {
+	fileCache, _ := parseReclaimableMemory(meminfo)
+	return fileCache
 }

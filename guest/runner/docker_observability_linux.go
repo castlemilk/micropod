@@ -422,6 +422,22 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 	m.mu.Unlock()
 }
 
+func (m *apiMetrics) recordCustomSpan(name string, start time.Time, dur time.Duration, ok bool, attrs map[string]string) {
+	m.mu.Lock()
+	m.ensureInitLocked()
+	seq := m.spanSeq.Add(1)
+	spanID := fmt.Sprintf("%016x", (seq*0x9e3779b97f4a7c15)|1)
+	m.appendSpanLocked(guestTraceSpan{
+		SpanID:      spanID,
+		Name:        name,
+		StartUnixNS: start.UnixNano(),
+		EndUnixNS:   start.Add(dur).UnixNano(),
+		StatusOK:    ok,
+		Attrs:       attrs,
+	})
+	m.mu.Unlock()
+}
+
 func (m *apiMetrics) appendSpanLocked(span guestTraceSpan) {
 	if len(m.spans) >= maxRecentTraceSpans {
 		copy(m.spans, m.spans[1:])

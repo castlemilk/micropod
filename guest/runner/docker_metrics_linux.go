@@ -419,6 +419,17 @@ func (m *dockerMetrics) snapshot() map[string]any {
 	for k, v := range m.cache.snapshot() {
 		out[k] = v
 	}
+	if builtinDepproxy != nil {
+		dp := builtinDepproxy.stats()
+		out["depproxy_requests"] = dp.Requests
+		out["depproxy_go_hits"] = dp.GoHits
+		out["depproxy_go_existing_cache_hits"] = dp.GoExistingHits
+		out["depproxy_go_misses"] = dp.GoMisses
+		out["depproxy_npm_hits"] = dp.NpmHits
+		out["depproxy_npm_existing_cache_hits"] = dp.NpmExistingHits
+		out["depproxy_npm_misses"] = dp.NpmMisses
+		out["depproxy_bytes_saved"] = dp.BytesServedCached
+	}
 	for k, v := range m.startBoost.snapshot() {
 		out[k] = v
 	}

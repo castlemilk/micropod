@@ -1,0 +1,256 @@
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestDepProxyGoCacheAndExistingStoreFallback(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := cacheRoot
+	cacheRoot = base
+	t.Cleanup(func() { cacheRoot = oldRoot })
+
+	var upstreamHits atomic.Int32
+	fakeZip := append([]byte("PK\x03\x04"), []byte("fake-go-module-zip-payload")...)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		switch r.URL.Path {
+		case "/example.com/fresh/@v/v1.0.0.zip":
+			time.Sleep(25 * time.Millisecond) // widen singleflight window
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(fakeZip)
+		case "/example.com/fresh/@v/v1.0.0.info":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	// Pre-populate an existing caches.ext4 gomod store (scopes/global/gomod/cache/download).
+	existingDir := filepath.Join(base, "scopes", "global", "gomod", "cache", "download", "example.com", "warm", "@v")
+	if err := os.MkdirAll(existingDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	warmZip := append([]byte("PK\x03\x04"), []byte("already-in-existing-gomod-cache")...)
+	if err := os.WriteFile(filepath.Join(existingDir, "v2.0.0.zip"), warmZip, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(existingDir, "v2.0.0.ziphash"), []byte("h1:warmhash="), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	dp := newDepProxyServer(base, upstream.URL, "", "")
+	proxySrv := httptest.NewServer(dp)
+	defer proxySrv.Close()
+
+	// 1. /cache-only/healthz advertises X-Cuttle-Depproxy-Cache-Only: go.
+	resp, err := http.Get(proxySrv.URL + depproxyCacheOnlyProbe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !servesCacheOnlyGo(resp.Header) {
+		t.Fatalf("cache-only healthz failed: status=%d header=%v", resp.StatusCode, resp.Header)
+	}
+
+	// 2. Existing caches.ext4 gomod artifact is served with ZERO upstream fetches
+	//    on BOTH /go/ and /cache-only/go/!
+	resp, err = http.Get(proxySrv.URL + "/cache-only/go/example.com/warm/@v/v2.0.0.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(got) != string(warmZip) {
+		t.Fatalf("existing gomod fallback failed: status=%d got=%q", resp.StatusCode, got)
+	}
+	if upstreamHits.Load() != 0 || dp.stats().GoExistingHits != 1 {
+		t.Fatalf("expected 0 upstream hits and 1 existing hit, got upstream=%d stats=%+v", upstreamHits.Load(), dp.stats())
+	}
+
+	// 3. /cache-only/go/ never hits upstream on miss, and still carries the cache-only header.
+	resp, err = http.Get(proxySrv.URL + "/cache-only/go/example.com/fresh/@v/v1.0.0.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 || !servesCacheOnlyGo(resp.Header) || upstreamHits.Load() != 0 {
+		t.Fatalf("cache-only miss violated contract: status=%d header=%v upstream=%d", resp.StatusCode, resp.Header, upstreamHits.Load())
+	}
+
+	// 4. Concurrent misses coalesce via singleflight into ONE upstream fetch.
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := http.Get(proxySrv.URL + "/go/example.com/fresh/@v/v1.0.0.zip")
+			if err != nil {
+				t.Errorf("concurrent fetch: %v", err)
+				return
+			}
+			b, _ := io.ReadAll(r.Body)
+			r.Body.Close()
+			if r.StatusCode != 200 || string(b) != string(fakeZip) {
+				t.Errorf("bad response: status=%d len=%d", r.StatusCode, len(b))
+			}
+		}()
+	}
+	wg.Wait()
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("expected singleflight to coalesce 6 concurrent misses into 1 upstream fetch, got %d", upstreamHits.Load())
+	}
+
+	// 5. Subsequent request hits proxy store with 0 upstream calls.
+	resp, err = http.Get(proxySrv.URL + "/go/example.com/fresh/@v/v1.0.0.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || upstreamHits.Load() != 1 {
+		t.Fatalf("expected cache hit on second fetch, upstreamHits=%d", upstreamHits.Load())
+	}
+}
+
+func TestDepProxyNpmPackumentRewriteExistingCacacheAndAuthBypass(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := cacheRoot
+	cacheRoot = base
+	t.Cleanup(func() { cacheRoot = oldRoot })
+
+	freshTgz := []byte("fresh-npm-tarball-bytes-0123456789")
+	freshSum := sha512.Sum512(freshTgz)
+	freshInteg := "sha512-" + base64.StdEncoding.EncodeToString(freshSum[:])
+
+	var upstreamRef *httptest.Server
+	var pkgHits, tgzHits, authHits atomic.Int32
+	upstreamRef = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			authHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"private":true}`))
+			return
+		}
+		switch r.URL.Path {
+		case "/lodash":
+			pkgHits.Add(1)
+			if r.Header.Get("If-None-Match") == `"etag-v1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"etag-v1"`)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"name":"lodash","versions":{"4.17.21":{"dist":{"tarball":"%s/lodash/-/lodash-4.17.21.tgz","integrity":%q}}}}`,
+				upstreamRef.URL, freshInteg)
+		case "/lodash/-/lodash-4.17.21.tgz":
+			tgzHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(freshTgz)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstreamRef.Close()
+
+	// Seed an existing caches.ext4 npm _cacache entry for /warm/-/warm-1.0.0.tgz.
+	warmTgz := []byte("already-in-existing-npm-cacache-store")
+	warmSum := sha512.Sum512(warmTgz)
+	warmInteg := "sha512-" + base64.StdEncoding.EncodeToString(warmSum[:])
+	warmHex := hex.EncodeToString(warmSum[:])
+	cacache := filepath.Join(base, "scopes", "global", "npm", "_cacache")
+	blobPath := filepath.Join(cacache, "content-v2", "sha512", warmHex[:2], warmHex[2:4], warmHex[4:])
+	if err := os.MkdirAll(filepath.Dir(blobPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blobPath, warmTgz, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cacheKey := "make-fetch-happen:request-cache:" + defaultNpmUpstream + "/warm/-/warm-1.0.0.tgz"
+	keySum := sha256.Sum256([]byte(cacheKey))
+	keyHex := hex.EncodeToString(keySum[:])
+	idxPath := filepath.Join(cacache, "index-v5", keyHex[:2], keyHex[2:4], keyHex[4:])
+	if err := os.MkdirAll(filepath.Dir(idxPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	idxLine := fmt.Sprintf("0000\t{\"key\":%q,\"integrity\":%q}\n", cacheKey, warmInteg)
+	if err := os.WriteFile(idxPath, []byte(idxLine), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	dp := newDepProxyServer(base, "", upstreamRef.URL, "")
+	proxySrv := httptest.NewServer(dp)
+	defer proxySrv.Close()
+
+	// 1. Packument fetch rewrites dist.tarball to proxy URL & caches integrity.
+	resp, err := http.Get(proxySrv.URL + "/npm/lodash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), proxySrv.URL+"/npm/lodash/-/lodash-4.17.21.tgz") {
+		t.Fatalf("packument rewrite failed: status=%d body=%s", resp.StatusCode, body)
+	}
+
+	// 2. Tarball fetch verifies SHA-512, caches in proxy store, serves 2nd time from cache.
+	for range 2 {
+		r, err := http.Get(proxySrv.URL + "/npm/lodash/-/lodash-4.17.21.tgz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.StatusCode != 200 || string(b) != string(freshTgz) {
+			t.Fatalf("tarball mismatch: status=%d got=%q", r.StatusCode, b)
+		}
+	}
+	if tgzHits.Load() != 1 {
+		t.Fatalf("expected 1 upstream tarball fetch, got %d", tgzHits.Load())
+	}
+
+	// 3. Existing npm _cacache tarball served with ZERO upstream fetches!
+	r, err := http.Get(proxySrv.URL + "/npm/warm/-/warm-1.0.0.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotWarm, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if r.StatusCode != 200 || string(gotWarm) != string(warmTgz) || dp.stats().NpmExistingHits != 1 {
+		t.Fatalf("existing npm _cacache fallback failed: status=%d got=%q stats=%+v", r.StatusCode, gotWarm, dp.stats())
+	}
+
+	// 4. Requests with Authorization header bypass shared cache completely.
+	req, _ := http.NewRequest(http.MethodGet, proxySrv.URL+"/npm/lodash", nil)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	authResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authBody, _ := io.ReadAll(authResp.Body)
+	authResp.Body.Close()
+	if authResp.StatusCode != 200 || !strings.Contains(string(authBody), `"private":true`) || authHits.Load() != 1 {
+		t.Fatalf("auth bypass failed: status=%d body=%s hits=%d", authResp.StatusCode, authBody, authHits.Load())
+	}
+
+	// 5. LRU eviction trims proxy directory back under cap.
+	freedB, freedF := pruneDepProxyCache(filepath.Join(base, "proxy"), 1)
+	if freedB == 0 || freedF == 0 {
+		t.Fatalf("expected pruneDepProxyCache to free proxy files, got bytes=%d files=%d", freedB, freedF)
+	}
+}

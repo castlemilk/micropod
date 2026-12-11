@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const buildkitBinary = "/opt/micropod-oci/runner/bin/buildkitd"
@@ -112,6 +115,7 @@ func (b *buildkitService) tornCacheSetAside() bool {
 		log.Printf("BuildKit died in its database and its cache index cannot be moved aside: %v", err)
 		return false
 	}
+	pruneOldTornBuildkitDBs(db, 1)
 	_ = syncDir(filepath.Dir(db))
 	b.mu.Lock()
 	b.cacheSetAside = true
@@ -279,17 +283,70 @@ func serveBuildKit(ctx context.Context) (string, error) {
 // MICROPOD_CACHE_L0_DIR to scopes/global and created that directory outside
 // ensureStore; nothing read it, and buildkitd does not pass its environment to
 // build steps.)
+// pruneOldTornBuildkitDBs removes older cache.db.torn-* backups beyond keep
+// most-recent files so repeated unclean stops do not leak disk space.
+func pruneOldTornBuildkitDBs(db string, keep int) {
+	matches, err := filepath.Glob(db + ".torn-*")
+	if err != nil || len(matches) <= keep {
+		return
+	}
+	slices.Sort(matches)
+	for _, old := range matches[:len(matches)-keep] {
+		_ = os.Remove(old)
+	}
+}
+
 func buildkitEnv() []string {
 	env := append([]string(nil), os.Environ()...)
-	if raw, err := os.ReadFile(cachePolicyFile); err == nil {
-		if pol, err := parseCachePolicy(raw); err == nil {
-			if pol.GoProxy != "" {
-				env = append(env, "GOPROXY="+pol.GoProxy)
-			}
-			if pol.NpmRegistry != "" {
-				env = append(env, "npm_config_registry="+pol.NpmRegistry)
-			}
+	// Bound buildkitd's Go heap so concurrent builds don't OOM the guest VM.
+	if os.Getenv("GOGC") == "" {
+		env = append(env, "GOGC=75")
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		if memTotal := guestMemTotalBytes(); memTotal > 0 {
+			// Cap buildkitd Go heap at ~30% of VM RAM (min 256 MiB, max 2 GiB).
+			limit := clampUint64(memTotal*30/100, 256<<20, 2<<30)
+			env = append(env, fmt.Sprintf("GOMEMLIMIT=%dB", limit))
 		}
 	}
+	goProxy, npmReg := "", ""
+	if raw, err := os.ReadFile(cachePolicyFile); err == nil {
+		if pol, err := parseCachePolicy(raw); err == nil {
+			goProxy = pol.GoProxy
+			npmReg = pol.NpmRegistry
+		}
+	}
+	if builtinDepproxy != nil && builtinDepproxy.running.Load() {
+		if goProxy == "" {
+			goProxy = fmt.Sprintf("http://127.0.0.1:%d/go|direct", depProxyListenPort)
+		}
+		if npmReg == "" {
+			npmReg = fmt.Sprintf("http://127.0.0.1:%d/npm", depProxyListenPort)
+		}
+	}
+	if goProxy != "" {
+		env = append(env, "GOPROXY="+goProxy)
+	}
+	if npmReg != "" {
+		env = append(env, "npm_config_registry="+npmReg)
+	}
 	return env
+}
+
+func guestMemTotalBytes() uint64 {
+	var si unix.Sysinfo_t
+	if unix.Sysinfo(&si) != nil {
+		return 0
+	}
+	return uint64(si.Totalram) * uint64(si.Unit)
+}
+
+func clampUint64(v, lo, hi uint64) uint64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }

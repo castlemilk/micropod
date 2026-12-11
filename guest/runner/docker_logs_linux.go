@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,6 +19,51 @@ import (
 const dockerDefaultLogDriver = "json-file"
 const dockerOutputName = "output"
 const dockerRuntimeLogName = "runtime.log"
+
+// dockerDefaultLogMaxBytes bounds unbounded container logs so a runaway
+// process cannot fill disk.ext4 when the caller did not specify --log-opt max-size.
+const dockerDefaultLogMaxBytes int64 = 256 << 20
+
+// parseDockerLogSize parses Docker's json-file max-size syntax (e.g. "10m",
+// "512k", "1g", or raw byte count) and returns bytes.
+func parseDockerLogSize(raw string) (int64, error) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return 0, fmt.Errorf("empty max-size")
+	}
+	if s == "-1" {
+		return 0, nil // unlimited
+	}
+	var mult int64 = 1
+	switch {
+	case strings.HasSuffix(s, "k"):
+		mult = 1 << 10
+		s = s[:len(s)-1]
+	case strings.HasSuffix(s, "m"):
+		mult = 1 << 20
+		s = s[:len(s)-1]
+	case strings.HasSuffix(s, "g"):
+		mult = 1 << 30
+		s = s[:len(s)-1]
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("invalid max-size %q", raw)
+	}
+	if n > (1<<62)/mult {
+		return 0, fmt.Errorf("max-size %q overflows", raw)
+	}
+	return n * mult, nil
+}
+
+func (c dockerLogConfig) maxLogBytes() int64 {
+	if raw, ok := c.Config["max-size"]; ok && strings.TrimSpace(raw) != "" {
+		if n, err := parseDockerLogSize(raw); err == nil {
+			return n
+		}
+	}
+	return dockerDefaultLogMaxBytes
+}
 
 type dockerLogConfig struct {
 	Type   string
@@ -35,10 +82,22 @@ func (c dockerLogConfig) withDefault() dockerLogConfig {
 
 func (c dockerLogConfig) validate() error {
 	if c.Type != dockerDefaultLogDriver {
-		return fmt.Errorf("Docker log driver %q is unsupported. Use json-file without log options", c.Type)
+		return fmt.Errorf("Docker log driver %q is unsupported. Use json-file", c.Type)
 	}
-	for key := range c.Config {
-		return fmt.Errorf("json-file log option %q is unsupported. Omit --log-opt to retain logs until container removal", key)
+	for key, val := range c.Config {
+		switch key {
+		case "max-size":
+			if _, err := parseDockerLogSize(val); err != nil {
+				return fmt.Errorf("json-file log option %q: %w", key, err)
+			}
+		case "max-file":
+			n, err := strconv.Atoi(strings.TrimSpace(val))
+			if err != nil || n <= 0 {
+				return fmt.Errorf("json-file log option %q: expected positive integer, got %q", key, val)
+			}
+		default:
+			return fmt.Errorf("json-file log option %q is unsupported (supported: max-size, max-file)", key)
+		}
 	}
 	return nil
 }
@@ -71,7 +130,9 @@ var dockerLogClock = time.Now
 func (s *dockerEngine) appendDockerOutput(c *dockerContainer, f dockerOutputFile, offset int64) (outputSink, func() (int64, bool)) {
 	frame := make([]byte, 8, 8+(32<<10))
 	initialOffset := offset
+	maxBytes := c.Config.HostConfig.LogConfig.maxLogBytes()
 	dropped := false
+	capped := false
 	var mu sync.Mutex
 	// The log's file has its times beside it (docker_log_times_linux.go); a
 	// writer that is not a file (a test's) keeps none.
@@ -96,7 +157,12 @@ func (s *dockerEngine) appendDockerOutput(c *dockerContainer, f dockerOutputFile
 	write := func(stream string, data []byte) error {
 		mu.Lock()
 		defer mu.Unlock()
-		if dropped || len(data) == 0 {
+		if dropped || capped || len(data) == 0 {
+			return nil
+		}
+		if maxBytes > 0 && offset+8+int64(len(data)) > maxBytes {
+			capped = true
+			log.Printf("Docker container %s log reached max-size (%d bytes); dropping further output", c.ID, maxBytes)
 			return nil
 		}
 		frame[0] = 1

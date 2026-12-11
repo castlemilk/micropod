@@ -30,7 +30,9 @@ func fitrimRange(path string, start, length uint64) (uint64, error) {
 		return 0, err
 	}
 	defer syscall.Close(fd)
-	r := fstrimRange{start: start, len: length}
+	// Skip tiny fragmented free extents (< 1 MiB) so periodic idle FITRIM avoids
+	// thousands of 4 KiB F_PUNCHHOLE syscalls per GiB on APFS.
+	r := fstrimRange{start: start, len: length, minlen: 1 << 20}
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), fitrim, uintptr(unsafe.Pointer(&r))); errno != 0 {
 		switch errno {
 		case syscall.EOPNOTSUPP, syscall.EROFS, syscall.ENOTTY:

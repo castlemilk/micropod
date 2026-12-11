@@ -56,16 +56,24 @@ func startIdleReclaim(params map[string]string) {
 			if err != nil {
 				continue
 			}
-			reclaimable := parseReclaimableFileCacheBytes(raw)
-			if reclaimable < idleReclaimMinBytes {
+			reclaimable, slab := parseReclaimableMemory(raw)
+			if reclaimable < idleReclaimMinBytes && slab < idleReclaimSlabMinBytes {
 				continue
 			}
 			if !machineDeepIdle() || trimStopping.Load() {
 				continue
 			}
-			// Drop clean page cache ONLY (value "1"); Linux virtio_balloon
-			// free-page reporting immediately returns the freed pages to macOS.
-			_ = os.WriteFile("/proc/sys/vm/drop_caches", []byte("1\n"), 0644)
+			// Drop clean page cache ("1"), or page cache + reclaimable slab
+			// dentries/inodes ("3") when build/git trees left >64 MiB of slab.
+			// Then compact fragmented 16 KiB pages into 16/32 MiB free blocks
+			// so Linux virtio_balloon free-page reporting actually returns them
+			// to macOS.
+			if slab >= idleReclaimSlabMinBytes {
+				_ = os.WriteFile("/proc/sys/vm/drop_caches", []byte("3\n"), 0644)
+			} else {
+				_ = os.WriteFile("/proc/sys/vm/drop_caches", []byte("1\n"), 0644)
+			}
+			_ = os.WriteFile("/proc/sys/vm/compact_memory", []byte("1\n"), 0644)
 		}
 	}()
 }

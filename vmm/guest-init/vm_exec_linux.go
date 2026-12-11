@@ -156,8 +156,19 @@ func serveVsockExec(port uint32, poweroffCh chan<- struct{}) {
 }
 
 func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
-	defer syscall.Close(cfd)
-	conn := fdRW{fd: cfd}
+	// Put AF_VSOCK into non-blocking mode and wrap with os.NewFile so Go's
+	// epoll netpoller handles reads/writes without pinning OS threads AND
+	// SetReadDeadline cleanly unblocks the stdin goroutine before Close().
+	var conn io.ReadWriter
+	var vf *os.File
+	if err := syscall.SetNonblock(cfd, true); err == nil {
+		vf = os.NewFile(uintptr(cfd), "vsock-exec")
+		defer vf.Close()
+		conn = vf
+	} else {
+		defer syscall.Close(cfd)
+		conn = fdRW{fd: cfd}
+	}
 	fw := &syncedFrameWriter{w: conn}
 
 	typ, payload, err := readExecFrame(conn)
@@ -264,7 +275,10 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
 			}
 		}()
 
+		var inWG sync.WaitGroup
+		inWG.Add(1)
 		go func() {
+			defer inWG.Done()
 			for {
 				ft, fp, rerr := readExecFrame(conn)
 				if rerr != nil {
@@ -300,6 +314,10 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
 		wg.Wait()
 		codeBytes := encodeExitPayload(exitCode)
 		_ = fw.write(frameExit, codeBytes[:])
+		if vf != nil {
+			_ = vf.SetReadDeadline(time.Now())
+			inWG.Wait()
+		}
 	} else {
 		sysAttr.Setpgid = true
 		cmd.SysProcAttr = &sysAttr
@@ -350,7 +368,10 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
 		go pump(stdoutPipe, frameStdout)
 		go pump(stderrPipe, frameStderr)
 
+		var inWG sync.WaitGroup
+		inWG.Add(1)
 		go func() {
+			defer inWG.Done()
 			defer stdinPipe.Close()
 			for {
 				ft, fp, rerr := readExecFrame(conn)
@@ -380,6 +401,10 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}) {
 		exitCode := waitTrackedExecCmd(cmd, waitCh)
 		codeBytes := encodeExitPayload(exitCode)
 		_ = fw.write(frameExit, codeBytes[:])
+		if vf != nil {
+			_ = vf.SetReadDeadline(time.Now())
+			inWG.Wait()
+		}
 	}
 
 	if req.PoweroffOnExit {

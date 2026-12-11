@@ -51,6 +51,12 @@ public actor SharedFSDaemon: SharedFSClient {
         self.viewsRoot = cacheRoot.appendingPathComponent("views", isDirectory: true)
         self.store = try ChunkStore(root: cacheRoot.appendingPathComponent("chunks", isDirectory: true))
         try FileManager.default.createDirectory(at: viewsRoot, withIntermediateDirectories: true)
+        // Exclude SharedFS cache tree from Time Machine backups so backupd and
+        // local APFS snapshots do not pin deleted chunks or views.
+        var excludedRoot = cacheRoot
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? excludedRoot.setResourceValues(values)
         let retentionURL = cacheRoot.appendingPathComponent("retention.json")
         if FileManager.default.fileExists(atPath: retentionURL.path) {
             do {
@@ -141,51 +147,27 @@ public actor SharedFSDaemon: SharedFSClient {
         let now = Date()
         let graceCutoff = now.addingTimeInterval(-gracePeriod)
 
-        // Build mutable list of candidates from store index
-        // Use store's internal tracking; we need atime/size/refCount per hash.
-        // To avoid exposing internals, we enumerate all chunk files and query store metadata.
-        var didEvict = true
-        while store.indexedSize > cap, didEvict {
-            didEvict = false
-            let allHashes = store.allChunkHashes()
-            if allHashes.isEmpty { break }
-            struct Candidate {
-                let hash: ChunkHash
-                let atime: Date
-                let size: UInt64
-                let refCount: Int
-                let isLivePinned: Bool
+        // Single-pass O(N log N) snapshot + sort + batch eviction instead of
+        // re-enumerating and re-sorting the entire store on every chunk.
+        let snapshot = store.snapshotMetadata()
+        if !snapshot.isEmpty {
+            var evictable = snapshot.filter { $0.refCount == 0 && !livePinned.contains($0.hash.value) }
+            // Deterministic LRU: oldest atime first, tie-broken by hash.
+            evictable.sort {
+                if $0.atime != $1.atime { return $0.atime < $1.atime }
+                return $0.hash.value < $1.hash.value
             }
-            var candidates: [Candidate] = []
-            for h in allHashes {
-                let atime = store.atime(for: h) ?? Date.distantPast
-                let size = store.chunkSize(h) ?? 0
-                let rc = store.refCount(for: h)
-                let live = livePinned.contains(h.value)
-                candidates.append(Candidate(hash: h, atime: atime, size: size, refCount: rc, isLivePinned: live))
-            }
-            // Sort by atime oldest first for deterministic LRU
-            candidates.sort { $0.atime < $1.atime }
 
-            // Phase 1: grace-respecting candidates (refCount==0 && !livePinned && atime < graceCutoff)
-            var chosen: Candidate?
-            for c in candidates where c.refCount == 0 && !c.isLivePinned && c.atime < graceCutoff {
-                chosen = c
-                break
-            }
-            // Phase 2: bypass grace if still over cap — evict oldest refCount==0 anyway
-            if chosen == nil {
-                for c in candidates where c.refCount == 0 && !c.isLivePinned {
-                    chosen = c
-                    break
-                }
-            }
-            if let victim = chosen {
+            // Phase 1: grace-respecting candidates (atime < graceCutoff)
+            // Phase 2: if still over cap, bypass grace for remaining oldest unpinned chunks.
+            let phase1 = evictable.filter { $0.atime < graceCutoff }
+            let phase2 = evictable.filter { $0.atime >= graceCutoff }
+            for victim in phase1 + phase2 {
+                if store.indexedSize <= cap { break }
                 do {
                     try store.remove(victim.hash)
                     removed += 1
                     reclaimed += victim.size
-                    didEvict = true
                     fputs(
                         "[sharedfs] evicted \(victim.hash.value.prefix(12)) size \(victim.size) atime \(victim.atime) (cap \(cap) size \(store.indexedSize))\n",
                         stderr)
@@ -193,9 +175,6 @@ public actor SharedFSDaemon: SharedFSClient {
                     fputs("[sharedfs] evict failed \(victim.hash.value): \(error)\n", stderr)
                     break
                 }
-            } else {
-                // No evictable candidates — all remaining are pinned
-                break
             }
         }
         if store.indexedSize > cap {
@@ -561,14 +540,26 @@ public actor SharedFSDaemon: SharedFSClient {
         fputs("[sharedfs] watching shared \(key) <-> \(realView.path)\n", stderr)
     }
 
+    private static func isMacOSMetadataNoise(_ path: String) -> Bool {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        if name == ".DS_Store" || name.hasPrefix("._")
+            || name == ".Spotlight-V100" || name == ".fseventsd"
+            || name == ".Trashes" || name == ".TemporaryItems"
+        {
+            return true
+        }
+        return path.contains("/.Spotlight-V100/") || path.contains("/.fseventsd/")
+            || path.contains("/.Trashes/") || path.contains("/.TemporaryItems/")
+    }
+
     private func handleSrcChange(paths: [String], src: URL) async {
         let key = src.resolvingSymlinksInPath().path
-        // Filter out atomic-write temp files (e.g., .sb-...) to avoid syncing
-        // incomplete writes; the final file's event will arrive shortly after.
-        let filtered = paths.filter {
-            !$0.contains(".sb-") && !URL(fileURLWithPath: $0).lastPathComponent.hasPrefix(".")
-        }
-        let effective = filtered.isEmpty ? paths.filter { !$0.contains(".sb-") } : filtered
+        // Drop macOS Spotlight/Finder metadata noise and atomic-write temps
+        // before triggering sync walks.
+        let clean = paths.filter { !$0.contains(".sb-") && !Self.isMacOSMetadataNoise($0) }
+        guard !clean.isEmpty else { return }
+        let filtered = clean.filter { !URL(fileURLWithPath: $0).lastPathComponent.hasPrefix(".") }
+        let effective = filtered.isEmpty ? clean : filtered
         fputs("[sharedfs] src change \(effective.first ?? "?") (\(effective.count) paths)\n", stderr)
         var targetIDs = viewsBySrc[key] ?? []
         if let shared = sharedViews[key] { targetIDs.insert(shared.id) }
@@ -583,7 +574,8 @@ public actor SharedFSDaemon: SharedFSClient {
 
     private func handleViewChange(paths: [String], view: SharedView) async {
         guard views[view.id] != nil else { return }
-        let effective = paths.filter { !$0.contains(".sb-") }
+        let effective = paths.filter { !$0.contains(".sb-") && !Self.isMacOSMetadataNoise($0) }
+        guard !effective.isEmpty else { return }
         let key = view.source.resolvingSymlinksInPath().path
         let siblings = (viewsBySrc[key] ?? []).union(sharedViews[key].map { Set([$0.id]) } ?? [])
         for changed in effective {

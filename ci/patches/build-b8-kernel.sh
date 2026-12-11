@@ -32,13 +32,18 @@ export KBUILD_BUILD_TIMESTAMP='Wed Nov 26 00:00:00 UTC 2026'
 export KBUILD_BUILD_VERSION=1 KBUILD_BUILD_USER=root KBUILD_BUILD_HOST=micropod-b8
 cp "$inputs/b5.config" .config
 scripts/config --set-str LOCALVERSION "-micropod-b8"
-make PAHOLE=/dev/null olddefconfig
-make PAHOLE=/dev/null -j"${JOBS:-12}" fs/fuse/file.o fs/fuse/virtio_fs.o
-make PAHOLE=/dev/null -j"${JOBS:-12}" Image
+# Preserve vmlinux BTF whenever pahole is installed so CO-RE eBPF probes work.
+PAHOLE_ARG=""
+if ! command -v pahole >/dev/null 2>&1; then
+    PAHOLE_ARG="PAHOLE=/dev/null"
+fi
+make $PAHOLE_ARG olddefconfig
+make $PAHOLE_ARG -j"${JOBS:-12}" fs/fuse/file.o fs/fuse/virtio_fs.o
+make $PAHOLE_ARG -j"${JOBS:-12}" Image
 
 cp .config "$out/config"
 cp arch/arm64/boot/Image "$out/Image"
-make PAHOLE=/dev/null -s kernelrelease > "$out/release"
+make $PAHOLE_ARG -s kernelrelease > "$out/release"
 (cd "$out" && sha256sum Image config > SHA256SUMS)
 echo "Built kernel: $(cat "$out/release")"
 cat "$out/SHA256SUMS"

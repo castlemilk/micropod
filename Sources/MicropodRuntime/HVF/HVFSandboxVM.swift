@@ -120,6 +120,7 @@ public enum HVFSandboxVM {
         let runDir = SandboxVM.runsDir.appendingPathComponent(id)
         let fm = FileManager.default
         try fm.createDirectory(at: runDir, withIntermediateDirectories: true)
+        StorageExclusion.excludeFromBackup(SandboxVM.runsDir.deletingLastPathComponent())
         defer { try? fm.removeItem(at: runDir) }
 
         let store = try SandboxVM.imageStore()

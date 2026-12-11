@@ -84,10 +84,13 @@ actor ReadThroughCache {
 
     func storeList(_ list: [Micropod_V1_Container], now: Date = Date()) {
         guard !disabled else { return }
-        containersAll = Entry(value: list, expiresAt: now.addingTimeInterval(ttl))
-        // Single-container entries share the list's freshness window.
+        let expiry = now.addingTimeInterval(ttl)
+        containersAll = Entry(value: list, expiresAt: expiry)
+        // Rebuild per-ID map from the full list so removed/expired container IDs
+        // cannot accumulate unboundedly across long daemon lifetimes.
+        containersByID.removeAll(keepingCapacity: true)
         for container in list {
-            containersByID[container.id] = Entry(value: [container], expiresAt: now.addingTimeInterval(ttl))
+            containersByID[container.id] = Entry(value: [container], expiresAt: expiry)
         }
     }
 
@@ -102,6 +105,9 @@ actor ReadThroughCache {
 
     func storeInspect(_ container: Micropod_V1_Container, now: Date = Date()) {
         guard !disabled else { return }
+        if containersByID.count >= 256 {
+            containersByID = containersByID.filter { $0.value.expiresAt > now }
+        }
         containersByID[container.id] = Entry(
             value: [container], expiresAt: now.addingTimeInterval(ttl))
     }

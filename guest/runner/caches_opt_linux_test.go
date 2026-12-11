@@ -1,0 +1,258 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Regression test: when an idle gobuild unit is over its cap AND released
+// within the 24h live-trim idle age, a janitor pass that MUST free space
+// (disk under reserve / over budget) must NOT poison triedFinal in Step 2;
+// Steps 3/4 must still partially trim entries older than safetyCutoff (10m).
+func TestCapTakeDoesNotPoisonGobuildUnderPressure(t *testing.T) {
+	// 16 MiB disk, 2 MiB free (below reserve), unitCapPct=20 (cap ~2.8 MiB).
+	r := newLiveRig(t, 16*mib, 2*mib, `{"maxBytes":14680064,"eviction":{"unitCapPct":20}}`)
+	// 6 MiB of gobuild entries, 30 minutes old (newer than 24h liveCutoff, older than 10m safetyCutoff).
+	for i := range 6 {
+		r.entry("gb", i, mib, 30*time.Minute)
+	}
+	if err := touchUsed("gb", "gobuild"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{
+		Reason:    "janitor",
+		janitor:   true,
+		freeBytes: 3 * mib,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FreedBytes < 3*mib {
+		t.Fatalf("expected >= 3 MiB freed from gobuild under pressure, got %d (short=%d, actions=%+v)",
+			res.FreedBytes, res.ShortBytes, res.Actions)
+	}
+	if !res.TargetReached {
+		t.Fatalf("expected TargetReached=true under pressure, got short=%d actions=%+v", res.ShortBytes, res.Actions)
+	}
+}
+
+func TestGolangCILintCacheAttachAndPartialEvict(t *testing.T) {
+	pol := defaultCachePolicy()
+	// Image with golangci-lint binary gets GOLANGCI_LINT_CACHE.
+	planLint := decide(t, pol, dockerConfig{}, testFacts(golangEnv, nil, "golangci-lint"))
+	if st := planLint.Tools["golangcilint"]; st.Mode != "env" || st.Layer != cacheLayerL1 {
+		t.Fatalf("expected golangcilint env L1 attach on golangci-lint image, got %+v", st)
+	}
+	// Image with go binary also gets GOLANGCI_LINT_CACHE (handles runtime install).
+	planGo := decide(t, pol, dockerConfig{}, testFacts(golangEnv, nil, "go"))
+	if st := planGo.Tools["golangcilint"]; st.Mode != "env" {
+		t.Fatalf("expected golangcilint attach on go image, got %+v", st)
+	}
+	// Non-Go node image skips golangcilint cleanly.
+	planNode := decide(t, pol, dockerConfig{}, testFacts([]string{"HOME=/root"}, nil, "node"))
+	if st := planNode.Tools["golangcilint"]; st.Mode != "skipped" || st.Reason != skipNotInstalled {
+		t.Fatalf("expected golangcilint skipped on node image, got %+v", st)
+	}
+	// Verify pnpm injects cross-filesystem copy import method.
+	pnpmEnv := strings.Join(planNode.ToolEnv["pnpm"], " ")
+	if !strings.Contains(pnpmEnv, "pnpm_config_package_import_method=copy") {
+		t.Fatalf("expected pnpm_config_package_import_method=copy, got %q", pnpmEnv)
+	}
+
+	// Verify partial 00..ff shard eviction on golangcilint unit.
+	r := newLiveRig(t, 64*mib, 4*mib, `{}`)
+	storeDir := filepath.Join(cacheRoot, "scopes", "lintproj", "golangcilint")
+	oldPath := filepath.Join(storeDir, "0a", "old-d")
+	hotPath := filepath.Join(storeDir, "0b", "hot-d")
+	if err := os.MkdirAll(filepath.Dir(oldPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(hotPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("x"), 2*mib)
+	if err := os.WriteFile(oldPath, payload, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hotPath, payload, 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(oldPath, oldTime, oldTime)
+	if err := os.MkdirAll(filepath.Join(cacheRoot, ".meta", "lintproj"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := touchUsed("lintproj", "golangcilint"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{
+		Scope:     "lintproj",
+		Tool:      "golangcilint",
+		MaxBytes:  2 * mib,
+		Reason:    "trim",
+		trim:      true,
+		freeBytes: mib,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := actionOf(res, "lintproj", "golangcilint"); a.Action != "partial-evicted" {
+		t.Fatalf("expected partial-evicted on golangcilint, got %+v", a)
+	}
+	if exists(oldPath) {
+		t.Fatalf("expected old golangcilint shard entry to be evicted")
+	}
+	if !exists(hotPath) {
+		t.Fatalf("expected hot golangcilint shard entry to be preserved")
+	}
+}
+
+func TestPartialL0GoModAndNpmEviction(t *testing.T) {
+	r := newLiveRig(t, 64*mib, 4*mib, `{}`)
+
+	// 1. Real gomod cache/download layout: old v1.0.0 evicted, hot v2.0.0 preserved.
+	gomodRoot := filepath.Join(cacheRoot, "scopes", "global", "gomod")
+	vDir := filepath.Join(gomodRoot, "cache", "download", "example.com", "mod", "@v")
+	if err := os.MkdirAll(vDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	blob := bytes.Repeat([]byte("m"), 2*mib)
+	oldZip := filepath.Join(vDir, "v1.0.0.zip")
+	oldHash := filepath.Join(vDir, "v1.0.0.ziphash")
+	hotZip := filepath.Join(vDir, "v2.0.0.zip")
+	if err := os.WriteFile(oldZip, blob, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldHash, []byte("h1:abc"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hotZip, blob, 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldT := time.Now().Add(-3 * time.Hour)
+	_ = os.Chtimes(oldZip, oldT, oldT)
+	_ = os.Chtimes(oldHash, oldT, oldT)
+	if err := os.MkdirAll(filepath.Join(cacheRoot, ".meta", "global"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := touchUsed("global", "gomod"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{
+		Scope: "global", Tool: "gomod", freeBytes: mib, Reason: "trim", trim: true,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := actionOf(res, "global", "gomod"); a.Action != "partial-evicted" {
+		t.Fatalf("expected partial-evicted on real gomod layout, got %+v", a)
+	}
+	if exists(oldZip) || exists(oldHash) {
+		t.Fatalf("expected v1.0.0 tuple removed")
+	}
+	if !exists(hotZip) {
+		t.Fatalf("expected hot v2.0.0.zip preserved")
+	}
+
+	// 2. Real npm _cacache layout: old index + unreferenced blob evicted; shared blob preserved.
+	npmRoot := filepath.Join(cacheRoot, "scopes", "global", "npm")
+	idxRoot := filepath.Join(npmRoot, "_cacache", "index-v5")
+	cntRoot := filepath.Join(npmRoot, "_cacache", "content-v2")
+	writeBlob := func(data []byte, age time.Duration) (string, string) {
+		sum := sha512.Sum512(data)
+		integ := "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+		h := hex.EncodeToString(sum[:])
+		p := filepath.Join(cntRoot, "sha512", h[:2], h[2:4], h[4:])
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		mt := time.Now().Add(-age)
+		_ = os.Chtimes(p, mt, mt)
+		return integ, p
+	}
+	oldInteg, oldBlob := writeBlob(bytes.Repeat([]byte("a"), 2*mib), 4*time.Hour)
+	sharedInteg, sharedBlob := writeBlob(bytes.Repeat([]byte("b"), 2*mib), 4*time.Hour)
+	writeIdx := func(sub, integ string, age time.Duration) string {
+		p := filepath.Join(idxRoot, sub)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		line := fmt.Sprintf("0000\t{\"key\":\"k\",\"integrity\":%q}\n", integ)
+		if err := os.WriteFile(p, []byte(line), 0644); err != nil {
+			t.Fatal(err)
+		}
+		mt := time.Now().Add(-age)
+		_ = os.Chtimes(p, mt, mt)
+		return p
+	}
+	oldIdx := writeIdx("00/01/old", oldInteg, 4*time.Hour)
+	oldSharedIdx := writeIdx("00/02/oldshared", sharedInteg, 3*time.Hour)
+	hotSharedIdx := writeIdx("00/03/hotshared", sharedInteg, time.Minute)
+	if err := touchUsed("global", "npm"); err != nil {
+		t.Fatal(err)
+	}
+	resNpm, err := r.eng.pruneCaches(context.Background(), cachePruneRequest{
+		Scope: "global", Tool: "npm", freeBytes: mib, Reason: "trim", trim: true,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := actionOf(resNpm, "global", "npm"); a.Action != "partial-evicted" {
+		t.Fatalf("expected partial-evicted on real npm layout, got %+v", a)
+	}
+	if exists(oldIdx) || exists(oldBlob) {
+		t.Fatalf("expected old npm index and unreferenced blob removed")
+	}
+	if !exists(hotSharedIdx) || !exists(sharedBlob) {
+		t.Fatalf("expected shared npm blob referenced by hot index preserved (oldSharedIdx=%v)", exists(oldSharedIdx))
+	}
+}
+
+func TestInodePressureDetection(t *testing.T) {
+	oldInodes := cacheDiskInodes
+	defer func() { cacheDiskInodes = oldInodes }()
+	cacheDiskInodes = func() (uint64, uint64, bool) { return 100_000, 5_000, true } // 5% free -> critical
+	p := computeCachePressure(defaultCachePolicy(), nil, 0, 100<<30, 80<<30, true, nil)
+	if p.State != pressureCritical || !strings.Contains(p.Reason, "inodes") {
+		t.Fatalf("expected critical inode pressure, got %+v", p)
+	}
+	cacheDiskInodes = func() (uint64, uint64, bool) { return 100_000, 12_000, true } // 12% free -> warn
+	p = computeCachePressure(defaultCachePolicy(), nil, 0, 100<<30, 80<<30, true, nil)
+	if p.State != pressureWarn || !strings.Contains(p.Reason, "inodes") {
+		t.Fatalf("expected warn inode pressure, got %+v", p)
+	}
+}
+
+func TestSeedPackagesStreamingChunkBoundary(t *testing.T) {
+	dir := t.TempDir()
+	shard := filepath.Join(dir, "0a")
+	if err := os.MkdirAll(shard, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Place "<mod>@v1.2.3/sub/file.go" right across the 64 KiB streaming chunk boundary.
+	var data bytes.Buffer
+	data.WriteString("!<arch>\n")
+	data.Write(bytes.Repeat([]byte{' '}, seedScanChunkSize-12))
+	data.WriteString("github.com/acme/widget@v1.2.3/sub/file.go")
+	data.Write(bytes.Repeat([]byte{' '}, 4096))
+	if err := os.WriteFile(filepath.Join(shard, "deadbeef-d"), data.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	reqs := []modRequire{{Path: "github.com/acme/widget", Version: "v1.2.3"}}
+	pkgs, complete := seedPackagesFirstLook(dir, reqs)
+	if !complete || len(pkgs) != 1 || pkgs[0] != "github.com/acme/widget/sub" {
+		t.Fatalf("got (%v, %v), want ([github.com/acme/widget/sub], true)", pkgs, complete)
+	}
+}

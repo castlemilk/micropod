@@ -135,6 +135,8 @@ public struct HVFMachineLayout: Sendable, Equatable {
     public var runDirectory: URL { root.appendingPathComponent("run") }
     public var dockerSocket: URL { dockerSocketOverride ?? runDirectory.appendingPathComponent("docker.sock") }
     public var buildkitSocket: URL { runDirectory.appendingPathComponent("buildkit.sock") }
+    /// Built-in Go/npm caching proxy backed directly by `caches.ext4` (vsock port 2381).
+    public var depproxySocket: URL { runDirectory.appendingPathComponent("depproxy.sock") }
     /// micropod-vmm's own telemetry (owner-only): `GET /metrics` is its
     /// counters in Prometheus text (disk requests by size, host flush time,
     /// discards and each disk file's host allocation, vCPU exits, virtio-fs
@@ -771,6 +773,8 @@ public enum HVFVMMCommand {
     /// Exposed whatever the bundle: without BuildKit in it the guest closes
     /// each connection (see `HVFMachineLayout.missingBuildKitFiles`).
     public static let buildkitGuestPort = 2377
+    /// Guest vsock port for the built-in Go/npm caching proxy backed by `caches.ext4`.
+    public static let depproxyGuestPort = 2381
     /// The virtiofs tag of `HVFMachineLayout.guestConfigDirectory`. Shared
     /// writable on the VMM side: micropod-vmm treats a `:ro` share as
     /// immutable and never shows the guest a file the host replaced. Guest
@@ -801,6 +805,7 @@ public enum HVFVMMCommand {
     /// `vm.watermark_boost_factor=0`, `vm.overcommit_memory=1`, `sched_rt_runtime_us=1000000`,
     /// `rmem_max`/`wmem_max=7500000`, `nf_conntrack_max=327680`) on every HVF machine.
     public static let perfSysctlsBootArgument = "micropod.ci_sysctls=perf"
+    public static let ccCubicBootArgument = "micropod.ci_cc=cubic"
     public static let swiotlbBootArgument = "swiotlb=noforce"
     public static let powerEfficientWorkqueueBootArgument = "workqueue.power_efficient=1"
     public static let rcuExpeditedBootArgument = "rcupdate.rcu_expedited=1"
@@ -867,6 +872,7 @@ public enum HVFVMMCommand {
         if let workspace = config.workspace { args += ["--workspace", workspace] }
         args += ["--vsock-expose", "\(layout.dockerSocket.path):\(dockerGuestPort)"]
         args += ["--vsock-expose", "\(layout.buildkitSocket.path):\(buildkitGuestPort)"]
+        args += ["--vsock-expose", "\(layout.depproxySocket.path):\(depproxyGuestPort)"]
         if config.publishedNet { args.append("--published-net") }
         for port in effectiveAllowHostPorts(config) {
             args += ["--allow-host-port", String(port)]
@@ -883,6 +889,7 @@ public enum HVFVMMCommand {
         args += ["--cmdline-append", kernelLogLevelBootArgument]
         args += ["--cmdline-append", pressureBootArgument]
         args += ["--cmdline-append", perfSysctlsBootArgument]
+        args += ["--cmdline-append", ccCubicBootArgument]
         args += ["--cmdline-append", swiotlbBootArgument]
         args += ["--cmdline-append", powerEfficientWorkqueueBootArgument]
         args += ["--cmdline-append", rcuExpeditedBootArgument]

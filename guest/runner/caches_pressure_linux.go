@@ -53,6 +53,11 @@ type cachePressure struct {
 	// The cache disk now.
 	TotalBytes uint64 `json:"totalBytes"`
 	FreeBytes  uint64 `json:"freeBytes"`
+	// Inode counts on the cache disk (omitted when unavailable, e.g. synthetic
+	// test statfs). Small-file build/npm caches can exhaust ext4 inodes before
+	// bytes run out.
+	TotalInodes uint64 `json:"totalInodes,omitempty"`
+	FreeInodes  uint64 `json:"freeInodes,omitempty"`
 	// CriticalFreeBytes is the floor (the janitor starts on its own below
 	// it) and WarnFreeBytes the low-water target a pass frees up to.
 	CriticalFreeBytes uint64 `json:"criticalFreeBytes"`
@@ -221,6 +226,9 @@ func computeCachePressure(pol cachePolicy, units []cacheUnitUsage, stores, total
 	if diskOK {
 		p.CriticalFreeBytes = cacheDiskReserve(pol, total)
 		p.WarnFreeBytes = cacheTargetFree(pol, total)
+		if inodesTotal, inodesFree, inodesOK := cacheDiskInodes(); inodesOK {
+			p.TotalInodes, p.FreeInodes = inodesTotal, inodesFree
+		}
 	}
 	evp := pol.eviction()
 	p.LiveTrim = evp.liveTrimState()
@@ -306,11 +314,17 @@ func (p *cachePressure) classify(pol cachePolicy) {
 	case p.TotalBytes > 0 && p.FreeBytes < p.CriticalFreeBytes:
 		p.State = pressureCritical
 		reasons = append([]string{fmt.Sprintf("%s free, under the %s floor", gibs(p.FreeBytes), gibs(p.CriticalFreeBytes))}, reasons...)
+	case cacheInodesCritical(p.TotalInodes, p.FreeInodes):
+		p.State = pressureCritical
+		reasons = append([]string{fmt.Sprintf("%d/%d inodes free (<%d%%)", p.FreeInodes, p.TotalInodes, cacheInodeCriticalPct)}, reasons...)
 	case p.NeedBytes > 0:
 		p.State = pressureWarn
 		if p.FreeBytes < p.WarnFreeBytes {
 			reasons = append([]string{fmt.Sprintf("%s free, under the %s low-water target", gibs(p.FreeBytes), gibs(p.WarnFreeBytes))}, reasons...)
 		}
+	case cacheInodesWarn(p.TotalInodes, p.FreeInodes):
+		p.State = pressureWarn
+		reasons = append([]string{fmt.Sprintf("%d/%d inodes free (<%d%%)", p.FreeInodes, p.TotalInodes, cacheInodeWarnPct)}, reasons...)
 	}
 	p.Stuck = p.State != pressureOK && p.ReclaimableBytes < p.NeedBytes
 	if p.Stuck {
@@ -396,6 +410,9 @@ func (m *cacheMeasure) refresh(pol cachePolicy) (cachePressure, bool) {
 	if total, free, diskOK := cacheDiskSpace(); diskOK {
 		p.TotalBytes, p.FreeBytes = total, free
 		p.CriticalFreeBytes, p.WarnFreeBytes = cacheDiskReserve(pol, total), cacheTargetFree(pol, total)
+		if inodesTotal, inodesFree, inodesOK := cacheDiskInodes(); inodesOK {
+			p.TotalInodes, p.FreeInodes = inodesTotal, inodesFree
+		}
 	}
 	p.CeilingBytes = pol.MaxBytes
 	p.LiveTrim = pol.eviction().liveTrimState()

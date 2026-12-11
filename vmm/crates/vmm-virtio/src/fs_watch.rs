@@ -20,6 +20,37 @@ pub const FSEVENT_FLAG_RESCAN: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0
 #[cfg(target_vendor = "apple")]
 pub const FSEVENT_FLAG_ITEM_REMOVED_OR_RENAMED: u32 = 0x0000_0200 | 0x0000_0800;
 
+/// Returns true if `path` is macOS Finder/Spotlight/FSEvents metadata noise
+/// that never represents real workspace content and should be dropped before
+/// acquiring `FsCore` locks or emitting FUSE invalidations.
+pub fn is_macos_metadata_noise(path: &[u8]) -> bool {
+    let base = match path.iter().rposition(|&b| b == b'/') {
+        Some(idx) => &path[idx + 1..],
+        None => path,
+    };
+    if base == b".DS_Store"
+        || base.starts_with(b"._")
+        || base == b".Spotlight-V100"
+        || base == b".fseventsd"
+        || base == b".Trashes"
+        || base == b".TemporaryItems"
+    {
+        return true;
+    }
+    const NOISY_COMPONENTS: [&[u8]; 4] = [
+        b"/.Spotlight-V100/",
+        b"/.fseventsd/",
+        b"/.Trashes/",
+        b"/.TemporaryItems/",
+    ];
+    for needle in NOISY_COMPONENTS {
+        if path.windows(needle.len()).any(|w| w == needle) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Event delivered by `KqueueVnodeWatcher` for a watched open file descriptor.
 #[derive(Clone, Copy, Debug)]
 pub struct VnodeEvent {
@@ -334,6 +365,10 @@ mod darwin_fsevents {
             latency: f64,
             flags: u32,
         ) -> FSEventStreamRef;
+        fn FSEventStreamSetExclusionPaths(
+            stream: FSEventStreamRef,
+            paths_to_exclude: CFArrayRef,
+        ) -> u8;
         fn FSEventStreamSetDispatchQueue(stream: FSEventStreamRef, q: DispatchQueueT);
         fn FSEventStreamStart(stream: FSEventStreamRef) -> u8;
         fn FSEventStreamStop(stream: FSEventStreamRef);
@@ -405,8 +440,25 @@ mod darwin_fsevents {
     unsafe impl Send for FseEventsWatcher {}
     unsafe impl Sync for FseEventsWatcher {}
 
+    const K_FS_EVENT_STREAM_CREATE_FLAG_IGNORE_SELF: u32 = 0x0000_0008;
+    // macOS enforces a hard limit of 8 paths in FSEventStreamSetExclusionPaths.
+    const MAX_FSEVENTS_EXCLUSION_PATHS: usize = 8;
+
     impl FseEventsWatcher {
+        #[allow(dead_code)]
         pub fn start<F>(root_path: &[u8], on_batch: F) -> std::io::Result<Self>
+        where
+            F: Fn(&[(&[u8], u32)]) + Send + Sync + 'static,
+        {
+            Self::start_with_options(root_path, &[], false, on_batch)
+        }
+
+        pub fn start_with_options<F>(
+            root_path: &[u8],
+            exclusions: &[Vec<u8>],
+            ignore_self: bool,
+            on_batch: F,
+        ) -> std::io::Result<Self>
         where
             F: Fn(&[(&[u8], u32)]) + Send + Sync + 'static,
         {
@@ -453,6 +505,11 @@ mod darwin_fsevents {
                 release: None,
                 copy_description: None,
             };
+            let mut flags =
+                K_FS_EVENT_STREAM_CREATE_FLAG_FILE_EVENTS | K_FS_EVENT_STREAM_CREATE_FLAG_NO_DEFER;
+            if ignore_self {
+                flags |= K_FS_EVENT_STREAM_CREATE_FLAG_IGNORE_SELF;
+            }
             let stream = unsafe {
                 FSEventStreamCreate(
                     std::ptr::null(),
@@ -461,14 +518,54 @@ mod darwin_fsevents {
                     cf_arr,
                     K_FS_EVENT_STREAM_EVENT_ID_SINCE_NOW,
                     0.0,
-                    K_FS_EVENT_STREAM_CREATE_FLAG_FILE_EVENTS
-                        | K_FS_EVENT_STREAM_CREATE_FLAG_NO_DEFER,
+                    flags,
                 )
             };
             unsafe { CFRelease(cf_arr) };
             if stream.is_null() {
                 unsafe { drop(Box::from_raw(cb_ptr)) };
                 return Err(std::io::Error::other("FSEventStreamCreate failed"));
+            }
+
+            if !exclusions.is_empty() {
+                let mut ex_cf: Vec<CFStringRef> =
+                    Vec::with_capacity(exclusions.len().min(MAX_FSEVENTS_EXCLUSION_PATHS));
+                for ex in exclusions.iter().take(MAX_FSEVENTS_EXCLUSION_PATHS) {
+                    if ex.is_empty() {
+                        continue;
+                    }
+                    let s = unsafe {
+                        CFStringCreateWithBytes(
+                            std::ptr::null(),
+                            ex.as_ptr(),
+                            ex.len() as isize,
+                            K_CF_STRING_ENCODING_UTF8,
+                            0,
+                        )
+                    };
+                    if !s.is_null() {
+                        ex_cf.push(s);
+                    }
+                }
+                if !ex_cf.is_empty() {
+                    let ex_arr = unsafe {
+                        CFArrayCreate(
+                            std::ptr::null(),
+                            ex_cf.as_ptr(),
+                            ex_cf.len() as isize,
+                            &raw const kCFTypeArrayCallBacks,
+                        )
+                    };
+                    if !ex_arr.is_null() {
+                        unsafe {
+                            let _ = FSEventStreamSetExclusionPaths(stream, ex_arr);
+                            CFRelease(ex_arr);
+                        }
+                    }
+                    for s in ex_cf {
+                        unsafe { CFRelease(s) };
+                    }
+                }
             }
 
             let label = CString::new("com.micropod.vmm.fsevents").unwrap();
@@ -529,5 +626,41 @@ impl FseEventsWatcher {
         F: Fn(&[(&[u8], u32)]) + Send + Sync + 'static,
     {
         Ok(Self)
+    }
+
+    pub fn start_with_options<F>(
+        _root_path: &[u8],
+        _exclusions: &[Vec<u8>],
+        _ignore_self: bool,
+        _on_batch: F,
+    ) -> std::io::Result<Self>
+    where
+        F: Fn(&[(&[u8], u32)]) + Send + Sync + 'static,
+    {
+        Ok(Self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_macos_metadata_noise;
+
+    #[test]
+    fn filters_macos_metadata_noise() {
+        assert!(is_macos_metadata_noise(b"/Users/dev/project/.DS_Store"));
+        assert!(is_macos_metadata_noise(b"/Users/dev/project/._main.go"));
+        assert!(is_macos_metadata_noise(
+            b"/Volumes/ext/.Spotlight-V100/Store-V2"
+        ));
+        assert!(is_macos_metadata_noise(b"/Users/dev/.fseventsd/00001"));
+        assert!(is_macos_metadata_noise(b"/Users/dev/.Trashes/501/tmp"));
+        assert!(is_macos_metadata_noise(
+            b"/Users/dev/.TemporaryItems/folders.501"
+        ));
+        assert!(!is_macos_metadata_noise(b"/Users/dev/project/main.go"));
+        assert!(!is_macos_metadata_noise(b"/Users/dev/project/.gitignore"));
+        assert!(!is_macos_metadata_noise(
+            b"/Users/dev/project/.github/workflows/ci.yml"
+        ));
     }
 }

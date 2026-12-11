@@ -230,8 +230,8 @@ enum CacheTools {
     /// The guest engine's cache kinds (its cacheTable; the host's
     /// `HVFMachineCachePolicy.toolKinds`).
     static let cacheKinds: Set<String> = [
-        "gomod", "gobuild", "npm", "pnpm", "yarn", "yarnberry", "pip", "uv", "cargo", "corepack", "maven", "gradle",
-        "bun", "sccache", "playwright",
+        "gomod", "gobuild", "golangcilint", "npm", "pnpm", "yarn", "yarnberry", "pip", "uv", "cargo", "corepack",
+        "maven", "gradle", "bun", "sccache", "playwright",
     ]
 
     /// `scope/unit` (a scope name, then a cache kind or kind.u<uid>), or nil

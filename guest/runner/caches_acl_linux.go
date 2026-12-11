@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -435,10 +436,35 @@ func prepareStoreKind(kind string, dir, trash *os.File) error {
 	return nil
 }
 
+// pnpmPrepared tracks store directories (by dev/ino) whose v11/index.db and
+// journal permissions have already been verified 0666 this boot, avoiding
+// repeated ReadDir + 4x openat/fstat syscalls on every container start.
+var pnpmPrepared = struct {
+	mu   sync.Mutex
+	seen map[[2]uint64]bool
+}{seen: map[[2]uint64]bool{}}
+
 // pnpm 11+ keeps an SQLite index the first writer creates 0664, so another
 // uid then fails ("attempt to write a readonly database") or silently
 // re-downloads. A pre-created empty 0666 index.db, kept 0666, fixed both.
 func preparePnpmStore(dir, trash *os.File) error {
+	var dirSt unix.Stat_t
+	var devIno [2]uint64
+	hasKey := unix.Fstat(int(dir.Fd()), &dirSt) == nil
+	if hasKey {
+		devIno = [2]uint64{uint64(dirSt.Dev), dirSt.Ino}
+		pnpmPrepared.mu.Lock()
+		done := pnpmPrepared.seen[devIno]
+		pnpmPrepared.mu.Unlock()
+		if done {
+			// Fast path: verify v11/index.db still exists with 0666 (1 fstatat).
+			var idxSt unix.Stat_t
+			if unix.Fstatat(int(dir.Fd()), "v11/index.db", &idxSt, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+				idxSt.Mode&unix.S_IFMT == unix.S_IFREG && idxSt.Mode&07777 == 0666 {
+				return nil
+			}
+		}
+	}
 	v11, err := ensureDirAt(dir, "v11", 0777, true, trash)
 	if err != nil {
 		return err
@@ -483,6 +509,11 @@ func preparePnpmStore(dir, trash *os.File) error {
 			unix.Close(fd)
 		}
 		v.Close()
+	}
+	if hasKey {
+		pnpmPrepared.mu.Lock()
+		pnpmPrepared.seen[devIno] = true
+		pnpmPrepared.mu.Unlock()
 	}
 	return nil
 }

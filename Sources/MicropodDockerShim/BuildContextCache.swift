@@ -290,12 +290,14 @@ actor BuildContextCache {
             if !cloneDirectory(from: contextDir, to: context) {
                 try FileManager.default.copyItem(at: contextDir, to: context)
             }
-            let bytes = directoryBytes(context)
             let manifest = BuildManifest(
                 treeHash: treeHash, files: files, tarBytes: tarBytes)
             let manifestData = (try? JSONEncoder().encode(manifest)) ?? Data()
             try? manifestData.write(
                 to: entry.appendingPathComponent("manifest.json"), options: .atomic)
+            // Use the exact same accounting function as entryBytes() and startup
+            // diskUsage() so store/evict additions and subtractions never drift.
+            let bytes = !manifest.files.isEmpty ? manifest.contentBytes : directoryBytes(context)
             indexedBytes += bytes
             touch(entry: entry)
             evictIfNeeded()
@@ -369,7 +371,19 @@ actor BuildContextCache {
     }
 
     private static func diskUsage(root: URL) -> UInt64 {
-        directoryBytes(root)
+        guard
+            let contents = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
+        else { return 0 }
+        var total: UInt64 = 0
+        for url in contents {
+            if let manifest = BuildCacheStore.readManifest(entry: url), !manifest.files.isEmpty {
+                total += manifest.contentBytes
+            } else {
+                total += directoryBytes(url.appendingPathComponent("context", isDirectory: true))
+            }
+        }
+        return total
     }
 }
 

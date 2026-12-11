@@ -107,6 +107,11 @@ struct MicropodCLI {
             print(helpText)
             exit(ExitCode.usage)
         }
+        // Fast-path help without constructing Services (avoids eager XPC probe and runtime config reads).
+        if command == "help" || command == "--help" || command == "-h" {
+            print(helpText)
+            exit(ExitCode.ok)
+        }
         let rest = Array(globals.arguments.dropFirst())
 
         let services = await Services(cliPath: globals.cliPath)

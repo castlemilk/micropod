@@ -261,7 +261,15 @@ func (n node) jobCaches(ctx context.Context, image string, j job, c *cri.Contain
 		}
 		return func() {}
 	}
-	a := openCacheMounts(&plan, "")
+	// Untrusted jobs mount caches through per-job copy-on-write overlayfs
+	// views under shimRoot; passing "" would cause openCacheMounts to fail
+	// with skipStoreFailed. Allocate a private temp dir per job and clean it
+	// up after releasing the mounts.
+	shimRoot, shimErr := os.MkdirTemp("", "mp-job-cache-*")
+	if shimErr != nil {
+		shimRoot = ""
+	}
+	a := openCacheMounts(&plan, shimRoot)
 	c.Mounts = append(c.Mounts, a.mounts...)
 	for _, kv := range mergeEnv(nil, a.env) {
 		k, v, _ := strings.Cut(kv, "=")
@@ -271,6 +279,9 @@ func (n node) jobCaches(ctx context.Context, image string, j job, c *cri.Contain
 		a.touchAll()
 		a.release()
 		closeMounts(a.files)
+		if shimRoot != "" {
+			_ = os.RemoveAll(shimRoot)
+		}
 		// Clear the dirty marks now: a job may run outside the engine's
 		// process, where no background syncer would.
 		if err := cacheDirty.syncOnce(); err != nil {

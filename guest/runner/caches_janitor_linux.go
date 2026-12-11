@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -114,6 +115,30 @@ const (
 // cacheDiskSpace is the cache disk's size and free space (tests set it).
 var cacheDiskSpace = func() (total, free uint64, ok bool) { return statfsBytes(cacheRoot) }
 
+const (
+	// cacheInodeWarnPct / cacheInodeCriticalPct trigger pressure warnings and
+	// janitor eviction before ext4 exhausts inodes on small-file Go/npm stores.
+	cacheInodeWarnPct     = 15
+	cacheInodeCriticalPct = 10
+)
+
+// cacheDiskInodes is the cache disk's total and free inode counts (tests may override).
+var cacheDiskInodes = func() (total, free uint64, ok bool) {
+	var st unix.Statfs_t
+	if unix.Statfs(cacheRoot, &st) != nil || st.Files == 0 {
+		return 0, 0, false
+	}
+	return st.Files, st.Ffree, true
+}
+
+func cacheInodesCritical(total, free uint64) bool {
+	return total > 0 && free*100 < total*cacheInodeCriticalPct
+}
+
+func cacheInodesWarn(total, free uint64) bool {
+	return total > 0 && free*100 < total*cacheInodeWarnPct
+}
+
 // cacheDiskReserveOf is the reserve a disk of total bytes keeps for starts
 // (diskReserveBytes; tests set it).
 var cacheDiskReserveOf = func(total uint64) uint64 { return uint64(diskReserveBytes(total)) }
@@ -151,13 +176,20 @@ func cacheScopeShare(pol cachePolicy, diskTotal uint64) uint64 {
 	return budget / 100 * cacheDefaultScopeSharePct
 }
 
-// cacheDiskLow reports whether the cache disk is below its reserve.
+// cacheDiskLow reports whether the cache disk is below its byte reserve or
+// below the critical free-inode threshold.
 func cacheDiskLow(pol cachePolicy) bool {
 	if cacheDiskUnavailable() != "" {
 		return false
 	}
 	total, free, ok := cacheDiskSpace()
-	return ok && free < cacheDiskReserve(pol, total)
+	if ok && free < cacheDiskReserve(pol, total) {
+		return true
+	}
+	if inodesTotal, inodesFree, inodesOK := cacheDiskInodes(); inodesOK && cacheInodesCritical(inodesTotal, inodesFree) {
+		return true
+	}
+	return false
 }
 
 // cacheShortfall is a janitor pass that ended short of its target: what it set
@@ -439,10 +471,13 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		return out
 	}
 	total, free, diskOK := cacheDiskSpace()
+	inodesTotal, inodesFree, inodesOK := cacheDiskInodes()
+	inodePressure := inodesOK && cacheInodesCritical(inodesTotal, inodesFree)
+	enospc := trigger == janitorTriggerENOSPC
 	reserve := cacheDiskReserve(pol, total)
 	target := cacheTargetFree(pol, total)
-	pressure := diskOK && free < reserve
-	if !s.janitorHasWork(pol, total, free, diskOK) {
+	pressure := (diskOK && free < reserve) || inodePressure || enospc
+	if !inodePressure && !enospc && !s.janitorHasWork(pol, total, free, diskOK) {
 		return out
 	}
 	evp := pol.eviction()
@@ -466,6 +501,16 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		var freeNeed uint64
 		if pressure && diskOK && free < target {
 			freeNeed = target - free
+		} else if round == 0 && (inodePressure || enospc) {
+			// Inode exhaustion or an explicit ENOSPC kick with bytes still
+			// above reserve must still evict cold files/units to free inodes.
+			if reserve > 0 {
+				freeNeed = reserve
+			} else if total > 0 {
+				freeNeed = max(total/10, 64<<20)
+			} else {
+				freeNeed = 1 << 30
+			}
 		}
 		var ageSecs int64
 		if round == 0 {
@@ -509,6 +554,21 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		total, free, diskOK = cacheDiskSpace()
 		if !res.CapReached {
 			break // the round took everything it could
+		}
+	}
+	// Bound the built-in dependency proxy cache directory (caches/proxy) so it
+	// stays under its cap (min(4 GiB, 15% of disk), or 256 MiB under pressure).
+	if proxyCap := uint64(depProxyDefaultMaxSize); diskOK && total > 0 {
+		if pctCap := total * 15 / 100; pctCap < proxyCap {
+			proxyCap = pctCap
+		}
+		if pressure {
+			proxyCap = min(proxyCap, 256<<20)
+		}
+		if fb, ff := pruneDepProxyCache(filepath.Join(cacheRoot, "proxy"), proxyCap); fb > 0 {
+			out.freedBytes += fb
+			rec.FreedFiles += ff
+			cacheReclaim.noteFreed(fb)
 		}
 	}
 	out.freeAfter, out.storesAfter = free, stores
@@ -705,7 +765,9 @@ func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
 			}
 			rearm()
 		case why := <-cacheJanitor.kick:
-			if !cacheDiskLow(s.cachePolicy.get()) {
+			// Never drop an explicit ENOSPC kick: inode exhaustion or a burst
+			// write can hit ENOSPC while free bytes briefly read above reserve.
+			if why != janitorTriggerENOSPC && !cacheDiskLow(s.cachePolicy.get()) {
 				continue
 			}
 			if time.Since(last) < janitorPressureMinGap {

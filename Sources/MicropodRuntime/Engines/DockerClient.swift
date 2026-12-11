@@ -361,22 +361,32 @@ public struct DockerClient: Sendable {
     /// stream id, 3 pad bytes, big-endian length) into (stdout, stderr).
     /// A TTY stream has no framing and is returned as stdout.
     public static func demux(_ data: Data) -> (stdout: Data, stderr: Data) {
-        var out = Data(), err = Data()
-        let bytes = [UInt8](data)
-        var offset = 0
-        guard let first = bytes.first, first <= 2, bytes.count >= 8, bytes[1...3] == [0, 0, 0] else {
-            return (data, Data())
+        let count = data.count
+        guard count >= 8 else { return (data, Data()) }
+        var isMultiplexed = false
+        data.withUnsafeBytes { raw in
+            let p = raw.bindMemory(to: UInt8.self)
+            isMultiplexed = p[0] <= 2 && p[1] == 0 && p[2] == 0 && p[3] == 0
         }
-        while offset + 8 <= bytes.count {
-            let kind = bytes[offset]
-            let length =
-                Int(bytes[offset + 4]) << 24 | Int(bytes[offset + 5]) << 16 | Int(bytes[offset + 6]) << 8
-                | Int(bytes[offset + 7])
-            let start = offset + 8
-            let end = min(start + length, bytes.count)
-            let payload = Data(bytes[start..<end])
-            if kind == 2 { err.append(payload) } else { out.append(payload) }
-            offset = end
+        guard isMultiplexed else { return (data, Data()) }
+        var out = Data()
+        var err = Data()
+        out.reserveCapacity(count)
+        let base = data.startIndex
+        var offset = 0
+        data.withUnsafeBytes { raw in
+            let p = raw.bindMemory(to: UInt8.self)
+            while offset + 8 <= count {
+                let kind = p[offset]
+                let length =
+                    Int(p[offset + 4]) << 24 | Int(p[offset + 5]) << 16 | Int(p[offset + 6]) << 8
+                    | Int(p[offset + 7])
+                let start = offset + 8
+                let end = min(start + length, count)
+                let slice = data[(base + start)..<(base + end)]
+                if kind == 2 { err.append(slice) } else { out.append(slice) }
+                offset = end
+            }
         }
         return (out, err)
     }
@@ -457,6 +467,13 @@ final class Socket: @unchecked Sendable {
         }
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        if case .unix = endpoint {
+            // Raise macOS AF_UNIX socket buffers from the 8 KiB default to 256 KiB
+            // to avoid tiny chunk fragmentation over vsock/Docker API streams.
+            var bufSize: Int32 = 256 * 1024
+            setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufSize, socklen_t(MemoryLayout<Int32>.size))
+        }
         if let timeout {
             var tv = timeval(tv_sec: Int(timeout.components.seconds), tv_usec: 0)
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -494,6 +511,16 @@ final class Socket: @unchecked Sendable {
         }
     }
 
+    /// Reads up to `max` bytes into a caller-owned buffer (0 heap allocs); returns 0 at EOF.
+    func read(into buffer: UnsafeMutableRawPointer, max: Int) throws -> Int {
+        while true {
+            let n = Darwin.read(fd, buffer, max)
+            if n < 0, errno == EINTR { continue }
+            if n >= 0 { return n }
+            throw Self.posix("read")
+        }
+    }
+
     func shutdown() { Darwin.shutdown(fd, SHUT_RDWR) }
     func close() { Darwin.close(fd) }
 }
@@ -503,33 +530,57 @@ final class Socket: @unchecked Sendable {
 struct HTTPReader {
     let socket: Socket
     private static let headerLimit = 1_048_576
+    private static let crlf = Data([0x0d, 0x0a])
+    private static let scratchSize = 65536
     private var buffer = Data()
+    private var readOffset = 0
+    private var scratch: [UInt8] = Array(repeating: 0, count: scratchSize)
     private var eof = false
 
-    init(socket: Socket) { self.socket = socket }
+    init(socket: Socket) {
+        self.socket = socket
+        self.buffer.reserveCapacity(16384)
+    }
+
+    private var availableCount: Int { buffer.count - readOffset }
+
+    private mutating func compactIfNeeded() {
+        if readOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            readOffset = 0
+        } else if readOffset >= 32768 {
+            buffer.removeSubrange(buffer.startIndex..<(buffer.startIndex + readOffset))
+            readOffset = 0
+        }
+    }
 
     private mutating func fill() throws -> Bool {
         guard !eof else { return false }
-        let chunk = try socket.read()
-        if chunk.isEmpty {
+        compactIfNeeded()
+        let n = try scratch.withUnsafeMutableBytes { raw in
+            try socket.read(into: raw.baseAddress!, max: raw.count)
+        }
+        if n == 0 {
             eof = true
             return false
         }
-        buffer.append(chunk)
+        buffer.append(contentsOf: scratch[0..<n])
         return true
     }
 
     private mutating func line() throws -> String? {
         while true {
-            if let range = buffer.range(of: Data("\r\n".utf8)) {
-                guard range.lowerBound - buffer.startIndex <= Self.headerLimit else {
+            let searchStart = buffer.startIndex + readOffset
+            if let range = buffer.range(of: Self.crlf, in: searchStart..<buffer.endIndex) {
+                guard range.lowerBound - searchStart <= Self.headerLimit else {
                     throw MicropodError.message("internal: docker: oversized HTTP line")
                 }
-                let line = String(decoding: buffer[buffer.startIndex..<range.lowerBound], as: UTF8.self)
-                buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+                let line = String(decoding: buffer[searchStart..<range.lowerBound], as: UTF8.self)
+                readOffset = range.upperBound - buffer.startIndex
+                compactIfNeeded()
                 return line
             }
-            guard buffer.count <= Self.headerLimit else {
+            guard availableCount <= Self.headerLimit else {
                 throw MicropodError.message("internal: docker: oversized HTTP line")
             }
             guard try fill() else { return nil }
@@ -539,12 +590,14 @@ struct HTTPReader {
     private mutating func consume(_ count: Int, emit: (Data) throws -> Void) throws {
         var remaining = count
         while remaining > 0 {
-            if buffer.isEmpty, try !fill() {
+            if availableCount == 0, try !fill() {
                 throw MicropodError.message("unavailable: docker: truncated response body")
             }
-            let length = min(remaining, buffer.count)
-            try emit(buffer.prefix(length))
-            buffer.removeFirst(length)
+            let length = min(remaining, availableCount)
+            let start = buffer.startIndex + readOffset
+            try emit(buffer[start..<(start + length)])
+            readOffset += length
+            compactIfNeeded()
             remaining -= length
         }
     }
@@ -610,13 +663,21 @@ struct HTTPReader {
             }
             try consume(length, emit: emit)
         } else {
-            if !buffer.isEmpty {
-                try emit(buffer)
-                buffer.removeAll()
+            if availableCount > 0 {
+                let start = buffer.startIndex + readOffset
+                try emit(buffer[start..<buffer.endIndex])
+                buffer.removeAll(keepingCapacity: true)
+                readOffset = 0
             }
             while !eof {
-                let chunk = try socket.read()
-                if chunk.isEmpty { eof = true } else { try emit(chunk) }
+                let n = try scratch.withUnsafeMutableBytes { raw in
+                    try socket.read(into: raw.baseAddress!, max: raw.count)
+                }
+                if n == 0 {
+                    eof = true
+                } else {
+                    try emit(Data(scratch[0..<n]))
+                }
             }
         }
     }

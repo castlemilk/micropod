@@ -251,6 +251,8 @@ public struct HVFLinuxVMManager: Sendable {
         try JSONEncoder().encode(spec).write(to: specDir.appendingPathComponent("spec.json"), options: .atomic)
 
         let logPath = consoleLog(name)
+        StorageExclusion.excludeFromBackup(root)
+        try? HVFRotatingLog.rotateIfLarger(logPath, than: 16 << 20)
 
         var args = [
             "--kernel", assets.kernel.path,
@@ -284,6 +286,25 @@ public struct HVFLinuxVMManager: Sendable {
             if let trig = snapshotTrigger {
                 args += ["--snapshot-trigger", trig.path]
             }
+        }
+        if let obs = try? ObservabilityConfig.load(environment: ProcessInfo.processInfo.environment) {
+            let traceActive = OTLPTracer.isEnabled(config: obs, environment: ProcessInfo.processInfo.environment)
+            if obs.otlp.enabled, !obs.otlp.endpoint.isEmpty {
+                args += [
+                    "--otlp-endpoint", obs.otlp.endpoint, "--otlp-interval-secs",
+                    String(max(1, obs.otlp.exportIntervalSecs)),
+                ]
+            }
+            if traceActive {
+                args.append("--trace")
+            }
+            if traceActive || obs.otlp.enabled, !obs.effectiveTracesEndpoint.isEmpty {
+                args += ["--otlp-traces-endpoint", obs.effectiveTracesEndpoint]
+            }
+            if obs.tracing.slowOpThresholdMs > 0 {
+                args += ["--trace-slow-ms", String(obs.tracing.slowOpThresholdMs)]
+            }
+            args += ["--service-name", "\(obs.serviceName)-vm", "--worker-id", cfg.name]
         }
         args += vmmShareArgs
 

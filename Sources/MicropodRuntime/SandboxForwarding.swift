@@ -99,11 +99,9 @@ public final class SandboxForwarding: @unchecked Sendable {
                 // guest isn't listening) fails the future, closing the client.
                 let client = ClientBootstrap(group: inbound.eventLoop)
                     .channelOption(.allowRemoteHalfClosure, value: true)
+                    .channelOption(.recvAllocator, value: allocator)
+                    .channelOption(.writeBufferWaterMark, value: watermark)
                 if let sourceAddress { _ = client.bind(to: sourceAddress) }
-                if clients != nil {
-                    _ = client.channelOption(.recvAllocator, value: allocator)
-                        .channelOption(.writeBufferWaterMark, value: watermark)
-                }
                 let connection =
                     numericTarget.map { client.connect(to: $0) }
                     ?? client.connect(host: targetHost, port: Int(targetPort))
@@ -116,10 +114,8 @@ public final class SandboxForwarding: @unchecked Sendable {
                     return inbound.pipeline.addHandler(a).and(outbound.pipeline.addHandler(b)).map { _ in }
                 }
             }
-        if clients != nil {
-            _ = bootstrap.childChannelOption(.recvAllocator, value: allocator)
-                .childChannelOption(.writeBufferWaterMark, value: watermark)
-        }
+        _ = bootstrap.childChannelOption(.recvAllocator, value: allocator)
+            .childChannelOption(.writeBufferWaterMark, value: watermark)
         return bootstrap.bind(host: listenHost, port: Int(listenPort))
     }
 

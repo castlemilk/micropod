@@ -701,6 +701,8 @@ public struct CIWorker: Sendable {
             env["MICROPOD_CI_HOME"] = directory.path
             process.environment = env
         }
+        StorageExclusion.excludeFromBackup(directory)
+        try? HVFRotatingLog.rotateIfLarger(log, than: 16 << 20)
         let fd = open(log.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)

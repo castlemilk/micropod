@@ -615,7 +615,7 @@ enum CacheCommands {
         out.append(String(repeating: "-", count: 78))
         for kind in HVFMachineCachePolicy.toolKinds {
             guard let st = tools[kind] else { continue }
-            let layer = st.layer ?? (kind == "gobuild" ? "L1" : "L0")
+            let layer = st.layer ?? (kind == "gobuild" || kind == "golangcilint" || kind == "sccache" ? "L1" : "L0")
             let sc = st.scope ?? scope
             if st.mode == "skipped" {
                 let r = st.reason ?? "skipped"
