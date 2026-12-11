@@ -31,7 +31,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vmm_net::{NetMetrics, PublishedFlows};
 use vmm_virtio::virtiofs::FsMetrics;
 use vmm_virtio::{
-    BLK_FLUSH_SYNC_USEC_BOUNDS, BLK_REQUEST_BYTES_BOUNDS, BalloonMetrics, BlkMetrics,
+    BLK_FLUSH_SYNC_USEC_BOUNDS, BLK_REQUEST_BYTES_BOUNDS, BalloonMetrics, BlkMetrics, VsockMetrics,
 };
 
 use crate::ctrl::GuestControl;
@@ -393,6 +393,7 @@ pub struct TelemetrySource {
     pub balloon: Arc<BalloonMetrics>,
     pub net: Arc<NetMetrics>,
     pub fs: Arc<FsMetrics>,
+    pub vsock: Arc<VsockMetrics>,
     pub tracer: Arc<Tracer>,
     pub traces_endpoint: Option<String>,
     pub service_name: String,
@@ -461,6 +462,13 @@ pub struct TelemetrySnapshot {
     pub net_tx_bytes: u64,
     pub net_rx_packets: u64,
     pub net_rx_bytes: u64,
+    pub vsock_tx_packets: u64,
+    pub vsock_tx_bytes: u64,
+    pub vsock_rx_packets: u64,
+    pub vsock_rx_bytes: u64,
+    pub vsock_rx_spills: u64,
+    pub vsock_credit_stalls: u64,
+    pub vsock_active_streams: u64,
     pub published_binds: u64,
     pub published_conns: u64,
     /// The published flow table, and its connections refused or reset by
@@ -623,6 +631,13 @@ impl TelemetrySource {
             net_tx_bytes: self.net.tx_bytes.load(Ordering::Relaxed),
             net_rx_packets: self.net.rx_packets.load(Ordering::Relaxed),
             net_rx_bytes: self.net.rx_bytes.load(Ordering::Relaxed),
+            vsock_tx_packets: self.vsock.tx_packets.load(Ordering::Relaxed),
+            vsock_tx_bytes: self.vsock.tx_bytes.load(Ordering::Relaxed),
+            vsock_rx_packets: self.vsock.rx_packets.load(Ordering::Relaxed),
+            vsock_rx_bytes: self.vsock.rx_bytes.load(Ordering::Relaxed),
+            vsock_rx_spills: self.vsock.rx_spills.load(Ordering::Relaxed),
+            vsock_credit_stalls: self.vsock.credit_stalls.load(Ordering::Relaxed),
+            vsock_active_streams: self.vsock.active_streams.load(Ordering::Relaxed),
             published_binds: self.net.published_binds.load(Ordering::Relaxed),
             published_conns: self.net.published_conns.load(Ordering::Relaxed),
             published_flows: self.net.published_flows.lock().unwrap().clone(),
@@ -910,6 +925,50 @@ impl TelemetrySource {
             "micropod_vmm_net_bytes_total{{dir=\"rx\"}} {}\n",
             s.net_rx_bytes
         ));
+        out.push_str(
+            "# HELP micropod_vmm_vsock_packets_total Virtio-Vsock data packets processed.\n",
+        );
+        out.push_str("# TYPE micropod_vmm_vsock_packets_total counter\n");
+        out.push_str(&format!(
+            "micropod_vmm_vsock_packets_total{{dir=\"tx\"}} {}\n",
+            s.vsock_tx_packets
+        ));
+        out.push_str(&format!(
+            "micropod_vmm_vsock_packets_total{{dir=\"rx\"}} {}\n",
+            s.vsock_rx_packets
+        ));
+        out.push_str(
+            "# HELP micropod_vmm_vsock_bytes_total Virtio-Vsock payload bytes processed.\n",
+        );
+        out.push_str("# TYPE micropod_vmm_vsock_bytes_total counter\n");
+        out.push_str(&format!(
+            "micropod_vmm_vsock_bytes_total{{dir=\"tx\"}} {}\n",
+            s.vsock_tx_bytes
+        ));
+        out.push_str(&format!(
+            "micropod_vmm_vsock_bytes_total{{dir=\"rx\"}} {}\n",
+            s.vsock_rx_bytes
+        ));
+        out.push_str("# HELP micropod_vmm_vsock_rx_spills_total Virtio-Vsock host-to-guest RX ring spills.\n");
+        out.push_str("# TYPE micropod_vmm_vsock_rx_spills_total counter\n");
+        out.push_str(&format!(
+            "micropod_vmm_vsock_rx_spills_total {}\n",
+            s.vsock_rx_spills
+        ));
+        out.push_str("# HELP micropod_vmm_vsock_credit_stalls_total Virtio-Vsock host-to-guest zero-credit stalls.\n");
+        out.push_str("# TYPE micropod_vmm_vsock_credit_stalls_total counter\n");
+        out.push_str(&format!(
+            "micropod_vmm_vsock_credit_stalls_total {}\n",
+            s.vsock_credit_stalls
+        ));
+        out.push_str(
+            "# HELP micropod_vmm_vsock_active_streams Currently open Virtio-Vsock streams.\n",
+        );
+        out.push_str("# TYPE micropod_vmm_vsock_active_streams gauge\n");
+        out.push_str(&format!(
+            "micropod_vmm_vsock_active_streams {}\n",
+            s.vsock_active_streams
+        ));
         out.push_str("# HELP micropod_vmm_published_binds_total Published loopback port binds.\n");
         out.push_str("# TYPE micropod_vmm_published_binds_total counter\n");
         out.push_str(&format!(
@@ -1059,6 +1118,8 @@ impl TelemetrySource {
              \"fs_keep_cache_hits\":{},\"fs_ro_cache_hits\":{},\"fs_ro_cache_misses\":{},\
              \"fs_notify_events\":{},\"fs_notify_epoch_resets\":{},\"fs_errors\":{},\
              \"net_tx_packets\":{},\"net_tx_bytes\":{},\"net_rx_packets\":{},\"net_rx_bytes\":{},\
+             \"vsock_tx_packets\":{},\"vsock_tx_bytes\":{},\"vsock_rx_packets\":{},\"vsock_rx_bytes\":{},\
+             \"vsock_rx_spills\":{},\"vsock_credit_stalls\":{},\"vsock_active_streams\":{},\
              \"published_binds\":{},\"published_conns\":{},\
              \"published_flows_in_use\":{},\"published_flows_max\":{},\"published_flows_high_water\":{},\
              \"published_refused_no_slot\":{},\"published_refused_port_share\":{},\"published_syn_timeouts\":{},\
@@ -1100,6 +1161,13 @@ impl TelemetrySource {
             s.net_tx_bytes,
             s.net_rx_packets,
             s.net_rx_bytes,
+            s.vsock_tx_packets,
+            s.vsock_tx_bytes,
+            s.vsock_rx_packets,
+            s.vsock_rx_bytes,
+            s.vsock_rx_spills,
+            s.vsock_credit_stalls,
+            s.vsock_active_streams,
             s.published_binds,
             s.published_conns,
             s.published_flows.in_use,
@@ -2015,6 +2083,7 @@ mod tests {
             balloon: Arc::new(BalloonMetrics::default()),
             net: Arc::new(NetMetrics::default()),
             fs,
+            vsock: Arc::new(VsockMetrics::default()),
             tracer,
             traces_endpoint,
             service_name: "micropod-vmm".into(),

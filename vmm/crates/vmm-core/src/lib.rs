@@ -21,7 +21,9 @@ use vmm_fdt::{CacheTopology, VirtioMmioDesc, VmFdtConfig, build_arm64_fdt};
 use vmm_net::{NetConfig, NetMetrics, VirtioNetBridge};
 use vmm_virtio::console::{ConsoleHandle, VirtioConsole};
 use vmm_virtio::virtiofs::{FsMetrics, VirtioFs};
-use vmm_virtio::vsock::{ExposeListener, HostServiceHandler, VirtioVsock, VsockExposeSpec};
+use vmm_virtio::vsock::{
+    ExposeListener, HostServiceHandler, VirtioVsock, VsockExposeSpec, VsockMetrics,
+};
 use vmm_virtio::{
     BalloonMetrics, BlkMetrics, GuestMemory, IrqLine, VirtioBalloon, VirtioBlk, VirtioMmioDevice,
     VirtioRng,
@@ -557,7 +559,10 @@ impl ConsoleSink {
             self.scan_line(b);
             if self.captured.len() < 256 * 1024 {
                 self.captured.push(b);
-                if self.init_ms.is_none() && self.captured.ends_with(b"MICROPOD_VMM_INIT_READY") {
+                if self.init_ms.is_none()
+                    && (self.captured.ends_with(b"MICROPOD_VMM_INIT_READY")
+                        || self.captured.ends_with(b"MICROPOD_VM_READY"))
+                {
                     let ms = self.t0.elapsed().as_secs_f64() * 1000.0;
                     self.init_ms = Some(ms);
                     if self.tracer.is_enabled() {
@@ -875,6 +880,9 @@ pub struct VmConfig {
     pub initrd_path: Option<PathBuf>,
     pub disk_path: Option<PathBuf>,
     pub disk_read_only: bool,
+    /// Ephemeral disk deleted immediately on VM exit (`--disk-ephemeral`): skips
+    /// host `fsync`/`F_BARRIERFSYNC` on guest flushes and on VMM drop.
+    pub disk_ephemeral: bool,
     /// Optional second Virtio-Blk disk (`/dev/vdb`) mounted by guest init at
     /// `/var/lib/micropod/caches` so persistent dependency & BuildKit caches
     /// survive `disk.ext4` OS upgrades.
@@ -1345,6 +1353,7 @@ pub fn run_vm_with_parent(
         let balloon_metrics = Arc::new(BalloonMetrics::default());
         let net_metrics = Arc::new(NetMetrics::default());
         let fs_metrics = Arc::new(FsMetrics::default());
+        let vsock_metrics = Arc::new(VsockMetrics::default());
 
         let mut virtio_devs: Vec<Mutex<VirtioMmioDevice>> = Vec::new();
         let mut virtio_irqs: Vec<IrqLine> = Vec::new();
@@ -1374,6 +1383,7 @@ pub fn run_vm_with_parent(
                 flush.cache_disk.name()
             );
         }
+        let default_blk_queues = (num_vcpus as usize).clamp(1, vmm_virtio::BLK_DEFAULT_QUEUES);
         if let Some(disk) = &disk {
             let file = disk
                 .try_clone()
@@ -1382,7 +1392,7 @@ pub fn run_vm_with_parent(
             let blk_queues = restore_snap
                 .as_ref()
                 .and_then(|(_, s)| s.devices.get(slot))
-                .map_or(vmm_virtio::BLK_DEFAULT_QUEUES, |d| d.queues.len());
+                .map_or(default_blk_queues, |d| d.queues.len());
             let blk = VirtioBlk::with_queues_and_id(
                 file,
                 cfg.disk_read_only,
@@ -1391,7 +1401,8 @@ pub fn run_vm_with_parent(
                 blk_queues,
                 "micropod-vmm-blk0",
             )
-            .map_err(|e| format!("init virtio-blk: {e}"))?;
+            .map_err(|e| format!("init virtio-blk: {e}"))?
+            .with_ephemeral(cfg.disk_ephemeral);
             push_dev(Box::new(blk));
         }
         if let Some(cache_disk) = &cache_disk {
@@ -1402,7 +1413,7 @@ pub fn run_vm_with_parent(
             let blk_queues = restore_snap
                 .as_ref()
                 .and_then(|(_, s)| s.devices.get(slot))
-                .map_or(vmm_virtio::BLK_DEFAULT_QUEUES, |d| d.queues.len());
+                .map_or(default_blk_queues, |d| d.queues.len());
             let blk = VirtioBlk::with_queues_and_id(
                 file,
                 false,
@@ -1473,7 +1484,8 @@ pub fn run_vm_with_parent(
         ));
         if cfg.enable_vsock || !vsock_listeners.is_empty() || !vsock_services.is_empty() {
             vsock_services.insert(VSOCK_PORT_CTRL, guest_ctrl.vsock_handler());
-            let vsock = VirtioVsock::new(vsock_listeners, vsock_services);
+            let vsock =
+                VirtioVsock::with_metrics(vsock_listeners, vsock_services, vsock_metrics.clone());
             push_dev(Box::new(vsock));
         }
         // Attach Virtio-Console (`hvc0`, Device ID 3) at the end of the slot list
@@ -1646,6 +1658,7 @@ pub fn run_vm_with_parent(
             balloon: balloon_metrics.clone(),
             net: net_metrics.clone(),
             fs: fs_metrics.clone(),
+            vsock: vsock_metrics.clone(),
             service_name: cfg.telemetry.service_name.clone(),
             worker_id: cfg.telemetry.worker_id.clone(),
             host_os: telemetry::TelemetryServer::make_host_os(),
@@ -2848,6 +2861,7 @@ mod vcpu_lifecycle_tests {
             initrd_path: None,
             disk_path: None,
             disk_read_only: false,
+            disk_ephemeral: false,
             cache_disk_path: None,
             disk_flush,
             os_disk_flush,
@@ -2919,6 +2933,7 @@ mod vcpu_lifecycle_tests {
                 initrd_path: None,
                 disk_path: None,
                 disk_read_only: false,
+                disk_ephemeral: false,
                 cache_disk_path: None,
                 disk_flush: DiskFlush::default(),
                 os_disk_flush: None,

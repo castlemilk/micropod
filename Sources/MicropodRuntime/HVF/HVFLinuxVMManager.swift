@@ -168,7 +168,7 @@ public struct HVFLinuxVMManager: Sendable {
         let store = try SandboxVM.imageStore()
         var sbxOpts = SandboxVM.Options(base: .image(resolvedImage))
         sbxOpts.diskBytes = config.diskBytes
-        let (baseDisk, normalizedRef, _) = try await SandboxVM.resolveBase(sbxOpts, store: store, progress: progress)
+        let (baseDisk, normalizedRef, _, _) = try await SandboxVM.resolveBase(sbxOpts, store: store, progress: progress)
         finalConfig.image = normalizedRef
 
         let dir = vmDir(config.name)
@@ -215,7 +215,7 @@ public struct HVFLinuxVMManager: Sendable {
         let rdir = runDir(name)
         let specDir = rdir.appendingPathComponent("spec")
         let logsDir = vmDir(name).appendingPathComponent("logs")
-        try fm.createDirectory(at: specDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: rdir, withIntermediateDirectories: true)
         try fm.createDirectory(at: logsDir, withIntermediateDirectories: true)
         try? fm.removeItem(at: execSocket(name))
         try? fm.removeItem(at: telemetrySocket(name))
@@ -248,10 +248,14 @@ public struct HVFLinuxVMManager: Sendable {
             fastPoweroff: false,
             shares: specShares
         )
-        try JSONEncoder().encode(spec).write(to: specDir.appendingPathComponent("spec.json"), options: .atomic)
+        let inlineSpec = try HVFSandboxVM.encodeInlineSpec(spec)
+        if inlineSpec == nil {
+            try fm.createDirectory(at: specDir, withIntermediateDirectories: true)
+            try JSONEncoder().encode(spec).write(to: specDir.appendingPathComponent("spec.json"), options: .atomic)
+        }
 
         let logPath = consoleLog(name)
-        StorageExclusion.excludeFromBackup(root)
+        StorageExclusion.excludeFromBackupOnce(root)
         try? HVFRotatingLog.rotateIfLarger(logPath, than: 16 << 20)
 
         var args = [
@@ -260,17 +264,20 @@ public struct HVFLinuxVMManager: Sendable {
             "--disk", diskPath(name).path,
             "--cpus", String(max(1, cfg.cpus)),
             "--memory-mib", String(max(256, cfg.memoryMiB)),
-            "--share", "mp-spec:\(specDir.path):ro",
             "--vsock-expose", "\(execSocket(name).path):\(HVFVsockExecClient.guestPort)",
             "--telemetry-socket", telemetrySocket(name).path,
             "--cmdline-append", "mp.mode=vm",
-            "--cmdline-append", "mp.spec=1",
             "--cmdline-append", "mp.hostname=\(cfg.name)",
-            "--cmdline-append", "rcupdate.rcu_expedited=1",
-            "--cmdline-append", "swiotlb=noforce",
-            "--cmdline-append", "workqueue.power_efficient=1",
             "--quiet",
         ]
+        if let inlineSpec {
+            args += ["--cmdline-append", "mp.spec_b64=\(inlineSpec)"]
+        } else {
+            args += [
+                "--share", "mp-spec:\(specDir.path):ro",
+                "--cmdline-append", "mp.spec=1",
+            ]
+        }
         if !cfg.network {
             args.append("--no-net")
         } else {
@@ -323,14 +330,10 @@ public struct HVFLinuxVMManager: Sendable {
         )
         try "\(pid)\n".write(to: pidFile(name), atomically: true, encoding: .utf8)
 
-        // Wait until guest exec daemon is ready (probes via /bin/true).
-        let probe = HVFVsockExecClient.ExecRequest(argv: ["/bin/true"])
-        let code: Int32
+        // Wait until guest exec daemon answers a zero-spawn ping readiness probe.
         do {
-            code = try await HVFVsockExecClient.run(
+            try await HVFVsockExecClient.ping(
                 socketPath: execSocket(name).path,
-                request: probe,
-                interactive: false,
                 bootTimeout: .seconds(15),
                 isVMAlive: {
                     var status: Int32 = 0
@@ -348,9 +351,6 @@ public struct HVFLinuxVMManager: Sendable {
             }
             throw MicropodError.message("\(error.localizedDescription)\n\(tail)")
         }
-        if code != 0 {
-            throw MicropodError.message("VM '\(name)' readiness check returned \(code)")
-        }
     }
 
     /// Gracefully stop a running Linux VM (PSCI poweroff + ext4 read-only remount).
@@ -364,7 +364,7 @@ public struct HVFLinuxVMManager: Sendable {
         let deadline = ContinuousClock.now + .seconds(force ? 2 : 10)
         while ContinuousClock.now < deadline {
             if Darwin.kill(pid, 0) != 0 && errno == ESRCH { break }
-            try await Task.sleep(for: .milliseconds(10))
+            try await Task.sleep(for: .milliseconds(2))
         }
         if Darwin.kill(pid, 0) == 0 {
             _ = Darwin.kill(pid, SIGKILL)

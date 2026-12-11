@@ -53,7 +53,7 @@ var (
 
 func copyUpSlots() chan struct{} {
 	copyUpSlotsOnce.Do(func() {
-		n := min(max(runtime.GOMAXPROCS(0)/2, 2), 4)
+		n := min(max(runtime.GOMAXPROCS(0), 4), 8)
 		copyUpFileSlots = make(chan struct{}, n)
 	})
 	return copyUpFileSlots

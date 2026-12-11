@@ -40,17 +40,23 @@ public struct KindClusterConfig: Sendable, Equatable {
         public var image: String?
         public var extraPortMappings: [PortMapping]
         public var extraMounts: [ExtraMount]
+        public var labels: [String: String]
+        public var kubeadmConfigPatches: [String]
 
         public init(
             role: String = "control-plane",
             image: String? = nil,
             extraPortMappings: [PortMapping] = [],
-            extraMounts: [ExtraMount] = []
+            extraMounts: [ExtraMount] = [],
+            labels: [String: String] = [:],
+            kubeadmConfigPatches: [String] = []
         ) {
             self.role = role
             self.image = image
             self.extraPortMappings = extraPortMappings
             self.extraMounts = extraMounts
+            self.labels = labels
+            self.kubeadmConfigPatches = kubeadmConfigPatches
         }
     }
 
@@ -79,11 +85,18 @@ public struct KindClusterConfig: Sendable, Equatable {
     public var name: String?
     public var networking: Networking
     public var nodes: [Node]
+    public var containerdConfigPatches: [String]
 
-    public init(name: String? = nil, networking: Networking = Networking(), nodes: [Node] = []) {
+    public init(
+        name: String? = nil,
+        networking: Networking = Networking(),
+        nodes: [Node] = [],
+        containerdConfigPatches: [String] = []
+    ) {
         self.name = name
         self.networking = networking
         self.nodes = nodes
+        self.containerdConfigPatches = containerdConfigPatches
     }
 
     /// Parse a `kind` Cluster YAML file (`kind.x-k8s.io/v1alpha4`).
@@ -124,9 +137,15 @@ public struct KindClusterConfig: Sendable, Equatable {
                             throw MicropodError.message(
                                 "invalidArgument: extraPortMappings requires valid containerPort")
                         }
-                        let hp = (p["hostPort"] as? Int).flatMap { $0 > 0 ? $0 : nil } ?? cp
-                        guard hp > 0, hp <= 65535 else {
-                            throw MicropodError.message("invalidArgument: extraPortMappings invalid hostPort \(hp)")
+                        let hp: Int
+                        if let rawHP = p["hostPort"] as? Int {
+                            guard rawHP >= 0, rawHP <= 65535 else {
+                                throw MicropodError.message(
+                                    "invalidArgument: extraPortMappings invalid hostPort \(rawHP)")
+                            }
+                            hp = rawHP
+                        } else {
+                            hp = 0
                         }
                         let addr = (p["listenAddress"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "127.0.0.1"
                         let proto = ((p["protocol"] as? String) ?? "tcp").lowercased()
@@ -149,8 +168,31 @@ public struct KindClusterConfig: Sendable, Equatable {
                         mounts.append(ExtraMount(hostPath: hostPath, containerPath: containerPath, readOnly: ro))
                     }
                 }
-                config.nodes.append(Node(role: role, image: image, extraPortMappings: ports, extraMounts: mounts))
+                var labels: [String: String] = [:]
+                if let rawLabels = item["labels"] as? [String: Any] {
+                    for (k, v) in rawLabels {
+                        labels[k] = String(describing: v)
+                    }
+                }
+                let patches = (item["kubeadmConfigPatches"] as? [String]) ?? []
+                for (k, v) in Self.extractKubeadmNodeLabels(from: patches) {
+                    if labels[k] == nil {
+                        labels[k] = v
+                    }
+                }
+                config.nodes.append(
+                    Node(
+                        role: role,
+                        image: image,
+                        extraPortMappings: ports,
+                        extraMounts: mounts,
+                        labels: labels,
+                        kubeadmConfigPatches: patches
+                    ))
             }
+        }
+        if let rawPatches = root["containerdConfigPatches"] as? [String] {
+            config.containerdConfigPatches = rawPatches
         }
         return config
     }
@@ -160,9 +202,24 @@ public struct KindClusterConfig: Sendable, Equatable {
         return try parse(yaml: yaml)
     }
 
+    /// Loads a cluster config from a filesystem path, or from stdin when `path == "-"`.
+    public static func load(fromPath path: String) throws -> KindClusterConfig {
+        if path == "-" {
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            return try parse(yaml: String(decoding: data, as: UTF8.self))
+        }
+        let expanded = (path as NSString).expandingTildeInPath
+        return try load(from: URL(fileURLWithPath: expanded))
+    }
+
     /// Number of worker nodes defined in this config.
     public var workerCount: Int {
         nodes.filter { $0.role == "worker" }.count
+    }
+
+    /// Worker node definitions in config order.
+    public var workerNodesConfig: [Node] {
+        nodes.filter { $0.role == "worker" }
     }
 
     /// Control-plane port mappings merged across any control-plane node entries.
@@ -173,6 +230,104 @@ public struct KindClusterConfig: Sendable, Equatable {
     /// Control-plane extra mounts merged across any control-plane node entries.
     public var controlPlaneMounts: [ExtraMount] {
         nodes.filter { $0.role == "control-plane" }.flatMap(\.extraMounts)
+    }
+
+    /// Control-plane node labels merged across control-plane entries (including
+    /// `node-labels` extracted from `kubeadmConfigPatches`).
+    public var controlPlaneLabels: [String: String] {
+        var out: [String: String] = [:]
+        for node in nodes where node.role == "control-plane" {
+            for (k, v) in node.labels { out[k] = v }
+        }
+        return out
+    }
+
+    /// Translates `containerdConfigPatches` registry mirror/TLS snippets into a
+    /// k3s `/etc/rancher/k3s/registries.yaml` document, or returns `nil` when
+    /// no registry mirrors or TLS overrides are configured.
+    public func k3sRegistriesYAML() -> String? {
+        guard !containerdConfigPatches.isEmpty else { return nil }
+        var mirrors: [String: [String]] = [:]
+        var insecureHosts: Set<String> = []
+
+        for patch in containerdConfigPatches {
+            var currentMirrorHost: String?
+            var currentTLSHost: String?
+            for rawLine in patch.split(separator: "\n", omittingEmptySubsequences: false) {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                if line.isEmpty || line.hasPrefix("#") { continue }
+                if line.hasPrefix("[") && line.hasSuffix("]") {
+                    currentMirrorHost = nil
+                    currentTLSHost = nil
+                    if let range = line.range(of: "registry.mirrors.") {
+                        let tail = String(line[range.upperBound...].dropLast())
+                        let host = tail.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                        if !host.isEmpty { currentMirrorHost = host }
+                    } else if let range = line.range(of: "registry.configs."), line.hasSuffix(".tls]") {
+                        let tail = String(line[range.upperBound...].dropLast(5))
+                        let host = tail.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                        if !host.isEmpty { currentTLSHost = host }
+                    }
+                    continue
+                }
+                if let host = currentMirrorHost, line.hasPrefix("endpoint") {
+                    if let eq = line.firstIndex(of: "=") {
+                        let rhs = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+                        let trimmed = rhs.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                        let items = trimmed.split(separator: ",").compactMap { seg -> String? in
+                            let s = seg.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+                            return s.isEmpty ? nil : s
+                        }
+                        if !items.isEmpty {
+                            mirrors[host, default: []].append(contentsOf: items)
+                        }
+                    }
+                } else if let host = currentTLSHost, line.hasPrefix("insecure_skip_verify"),
+                    line.contains("true")
+                {
+                    insecureHosts.insert(host)
+                }
+            }
+        }
+        guard !mirrors.isEmpty || !insecureHosts.isEmpty else { return nil }
+
+        var doc: [String: Any] = [:]
+        if !mirrors.isEmpty {
+            var mDict: [String: Any] = [:]
+            for (host, eps) in mirrors {
+                mDict[host] = ["endpoint": eps]
+            }
+            doc["mirrors"] = mDict
+        }
+        if !insecureHosts.isEmpty {
+            var cDict: [String: Any] = [:]
+            for host in insecureHosts {
+                cDict[host] = ["tls": ["insecure_skip_verify": true]]
+            }
+            doc["configs"] = cDict
+        }
+        return try? Yams.dump(object: doc, sortKeys: true)
+    }
+
+    /// Extracts `node-labels` pairs from standard kind `kubeadmConfigPatches`
+    /// (`nodeRegistration.kubeletExtraArgs.node-labels: "ingress-ready=true"`).
+    private static func extractKubeadmNodeLabels(from patches: [String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for patch in patches {
+            guard let doc = try? Yams.load(yaml: patch) as? [String: Any],
+                let reg = doc["nodeRegistration"] as? [String: Any],
+                let args = reg["kubeletExtraArgs"] as? [String: Any],
+                let raw = args["node-labels"] as? String
+            else { continue }
+            for entry in raw.split(separator: ",") {
+                let parts = entry.split(separator: "=", maxSplits: 1)
+                let k = parts[0].trimmingCharacters(in: .whitespaces)
+                guard !k.isEmpty else { continue }
+                let v = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+                out[k] = v
+            }
+        }
+        return out
     }
 }
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
@@ -405,6 +406,7 @@ func (s *dockerEngine) createNetwork(w http.ResponseWriter, r *http.Request) err
 		// port its family already published (docker_ports_family_linux.go).
 		s.relayFamilyPortsAt(n.CreatedBy, n)
 	}
+	s.networkEvent(n, "create", nil)
 	writeJSON(w, 201, map[string]string{"Id": n.ID, "Warning": ""})
 	return nil
 }
@@ -477,6 +479,7 @@ func (s *dockerEngine) removeNetwork(key string, canRemove func(*workerNetwork) 
 		}
 	}
 	s.mu.Unlock()
+	s.networkEvent(n, "destroy", nil)
 	// Its gateway is gone, and with it what was relayed there for a family.
 	for _, c := range relayed {
 		if err := s.closeLateRelays(c, n.gateway().String()); err != nil {
@@ -516,7 +519,6 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 	}
 	names := compileDockerNameFilter(filters["name"])
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	defaults := []*workerNetwork{{Name: "bridge", ID: networkID("bridge"), Driver: "bridge", Subnet: netip.MustParsePrefix("10.88.0.0/16")}, {Name: "none", ID: networkID("none"), Driver: "null"}}
 	nets := defaults
 	for _, n := range s.namedNetworks {
@@ -530,15 +532,18 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 		} else {
 			n, err := s.findNetworkFor(viewer, key, false)
 			if err != nil {
+				s.mu.Unlock()
 				return err
 			}
 			if n == nil {
+				s.mu.Unlock()
 				return fail(404, "no such network")
 			}
 			key = n.ID
 		}
 	}
 	list := []map[string]any{}
+	var single map[string]any
 	for _, n := range nets {
 		if key != "" && key != n.Name && key != n.ID {
 			continue
@@ -574,16 +579,21 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 				opts["com.docker.network.bridge.name"] = n.linkName()
 			}
 		}
-		details := map[string]any{"Name": n.Name, "Id": n.ID, "Driver": n.Driver, "Scope": "local", "Internal": n.Internal, "Attachable": n.Attachable, "Labels": n.Labels, "Created": n.Created, "EnableIPv4": true, "EnableIPv6": false, "Options": opts, "IPAM": map[string]any{"Driver": "default", "Config": ranges}}
+		details := map[string]any{"Name": n.Name, "Id": n.ID, "Driver": n.Driver, "Scope": "local", "Internal": n.Internal, "Attachable": n.Attachable, "Labels": maps.Clone(n.Labels), "Created": n.Created, "EnableIPv4": true, "EnableIPv6": false, "Options": opts, "IPAM": map[string]any{"Driver": "default", "Config": ranges}}
 		if key != "" {
 			details["Containers"] = s.dockerNetworkMembersFor(n, viewer)
-			writeJSON(w, 200, details)
-			return nil
+			single = details
+			break
 		}
 		list = append(list, details)
 	}
+	s.mu.Unlock()
 	if key != "" {
-		return fail(404, "no such network")
+		if single == nil {
+			return fail(404, "no such network")
+		}
+		writeJSON(w, 200, single)
+		return nil
 	}
 	slices.SortFunc(list, func(a, b map[string]any) int { return strings.Compare(a["Name"].(string), b["Name"].(string)) })
 	writeJSON(w, 200, list)

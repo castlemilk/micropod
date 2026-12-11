@@ -29,9 +29,10 @@ enum KindCommands {
           micropod kind delete clusters [--all | <name>...] [--kubeconfig <path>] [--json]
 
           micropod kind get clusters [--json]
-          micropod kind get nodes [--name <name>] [--json]
+          micropod kind get nodes [--name <name> | -A|--all-clusters] [--json]
           micropod kind get kubeconfig [--name <name>] [--internal]
-          micropod kind export kubeconfig [--name <name>] [--kubeconfig <path>] [--json]
+          micropod kind export kubeconfig [--name <name>] [--kubeconfig <path>] [--internal] [--json]
+          micropod kind export logs [<dir>] [--name <name>] [--json]
 
           micropod kind load docker-image <image>... [--name <name>] [--nodes <n1,n2>] [--json]
                                          injects local images directly inside the guest VM (zero vsock;
@@ -39,6 +40,7 @@ enum KindCommands {
           micropod kind load image-archive <file.tar> [--name <name>] [--nodes <n1,n2>] [--json]
 
           micropod kind status [--name <name>] [--json]
+          micropod kind version [--json]
 
         Requires privileged containers on the HVF machine (`micropod machine cache policy --privileged host`).
         Respects DOCKER_HOST when set (otherwise connects to the managed HVF machine).
@@ -76,6 +78,8 @@ enum KindCommands {
                 try await handleLoad(rest, json: json)
             case "status":
                 try await handleStatus(rest, json: json)
+            case "version":
+                try handleVersion(rest, json: json)
             default:
                 throw UsageError(message: "kind: unknown subcommand '\(sub)' (`micropod kind help`)")
             }
@@ -97,18 +101,19 @@ enum KindCommands {
         }
         let parsed = try parseArgs(
             Array(args.dropFirst()),
-            boolFlags: ["--no-coredns", "--coredns", "--persistent", "--ephemeral", "--retain"],
+            boolFlags: ["--no-coredns", "--coredns", "--persistent", "--ephemeral", "--retain", "--quiet"],
             valueFlags: [
                 "--name", "--config", "--image", "--kubeconfig", "--wait", "--nodes", "--port", "--cni",
-                "--pause-image",
+                "--pause-image", "--verbosity",
             ],
-            aliases: ["-n": "--name"],
+            aliases: ["-n": "--name", "-q": "--quiet", "-v": "--verbosity"],
             commandName: "kind create cluster"
         )
+        let quiet = parsed.has("--quiet")
         let options = try buildCreateOptions(from: parsed)
         let service = try HVFKindService()
         let result = try await service.createCluster(options) { line in
-            if !json {
+            if !json && !quiet {
                 FileHandle.standardError.write(Data(" • \(line)\n".utf8))
             }
         }
@@ -116,6 +121,7 @@ enum KindCommands {
             try emitJSON(result)
             return
         }
+        if quiet { return }
         let readySec = String(format: "%.2fs", Double(result.readyMS) / 1000.0)
         print(
             "✓ Cluster \"\(result.name)\" ready in \(readySec) (\(result.nodes.count) node\(result.nodes.count == 1 ? "" : "s"), cni=\(result.cni))"
@@ -130,16 +136,19 @@ enum KindCommands {
     static func buildCreateOptions(from parsed: ParsedArgs) throws -> HVFKindService.CreateOptions {
         var opts = HVFKindService.CreateOptions()
         if let cfgPath = parsed.value("--config") {
-            let expanded = (cfgPath as NSString).expandingTildeInPath
-            let cfg = try KindClusterConfig.load(from: URL(fileURLWithPath: expanded))
+            let cfg = try KindClusterConfig.load(fromPath: cfgPath)
             if let name = cfg.name { opts.name = name }
             if let addr = cfg.networking.apiServerAddress, !addr.isEmpty { opts.apiServerAddress = addr }
             if let port = cfg.networking.apiServerPort { opts.apiServerPort = port }
             if let pod = cfg.networking.podSubnet, !pod.isEmpty { opts.podSubnet = pod }
             if let svc = cfg.networking.serviceSubnet, !svc.isEmpty { opts.serviceSubnet = svc }
+            if cfg.networking.disableDefaultCNI { opts.disableDefaultCNI = true }
             opts.workerNodes = cfg.workerCount
             opts.extraPortMappings = cfg.controlPlanePortMappings
             opts.extraMounts = cfg.controlPlaneMounts
+            opts.controlPlaneLabels = cfg.controlPlaneLabels
+            opts.workerNodeConfigs = cfg.workerNodesConfig
+            opts.registriesYAML = cfg.k3sRegistriesYAML()
             if let img = cfg.nodes.first?.image, !img.isEmpty, !img.contains("kindest/node") {
                 opts.image = img
             }
@@ -173,6 +182,7 @@ enum KindCommands {
         if parsed.has("--coredns") { opts.coreDNS = true }
         if parsed.has("--persistent") { opts.persistent = true }
         if parsed.has("--ephemeral") { opts.persistent = false }
+        if parsed.has("--retain") { opts.retain = true }
         return opts
     }
 
@@ -251,12 +261,13 @@ enum KindCommands {
         case "nodes":
             let parsed = try parseArgs(
                 Array(args.dropFirst()),
-                boolFlags: [],
-                valueFlags: ["--name"],
-                aliases: ["-n": "--name"],
+                boolFlags: ["--all-clusters", "--quiet"],
+                valueFlags: ["--name", "--verbosity"],
+                aliases: ["-n": "--name", "-A": "--all-clusters", "-q": "--quiet", "-v": "--verbosity"],
                 commandName: "kind get nodes"
             )
-            let name = parsed.value("--name") ?? KindNaming.defaultClusterName
+            let name: String? =
+                parsed.has("--all-clusters") ? nil : (parsed.value("--name") ?? KindNaming.defaultClusterName)
             let nodes = try await service.listNodes(cluster: name)
             if json {
                 try emitJSON(nodes)
@@ -280,23 +291,66 @@ enum KindCommands {
     }
 
     private static func handleExport(_ args: [String], json: Bool) async throws {
-        guard args.first == "kubeconfig" else {
-            throw UsageError(message: "kind export expects `kubeconfig`")
+        guard let target = args.first else {
+            throw UsageError(message: "kind export expects `kubeconfig` or `logs`")
         }
-        let parsed = try parseArgs(
-            Array(args.dropFirst()),
-            boolFlags: [],
-            valueFlags: ["--name", "--kubeconfig"],
-            aliases: ["-n": "--name"],
-            commandName: "kind export kubeconfig"
-        )
-        let name = parsed.value("--name") ?? KindNaming.defaultClusterName
         let service = try HVFKindService()
-        let dest = try await service.exportKubeconfig(cluster: name, kubeconfigPath: parsed.value("--kubeconfig"))
+        switch target {
+        case "kubeconfig":
+            let parsed = try parseArgs(
+                Array(args.dropFirst()),
+                boolFlags: ["--internal", "--quiet"],
+                valueFlags: ["--name", "--kubeconfig", "--verbosity"],
+                aliases: ["-n": "--name", "-q": "--quiet", "-v": "--verbosity"],
+                commandName: "kind export kubeconfig"
+            )
+            let name = parsed.value("--name") ?? KindNaming.defaultClusterName
+            let dest = try await service.exportKubeconfig(
+                cluster: name, kubeconfigPath: parsed.value("--kubeconfig"), internalAddress: parsed.has("--internal"))
+            if json {
+                try emitJSON(["cluster": name, "context": KindNaming.contextName(for: name), "kubeconfig": dest.path])
+            } else if !parsed.has("--quiet") {
+                print("Set kubectl context to \"\(KindNaming.contextName(for: name))\" (\(dest.path))")
+            }
+        case "logs":
+            let parsed = try parseArgs(
+                Array(args.dropFirst()),
+                boolFlags: ["--quiet"],
+                valueFlags: ["--name", "--verbosity"],
+                aliases: ["-n": "--name", "-q": "--quiet", "-v": "--verbosity"],
+                commandName: "kind export logs"
+            )
+            let name = parsed.value("--name") ?? KindNaming.defaultClusterName
+            let dirURL: URL
+            if let dirArg = parsed.positionals.first, !dirArg.isEmpty {
+                dirURL = URL(fileURLWithPath: (dirArg as NSString).expandingTildeInPath, isDirectory: true)
+            } else {
+                dirURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("kind-logs-\(name)-\(Int(Date().timeIntervalSince1970))", isDirectory: true)
+            }
+            let files = try await service.exportLogs(cluster: name, to: dirURL)
+            if json {
+                try emitJSON(ExportLogsResult(cluster: name, directory: dirURL.path, files: files.map(\.path)))
+            } else if !parsed.has("--quiet") {
+                print("Exported logs for cluster \"\(name)\" to: \(dirURL.path)")
+            }
+        default:
+            throw UsageError(message: "kind export expects `kubeconfig` or `logs`, got '\(target)'")
+        }
+    }
+
+    private static func handleVersion(_ args: [String], json: Bool) throws {
+        _ = try parseArgs(
+            args,
+            boolFlags: ["--quiet"],
+            valueFlags: ["--verbosity"],
+            aliases: ["-q": "--quiet", "-v": "--verbosity"],
+            commandName: "kind version"
+        )
         if json {
-            try emitJSON(["cluster": name, "context": KindNaming.contextName(for: name), "kubeconfig": dest.path])
+            try emitJSON(["engine": "micropod-kind", "k3sImage": HVFKindService.defaultImage])
         } else {
-            print("Set kubectl context to \"\(KindNaming.contextName(for: name))\" (\(dest.path))")
+            print("micropod kind (k3s \(HVFKindService.defaultImage))")
         }
     }
 
@@ -389,6 +443,12 @@ enum KindCommands {
         let d = start.duration(to: .now)
         return Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000)
     }
+}
+
+private struct ExportLogsResult: Encodable {
+    let cluster: String
+    let directory: String
+    let files: [String]
 }
 
 private struct DeleteClusterResult: Encodable {

@@ -34,7 +34,7 @@ enum TelemetryCommands {
                                                            Run bounded eBPF + PSI + disk/TCP + runtime capture
           micropod telemetry pprof [heap|profile|goroutine|allocs] [--seconds N] [-o FILE]
                                                            Fetch live guest runner Go pprof profile
-          micropod telemetry flamegraph [--target vmm|runner] [--seconds N] [-o FILE]
+          micropod telemetry flamegraph [--target vmm|runner] [--vm NAME] [--seconds N] [-o FILE]
                                                            Sample live VMM (/usr/bin/sample) or guest runner CPU
           micropod telemetry proxy                         Show built-in Go/npm caching proxy hit-rate stats
         """
@@ -589,6 +589,7 @@ enum TelemetryCommands {
 
     private static func handleFlamegraph(_ args: [String], worker: CIWorker) throws -> Int32 {
         var target = "vmm"
+        var vmName: String?
         var seconds = 5
         var outPath: String?
         var i = 0
@@ -599,6 +600,10 @@ enum TelemetryCommands {
                 i += 1
                 guard i < args.count else { throw UsageError(message: "--target requires vmm or runner") }
                 target = args[i]
+            case "--vm":
+                i += 1
+                guard i < args.count else { throw UsageError(message: "--vm requires a Linux VM name") }
+                vmName = args[i]
             case "--seconds", "-s":
                 i += 1
                 guard i < args.count, let v = Int(args[i]), v >= 1, v <= 60 else {
@@ -611,14 +616,22 @@ enum TelemetryCommands {
                 outPath = args[i]
             default:
                 throw UsageError(
-                    message: "usage: micropod telemetry flamegraph [--target vmm|runner] [--seconds N] [-o FILE]")
+                    message:
+                        "usage: micropod telemetry flamegraph [--target vmm|runner] [--vm NAME] [--seconds N] [-o FILE]"
+                )
             }
             i += 1
         }
         switch target {
         case "vmm":
-            guard let hv = CIWorker.fetchHypervisorTelemetry(socket: worker.telemetrySocket, timeoutMs: 2000) else {
-                throw MicropodError.message("HVF telemetry socket unreachable at \(worker.telemetrySocket.path)")
+            let telemetrySocket: URL
+            if let vmName {
+                telemetrySocket = HVFLinuxVMManager().telemetrySocket(vmName)
+            } else {
+                telemetrySocket = worker.telemetrySocket
+            }
+            guard let hv = CIWorker.fetchHypervisorTelemetry(socket: telemetrySocket, timeoutMs: 2000) else {
+                throw MicropodError.message("HVF telemetry socket unreachable at \(telemetrySocket.path)")
             }
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/sample")

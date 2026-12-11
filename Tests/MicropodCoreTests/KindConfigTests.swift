@@ -158,4 +158,58 @@ final class KindConfigTests: XCTestCase {
         XCTAssertEqual((afterRemove["clusters"] as? [[String: Any]])?.count, 1)
         XCTAssertEqual(afterRemove["current-context"] as? String, "prod-cluster")
     }
+
+    func testParseLabelsKubeadmPatchesContainerdMirrorsAndEphemeralHostPort() throws {
+        let yaml = """
+            kind: Cluster
+            apiVersion: kind.x-k8s.io/v1alpha4
+            name: ingress-test
+            networking:
+              disableDefaultCNI: true
+            containerdConfigPatches:
+            - |-
+              [plugins."io.containerd.grpc.v1.cri".registry.mirrors."localhost:5000"]
+                endpoint = ["http://reg:5000"]
+              [plugins."io.containerd.grpc.v1.cri".registry.configs."localhost:5000".tls]
+                insecure_skip_verify = true
+            nodes:
+            - role: control-plane
+              labels:
+                env: ci
+              kubeadmConfigPatches:
+              - |
+                kind: InitConfiguration
+                nodeRegistration:
+                  kubeletExtraArgs:
+                    node-labels: "ingress-ready=true,tier=edge"
+              extraPortMappings:
+              - containerPort: 443
+                hostPort: 0
+                listenAddress: "0.0.0.0"
+            - role: worker
+              labels:
+                pool: gpu
+              extraPortMappings:
+              - containerPort: 8080
+                hostPort: 18080
+              extraMounts:
+              - hostPath: /tmp/w
+                containerPath: /w
+            """
+        let cfg = try KindClusterConfig.parse(yaml: yaml)
+        XCTAssertTrue(cfg.networking.disableDefaultCNI)
+        XCTAssertEqual(cfg.controlPlaneLabels["env"], "ci")
+        XCTAssertEqual(cfg.controlPlaneLabels["ingress-ready"], "true")
+        XCTAssertEqual(cfg.controlPlaneLabels["tier"], "edge")
+        XCTAssertEqual(cfg.controlPlanePortMappings.first?.hostPort, 0)
+        XCTAssertEqual(cfg.controlPlanePortMappings.first?.listenAddress, "0.0.0.0")
+        XCTAssertEqual(cfg.workerNodesConfig.count, 1)
+        XCTAssertEqual(cfg.workerNodesConfig[0].labels["pool"], "gpu")
+        XCTAssertEqual(cfg.workerNodesConfig[0].extraPortMappings.first?.hostPort, 18080)
+        XCTAssertEqual(cfg.workerNodesConfig[0].extraMounts.first?.containerPath, "/w")
+        let regYAML = try XCTUnwrap(cfg.k3sRegistriesYAML())
+        XCTAssertTrue(regYAML.contains("localhost:5000"))
+        XCTAssertTrue(regYAML.contains("http://reg:5000"))
+        XCTAssertTrue(regYAML.contains("insecure_skip_verify: true"))
+    }
 }

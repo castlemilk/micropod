@@ -391,14 +391,11 @@ func parseDockerConfigWith(body []byte, privileged bool) (dockerConfig, error) {
 		return spec, err
 	}
 	for key, raw := range h.Sysctls {
-		if key != tcpQueueSysctl {
-			return spec, fmt.Errorf("unsupported container sysctl %q", key)
-		}
-		value, err := strconv.ParseUint(raw, 10, 31)
+		normalized, err := validateContainerSysctl(key, raw)
 		if err != nil {
-			return spec, fmt.Errorf("%s requires a nonnegative 32-bit byte count", key)
+			return spec, err
 		}
-		h.Sysctls[key] = strconv.FormatUint(value, 10)
+		h.Sysctls[key] = normalized
 	}
 	switch {
 	case h.NetworkMode == "host":
@@ -441,16 +438,21 @@ func parseDockerConfigWith(body []byte, privileged bool) (dockerConfig, error) {
 	if spec.Hostname != "" && (len(spec.Hostname) > 63 || !dockerName.MatchString(spec.Hostname)) {
 		return spec, errors.New("invalid hostname: expected 1 to 63 of [A-Za-z0-9_.-]")
 	}
-	for _, cap := range h.CapDrop {
-		if !strings.EqualFold(cap, "all") {
-			return spec, errors.New("only cap-drop ALL is available")
+	spec.HostConfig.CapDrop = capabilityNames(h.CapDrop)
+	for _, cap := range spec.HostConfig.CapDrop {
+		if cap == "" || strings.ContainsAny(cap, " \t\r\n/") {
+			return spec, fmt.Errorf("invalid cap-drop capability %q", cap)
 		}
 	}
 	if spec.WorkingDir != "" && !filepath.IsAbs(spec.WorkingDir) {
 		return spec, errors.New("working directory must be absolute")
 	}
-	if h.Memory < 0 || h.NanoCpus < 0 || h.NanoCpus > 1e12 || h.CpuQuota < -1 || h.CpuPeriod < 0 || h.PidsLimit != nil && *h.PidsLimit < 0 || h.NanoCpus != 0 && (h.CpuQuota != 0 || h.CpuPeriod != 0) {
+	if h.Memory < 0 || h.NanoCpus < 0 || h.NanoCpus > 1e12 || h.CpuQuota < -1 || h.CpuPeriod < 0 || h.PidsLimit != nil && *h.PidsLimit < -1 || h.NanoCpus != 0 && (h.CpuQuota != 0 || h.CpuPeriod != 0) {
 		return spec, errors.New("invalid requested resources")
+	}
+	if h.PidsLimit != nil && *h.PidsLimit == -1 {
+		pids := int64(unlimitedPids)
+		spec.HostConfig.PidsLimit = &pids
 	}
 	for _, kv := range spec.Env {
 		if name, _, _ := strings.Cut(kv, "="); name == "" {
@@ -556,6 +558,70 @@ func (h dockerHost) cpuBandwidth(quota, period int64) (int64, int64) {
 	}
 	// Docker's explicit -1 removes the child quota. Zero inherits the job default.
 	return cmp.Or(h.CpuQuota, quota), period
+}
+
+// validateContainerSysctl allows strictly network-namespaced Linux sysctls
+// that apply only inside the container's own netns and cannot affect the host
+// or sibling containers.
+func validateContainerSysctl(key, raw string) (string, error) {
+	switch key {
+	case tcpQueueSysctl:
+		value, err := strconv.ParseUint(raw, 10, 31)
+		if err != nil {
+			return "", fmt.Errorf("%s requires a nonnegative 32-bit byte count", key)
+		}
+		return strconv.FormatUint(value, 10), nil
+	case "net.ipv4.ip_unprivileged_port_start":
+		value, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 16)
+		if err != nil {
+			return "", fmt.Errorf("%s requires a port number 0..65535", key)
+		}
+		return strconv.FormatUint(value, 10), nil
+	case "net.core.somaxconn":
+		value, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 16)
+		if err != nil || value == 0 {
+			return "", fmt.Errorf("%s requires a positive integer 1..65535", key)
+		}
+		return strconv.FormatUint(value, 10), nil
+	case "net.ipv4.tcp_keepalive_time", "net.ipv4.tcp_keepalive_intvl", "net.ipv4.tcp_keepalive_probes":
+		value, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 31)
+		if err != nil || value == 0 {
+			return "", fmt.Errorf("%s requires a positive 32-bit integer", key)
+		}
+		return strconv.FormatUint(value, 10), nil
+	case "net.ipv4.ping_group_range":
+		parts := strings.Fields(raw)
+		if len(parts) != 2 {
+			return "", fmt.Errorf("%s requires two nonnegative group IDs", key)
+		}
+		lo, err1 := strconv.ParseUint(parts[0], 10, 32)
+		hi, err2 := strconv.ParseUint(parts[1], 10, 32)
+		if err1 != nil || err2 != nil || lo > hi {
+			return "", fmt.Errorf("%s requires valid min<=max group IDs", key)
+		}
+		return fmt.Sprintf("%d %d", lo, hi), nil
+	case "net.ipv4.ip_local_port_range":
+		parts := strings.Fields(raw)
+		if len(parts) != 2 {
+			return "", fmt.Errorf("%s requires two port numbers", key)
+		}
+		lo, err1 := strconv.ParseUint(parts[0], 10, 16)
+		hi, err2 := strconv.ParseUint(parts[1], 10, 16)
+		if err1 != nil || err2 != nil || lo < 1024 || lo > hi {
+			return "", fmt.Errorf("%s requires 1024<=min<=max<=65535", key)
+		}
+		return fmt.Sprintf("%d %d", lo, hi), nil
+	case "net.ipv4.conf.all.src_valid_mark",
+		"net.ipv6.conf.all.disable_ipv6",
+		"net.ipv6.conf.default.disable_ipv6":
+		v := strings.TrimSpace(raw)
+		if v != "0" && v != "1" {
+			return "", fmt.Errorf("%s requires 0 or 1", key)
+		}
+		return v, nil
+	default:
+		return "", fmt.Errorf("unsupported container sysctl %q", key)
+	}
 }
 
 // dockerLimits are what a container may use at most: memory bytes, CPU time

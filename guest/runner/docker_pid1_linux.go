@@ -350,9 +350,11 @@ func (p *dockerPID1) startCopies(write outputSink, abort context.CancelFunc) {
 	copyOutput := func(f *os.File, stream string) {
 		defer output.Done()
 		buffer := make([]byte, 32<<10)
+		reopenDelay := 10 * time.Millisecond
 		for {
 			n, err := f.Read(buffer)
 			if n != 0 {
+				reopenDelay = 10 * time.Millisecond
 				if writeErr := write(stream, buffer[:n]); writeErr != nil {
 					p.recordOutputError(writeErr, abort)
 					return
@@ -360,7 +362,8 @@ func (p *dockerPID1) startCopies(write outputSink, abort context.CancelFunc) {
 				p.output.advanced()
 			}
 			if err != nil {
-				if p.tty && errors.Is(err, unix.EIO) && p.ttyReopened() {
+				if p.tty && errors.Is(err, unix.EIO) && p.ttyReopened(reopenDelay) {
+					reopenDelay = min(reopenDelay*2, 50*time.Millisecond)
 					continue
 				}
 				if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) &&
@@ -394,11 +397,16 @@ func (p *dockerPID1) startCopies(write outputSink, abort context.CancelFunc) {
 // master): systemd as PID 1 hangs up its console (vhangup) and opens it
 // again, and what it writes after is the container's output, as Docker's
 // logs show it. It reports false once the generation is finishing.
-func (p *dockerPID1) ttyReopened() bool {
+func (p *dockerPID1) ttyReopened(delay time.Duration) bool {
+	if delay <= 0 {
+		delay = 10 * time.Millisecond
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	select {
 	case <-p.closed:
 		return false
-	case <-time.After(100 * time.Millisecond):
+	case <-timer.C:
 		return true
 	}
 }

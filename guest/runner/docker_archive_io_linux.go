@@ -16,11 +16,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+var archiveCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 128<<10)
+		return &b
+	},
+}
 
 const maxArchivePath = 4095
 
@@ -246,20 +254,34 @@ func archiveReadLink(f *os.File) (string, error) {
 }
 
 func (v dockerArchiveView) writeTar(ctx context.Context, destination io.Writer, p dockerArchivePath, f *os.File, stat dockerArchiveStat) error {
+	return v.writeTarWithOptions(ctx, destination, p, f, stat, false)
+}
+
+func (v dockerArchiveView) writeTarRelative(ctx context.Context, destination io.Writer, p dockerArchivePath, f *os.File, stat dockerArchiveStat) error {
+	return v.writeTarWithOptions(ctx, destination, p, f, stat, true)
+}
+
+func (v dockerArchiveView) writeTarWithOptions(ctx context.Context, destination io.Writer, p dockerArchivePath, f *os.File, stat dockerArchiveStat, stripRoot bool) error {
 	name := stat.Name
 	if name == "/" {
 		name = "."
 	}
-	out := tar.NewWriter(destination)
-	if err := v.writeTarEntry(ctx, out, p.absolute, name, f, make(map[archiveInode]string)); err != nil {
+	bw := bufio.NewWriterSize(destination, 256<<10)
+	out := tar.NewWriter(bw)
+	copyBufPtr := archiveCopyBufPool.Get().(*[]byte)
+	defer archiveCopyBufPool.Put(copyBufPtr)
+	if err := v.writeTarEntry(ctx, out, p.absolute, name, f, make(map[archiveInode]string), *copyBufPtr, stripRoot); err != nil {
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return bw.Flush()
 }
 
 type archiveInode struct{ dev, ino uint64 }
 
-func (v dockerArchiveView) writeTarEntry(ctx context.Context, out *tar.Writer, absolute, name string, f *os.File, links map[archiveInode]string) error {
+func (v dockerArchiveView) writeTarEntry(ctx context.Context, out *tar.Writer, absolute, name string, f *os.File, links map[archiveInode]string, copyBuf []byte, stripRoot bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -270,34 +292,41 @@ func (v dockerArchiveView) writeTarEntry(ctx context.Context, out *tar.Writer, a
 	if !archiveReadable(info.Mode()) || v.isMachineDir(info) {
 		return nil // the machine's own directory is skipped as a separate mount is
 	}
-	var target string
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, err = archiveReadLink(f)
+	entryName := name
+	if stripRoot {
+		entryName = strings.TrimPrefix(entryName, "./")
+	}
+	skipSelf := stripRoot && (entryName == "" || entryName == ".")
+	if !skipSelf {
+		var target string
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err = archiveReadLink(f)
+			if err != nil {
+				return err
+			}
+		}
+		h, err := tar.FileInfoHeader(info, target)
 		if err != nil {
 			return err
 		}
-	}
-	h, err := tar.FileInfoHeader(info, target)
-	if err != nil {
-		return err
-	}
-	h.Name = name
-	if info.IsDir() {
-		h.Name += "/"
-	}
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok && info.Mode().IsRegular() && stat.Nlink > 1 {
-		inode := archiveInode{stat.Dev, stat.Ino}
-		if previous, ok := links[inode]; ok {
-			h.Typeflag, h.Linkname, h.Size = tar.TypeLink, previous, 0
-			return out.WriteHeader(h)
+		h.Name = entryName
+		if info.IsDir() {
+			h.Name += "/"
 		}
-		links[inode] = name
-	}
-	if err := out.WriteHeader(h); err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && info.Mode().IsRegular() && stat.Nlink > 1 {
+			inode := archiveInode{stat.Dev, stat.Ino}
+			if previous, ok := links[inode]; ok {
+				h.Typeflag, h.Linkname, h.Size = tar.TypeLink, previous, 0
+				return out.WriteHeader(h)
+			}
+			links[inode] = entryName
+		}
+		if err := out.WriteHeader(h); err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
 	}
 	stream, err := archiveReadFD(f)
 	if err != nil {
@@ -305,8 +334,14 @@ func (v dockerArchiveView) writeTarEntry(ctx context.Context, out *tar.Writer, a
 	}
 	defer stream.Close()
 	if !info.IsDir() {
-		_, err := io.CopyN(out, archiveContextReader{ctx, stream}, h.Size)
-		return err
+		written, err := io.CopyBuffer(out, io.LimitReader(archiveContextReader{ctx, stream}, info.Size()), copyBuf)
+		if err != nil {
+			return err
+		}
+		if written != info.Size() {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
 	}
 	for {
 		entries, err := stream.Readdirnames(128)
@@ -322,7 +357,11 @@ func (v dockerArchiveView) writeTarEntry(ctx context.Context, out *tar.Writer, a
 			if openErr != nil {
 				return openErr
 			}
-			writeErr := v.writeTarEntry(ctx, out, childPath, name+"/"+entry, child, links)
+			childName := name + "/" + entry
+			if stripRoot && (name == "." || name == "") {
+				childName = entry
+			}
+			writeErr := v.writeTarEntry(ctx, out, childPath, childName, child, links, copyBuf, stripRoot)
 			child.Close()
 			if writeErr != nil {
 				return writeErr
@@ -576,13 +615,22 @@ func (v dockerArchiveView) archiveWriteEntry(ctx context.Context, root *os.File,
 	if err != nil {
 		return err
 	}
-	defer unix.Unlinkat(fd, temp, 0)
+	renamed := false
+	defer func() {
+		if !renamed {
+			unix.Unlinkat(fd, temp, 0)
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	// Publish only complete entries. Rename does not follow a destination
 	// symlink, and the kernel prevents replacement of a directory.
-	return unix.Renameat(fd, temp, fd, name)
+	if err := unix.Renameat(fd, temp, fd, name); err != nil {
+		return err
+	}
+	renamed = true
+	return nil
 }
 
 func archiveStageFile(fd int, name string, h *tar.Header, source io.Reader, preserveOwner bool) error {
@@ -591,7 +639,12 @@ func archiveStageFile(fd int, name string, h *tar.Header, source io.Reader, pres
 		return err
 	}
 	f := os.NewFile(uintptr(created), name)
-	_, err = io.CopyN(f, source, h.Size)
+	copyBufPtr := archiveCopyBufPool.Get().(*[]byte)
+	written, err := io.CopyBuffer(f, io.LimitReader(source, h.Size), *copyBufPtr)
+	archiveCopyBufPool.Put(copyBufPtr)
+	if err == nil && written != h.Size {
+		err = io.ErrUnexpectedEOF
+	}
 	if err == nil {
 		err = archiveMetadataFor(h, preserveOwner).apply(f)
 	}

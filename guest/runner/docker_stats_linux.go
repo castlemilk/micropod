@@ -17,36 +17,75 @@ import (
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
+type cachedStatsTask struct {
+	pid int
+	cg  string
+}
+
 // ContainerStats supplies CPU and working-set counters. Read the remaining
 // v2 counters only after the kernel confirms the task belongs to this CRI ID.
 func (s *dockerEngine) kernelStats(r *http.Request, id string, sample map[string]any) {
-	status, err := s.node.runtime.ContainerStatus(r.Context(), &cri.ContainerStatusRequest{ContainerId: id, Verbose: true})
-	if err != nil || status.GetStatus().GetId() != id {
-		return
+	var pid int
+	var dir *os.File
+	var cg string
+	if raw, ok := s.statsCgroupCache.Load(id); ok {
+		cached := raw.(cachedStatsTask)
+		if d, err := os.Open(filepath.Join("/proc", strconv.Itoa(cached.pid))); err == nil {
+			procFD := filepath.Join("/proc/self/fd", strconv.Itoa(int(d.Fd())))
+			if b, err := os.ReadFile(filepath.Join(procFD, "cgroup")); err == nil {
+				if line, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0::"); ok {
+					if verified, ok := containerCgroupRoot(line, id); ok && verified == cached.cg {
+						pid = cached.pid
+						dir = d
+						cg = verified
+					}
+				}
+			}
+			if dir == nil {
+				d.Close()
+				s.statsCgroupCache.Delete(id)
+			}
+		} else {
+			s.statsCgroupCache.Delete(id)
+		}
 	}
-	var task struct{ Pid int }
-	if json.Unmarshal([]byte(status.Info["info"]), &task) != nil || task.Pid <= 1 {
-		return
-	}
-	proc := filepath.Join("/proc", strconv.Itoa(task.Pid))
-	// Open the process directory once so PID reuse cannot redirect later reads.
-	dir, err := os.Open(proc)
-	if err != nil {
-		return
+	if dir == nil {
+		status, err := s.node.runtime.ContainerStatus(r.Context(), &cri.ContainerStatusRequest{ContainerId: id, Verbose: true})
+		if err != nil || status.GetStatus().GetId() != id {
+			return
+		}
+		var task struct{ Pid int }
+		if json.Unmarshal([]byte(status.Info["info"]), &task) != nil || task.Pid <= 1 {
+			return
+		}
+		pid = task.Pid
+		// Open the process directory once so PID reuse cannot redirect later reads.
+		d, err := os.Open(filepath.Join("/proc", strconv.Itoa(pid)))
+		if err != nil {
+			return
+		}
+		procFD := filepath.Join("/proc/self/fd", strconv.Itoa(int(d.Fd())))
+		b, err := os.ReadFile(filepath.Join(procFD, "cgroup"))
+		if err != nil {
+			d.Close()
+			return
+		}
+		line, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0::")
+		if !ok {
+			d.Close()
+			return
+		}
+		verified, ok := containerCgroupRoot(line, id)
+		if !ok {
+			d.Close()
+			return
+		}
+		dir = d
+		cg = verified
+		s.statsCgroupCache.Store(id, cachedStatsTask{pid: pid, cg: cg})
 	}
 	defer dir.Close()
-	proc = filepath.Join("/proc/self/fd", strconv.Itoa(int(dir.Fd())))
-	b, err := os.ReadFile(filepath.Join(proc, "cgroup"))
-	if err != nil {
-		return
-	}
-	cg, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "0::")
-	if !ok {
-		return
-	}
-	if cg, ok = containerCgroupRoot(cg, id); !ok {
-		return
-	}
+	proc := filepath.Join("/proc/self/fd", strconv.Itoa(int(dir.Fd())))
 	if r.URL.Query().Get("micropod-cgroup") == "1" {
 		sample["micropod_cgroup"] = cg
 	}
@@ -156,10 +195,25 @@ func (s *dockerEngine) kernelStats(r *http.Request, id string, sample map[string
 			if !ok || iface == "lo" || len(values) != 16 {
 				continue
 			}
-			rx, er := strconv.ParseUint(values[0], 10, 64)
-			tx, et := strconv.ParseUint(values[8], 10, 64)
+			rxBytes, er := strconv.ParseUint(values[0], 10, 64)
+			txBytes, et := strconv.ParseUint(values[8], 10, 64)
 			if er == nil && et == nil {
-				nets[iface] = map[string]uint64{"rx_bytes": rx, "tx_bytes": tx}
+				rxPkts, _ := strconv.ParseUint(values[1], 10, 64)
+				rxErrs, _ := strconv.ParseUint(values[2], 10, 64)
+				rxDrop, _ := strconv.ParseUint(values[3], 10, 64)
+				txPkts, _ := strconv.ParseUint(values[9], 10, 64)
+				txErrs, _ := strconv.ParseUint(values[10], 10, 64)
+				txDrop, _ := strconv.ParseUint(values[11], 10, 64)
+				nets[iface] = map[string]uint64{
+					"rx_bytes":   rxBytes,
+					"rx_packets": rxPkts,
+					"rx_errors":  rxErrs,
+					"rx_dropped": rxDrop,
+					"tx_bytes":   txBytes,
+					"tx_packets": txPkts,
+					"tx_errors":  txErrs,
+					"tx_dropped": txDrop,
+				}
 			}
 		}
 		sample["networks"] = nets
@@ -329,7 +383,11 @@ func (s *dockerEngine) readStats(r *http.Request, c *dockerContainer, previous m
 	usage := mem.UsageBytes.Value
 	memory := map[string]any{"usage": usage}
 	if limit == 0 {
-		limit = 1 << 30
+		if hostMem := machineMemory(); hostMem > 0 {
+			limit = hostMem
+		} else {
+			limit = 1 << 30
+		}
 	}
 	memory["limit"] = limit
 	if work := mem.GetWorkingSetBytes(); work != nil && work.Value <= usage {

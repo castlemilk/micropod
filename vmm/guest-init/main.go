@@ -353,7 +353,7 @@ func reapChildrenUntil(deadline time.Time) bool {
 		if time.Now().After(deadline) {
 			return false
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -540,35 +540,55 @@ func stopCacheDisk() {
 	}
 }
 
+func guestBoottimeMs() int64 {
+	const clockBoottime = 7
+	var ts syscall.Timespec
+	_, _, errno := syscall.Syscall(syscall.SYS_CLOCK_GETTIME, clockBoottime, uintptr(unsafe.Pointer(&ts)), 0)
+	if errno != 0 {
+		return 0
+	}
+	return ts.Nano() / int64(time.Millisecond)
+}
+
 func stage1SwitchRoot() {
 	mustMount("proc", "/proc", "proc", 0, "")
 	if err := initializeBootClock(); err != nil {
 		fatalReset(fmt.Errorf("boot clock: %w", err))
 	}
+	var params map[string]string
+	if rawCmdline, err := os.ReadFile("/proc/cmdline"); err == nil {
+		params = cmdlineParams(strings.Fields(string(rawCmdline)))
+	}
+	mode := params["mp.mode"]
+	inProcessVMMode := mode == "vm" || mode == "sandbox"
+
 	mustMount("sysfs", "/sys", "sysfs", 0, "")
 	mustMount("devtmpfs", "/dev", "devtmpfs", 0, "")
 
 	_ = os.MkdirAll("/newroot", 0755)
-	for i := range 50 {
+	for i := range 250 {
 		if err := syscall.Mount("/dev/vda", "/newroot", "ext4", syscall.MS_NOATIME, "max_batch_time=15000"); err == nil {
 			break
-		} else if i == 49 {
+		} else if i == 249 {
 			fatalReset(fmt.Errorf("mount /dev/vda: %w", err))
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 	mustMount("tmpfs", "/newroot/run", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, "mode=0755")
-	// Copy ourselves into /newroot/run/mp-hvf-init before switch_root
-	selfBytes, err := os.ReadFile("/init")
-	if err != nil {
-		fatalReset(fmt.Errorf("read /init: %w", err))
+	if !inProcessVMMode {
+		// Copy ourselves into /newroot/run/mp-hvf-init before switch_root
+		// (shared-machine mode re-execs --stage2 and spawns --stage3 / --watch-pids).
+		selfBytes, err := os.ReadFile("/init")
+		if err != nil {
+			fatalReset(fmt.Errorf("read /init: %w", err))
+		}
+		if err := os.WriteFile("/newroot/run/mp-hvf-init", selfBytes, 0755); err != nil {
+			fatalReset(fmt.Errorf("write /newroot/run/mp-hvf-init: %w", err))
+		}
 	}
-	if err := os.WriteFile("/newroot/run/mp-hvf-init", selfBytes, 0755); err != nil {
-		fatalReset(fmt.Errorf("write /newroot/run/mp-hvf-init: %w", err))
-	}
-	// Free the initramfs tmpfs copy of /init (~3-4 MiB) before pivoting root
-	// (like switch_root(8)) so those RAM pages return to the guest kernel and
-	// macOS phys_footprint instead of staying pinned for the VM's lifetime.
+	// Free the initramfs tmpfs directory entry for /init (~4-5 MiB) before
+	// pivoting root (like switch_root(8)) so those RAM pages are not kept
+	// duplicated across initramfs and /run.
 	_ = os.Remove("/init")
 	// Move virtual filesystems onto /newroot
 	_ = os.MkdirAll("/newroot/proc", 0755)
@@ -589,6 +609,15 @@ func stage1SwitchRoot() {
 		fatalReset(fmt.Errorf("chroot .: %w", err))
 	}
 	_ = syscall.Chdir("/")
+	if inProcessVMMode {
+		// VM and sandbox modes never invoke --stage3 or --watch-pids, so skip
+		// copying the ~5 MiB binary into tmpfs and re-exec'ing a second Go runtime.
+		if params["mp.timing"] == "1" {
+			fmt.Printf("[mp-hvf-init] timing stage1_done=%dms\n", guestBoottimeMs())
+		}
+		stage2VMMode(mode, params)
+		return
+	}
 	if err := syscall.Exec("/run/mp-hvf-init", []string{"/run/mp-hvf-init", "--stage2"}, os.Environ()); err != nil {
 		fatalReset(fmt.Errorf("exec stage2: %w", err))
 	}

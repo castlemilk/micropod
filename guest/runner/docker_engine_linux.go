@@ -204,6 +204,13 @@ type dockerEngine struct {
 	// first one starts.
 	sysctls     *privilegedSysctls
 	sysctlsOnce sync.Once
+	// execSpecCache caches the immutable base OCI Process map (map[string]json.RawMessage)
+	// keyed by CRI RuntimeID so repeated `docker exec` and HEALTHCHECK probes skip
+	// containerd containers.Get + full OCI spec unmarshaling.
+	execSpecCache sync.Map
+	// statsCgroupCache caches verified (pid, cgroup) keyed by CRI RuntimeID so
+	// repeated `docker stats` ticks skip ContainerStatus(Verbose: true) gRPC calls.
+	statsCgroupCache sync.Map
 	// builds records the socket each build solved through the Docker
 	// socket proxy came from, so a delegated socket reaches only its own
 	// (dockerBuildRefs).
@@ -874,8 +881,62 @@ func serveEngine(ctx context.Context, n node) error {
 	}
 	return err
 }
-func engineLease() (*os.File, error) {
-	f, err := os.Open(engineGate)
+
+// cachedEngineLease coalesces concurrent in-process shared-flock leases on
+// engineGate so high-concurrency Docker API bursts skip per-request open+flock+close
+// syscalls, while still releasing the underlying LOCK_SH immediately when the last
+// active request completes so external LOCK_EX drainers work identically.
+var cachedEngineLease struct {
+	mu   sync.Mutex
+	path string
+	file *os.File
+	refs int
+}
+
+type engineLeaseHandle struct {
+	mu     *sync.Mutex
+	file   *os.File
+	closed bool
+}
+
+func (h *engineLeaseHandle) Close() error {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	var toClose *os.File
+	if cachedEngineLease.file == h.file {
+		cachedEngineLease.refs--
+		if cachedEngineLease.refs <= 0 {
+			toClose = cachedEngineLease.file
+			cachedEngineLease.file = nil
+			cachedEngineLease.path = ""
+			cachedEngineLease.refs = 0
+		}
+	} else {
+		toClose = h.file
+	}
+	h.mu.Unlock()
+	if toClose != nil {
+		return toClose.Close()
+	}
+	return nil
+}
+
+func engineLease() (io.Closer, error) {
+	gate := engineGate
+	cachedEngineLease.mu.Lock()
+	if cachedEngineLease.file != nil && cachedEngineLease.path == gate {
+		cachedEngineLease.refs++
+		f := cachedEngineLease.file
+		cachedEngineLease.mu.Unlock()
+		return &engineLeaseHandle{mu: &cachedEngineLease.mu, file: f}, nil
+	}
+	cachedEngineLease.mu.Unlock()
+
+	f, err := os.Open(gate)
 	if err != nil {
 		return nil, err
 	}
@@ -883,6 +944,24 @@ func engineLease() (*os.File, error) {
 		f.Close()
 		return nil, fail(409, "worker is draining")
 	}
+	cachedEngineLease.mu.Lock()
+	if cachedEngineLease.file != nil && cachedEngineLease.path == gate {
+		// Another goroutine won the open race; share its descriptor.
+		cachedEngineLease.refs++
+		shared := cachedEngineLease.file
+		cachedEngineLease.mu.Unlock()
+		f.Close()
+		return &engineLeaseHandle{mu: &cachedEngineLease.mu, file: shared}, nil
+	}
+	if cachedEngineLease.file == nil {
+		cachedEngineLease.file = f
+		cachedEngineLease.path = gate
+		cachedEngineLease.refs = 1
+		cachedEngineLease.mu.Unlock()
+		return &engineLeaseHandle{mu: &cachedEngineLease.mu, file: f}, nil
+	}
+	// engineGate path changed while another path is still leased (tests): return standalone.
+	cachedEngineLease.mu.Unlock()
 	return f, nil
 }
 
@@ -915,6 +994,14 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
+func (s *dockerEngine) clearCachedRuntimeState(runtimeID string) {
+	if runtimeID == "" {
+		return
+	}
+	s.execSpecCache.Delete(runtimeID)
+	s.statsCgroupCache.Delete(runtimeID)
+}
+
 func (s *dockerEngine) lookup(key string) (*dockerContainer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1664,8 +1751,8 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 						return startCtx.Err()
 					}
 				}
-				if size, ok := c.Config.HostConfig.Sysctls[tcpQueueSysctl]; ok {
-					if err := s.node.setPodTCPQueue(startCtx, pod.pod, size); err != nil {
+				if len(c.Config.HostConfig.Sysctls) > 0 {
+					if err := s.node.setPodSysctls(startCtx, pod.pod, c.Config.HostConfig.Sysctls); err != nil {
 						return err
 					}
 				}
@@ -1774,11 +1861,9 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			}
 		}
 		res, runErr := s.node.runProcess(ctx, j, "crun", hooks)
-		if c.Config.HostConfig.Privileged {
-			s.privilegedGone(c)
-		}
 		if runtimeID != "" {
 			s.memoryPressure.remove(runtimeID)
+			s.clearCachedRuntimeState(runtimeID)
 		}
 		if boostEnd != nil {
 			boostEnd.Stop() // the container and its cgroup are gone
@@ -1889,7 +1974,15 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		if !launched {
 			started <- runErr
 		}
+		restorePrivilegedSysctls := false
+		if c.Config.HostConfig.Privileged {
+			restorePrivilegedSysctls = !s.hasOtherBusyPrivilegedLocked(c)
+		}
 		s.mu.Unlock()
+		if restorePrivilegedSysctls {
+			s.recordSysctlBaseline()
+			s.sysctls.restore()
+		}
 		if finalizeRemove != nil {
 			if err := finalizeRemove(); err != nil {
 				log.Printf("remove Docker container %s after exit %d: %v", c.ID, c.Exit, err)
@@ -2695,11 +2788,22 @@ func (c *dockerContainer) inspect() map[string]any {
 	// The engine's own record of what --volumes-from gave: no Docker field.
 	config.InheritedVolumes = nil
 	// Running while restarting too, as dockerd's State.Running.
-	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running" || c.restartPending != nil, "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.stateError(), "LogError": c.LogError}
+	state := map[string]any{"Status": c.dockerStatus(), "Running": c.Phase == "running" || c.restartPending != nil, "Paused": c.Phase == "running" && c.paused, "Restarting": c.restartPending != nil, "Dead": c.Phase == "dead", "OOMKilled": c.OOMKilled, "Pid": 0, "ExitCode": c.Exit, "StartedAt": formatTime(c.Started), "FinishedAt": formatTime(c.Finished), "Error": c.stateError(), "LogError": c.LogError}
 	if c.Health != nil {
 		state["Health"] = c.Health.snapshot()
 	}
-	v := map[string]any{"Id": c.ID, "Name": "/" + c.Name, "Created": formatTime(c.Created), "Image": c.ImageID, "Config": config, "HostConfig": config.HostConfig, "Driver": "overlayfs", "Platform": "linux", "RestartCount": c.RestartCount,
+	var cmdPath string
+	var cmdArgs []string
+	argv := append(append([]string(nil), config.Entrypoint...), config.Cmd...)
+	if len(argv) > 0 {
+		cmdPath = argv[0]
+		if len(argv) > 1 {
+			cmdArgs = argv[1:]
+		} else {
+			cmdArgs = []string{}
+		}
+	}
+	v := map[string]any{"Id": c.ID, "Name": "/" + c.Name, "Created": formatTime(c.Created), "Path": cmdPath, "Args": cmdArgs, "Image": c.ImageID, "Config": config, "HostConfig": config.HostConfig, "Driver": "overlayfs", "Platform": "linux", "RestartCount": c.RestartCount,
 		"State":           state,
 		"NetworkSettings": map[string]any{"Ports": c.effectivePorts(), "IPAddress": c.IP, "Networks": map[string]any{network: map[string]any{"IPAddress": c.IP, "NetworkID": c.NetworkID, "Aliases": c.Config.Aliases}}},
 		"Mounts":          c.mountList()}
@@ -2867,16 +2971,27 @@ func (s *dockerEngine) info() map[string]any {
 		info["MemTotal"] = sys.Totalram * uint64(sys.Unit)
 	}
 	s.mu.Lock()
-	total, running, stopped := len(s.containers), 0, 0
+	total, running, paused, stopped := len(s.containers), 0, 0, 0
 	for _, c := range s.containers {
-		switch c.Phase {
-		case "running":
+		switch {
+		case c.Phase == "running" && c.paused:
+			paused++
+		case c.Phase == "running":
 			running++
-		case "exited", "dead":
+		case c.Phase == "exited" || c.Phase == "dead":
 			stopped++
 		}
 	}
 	s.mu.Unlock()
-	info["Containers"], info["ContainersRunning"], info["ContainersStopped"] = total, running, stopped
+	info["Containers"], info["ContainersRunning"], info["ContainersPaused"], info["ContainersStopped"] = total, running, paused, stopped
+	imageCount := 0
+	if s.node.images != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		if listed, err := s.node.images.ListImages(ctx, &cri.ListImagesRequest{}); err == nil {
+			imageCount = len(listed.GetImages())
+		}
+		cancel()
+	}
+	info["Images"] = imageCount
 	return info
 }

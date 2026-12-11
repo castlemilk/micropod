@@ -22,6 +22,7 @@ import (
 
 	snapshots "github.com/containerd/containerd/api/services/snapshots/v1"
 	tasks "github.com/containerd/containerd/api/services/tasks/v1"
+	"golang.org/x/sys/unix"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -370,19 +371,7 @@ func (s *dockerEngine) exportContainer(w http.ResponseWriter, r *http.Request, c
 	defer file.Close()
 	w.Header().Set("Content-Type", "application/x-tar")
 	w.WriteHeader(http.StatusOK)
-	pr, pw := io.Pipe()
-	written := make(chan error, 1)
-	go func() {
-		err := view.writeTar(r.Context(), pw, resolved, file, stat)
-		pw.CloseWithError(err)
-		written <- err
-	}()
-	if err := relativeTar(bufio.NewWriterSize(w, 64<<10), pr); err != nil {
-		pr.CloseWithError(err)
-		<-written
-		panic(http.ErrAbortHandler)
-	}
-	if err := <-written; err != nil {
+	if err := view.writeTarRelative(r.Context(), w, resolved, file, stat); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 	return nil
@@ -503,6 +492,7 @@ func (s *dockerEngine) updateContainer(w http.ResponseWriter, r *http.Request, c
 		}
 		if p.Name == "no" {
 			p.Name = ""
+			c.cancelRestartLocked()
 		}
 		h.RestartPolicy = p
 	}
@@ -641,6 +631,15 @@ func overlayChanges(upper string, lowers []string) ([]dockerChange, error) {
 		}
 		return false
 	}
+	opaqueDirs := []string{}
+	underOpaque := func(rel string) bool {
+		for _, op := range opaqueDirs {
+			if strings.HasPrefix(rel, op+"/") {
+				return true
+			}
+		}
+		return false
+	}
 	err := filepath.WalkDir(upper, func(path string, d os.DirEntry, err error) error {
 		if err != nil || path == upper {
 			return err
@@ -662,8 +661,14 @@ func overlayChanges(upper string, lowers []string) ([]dockerChange, error) {
 			changes = append(changes, dockerChange{abs, 2})
 			return nil
 		}
+		if d.IsDir() {
+			var xattr [4]byte
+			if n, xerr := unix.Lgetxattr(path, "trusted.overlay.opaque", xattr[:]); xerr == nil && n > 0 && xattr[0] == 'y' {
+				opaqueDirs = append(opaqueDirs, rel)
+			}
+		}
 		kind := 1
-		if inLower(rel) {
+		if !underOpaque(rel) && inLower(rel) {
 			kind = 0
 		}
 		changes = append(changes, dockerChange{abs, kind})

@@ -35,11 +35,14 @@ final class KindCommandsTests: XCTestCase {
         """.write(to: cfgURL, atomically: true, encoding: .utf8)
 
         let parsed = try parseArgs(
-            ["--config", cfgURL.path, "--name", "override", "--wait", "45s", "--no-coredns", "--persistent"],
-            boolFlags: ["--no-coredns", "--coredns", "--persistent", "--ephemeral", "--retain"],
+            [
+                "--config", cfgURL.path, "--name", "override", "--wait", "45s", "--no-coredns", "--persistent",
+                "--retain",
+            ],
+            boolFlags: ["--no-coredns", "--coredns", "--persistent", "--ephemeral", "--retain", "--quiet"],
             valueFlags: [
                 "--name", "--config", "--image", "--kubeconfig", "--wait", "--nodes", "--port", "--cni",
-                "--pause-image",
+                "--pause-image", "--verbosity",
             ],
             commandName: "kind create cluster"
         )
@@ -50,5 +53,6 @@ final class KindCommandsTests: XCTestCase {
         XCTAssertEqual(opts.waitSeconds, 45.0, accuracy: 0.001)
         XCTAssertFalse(opts.coreDNS)
         XCTAssertTrue(opts.persistent)
+        XCTAssertTrue(opts.retain)
     }
 }

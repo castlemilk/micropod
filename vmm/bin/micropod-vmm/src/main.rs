@@ -218,6 +218,7 @@ fn main() {
     let mut initrd_path: Option<PathBuf> = None;
     let mut disk_path: Option<PathBuf> = None;
     let mut disk_read_only = false;
+    let mut disk_ephemeral = false;
     let mut cache_disk_path: Option<PathBuf> = None;
     let mut disk_flush = DiskFlush::default();
     let mut os_disk_flush: Option<DiskFlush> = None;
@@ -273,6 +274,7 @@ fn main() {
                 disk_path = Some(PathBuf::from(flag_value(&args, i, "--disk")));
             }
             "--disk-ro" => disk_read_only = true,
+            "--disk-ephemeral" => disk_ephemeral = true,
             "--cache-disk" => {
                 i += 1;
                 cache_disk_path = Some(PathBuf::from(flag_value(&args, i, "--cache-disk")));
@@ -491,6 +493,7 @@ fn main() {
         initrd_path,
         disk_path,
         disk_read_only,
+        disk_ephemeral,
         cache_disk_path,
         disk_flush,
         os_disk_flush,

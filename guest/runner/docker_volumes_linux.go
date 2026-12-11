@@ -266,6 +266,9 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		if err != nil {
 			return err
 		}
+		if created {
+			s.volumeEvent(v.Name, "create", v.Driver, v.createdBy)
+		}
 		writeJSON(w, 201, v)
 		return nil
 	}
@@ -276,46 +279,54 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		}
 		names := compileDockerNameFilter(filters["name"])
 		viewer := viewerOf(r.Context())
-		s.mu.Lock()
-		entries, err := os.ReadDir(root)
-		var list = []volumeInfo{}
+		// Snapshot container references and read directory/volume metadata off s.mu
+		// so disk I/O never stalls concurrent container starts or execs.
 		var refs map[string]int
 		if len(filters["dangling"]) > 0 {
+			s.mu.Lock()
 			refs = s.volumeRefsLocked("")
+			s.mu.Unlock()
 		}
-		if err == nil {
-			for _, e := range entries {
-				if !e.IsDir() {
-					continue
-				}
-				var v volumeInfo
-				v, err = inspectVolume(e.Name())
-				if err != nil {
-					break
-				}
-				if !s.seesVolumeLocked(viewer, v) {
-					continue
-				}
-				match := matchesLabels(v.Labels, filters["label"])
-				for k, values := range filters {
-					if k == "label" || len(values) == 0 {
-						continue
-					}
-					ok := k == "name" && names.matches(v.Name)
-					for _, value := range values {
-						ok = ok || k == "driver" && v.Driver == value || k == "dangling" && truth(value) != (refs[v.Name] > 0)
-					}
-					match = match && ok
-				}
-				if match {
-					list = append(list, v)
-				}
-			}
-		}
-		s.mu.Unlock()
+		entries, err := os.ReadDir(root)
 		if err != nil {
 			return err
 		}
+		candidates := make([]volumeInfo, 0, len(entries))
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			v, inspectErr := inspectVolume(e.Name())
+			if inspectErr != nil {
+				if os.IsNotExist(inspectErr) {
+					continue
+				}
+				return inspectErr
+			}
+			candidates = append(candidates, v)
+		}
+		list := make([]volumeInfo, 0, len(candidates))
+		s.mu.Lock()
+		for _, v := range candidates {
+			if !s.seesVolumeLocked(viewer, v) {
+				continue
+			}
+			match := matchesLabels(v.Labels, filters["label"])
+			for k, values := range filters {
+				if k == "label" || len(values) == 0 {
+					continue
+				}
+				ok := k == "name" && names.matches(v.Name)
+				for _, value := range values {
+					ok = ok || k == "driver" && v.Driver == value || k == "dangling" && truth(value) != (refs[v.Name] > 0)
+				}
+				match = match && ok
+			}
+			if match {
+				list = append(list, v)
+			}
+		}
+		s.mu.Unlock()
 		writeJSON(w, 200, map[string]any{"Volumes": list, "Warnings": []string{}})
 		return nil
 	}
@@ -357,6 +368,7 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 	if err := errors.Join(err, removal.commit(true), removal.dataErr()); err != nil {
 		return err
 	}
+	s.volumeEvent(name, "destroy", v.Driver, v.createdBy)
 	w.WriteHeader(204)
 	return nil
 }

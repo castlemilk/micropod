@@ -232,6 +232,9 @@ func (spec dockerImageConfigSpec) config() dockerImageConfig {
 	for _, chain := range identity.ChainIDs(slices.Clone(spec.ImageSpec.RootFS.DiffIDs)) {
 		c.chains = append(c.chains, chain.String())
 	}
+	if spec.ImageSpec.Config != nil && len(spec.ImageSpec.Config.Labels) > 0 {
+		c.labels = maps.Clone(spec.ImageSpec.Config.Labels)
+	}
 	if spec.ImageSpec.Architecture != "" {
 		os := spec.ImageSpec.OS
 		if os == "" {
@@ -266,8 +269,9 @@ func (n node) dockerImageListLabels(ctx context.Context, id string) (dockerImage
 // layers. An image ID is the digest of that config, so neither ever changes
 // for an ID.
 type dockerImageConfig struct {
-	created int64    // Unix seconds; 0 when the config records no time
-	chains  []string // the layers' chain IDs (their snapshot keys), base first
+	created int64             // Unix seconds; 0 when the config records no time
+	chains  []string          // the layers' chain IDs (their snapshot keys), base first
+	labels  map[string]string // image config labels (cached alongside created & platform)
 	// platform is the config's; zero when it names none.
 	platform ocispec.Platform
 }
@@ -432,8 +436,14 @@ func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, 
 				continue
 			}
 			row := withPulled(image, summary(image))
-			row["Created"] = configs[image.GetId()].created
-			configs[image.GetId()].setPlatform(row)
+			cfg := configs[image.GetId()]
+			row["Created"] = cfg.created
+			if cfg.labels != nil {
+				row["Labels"] = cfg.labels
+			} else {
+				row["Labels"] = map[string]string{}
+			}
+			cfg.setPlatform(row)
 			filters.trimTags(row)
 			list = append(list, row)
 		}

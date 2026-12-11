@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 pub use blk_flush::DiskFlush;
 use blk_flush::FlushPolicy;
+pub use vsock::VsockMetrics;
 
 const VIRTIO_MMIO_MAGIC: u32 = 0x7472_6976; // "virt"
 const VIRTIO_MMIO_VERSION: u32 = 2;
@@ -1126,6 +1127,8 @@ struct BlkShared {
     flushed_epoch: AtomicU64,
     /// Serializes host flush syscalls only (never acquired by reads or writes).
     flush_lock: Mutex<()>,
+    /// True for throwaway ephemeral disks deleted right after VM exit: skips host fsync/flush.
+    ephemeral: AtomicBool,
     paused: AtomicBool,
     shutdown: AtomicBool,
 }
@@ -1355,17 +1358,19 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
         }
 
         q.set_no_notify(&mem, true);
-        let mut last_activity = Instant::now();
-        let adaptive_spin = Duration::from_micros(30);
         let fd = shared.file.as_raw_fd();
         let mut iovecs: [libc::iovec; BLK_IOVECS] = [libc::iovec {
             iov_base: std::ptr::null_mut(),
             iov_len: 0,
         }; BLK_IOVECS];
+        let mut used_batch = [(0u16, 0u32); 64];
+        let mut discard_ranges: Vec<(u64, u64)> = Vec::new();
+        let mut zero_ranges: Vec<(u64, u64, bool)> = Vec::new();
 
         loop {
             let old_used = q.next_used;
             let mut used_any = false;
+            let mut n_used = 0usize;
             let mut batch_read_ops = 0u64;
             let mut batch_read_bytes = 0u64;
             let mut batch_write_ops = 0u64;
@@ -1376,8 +1381,13 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
 
             while let Some(head) = q.pop_into(&mem, &mut bufs) {
                 if bufs.len() < 2 {
-                    q.push_used(&mem, head, 0);
+                    used_batch[n_used] = (head, 0);
+                    n_used += 1;
                     used_any = true;
+                    if n_used == used_batch.len() {
+                        q.push_used_batch(&mem, &used_batch[..n_used]);
+                        n_used = 0;
+                    }
                     continue;
                 }
                 let hdr_desc = bufs[0];
@@ -1538,7 +1548,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                 // punched: one past the disk (or whose
                                 // arithmetic overflows) fails the request
                                 // and nothing of it is discarded.
-                                let mut ranges = Vec::new();
+                                discard_ranges.clear();
                                 for d in data_descs {
                                     if let Some(raw) = mem.read_slice(d.addr, d.len as usize) {
                                         for seg in raw.as_chunks::<16>().0 {
@@ -1551,7 +1561,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                                 num_sec,
                                                 shared.capacity_sectors,
                                             ) {
-                                                Some(r) => ranges.push(r),
+                                                Some(r) => discard_ranges.push(r),
                                                 None => status = 1,
                                             }
                                         }
@@ -1559,7 +1569,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                 }
                                 let mut punched = 0u64;
                                 if status == 0 {
-                                    for (off, len) in ranges {
+                                    for &(off, len) in &discard_ranges {
                                         punched += darwin_punch_hole(fd, off, len);
                                     }
                                 }
@@ -1577,7 +1587,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                             if shared.read_only {
                                 status = 1;
                             } else {
-                                let mut ranges = Vec::new();
+                                zero_ranges.clear();
                                 for d in data_descs {
                                     if let Some(raw) = mem.read_slice(d.addr, d.len as usize) {
                                         for seg in raw.as_chunks::<16>().0 {
@@ -1592,7 +1602,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                                 num_sec,
                                                 shared.capacity_sectors,
                                             ) {
-                                                Some((off, len)) => ranges.push((
+                                                Some((off, len)) => zero_ranges.push((
                                                     off,
                                                     len,
                                                     seg_flags & VIRTIO_BLK_WRITE_ZEROES_FLAG_UNMAP
@@ -1606,7 +1616,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                 let mut punched = 0u64;
                                 let mut zeroed_total = 0u64;
                                 if status == 0 {
-                                    for (off, len, unmap) in ranges {
+                                    for &(off, len, unmap) in &zero_ranges {
                                         match blk_write_zeroes(&shared.file, fd, off, len, unmap) {
                                             Ok(p) => {
                                                 punched += p;
@@ -1650,8 +1660,18 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                 {
                     st[0] = status;
                 }
-                q.push_used(&mem, head, written);
+                used_batch[n_used] = (head, written);
+                n_used += 1;
                 used_any = true;
+                if n_used == used_batch.len() {
+                    q.push_used_batch(&mem, &used_batch[..n_used]);
+                    n_used = 0;
+                }
+            }
+
+            if n_used > 0 {
+                q.push_used_batch(&mem, &used_batch[..n_used]);
+                n_used = 0;
             }
 
             if batch_write_ops > 0 {
@@ -1669,7 +1689,9 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                     .metrics
                     .flush_ops
                     .fetch_add(pending_flushes.len() as u64, Ordering::Relaxed);
-                let flush_status = {
+                let flush_status = if shared.ephemeral.load(Ordering::Relaxed) {
+                    0
+                } else {
                     let _flush_guard = shared.flush_lock.lock().unwrap();
                     let target = shared.write_epoch.load(Ordering::Acquire);
                     if shared.flushed_epoch.load(Ordering::Acquire) >= target {
@@ -1690,8 +1712,16 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                     if let Some(st) = mem.write_slice(fstatus_addr, 1) {
                         st[0] = flush_status;
                     }
-                    q.push_used(&mem, fhead, 1);
+                    used_batch[n_used] = (fhead, 1);
+                    n_used += 1;
                     used_any = true;
+                    if n_used == used_batch.len() {
+                        q.push_used_batch(&mem, &used_batch[..n_used]);
+                        n_used = 0;
+                    }
+                }
+                if n_used > 0 {
+                    q.push_used_batch(&mem, &used_batch[..n_used]);
                 }
             }
 
@@ -1730,25 +1760,49 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                 if q.guest_wants_irq_since(&mem, old_used) {
                     irq.raise_used_buffer();
                 }
-                last_activity = Instant::now();
                 continue;
             }
 
-            if shared.shutdown.load(Ordering::Relaxed) {
-                return;
+            // Brief bounded spin before parking: check Instant::now() only every 16
+            // polls (10 us hot spin, yield_now() until 25 us) to avoid burning host
+            // P-core cycles and clock_gettime syscalls across idle block queues.
+            let spin_start = Instant::now();
+            let mut got_work = false;
+            let mut spin_i = 0u32;
+            loop {
+                if q.has_avail(&mem) {
+                    got_work = true;
+                    break;
+                }
+                if shared.shutdown.load(Ordering::Relaxed) {
+                    return;
+                }
+                if shared.paused.load(Ordering::Acquire) {
+                    break;
+                }
+                spin_i = spin_i.wrapping_add(1);
+                if (spin_i & 15) == 0 {
+                    let elapsed = spin_start.elapsed();
+                    if elapsed >= Duration::from_micros(25) {
+                        break;
+                    }
+                    if elapsed >= Duration::from_micros(10) {
+                        thread::yield_now();
+                        continue;
+                    }
+                }
+                std::hint::spin_loop();
+            }
+            if got_work {
+                continue;
             }
             if shared.paused.load(Ordering::Acquire) {
                 q.set_no_notify(&mem, false);
                 break;
             }
-            if last_activity.elapsed() < adaptive_spin {
-                std::hint::spin_loop();
-                continue;
-            }
             q.set_no_notify(&mem, false);
             if q.has_avail(&mem) {
                 q.set_no_notify(&mem, true);
-                last_activity = Instant::now();
                 continue;
             }
             break;
@@ -1854,11 +1908,19 @@ impl VirtioBlk {
                 write_epoch: AtomicU64::new(1),
                 flushed_epoch: AtomicU64::new(0),
                 flush_lock: Mutex::new(()),
+                ephemeral: AtomicBool::new(false),
                 paused: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
             }),
             worker_handles,
         })
+    }
+
+    /// Mark this disk as ephemeral (deleted right after VM exit), skipping
+    /// host `fsync`/`F_BARRIERFSYNC` on both guest flush requests and VM drop.
+    pub fn with_ephemeral(self, ephemeral: bool) -> Self {
+        self.shared.ephemeral.store(ephemeral, Ordering::Relaxed);
+        self
     }
 
     fn ensure_worker_started(&mut self, q_idx: usize) {
@@ -1973,7 +2035,7 @@ impl VirtioBackend for VirtioBlk {
                 }
             }
         }
-        if !self.read_only {
+        if !self.read_only && !self.shared.ephemeral.load(Ordering::Relaxed) {
             let _ = self.shared.flush.flush(self.shared.file.as_raw_fd());
         }
         Vec::new()
@@ -2024,7 +2086,7 @@ impl Drop for VirtioBlk {
                 let _ = h.join();
             }
         }
-        if !self.read_only {
+        if !self.read_only && !self.shared.ephemeral.load(Ordering::Relaxed) {
             let _ = self.shared.flush.flush(self.shared.file.as_raw_fd());
         }
     }

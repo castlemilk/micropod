@@ -322,8 +322,17 @@ PY
 for _ in $(seq 1 240); do curl -s -m 2 --unix-socket "$SOCK" http://d/_ping 2>/dev/null | grep -q OK && break; sleep 0.5; done
 curl -s -m 5 --unix-socket "$SOCK" http://d/version >"$R/logs/version.json" || abort "the engine never answered"
 log "engine $(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('GitCommit'))" "$R/logs/version.json"); kernel $(curl -s -m 5 --unix-socket "$SOCK" http://d/info | python3 -c 'import json,sys; print(json.load(sys.stdin).get("KernelVersion"))')"
+pull_pids=()
 for image in alpine:3.20 busybox:1.36 nginx:alpine docker:28-cli docker:28-dind "$NODE_IMAGE"; do
-    "$DOCKER" pull -q "$image" >>"$R/logs/pull.log" 2>&1 || abort "cannot pull $image"
+    "$DOCKER" pull -q "$image" >>"$R/logs/pull.log" 2>&1 &
+    pull_pids+=("$!")
+    if [ "${#pull_pids[@]}" -ge 4 ]; then
+        wait "${pull_pids[0]}" || abort "cannot pull images (see $R/logs/pull.log)"
+        pull_pids=("${pull_pids[@]:1}")
+    fi
+done
+for pid in "${pull_pids[@]}"; do
+    wait "$pid" || abort "cannot pull images (see $R/logs/pull.log)"
 done
 # The machine as it runs with builds: BuildKit started (a build), before the
 # baseline every later snapshot is held to.

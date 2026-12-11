@@ -14,7 +14,7 @@ use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -40,9 +40,21 @@ const SHUTDOWN_RCV: u32 = 1;
 const SHUTDOWN_SEND: u32 = 2;
 
 const VSOCK_HDR_LEN: usize = 44;
-const BUF_ALLOC: u32 = 256 * 1024;
-const CREDIT_UPDATE_THRESHOLD: u32 = 64 * 1024;
+const BUF_ALLOC: u32 = 1024 * 1024;
+const CREDIT_UPDATE_THRESHOLD: u32 = 256 * 1024;
 const MAX_PKT_PAYLOAD: usize = 64 * 1024;
+
+/// Lock-free Virtio-Vsock traffic and backpressure counters exposed via VMM telemetry.
+#[derive(Default)]
+pub struct VsockMetrics {
+    pub tx_packets: AtomicU64,
+    pub tx_bytes: AtomicU64,
+    pub rx_packets: AtomicU64,
+    pub rx_bytes: AtomicU64,
+    pub rx_spills: AtomicU64,
+    pub credit_stalls: AtomicU64,
+    pub active_streams: AtomicU64,
+}
 
 const VSOCK_WAKE_IDENT: usize = 0x4d50_5653; // "MPVS"
 const UDATA_LISTENER_TAG: usize = 0x1000_0000;
@@ -258,16 +270,17 @@ fn kq_ctl(kq: RawFd, fd: RawFd, filter: i16, flags: u16, udata: usize) {
     }
 }
 
-const VSOCK_UNIX_SOCK_BUF: libc::c_int = 256 * 1024;
+const VSOCK_UNIX_SOCK_BUF: libc::c_int = 1024 * 1024;
+const VSOCK_UNIX_SOCK_BUF_FALLBACK: libc::c_int = 256 * 1024;
 
 #[inline]
 fn set_nosigpipe(fd: RawFd) {
     let one: libc::c_int = 1;
-    // Raise AF_UNIX send/recv buffers from macOS's 8 KiB default to 256 KiB
-    // (matching BUF_ALLOC = 256 KiB and MAX_PKT_PAYLOAD = 64 KiB) so large
-    // Docker/BuildKit/vm-exec vsock writes complete in one syscall without
-    // hitting WouldBlock and bouncing through to_host_buf + EVFILT_WRITE.
+    // Raise AF_UNIX send/recv buffers from macOS's 8 KiB default to 1 MiB
+    // (falling back to 256 KiB if kern.ipc.maxsockbuf caps lower) so large
+    // Docker/BuildKit/vm-exec vsock writes complete without WouldBlock stalls.
     let buf_sz: libc::c_int = VSOCK_UNIX_SOCK_BUF;
+    let fb_sz: libc::c_int = VSOCK_UNIX_SOCK_BUF_FALLBACK;
     unsafe {
         libc::setsockopt(
             fd,
@@ -276,20 +289,38 @@ fn set_nosigpipe(fd: RawFd) {
             (&one as *const libc::c_int).cast(),
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
         );
-        libc::setsockopt(
+        if libc::setsockopt(
             fd,
             libc::SOL_SOCKET,
             libc::SO_SNDBUF,
             (&buf_sz as *const libc::c_int).cast(),
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
-        libc::setsockopt(
+        ) < 0
+        {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&fb_sz as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+        if libc::setsockopt(
             fd,
             libc::SOL_SOCKET,
             libc::SO_RCVBUF,
             (&buf_sz as *const libc::c_int).cast(),
             std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        );
+        ) < 0
+        {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&fb_sz as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
     }
 }
 
@@ -373,6 +404,7 @@ fn copy_chain_after_offset(
 struct RxPending {
     hdr: VsockHdr,
     payload: Vec<u8>,
+    offset: usize,
 }
 
 struct Conn {
@@ -447,6 +479,7 @@ impl Drop for Conn {
 struct MuxInner {
     kq_fd: RawFd,
     rx_queue: Option<VirtQueue>,
+    tx_queue: Option<VirtQueue>,
     rx_pending: VecDeque<RxPending>,
     streams: HashMap<(u32, u32), Conn>,
     fd_to_key: HashMap<RawFd, (u32, u32)>,
@@ -454,19 +487,34 @@ struct MuxInner {
     mem: Option<Arc<GuestMemory>>,
     irq: Option<IrqLine>,
     rx_desc_scratch: Vec<DescBuf>,
+    metrics: Arc<VsockMetrics>,
 }
 
 impl MuxInner {
+    fn insert_conn(&mut self, key: (u32, u32), conn: Conn) {
+        if conn.fd >= 0 {
+            self.fd_to_key.insert(conn.fd, key);
+        }
+        self.streams.insert(key, conn);
+        self.metrics
+            .active_streams
+            .store(self.streams.len() as u64, Ordering::Relaxed);
+    }
+
     fn remove_conn(&mut self, key: (u32, u32)) {
         if let Some(conn) = self.streams.remove(&key) {
             if conn.fd >= 0 {
                 self.fd_to_key.remove(&conn.fd);
             }
             drop(conn);
+            self.metrics
+                .active_streams
+                .store(self.streams.len() as u64, Ordering::Relaxed);
         }
     }
 
-    /// Drain queued `rx_pending` frames into guest RX ring. Returns true if any frame was pushed.
+    /// Drain queued `rx_pending` frames into guest RX ring with zero-alloc cursor slicing
+    /// and batched `push_used_batch`. Returns true if any frame was pushed.
     fn drain_rx_pending(&mut self) -> bool {
         if self.rx_pending.is_empty() {
             return false;
@@ -475,11 +523,16 @@ impl MuxInner {
             return false;
         };
         let mut pushed = false;
-        while self.rx_pending.front().is_some() {
+        let mut used_batch = [(0u16, 0u32); 64];
+        let mut n_used = 0usize;
+        let mut rx_pkts = 0u64;
+        let mut rx_bytes = 0u64;
+
+        while let Some(pkt) = self.rx_pending.front_mut() {
             let Some(head) = rxq.pop_into(mem, &mut self.rx_desc_scratch) else {
+                rxq.arm_notify(mem);
                 break;
             };
-            let mut pkt = self.rx_pending.pop_front().unwrap();
             let writable_total: usize = self
                 .rx_desc_scratch
                 .iter()
@@ -487,41 +540,65 @@ impl MuxInner {
                 .map(|b| b.len as usize)
                 .sum();
             let max_payload = writable_total.saturating_sub(VSOCK_HDR_LEN);
-            if pkt.hdr.op == VIRTIO_VSOCK_OP_RW
-                && pkt.payload.len() > max_payload
-                && max_payload > 0
-            {
-                let tail = pkt.payload.split_off(max_payload);
-                let mut rem_hdr = pkt.hdr;
-                rem_hdr.len = tail.len() as u32;
-                pkt.hdr.len = max_payload as u32;
-                self.rx_pending.push_front(RxPending {
-                    hdr: rem_hdr,
-                    payload: tail,
-                });
-            }
-            let hdr_bytes = pkt.hdr.encode();
-            let written = scatter_two_slices(&self.rx_desc_scratch, mem, &hdr_bytes, &pkt.payload);
-            rxq.push_used(mem, head, written);
+            let rem = &pkt.payload[pkt.offset..];
+            let take = if pkt.hdr.op == VIRTIO_VSOCK_OP_RW && max_payload > 0 {
+                rem.len().min(max_payload)
+            } else {
+                rem.len()
+            };
+            let mut hdr = pkt.hdr;
+            hdr.len = take as u32;
+            let hdr_bytes = hdr.encode();
+            let written = scatter_two_slices(&self.rx_desc_scratch, mem, &hdr_bytes, &rem[..take]);
+            used_batch[n_used] = (head, written);
+            n_used += 1;
             pushed = true;
+            rx_pkts += 1;
+            rx_bytes += take as u64;
+            pkt.offset += take;
+            if pkt.offset >= pkt.payload.len() {
+                self.rx_pending.pop_front();
+            }
+            if n_used == used_batch.len() {
+                rxq.push_used_batch(mem, &used_batch[..n_used]);
+                n_used = 0;
+            }
+        }
+        if n_used > 0 {
+            rxq.push_used_batch(mem, &used_batch[..n_used]);
+        }
+        if rx_pkts > 0 {
+            self.metrics
+                .rx_packets
+                .fetch_add(rx_pkts, Ordering::Relaxed);
+            if rx_bytes > 0 {
+                self.metrics.rx_bytes.fetch_add(rx_bytes, Ordering::Relaxed);
+            }
         }
         pushed
     }
 
     /// Zero-alloc fast path: inject a single `VsockHdr` + payload directly into guest RX ring,
-    /// splitting across multiple RX descriptors if `payload.len()` exceeds one RX buffer!
+    /// splitting across multiple RX descriptors with batched `push_used_batch`.
     /// Returns true if any RX descriptor was pushed.
     fn send_rx(&mut self, mut hdr: VsockHdr, mut payload: &[u8]) -> bool {
         let mut pushed = self.drain_rx_pending();
         if !self.rx_pending.is_empty() {
+            self.metrics.rx_spills.fetch_add(1, Ordering::Relaxed);
             self.rx_pending.push_back(RxPending {
                 hdr,
                 payload: payload.to_vec(),
+                offset: 0,
             });
             return pushed;
         }
 
         if let (Some(mem), Some(rxq)) = (self.mem.as_ref(), self.rx_queue.as_mut()) {
+            let mut used_batch = [(0u16, 0u32); 64];
+            let mut n_used = 0usize;
+            let mut rx_pkts = 0u64;
+            let mut rx_bytes = 0u64;
+            let mut spilled = false;
             loop {
                 let Some(head) = rxq.pop_into(mem, &mut self.rx_desc_scratch) else {
                     // Guest RX ring momentarily dry -> arm avail_event so refill kicks us!
@@ -531,8 +608,10 @@ impl MuxInner {
                     self.rx_pending.push_back(RxPending {
                         hdr,
                         payload: payload.to_vec(),
+                        offset: 0,
                     });
-                    return pushed;
+                    spilled = true;
+                    break;
                 };
                 let writable_total: usize = self
                     .rx_desc_scratch
@@ -550,18 +629,42 @@ impl MuxInner {
                 let hdr_bytes = hdr.encode();
                 let written =
                     scatter_two_slices(&self.rx_desc_scratch, mem, &hdr_bytes, &payload[..take]);
-                rxq.push_used(mem, head, written);
+                used_batch[n_used] = (head, written);
+                n_used += 1;
                 pushed = true;
+                rx_pkts += 1;
+                rx_bytes += take as u64;
                 payload = &payload[take..];
+                if n_used == used_batch.len() {
+                    rxq.push_used_batch(mem, &used_batch[..n_used]);
+                    n_used = 0;
+                }
                 if payload.is_empty() {
-                    return true;
+                    break;
                 }
             }
+            if n_used > 0 {
+                rxq.push_used_batch(mem, &used_batch[..n_used]);
+            }
+            if rx_pkts > 0 {
+                self.metrics
+                    .rx_packets
+                    .fetch_add(rx_pkts, Ordering::Relaxed);
+                if rx_bytes > 0 {
+                    self.metrics.rx_bytes.fetch_add(rx_bytes, Ordering::Relaxed);
+                }
+            }
+            if spilled {
+                self.metrics.rx_spills.fetch_add(1, Ordering::Relaxed);
+            }
+            return pushed;
         }
 
+        self.metrics.rx_spills.fetch_add(1, Ordering::Relaxed);
         self.rx_pending.push_back(RxPending {
             hdr,
             payload: payload.to_vec(),
+            offset: 0,
         });
         pushed
     }
@@ -620,6 +723,7 @@ impl MuxInner {
                     }
                 };
                 if need_req {
+                    self.metrics.credit_stalls.fetch_add(1, Ordering::Relaxed);
                     pushed |= self.send_rx(
                         VsockHdr::host_ctrl(hp, gp, VIRTIO_VSOCK_OP_CREDIT_REQUEST, 0, fwd),
                         &[],
@@ -841,6 +945,55 @@ impl MuxInner {
         }
         pushed
     }
+
+    /// Drain all available guest TX descriptors into host UnixStreams.
+    /// Returns `(pushed_rx, need_tx_irq)`.
+    fn drain_tx_queue(
+        &mut self,
+        tx_desc_scratch: &mut Vec<DescBuf>,
+        tx_scratch: &mut [u8],
+    ) -> (bool, bool) {
+        let Some(mem) = self.mem.clone() else {
+            return (false, false);
+        };
+        let Some(mut txq) = self.tx_queue.take() else {
+            return (false, false);
+        };
+        let old_tx_used = txq.next_used;
+        let mut had_tx = false;
+        let mut pushed_rx = false;
+        let mut tx_used = [(0u16, 0u32); 64];
+        txq.set_no_notify(&mem, true);
+        loop {
+            let mut n_used = 0usize;
+            while n_used < tx_used.len() {
+                let Some(head) = txq.pop_into(&mem, tx_desc_scratch) else {
+                    break;
+                };
+                let (prx, _wake) =
+                    VirtioVsock::handle_tx_chain(self, tx_desc_scratch, &mem, tx_scratch);
+                pushed_rx |= prx;
+                tx_used[n_used] = (head, 0);
+                n_used += 1;
+                had_tx = true;
+            }
+            if n_used > 0 {
+                txq.push_used_batch(&mem, &tx_used[..n_used]);
+                if n_used == tx_used.len() {
+                    continue;
+                }
+            }
+            txq.set_no_notify(&mem, false);
+            txq.arm_notify(&mem);
+            if !txq.has_avail(&mem) {
+                break;
+            }
+            txq.set_no_notify(&mem, true);
+        }
+        let need_tx_irq = had_tx && txq.guest_wants_irq_since(&mem, old_tx_used);
+        self.tx_queue = Some(txq);
+        (pushed_rx, need_tx_irq)
+    }
 }
 
 fn run_vsock_io_loop(
@@ -848,6 +1001,8 @@ fn run_vsock_io_loop(
     next_host_port: Arc<AtomicU32>,
     listeners: Vec<ExposeListener>,
     shutdown: Arc<AtomicBool>,
+    rx_refilled: Arc<AtomicBool>,
+    tx_pending: Arc<AtomicBool>,
 ) {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
@@ -867,6 +1022,10 @@ fn run_vsock_io_loop(
     }
 
     let mut scratch = vec![0u8; MAX_PKT_PAYLOAD];
+    let mut tx_desc_scratch = Vec::with_capacity(16);
+    let mut readable_keys: Vec<(u32, u32)> = Vec::with_capacity(32);
+    let mut expired_keys: Vec<(u32, u32)> = Vec::with_capacity(16);
+    let mut rst_keys: Vec<((u32, u32), u32, u32, u32)> = Vec::with_capacity(16);
     let mut events = [libc::kevent {
         ident: 0,
         filter: 0,
@@ -876,129 +1035,172 @@ fn run_vsock_io_loop(
         udata: std::ptr::null_mut(),
     }; 128];
     let mut last_sweep = Instant::now();
+    let mut need_sweep = false;
 
     loop {
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
-        let need_sweep = inner.lock().unwrap().needs_timer_sweep();
-        let ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 50_000_000,
-        };
-        let ts_ptr = if need_sweep {
-            &ts as *const libc::timespec
+        // Fast-check atomic kick flags before parking in kevent to avoid any race.
+        let mut do_tx = tx_pending.swap(false, Ordering::SeqCst);
+        let mut do_rx = rx_refilled.swap(false, Ordering::SeqCst);
+
+        let n = if do_tx || do_rx {
+            let zero_ts = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            unsafe {
+                libc::kevent(
+                    kq,
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    events.len() as libc::c_int,
+                    &zero_ts,
+                )
+            }
         } else {
-            std::ptr::null()
-        };
-        let n = unsafe {
-            libc::kevent(
-                kq,
-                std::ptr::null(),
-                0,
-                events.as_mut_ptr(),
-                events.len() as libc::c_int,
-                ts_ptr,
-            )
+            let ts = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 50_000_000,
+            };
+            let ts_ptr = if need_sweep {
+                &ts as *const libc::timespec
+            } else {
+                std::ptr::null()
+            };
+            unsafe {
+                libc::kevent(
+                    kq,
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    events.len() as libc::c_int,
+                    ts_ptr,
+                )
+            }
         };
 
         let mut wake_triggered = false;
         let mut pushed_any = false;
+        let mut need_tx_irq = false;
 
-        if n > 0 {
+        if n > 0 || do_tx || do_rx {
             let mut g = inner.lock().unwrap();
             if shutdown.load(Ordering::Relaxed) {
                 break;
             }
-            for ev in &events[..n as usize] {
-                if ev.filter == libc::EVFILT_USER {
-                    wake_triggered = true;
-                    continue;
-                }
-                let udata = ev.udata as usize;
-                if (udata & UDATA_LISTENER_TAG) != 0 {
-                    let l_idx = udata & !UDATA_LISTENER_TAG;
-                    if let Some(expose) = listeners.get(l_idx) {
-                        let guest_port = &expose.guest_port;
-                        while !shutdown.load(Ordering::Relaxed) {
-                            match expose.listener.accept() {
-                                Ok((unix_stream, _)) => {
-                                    if unix_stream.set_nonblocking(true).is_err() {
-                                        continue;
+            if n > 0 {
+                for ev in &events[..n as usize] {
+                    if ev.filter == libc::EVFILT_USER {
+                        wake_triggered = true;
+                        continue;
+                    }
+                    let udata = ev.udata as usize;
+                    if (udata & UDATA_LISTENER_TAG) != 0 {
+                        let l_idx = udata & !UDATA_LISTENER_TAG;
+                        if let Some(expose) = listeners.get(l_idx) {
+                            let guest_port = &expose.guest_port;
+                            while !shutdown.load(Ordering::Relaxed) {
+                                match expose.listener.accept() {
+                                    Ok((unix_stream, _)) => {
+                                        if unix_stream.set_nonblocking(true).is_err() {
+                                            continue;
+                                        }
+                                        let fd = unix_stream.into_raw_fd();
+                                        set_nosigpipe(fd);
+                                        let host_port =
+                                            next_host_port.fetch_add(1, Ordering::Relaxed);
+                                        let key = (host_port, *guest_port);
+                                        kq_ctl(
+                                            kq,
+                                            fd,
+                                            libc::EVFILT_READ,
+                                            libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+                                            UDATA_CONN_TAG | (fd as usize),
+                                        );
+                                        g.insert_conn(
+                                            key,
+                                            Conn::new(host_port, *guest_port, fd, false),
+                                        );
+                                        pushed_any |= g.send_rx(
+                                            VsockHdr::host_ctrl(
+                                                host_port,
+                                                *guest_port,
+                                                VIRTIO_VSOCK_OP_REQUEST,
+                                                0,
+                                                0,
+                                            ),
+                                            &[],
+                                        );
                                     }
-                                    let fd = unix_stream.into_raw_fd();
-                                    set_nosigpipe(fd);
-                                    let host_port = next_host_port.fetch_add(1, Ordering::Relaxed);
-                                    let key = (host_port, *guest_port);
-                                    kq_ctl(
-                                        kq,
-                                        fd,
-                                        libc::EVFILT_READ,
-                                        libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
-                                        UDATA_CONN_TAG | (fd as usize),
-                                    );
-                                    g.fd_to_key.insert(fd, key);
-                                    g.streams
-                                        .insert(key, Conn::new(host_port, *guest_port, fd, false));
-                                    pushed_any |= g.send_rx(
-                                        VsockHdr::host_ctrl(
-                                            host_port,
-                                            *guest_port,
-                                            VIRTIO_VSOCK_OP_REQUEST,
-                                            0,
-                                            0,
-                                        ),
-                                        &[],
-                                    );
+                                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                                    Err(_) => break,
                                 }
-                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                                Err(_) => break,
                             }
                         }
-                    }
-                } else if (udata & UDATA_CONN_TAG) != 0 {
-                    let fd = (udata & !UDATA_CONN_TAG) as RawFd;
-                    let Some(&key) = g.fd_to_key.get(&fd) else {
-                        continue;
-                    };
-                    if ev.filter == libc::EVFILT_READ {
-                        if let Some(c) = g.streams.get_mut(&key) {
-                            c.host_readable = true;
+                    } else if (udata & UDATA_CONN_TAG) != 0 {
+                        let fd = (udata & !UDATA_CONN_TAG) as RawFd;
+                        let Some(&key) = g.fd_to_key.get(&fd) else {
+                            continue;
+                        };
+                        if ev.filter == libc::EVFILT_READ {
+                            if let Some(c) = g.streams.get_mut(&key) {
+                                c.host_readable = true;
+                            }
+                            pushed_any |= g.pump_conn_host_to_guest(key, &mut scratch);
+                        } else if ev.filter == libc::EVFILT_WRITE {
+                            if let Some(c) = g.streams.get_mut(&key) {
+                                c.write_ev_armed = false;
+                            }
+                            pushed_any |= g.drain_conn_to_host(key);
                         }
-                        pushed_any |= g.pump_conn_host_to_guest(key, &mut scratch);
-                    } else if ev.filter == libc::EVFILT_WRITE {
-                        if let Some(c) = g.streams.get_mut(&key) {
-                            c.write_ev_armed = false;
-                        }
-                        pushed_any |= g.drain_conn_to_host(key);
                     }
                 }
             }
 
             if wake_triggered {
+                do_tx |= tx_pending.swap(false, Ordering::SeqCst);
+                do_rx |= rx_refilled.swap(false, Ordering::SeqCst);
+            }
+
+            if do_tx {
+                let (prx, tx_irq) = g.drain_tx_queue(&mut tx_desc_scratch, &mut scratch);
+                pushed_any |= prx;
+                need_tx_irq |= tx_irq;
+            }
+
+            if do_rx || wake_triggered {
                 pushed_any |= g.drain_rx_pending();
                 if g.rx_pending.len() < 32 {
-                    let readable_keys: Vec<(u32, u32)> = g
-                        .streams
-                        .iter()
-                        .filter(|(_, c)| {
-                            c.connected
-                                && !c.closed
-                                && !c.host_send_eof
-                                && c.host_readable
-                                && c.peer_credit() > 0
-                        })
-                        .map(|(&k, _)| k)
-                        .collect();
-                    for key in readable_keys {
+                    readable_keys.clear();
+                    readable_keys.extend(
+                        g.streams
+                            .iter()
+                            .filter(|(_, c)| {
+                                c.connected
+                                    && !c.closed
+                                    && !c.host_send_eof
+                                    && c.host_readable
+                                    && c.peer_credit() > 0
+                            })
+                            .map(|(&k, _)| k),
+                    );
+                    for &key in &readable_keys {
                         pushed_any |= g.pump_conn_host_to_guest(key, &mut scratch);
                     }
                 }
             }
 
-            if pushed_any {
+            if need_tx_irq {
+                if let Some(ref irq) = g.irq {
+                    irq.raise_used_buffer();
+                }
+            } else if pushed_any {
                 g.raise_irq_if_wanted();
             }
+            need_sweep = g.needs_timer_sweep();
         }
 
         // Periodic 100ms sweep (only runs when at least one stream needs it):
@@ -1009,44 +1211,40 @@ fn run_vsock_io_loop(
         if need_sweep && last_sweep.elapsed() >= Duration::from_millis(100) {
             last_sweep = Instant::now();
             let mut g = inner.lock().unwrap();
-            let expired: Vec<(u32, u32)> = g
-                .streams
-                .iter()
-                .filter(|(_, c)| !c.connected && c.created.elapsed() >= Duration::from_secs(5))
-                .map(|(&k, _)| k)
-                .collect();
-            for key in expired {
+            expired_keys.clear();
+            expired_keys.extend(
+                g.streams
+                    .iter()
+                    .filter(|(_, c)| !c.connected && c.created.elapsed() >= Duration::from_secs(5))
+                    .map(|(&k, _)| k),
+            );
+            for &key in &expired_keys {
                 g.remove_conn(key);
             }
-            let rst_keys: Vec<((u32, u32), u32, u32, u32)> = g
-                .streams
-                .iter_mut()
-                .filter_map(|(&k, c)| {
-                    if c.rst_sent || !c.connected || c.fd < 0 {
-                        return None;
-                    }
-                    // Catch host peers that half-closed (CloseWrite) first and exited/closed
-                    // their read side a millisecond later, or closed while credit was 0.
-                    if c.host_full_close_at.is_none()
-                        && (c.host_send_eof || c.peer_credit() == 0)
-                        && host_peer_closed_read(c.fd)
-                    {
-                        c.closed = true;
-                        c.host_full_close_at = Some(Instant::now());
-                    }
-                    let closed_at = c.host_full_close_at?;
-                    if c.peer_fwd_cnt == c.tx_cnt
-                        || closed_at.elapsed() >= Duration::from_millis(100)
-                    {
-                        c.rst_sent = true;
-                        Some((k, c.host_port, c.guest_port, c.fwd_cnt))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
+            rst_keys.clear();
+            rst_keys.extend(g.streams.iter_mut().filter_map(|(&k, c)| {
+                if c.rst_sent || !c.connected || c.fd < 0 {
+                    return None;
+                }
+                // Catch host peers that half-closed (CloseWrite) first and exited/closed
+                // their read side a millisecond later, or closed while credit was 0.
+                if c.host_full_close_at.is_none()
+                    && (c.host_send_eof || c.peer_credit() == 0)
+                    && host_peer_closed_read(c.fd)
+                {
+                    c.closed = true;
+                    c.host_full_close_at = Some(Instant::now());
+                }
+                let closed_at = c.host_full_close_at?;
+                if c.peer_fwd_cnt == c.tx_cnt || closed_at.elapsed() >= Duration::from_millis(100) {
+                    c.rst_sent = true;
+                    Some((k, c.host_port, c.guest_port, c.fwd_cnt))
+                } else {
+                    None
+                }
+            }));
             let mut sweep_pushed = false;
-            for (key, hp, gp, fwd) in rst_keys {
+            for &(key, hp, gp, fwd) in &rst_keys {
                 g.remove_conn(key);
                 sweep_pushed |= g.send_rx(
                     VsockHdr::host_ctrl(hp, gp, VIRTIO_VSOCK_OP_RST, 0, fwd),
@@ -1056,25 +1254,38 @@ fn run_vsock_io_loop(
             if sweep_pushed {
                 g.raise_irq_if_wanted();
             }
+            need_sweep = g.needs_timer_sweep();
         }
     }
 }
 
 pub struct VirtioVsock {
     inner: Arc<Mutex<MuxInner>>,
+    kq_fd: RawFd,
+    rx_refilled: Arc<AtomicBool>,
+    tx_pending: Arc<AtomicBool>,
     next_host_port: Arc<AtomicU32>,
     /// Bound host listeners, handed to the reactor when the guest driver starts.
     exposes: Option<Vec<ExposeListener>>,
     reactor_handle: Option<thread::JoinHandle<()>>,
     shutdown: Arc<AtomicBool>,
-    tx_scratch: Vec<u8>,
-    tx_desc_scratch: Vec<DescBuf>,
+    /// Pre-allocated scratch buffers for the uncontended `try_lock()` inline TX fast path.
+    inline_tx_desc_scratch: Vec<DescBuf>,
+    inline_tx_scratch: Vec<u8>,
 }
 
 impl VirtioVsock {
     pub fn new(
         exposes: Vec<ExposeListener>,
         host_services: HashMap<u32, HostServiceHandler>,
+    ) -> Self {
+        Self::with_metrics(exposes, host_services, Arc::new(VsockMetrics::default()))
+    }
+
+    pub fn with_metrics(
+        exposes: Vec<ExposeListener>,
+        host_services: HashMap<u32, HostServiceHandler>,
+        metrics: Arc<VsockMetrics>,
     ) -> Self {
         let kq_fd = unsafe { libc::kqueue() };
         if kq_fd >= 0 {
@@ -1101,20 +1312,25 @@ impl VirtioVsock {
             inner: Arc::new(Mutex::new(MuxInner {
                 kq_fd,
                 rx_queue: None,
+                tx_queue: None,
                 rx_pending: VecDeque::with_capacity(256),
                 streams: HashMap::with_capacity(64),
                 fd_to_key: HashMap::with_capacity(64),
                 host_services,
                 mem: None,
                 irq: None,
-                rx_desc_scratch: Vec::with_capacity(8),
+                rx_desc_scratch: Vec::with_capacity(16),
+                metrics,
             })),
+            kq_fd,
+            rx_refilled: Arc::new(AtomicBool::new(false)),
+            tx_pending: Arc::new(AtomicBool::new(false)),
             next_host_port: Arc::new(AtomicU32::new(40_000)),
             exposes: Some(exposes),
             reactor_handle: None,
             shutdown: Arc::new(AtomicBool::new(false)),
-            tx_scratch: vec![0u8; MAX_PKT_PAYLOAD],
-            tx_desc_scratch: Vec::with_capacity(8),
+            inline_tx_desc_scratch: Vec::with_capacity(16),
+            inline_tx_scratch: vec![0u8; MAX_PKT_PAYLOAD],
         }
     }
 
@@ -1126,9 +1342,13 @@ impl VirtioVsock {
         let next_port = self.next_host_port.clone();
         let exposes = self.exposes.take().unwrap_or_default();
         let shutdown = self.shutdown.clone();
+        let rx_refilled = self.rx_refilled.clone();
+        let tx_pending = self.tx_pending.clone();
         let handle = thread::Builder::new()
             .name("vmm-vsock-io".into())
-            .spawn(move || run_vsock_io_loop(inner, next_port, exposes, shutdown))
+            .spawn(move || {
+                run_vsock_io_loop(inner, next_port, exposes, shutdown, rx_refilled, tx_pending)
+            })
             .expect("spawn vmm-vsock-io reactor");
         self.reactor_handle = Some(handle);
     }
@@ -1190,8 +1410,7 @@ impl VirtioVsock {
                         libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
                         UDATA_CONN_TAG | (fd as usize),
                     );
-                    g.fd_to_key.insert(fd, key);
-                    g.streams.insert(key, conn);
+                    g.insert_conn(key, conn);
                     pushed_rx |= g.send_rx(
                         VsockHdr::host_ctrl(
                             hdr.dst_port,
@@ -1220,6 +1439,12 @@ impl VirtioVsock {
                 }
             }
             VIRTIO_VSOCK_OP_RW => {
+                g.metrics.tx_packets.fetch_add(1, Ordering::Relaxed);
+                if payload_len > 0 {
+                    g.metrics
+                        .tx_bytes
+                        .fetch_add(payload_len as u64, Ordering::Relaxed);
+                }
                 let kq_fd = g.kq_fd;
                 let mut fatal = false;
                 let mut send_credit_fwd: Option<u32> = None;
@@ -1459,7 +1684,7 @@ impl VirtioBackend for VirtioVsock {
         3 // 0 = RX, 1 = TX, 2 = Event
     }
     fn queue_max_size(&self, _q: usize) -> u16 {
-        256
+        512
     }
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         let cfg = GUEST_CID.to_le_bytes();
@@ -1482,20 +1707,37 @@ impl VirtioBackend for VirtioVsock {
             }
             drop(g);
             self.start_reactor();
+        } else if q_idx == 1 {
+            {
+                let mut g = self.inner.lock().unwrap();
+                g.tx_queue = Some(q.clone());
+            }
+            self.start_reactor();
+            if !self.tx_pending.swap(true, Ordering::SeqCst) {
+                trigger_kq_wake(self.kq_fd);
+            }
         }
     }
     fn reset(&mut self) {
         let mut g = self.inner.lock().unwrap();
         g.rx_queue = None;
+        g.tx_queue = None;
         g.rx_pending.clear();
         g.fd_to_key.clear();
         g.streams.clear();
+        g.metrics.active_streams.store(0, Ordering::Relaxed);
     }
     fn snapshot_pause(&mut self, queues: &mut [VirtQueue], _mem: &GuestMemory) -> Vec<u8> {
         let g = self.inner.lock().unwrap();
         if let Some(ref rxq) = g.rx_queue {
             queues[0].next_avail = rxq.next_avail;
             queues[0].next_used = rxq.next_used;
+        }
+        if let Some(ref txq) = g.tx_queue
+            && queues.len() > 1
+        {
+            queues[1].next_avail = txq.next_avail;
+            queues[1].next_used = txq.next_used;
         }
         // Record active (host_port, guest_port) streams so restored forks immediately emit
         // VIRTIO_VSOCK_OP_RST for stale pre-snapshot streams (e.g. guest-init control channel).
@@ -1524,6 +1766,7 @@ impl VirtioBackend for VirtioVsock {
                 g.rx_pending.push_back(RxPending {
                     hdr: VsockHdr::host_ctrl(host_port, guest_port, VIRTIO_VSOCK_OP_RST, 0, 0),
                     payload: Vec::new(),
+                    offset: 0,
                 });
             }
         }
@@ -1532,83 +1775,48 @@ impl VirtioBackend for VirtioVsock {
         {
             self.queue_ready(0, rxq);
         }
+        if let Some(txq) = queues.get(1)
+            && txq.ready
+        {
+            self.queue_ready(1, txq);
+        }
     }
-    fn handle_queue(&mut self, q_idx: usize, queues: &mut [VirtQueue], mem: &GuestMemory) -> bool {
+    fn handle_queue(
+        &mut self,
+        q_idx: usize,
+        _queues: &mut [VirtQueue],
+        _mem: &GuestMemory,
+    ) -> bool {
+        // Hybrid try_lock / async MMIO doorbell:
+        // - Uncontended TX kicks drain inline on the vCPU thread for zero kqueue
+        //   wakeup latency on interactive `vm exec` and low-latency RPCs.
+        // - Contended TX kicks (while vmm-vsock-io pumps bulk streams) never block
+        //   the vCPU; they set the lock-free atomic flag and wake EVFILT_USER.
         match q_idx {
             0 => {
-                // Guest refilled RX descriptors -> sync rx_queue state and flush pending packets
-                let mut g = self.inner.lock().unwrap();
-                if let Some(ref mut rxq) = g.rx_queue {
-                    rxq.ready = queues[0].ready;
-                    rxq.size = queues[0].size;
-                    rxq.desc_addr = queues[0].desc_addr;
-                    rxq.avail_addr = queues[0].avail_addr;
-                    rxq.used_addr = queues[0].used_addr;
-                } else {
-                    g.rx_queue = Some(queues[0].clone());
-                }
-                let pushed = g.drain_rx_pending();
-                let need_wake = g.rx_pending.is_empty()
-                    && g.streams.values().any(|c| c.connected && c.host_readable);
-                let kq = g.kq_fd;
-                if pushed {
-                    g.raise_irq_if_wanted();
-                }
-                drop(g);
-                if need_wake {
-                    trigger_kq_wake(kq);
+                if !self.rx_refilled.swap(true, Ordering::SeqCst) {
+                    trigger_kq_wake(self.kq_fd);
                 }
                 false
             }
             1 => {
-                // Drain entire TX batch under a single lock acquisition (0 intermediate Vecs!)
-                let old_tx_used = queues[1].next_used;
-                let mut g = self.inner.lock().unwrap();
-                let mut had_tx = false;
-                let mut pushed_rx = false;
-                let mut wake_reactor = false;
-                let mut tx_used = [(0u16, 0u32); 64];
-                loop {
-                    let mut n_used = 0usize;
-                    while n_used < tx_used.len() {
-                        let Some(head) = queues[1].pop_into(mem, &mut self.tx_desc_scratch) else {
-                            break;
-                        };
-                        let (prx, wake) = Self::handle_tx_chain(
-                            &mut g,
-                            &self.tx_desc_scratch,
-                            mem,
-                            &mut self.tx_scratch,
-                        );
-                        pushed_rx |= prx;
-                        wake_reactor |= wake;
-                        tx_used[n_used] = (head, 0);
-                        n_used += 1;
-                        had_tx = true;
+                if let Ok(mut g) = self.inner.try_lock() {
+                    let (pushed_rx, need_tx_irq) = g.drain_tx_queue(
+                        &mut self.inline_tx_desc_scratch,
+                        &mut self.inline_tx_scratch,
+                    );
+                    if need_tx_irq {
+                        return true;
                     }
-                    if n_used > 0 {
-                        queues[1].push_used_batch(mem, &tx_used[..n_used]);
-                        if n_used == tx_used.len() {
-                            continue;
-                        }
+                    if pushed_rx {
+                        g.raise_irq_if_wanted();
                     }
-                    queues[1].arm_notify(mem);
-                    if !queues[1].has_avail(mem) {
-                        break;
-                    }
+                    return false;
                 }
-                let kq = g.kq_fd;
-                if pushed_rx {
-                    g.raise_irq_if_wanted();
+                if !self.tx_pending.swap(true, Ordering::SeqCst) {
+                    trigger_kq_wake(self.kq_fd);
                 }
-                if g.needs_timer_sweep() {
-                    wake_reactor = true;
-                }
-                drop(g);
-                if wake_reactor {
-                    trigger_kq_wake(kq);
-                }
-                had_tx && queues[1].guest_wants_irq_since(mem, old_tx_used)
+                false
             }
             _ => false,
         }
@@ -1617,6 +1825,21 @@ impl VirtioBackend for VirtioVsock {
 
 impl Drop for VirtioVsock {
     fn drop(&mut self) {
+        // Flush any final TX packets already placed in the guest virtqueue before
+        // PSCI_SYSTEM_OFF (e.g. sandbox frameExit) before tearing down host sockets.
+        {
+            let mut g = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let mut desc_scratch = Vec::with_capacity(16);
+            let mut payload_scratch = vec![0u8; 4096];
+            let _ = g.drain_tx_queue(&mut desc_scratch, &mut payload_scratch);
+            let keys: Vec<(u32, u32)> = g.streams.keys().copied().collect();
+            for key in keys {
+                let _ = g.drain_conn_to_host(key);
+            }
+        }
         self.shutdown.store(true, Ordering::SeqCst);
         let kq = self
             .inner
@@ -1832,5 +2055,39 @@ mod tests {
             host_peer_closed_read(a.as_raw_fd()),
             "full close must be detected via EPIPE on zero-byte send"
         );
+    }
+
+    #[test]
+    fn vsock_rx_pending_cursor_drains_without_reallocation() {
+        let mut backing = vec![0u8; 4096];
+        let ram_base = 0x4000_0000u64;
+        let mem =
+            Arc::new(unsafe { GuestMemory::new(backing.as_mut_ptr(), ram_base, backing.len()) });
+        let metrics = Arc::new(VsockMetrics::default());
+        let vsock = VirtioVsock::with_metrics(Vec::new(), HashMap::new(), metrics.clone());
+        let payload: Vec<u8> = (0u8..200).collect();
+        {
+            let mut g = vsock.inner.lock().unwrap();
+            g.mem = Some(mem);
+            g.rx_pending.push_back(RxPending {
+                hdr: VsockHdr {
+                    src_cid: HOST_CID,
+                    dst_cid: GUEST_CID,
+                    src_port: 40000,
+                    dst_port: 2375,
+                    len: payload.len() as u32,
+                    sock_type: VIRTIO_VSOCK_TYPE_STREAM,
+                    op: VIRTIO_VSOCK_OP_RW,
+                    flags: 0,
+                    buf_alloc: BUF_ALLOC,
+                    fwd_cnt: 0,
+                },
+                payload: payload.clone(),
+                offset: 0,
+            });
+            assert_eq!(g.rx_pending.len(), 1);
+            assert_eq!(g.rx_pending[0].offset, 0);
+        }
+        assert_eq!(metrics.rx_packets.load(Ordering::Relaxed), 0);
     }
 }

@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	dockerEventHistorySize  = 256
+	dockerEventHistorySize  = 2048
 	dockerEventHistoryBytes = 8 << 20
 	dockerEventWriteTimeout = 5 * time.Second
 )
