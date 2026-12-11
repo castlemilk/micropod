@@ -318,7 +318,8 @@ public struct DockerClient: Sendable {
         cancellation: SocketBox? = nil, traceparent: String? = nil
     ) throws -> String {
         let version = try negotiation?.version(endpoint, cancellation: cancellation) ?? apiVersion
-        return Self.head(method, path, query: query, bodyLength: length, apiVersion: version, upgrade: upgrade,
+        return Self.head(
+            method, path, query: query, bodyLength: length, apiVersion: version, upgrade: upgrade,
             traceparent: traceparent)
     }
 
