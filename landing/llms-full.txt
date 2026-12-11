@@ -1,247 +1,158 @@
-# Micropod — Complete Reference Manual (llms-full.txt)
+# Micropod — Complete Documentation (llms-full.txt)
 
-> Rootless Rust Hypervisor.framework VMM, zero-Docker-Inc. Docker/BuildKit/Compose replacement, 16-ecosystem shared caches, ephemeral micro-VM sandboxes, and persistent APFS-backed Linux VMs for Apple Silicon Macs (macOS 26+).
-
-Canonical site: https://castlemilk.github.io/micropod/
-
-Structured index: https://castlemilk.github.io/micropod/llms.txt
-
-Repository: https://github.com/castlemilk/micropod
+> Single-file plain-Markdown handbook for Micropod on Apple Silicon (macOS 26+). Canonical index: https://castlemilk.github.io/micropod/llms.txt · Benchmarks: https://castlemilk.github.io/micropod/benchmarks/ · API Explorer: https://castlemilk.github.io/micropod/api/
 
 
 ---
 
 # Getting Started with Micropod
 
-Micropod runs Linux containers, Docker Compose stacks, BuildKit builds, ephemeral micro-VM sandboxes, and persistent Linux VMs on Apple Silicon Macs using a single rootless Rust `Hypervisor.framework` VMM (`micropod-vmm`).
+Micropod runs Linux containers, Docker Compose stacks, BuildKit builds, isolated micro-VM sandboxes, and persistent Linux VMs on Apple Silicon Macs (`arm64`, macOS 26+) using a single rootless Rust `Hypervisor.framework` VMM (`micropod-vmm`).
 
-No Docker Desktop, Homebrew Docker formula, `docker-buildx` plugin, `docker-compose` plugin, or `docker-credential-desktop` helper is required.
-
----
-
-## Requirements
-
-- **Hardware**: Apple Silicon Mac (`arm64` — M1, M2, M3, M4, or M5 series).
-- **OS**: macOS 26+ (for Hypervisor.framework GICv3 and virtualization features).
-- **Disk**: APFS volume with room for sparse disks as they fill (typically 20–40 GiB for local dev; 128 GiB OS + 64–128 GiB cache for busy CI rigs). Both disks are APFS sparse files and only occupy blocks actually written.
-
-### Optional preflight check
-
-```bash
-uname -m                                  # Must be arm64
-sw_vers                                   # macOS 26+
-df -h / "$HOME"                           # Check free APFS space
-env | grep -E '^(DOCKER_HOST|DOCKER_CONTEXT|MICROPOD_)' || true
-```
-
-> **Tip:** If `DOCKER_HOST` or `DOCKER_CONTEXT` is exported in `~/.zshrc`, it silently overrides `docker context use micropod`. Unset or update it when switching to Micropod.
+No Docker Desktop, Homebrew `docker`, `docker-buildx` plugin, `docker-compose` plugin, or `docker-credential-desktop` helper is required. Looking for measured timings and throughput? See [Benchmarks](https://castlemilk.github.io/micropod/benchmarks/) and the [Engineering Blog](https://castlemilk.github.io/micropod/blog/).
 
 ---
 
 ## 1. Install Micropod
 
-Pick the installation method that fits your machine. Both the DMG and `install.sh` bundle the full runtime (`micropod`, `micropod-docker`, `micropod-mcp`, `micropod-api`, `micropod-vmm`, Linux 7.3.5 kernel, initrd, compressed sparse ext4 rootfs, e2fsprogs, and guest tools) and verify the Ed25519-signed `release-manifest.json`.
+Every install method ships the complete signed bundle (`micropod`, `micropod-docker`, `micropod-mcp`, `micropod-api`, `micropod-vmm`, Linux 7.3.5 kernel, initrd, sparse ext4 rootfs, and e2fsprogs) and requires **Apple Silicon (`arm64`) on macOS 26+ (APFS)**.
 
-### Option A: Desktop macOS App (DMG — recommended for developer Macs)
-
-1. Download the signed DMG from Releases:
-   `https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg`
-2. Drag `Micropod.app` into `/Applications` and launch it.
-3. The first-run setup bootstraps the shared HVF engine, starts the menu-bar monitor and dashboard, links `micropod`, `micropod-mcp`, and (when no other container engine is installed) `docker` and `docker-compose` into `~/.local/bin`.
-
-### Option B: Single-command shell installer (CLI & scripted onboarding)
+### Shell (`curl`)
 
 ```bash
-# Interactive desktop or terminal install (verifies Ed25519 signature)
 curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash
-
-# Pin a specific release version
-curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash -s -- --version 0.22.0
 ```
 
-### Option C: Headless Mac mini / CI runner rig (zero GUI required)
+### Homebrew (`brew`)
 
 ```bash
-# Installs under ~/.micropod/current, installs LaunchAgents (machine + API daemon),
-# links ~/.local/bin/{micropod,micropod-mcp,docker,docker-compose}, and runs setup --headless
+brew tap castlemilk/micropod https://github.com/castlemilk/micropod
+brew install --cask castlemilk/micropod/micropod
+```
+
+### macOS DMG (Desktop App)
+
+1. Download the signed DMG: `https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg`
+2. Drag `Micropod.app` into `/Applications` and launch it to bootstrap the engine automatically.
+
+### Headless Mac mini / CI Rig (SSH)
+
+```bash
 curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash -s -- --headless
 ```
 
-Ensure `~/.local/bin` is on your `PATH` (in `~/.zshrc` and `~/.zprofile` for non-interactive SSH):
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-### Option D: Cuttlefish-managed CI fleet
-
-```bash
-cuttle setup
-cuttle micropod install
-```
+> **PATH note:** Ensure `~/.local/bin` is on your `PATH` (in `~/.zshrc` and `~/.zprofile` for SSH):
+> `export PATH="$HOME/.local/bin:$PATH"`
+>
+> **Version pinning or uninstall:** append `--version 0.22.0` or `--uninstall` to `install.sh` (`bash -s -- --uninstall`).
 
 ---
 
-## 2. Bootstrap & Size the Shared HVF Engine
+## 2. Quickstart (3 Commands)
 
-Preview setup without modifying anything:
+On desktop Macs, launching `Micropod.app` runs first-time setup automatically. From the terminal (or after Homebrew install), run:
 
 ```bash
-micropod setup --dry-run
+# 1. Bootstrap the shared HVF engine and wire `docker` + `docker compose` + BuildKit
+micropod setup --docker --use --autostart
+
+# 2. Verify the engine and run your first Linux container
+micropod status && docker run --rm alpine:3.20 uname -a
+
+# 3. Run a project container with a live host bind mount and localhost port
+docker run --rm -it -v "$PWD:/work" -w /work -p 8080:8080 golang:1.24 go test ./...
 ```
 
-A freshly created machine defaults to 4 vCPUs, 4 GiB RAM, a 4 GiB OS disk, and a 32 GiB cache disk. For daily development or CI workloads, size vCPUs and memory at setup and grow the sparse ext4 disks offline with `micropod machine resize` (leave macOS ~2 cores and ~30% RAM):
+Need to switch off Docker Desktop, OrbStack, or Colima? See [Full Docker Replacement](./docker-replacement.md).
+Need BuildKit secrets, cache mounts, or multi-arch builds? See [BuildKit & `docker buildx`](./buildkit.md).
+
+### Sizing the Engine (Optional)
+
+A new machine starts with 4 vCPUs, 4 GiB RAM, a 4 GiB OS disk, and a 32 GiB cache disk. Both disks are APFS sparse files and only occupy blocks actually written. Resize anytime from **Micropod.app → Rig → Engine resources** or via CLI:
 
 | Mac Hardware | `--cpus` | `--memory-mib` | Recommended Sparse Disks |
 | --- | ---: | ---: | --- |
-| 10 cores, 16 GB | `8` | `8192` (8 GiB) | OS `64g`, cache `32g` |
-| 12 cores, 32 GB | `10` | `22528` (22 GiB) | OS `128g`, cache `64g` |
-| 14 cores, 64 GB | `12` | `45056` (44 GiB) | OS `128g`, cache `128g` |
-| 18 cores, 128 GB | `16` | `90112` (88 GiB) | OS `128g`, cache `128g` |
+| 10 cores, 16 GB | `8` | `8192` | OS `64g`, cache `32g` |
+| 12 cores, 32 GB | `10` | `22528` | OS `128g`, cache `64g` |
+| 14 cores, 64 GB | `12` | `45056` | OS `128g`, cache `128g` |
+| 18 cores, 128 GB | `16` | `90112` | OS `128g`, cache `128g` |
 
 ```bash
-# Developer laptop bootstrap
-micropod setup --cpus 8 --memory-mib 16384 --docker --use --autostart
-micropod machine resize --disk 64g --restart
-
-# Headless CI rig bootstrap (18-core / 128 GB Mac Studio or M5 Max)
-micropod setup --headless --autostart --docker --use --cpus 16 --memory-mib 90112
-micropod machine resize --disk 128g --cache-disk 128g --restart
-```
-
-Verify everything is healthy:
-
-```bash
-micropod status
-micropod machine resources
-micropod docker status
+micropod machine resize --cpus 8 --memory-mib 16384 --disk 64g --restart
 ```
 
 ---
 
-## 3. Your First 5 Minutes
+## 3. Sandboxes, Persistent Linux VMs & External SSDs
 
-### Run a Linux container with Docker CLI
+### Isolated Micro-VM Sandboxes
+
+Use `micropod sandbox` when executing untrusted code or autonomous AI agent runs in a dedicated, discarded micro-VM:
 
 ```bash
-docker run --rm alpine:3.20 uname -a
-# Linux ... 7.3.5-micropod-cc ... aarch64 Linux
+micropod sandbox run -v "$PWD:/src:ro" -w /src golang:1.24 -- go test ./...
 ```
 
-### Mount a host project directory (Virtio-FS)
+### Persistent Linux VMs
 
-Host paths under `$HOME` bind-mount directly over Virtio-FS with kernel `keep-cache` and 1.33 ms live host-edit invalidation (and zero `.fseventsd` clutter):
+Use `micropod vm` for persistent APFS-backed Debian/Ubuntu VMs with instant snapshots and clones:
 
 ```bash
-cd ~/projects/my-app
-docker run --rm -it -v "$PWD:/work" -w /work golang:1.24 go test ./...
+micropod vm create devbox ubuntu:24.04 --disk 16 && micropod vm shell devbox
 ```
 
-> **Note:** Paths outside `$HOME` (such as `/Volumes/FastSSD/...`) require an explicit share grant:
-> ```bash
-> micropod machine volume share add ssd /Volumes/FastSSD
-> micropod machine restart
-> micropod machine volume grant my-data --source /Volumes/FastSSD/data --target /data
-> ```
+### Relocating Storage to an External APFS SSD
 
-### Publish a port to `localhost`
+All Micropod data directories are automatically excluded from Spotlight (`mds_stores`) and Time Machine indexing.
 
 ```bash
-docker run --rm -d --name web -p 8080:80 nginx:alpine
-curl -I http://127.0.0.1:8080
-docker stop web
-```
-
-### Build an image with BuildKit
-
-```bash
-docker build -t my-app:dev .
-# Multi-platform ARM64 + AMD64 build
-docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/org/my-app:latest --push .
-```
-
-### Start a Docker Compose stack
-
-```bash
-docker compose up -d --wait
-docker compose ps
-docker compose logs -f --tail 50
-docker compose down -v
-```
-
-### Run an isolated ephemeral micro-VM sandbox (`micropod sandbox`)
-
-When executing untrusted code or autonomous AI agent tasks, use a dedicated micro-VM instead of sharing the container kernel (~171.7 ms median on Apple M5 Max):
-
-```bash
-# Offline isolated micro-VM (rootfs discarded on exit)
-micropod sandbox run -v "$PWD:/src" -w /src golang:1.24 -- go test ./...
-
-# Isolated micro-VM with host-side TLS secret substitution (real key never enters guest)
-micropod sandbox run --allow-net \
-  --allow-host api.openai.com \
-  --secret OPENAI_API_KEY=OPENAI_API_KEY@api.openai.com \
-  node:22 -- npm test
-```
-
-### Create a persistent Linux VM (`micropod vm`)
-
-Boot a persistent APFS copy-on-write Debian/Ubuntu devbox directly on `micropod-vmm` (sub-300 ms boot, 26.6 ms snapshots, 0.25% idle CPU):
-
-```bash
-micropod vm create devbox ubuntu:24.04 --disk 16
-micropod vm exec devbox -- uname -a
-micropod vm shell devbox
-micropod vm snapshot devbox clean
-micropod vm clone devbox experiment --snapshot clean
-micropod vm ls
-```
-
----
-
-## 4. Relocating Storage to an External APFS SSD
-
-Move the machine disks, images, and caches to an external APFS drive without losing data:
-
-```bash
-micropod storage volumes
 micropod storage set /Volumes/FastSSD/micropod --migrate
-micropod storage show
-# Once verified working:
-micropod storage remove-old
 ```
 
-All Micropod storage roots are automatically stamped with Time Machine (`isExcludedFromBackup`) and Spotlight (`.metadata_never_index`, `.noindex`) exclusions so `mds_stores` never indexes VM ext4 images.
+*(Once verified with `micropod storage show`, clean up the previous directory via `micropod storage remove-old`.)*
+
+---
+
+## 4. Desktop UI, Live Metrics & Troubleshooting
+
+`Micropod.app` surfaces the engine's health, capacity, live resource graphs, and container logs directly from the menu bar or main window — with built-in **Troubleshoot** links back to this guide:
+
+- **Overview Dashboard:** Displays HVF engine status, `Engine Capacity & Headroom` (vCPU usage, guest RAM, container headroom, CPU/Memory/I/O PSI gauges, OS & Cache sparse disk meters), one-click **Copy Doctor Command**, and interactive **Live Resources** CPU/Memory area charts with hover scrub readouts.
+- **Rig Live Metrics:** Tracks 10-minute machine CPU, memory, PSI pressure stalls, disk write rate, active container groups, and live memory-pressure guard limits (with a **Troubleshoot** menu for `micropod telemetry issues` and `micropod doctor`).
+- **Container Logs:** Streams live container stdout/stderr with **All / Errors / Warnings** severity filter pills, left-edge error/warning highlights, search highlighting, **Copy Diagnostic Bundle**, and direct **Troubleshoot** links.
+
+### Troubleshooting Matrix
+
+| Symptom | Where to Check in `Micropod.app` | CLI Diagnostic / Fix |
+| --- | --- | --- |
+| `docker` still targets Docker Desktop or Homebrew | Overview → Engine card status | Check `echo $DOCKER_HOST`; run `micropod docker cli install && micropod docker install --use`. |
+| Tool hardcodes `/var/run/docker.sock` | Overview → Copy Doctor Command | Run `micropod machine link-socket` and `micropod docker install --use --system-socket`. |
+| Container killed (Exit 137 / OOM) or sluggish | Rig → Resources (PSI & pressure guard) + Container Logs → **Errors** pill | Raise memory via **Rig → Engine resources** or `micropod machine resize`, or inspect `micropod telemetry issues`. |
+| Bind mount under `/tmp` or `/Volumes/...` refused | Container Logs → **Errors** pill | Keep bind mounts under `$HOME`, or add a share via `micropod machine volume share add`. |
+| Disk usage growing | Overview → OS & Cache disk meters | Run `docker builder prune` or `micropod cache prune --dry-run` (automatic `FITRIM` returns freed space to APFS). |
+| Deep host/guest CPU hotspots | Rig → **Troubleshoot** menu | Run `micropod doctor`, `micropod telemetry issues`, or `micropod telemetry flamegraph --target vmm --seconds 5 -o vmm.html`. |
 
 ---
 
 ## 5. Updating & Uninstalling
 
-### Check, stage, and apply signed updates
+Desktop installs update automatically via Sparkle (every release is verified against an Ed25519-signed `release-manifest.json`). From the CLI or headless CI rigs:
 
 ```bash
 micropod update check
-micropod update stage                        # downloads + verifies Ed25519 signature while containers run
-micropod update apply --disruptive           # atomic switchover (or use Sparkle in Micropod.app)
+micropod update stage && micropod update apply --disruptive
+# Roll back to the previous verified HVF generation anytime:
 micropod update hvf rollback --previous --force
 ```
 
-### Clean uninstall
+Uninstall cleanly:
 
 ```bash
+# If installed via Homebrew:
+brew uninstall --cask castlemilk/micropod/micropod
+# If installed via install.sh / DMG:
 curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/install.sh | bash -s -- --uninstall
 ```
-
----
-
-## 6. Quick Troubleshooting
-
-| Symptom | Fix |
-| --- | --- |
-| `docker` still points to Docker Desktop or Homebrew | Run `micropod docker status` and `micropod docker cli status`; check `echo $DOCKER_HOST` and run `micropod docker cli install` or `micropod docker install --use`. |
-| Tool ignores Docker contexts and looks for `/var/run/docker.sock` | Run `micropod machine link-socket` and `micropod docker install --use --system-socket` (prints the `sudo ln -sf` command). |
-| Bind mount under `/tmp` or `/Volumes/...` refused | Keep bind mounts under `$HOME`, or add an explicit share via `micropod machine volume share add`. |
-| General health / diagnostics | Run `micropod doctor`, `micropod status`, `micropod telemetry issues`, or `micropod machine logs -n 100`. |
 
 ---
 
@@ -254,192 +165,80 @@ It ships both halves of the stack inside a single signed macOS bundle:
 1. **The engine (`micropod-vmm` + containerd 2.2 + BuildKit v0.34.1):** one rootless Linux 7.3.5 VM on Apple's `Hypervisor.framework` serving the Docker Engine API over Unix sockets (`~/.micropod/hvf/run/docker.sock`).
 2. **The CLI (`micropod-docker`):** Micropod's own `docker`, `docker compose`, `docker-compose`, and `docker buildx` binary (`dockercli/`). It contains zero Docker Inc. client code, spawns zero external credential helpers, and requires no Homebrew `docker`, `docker-compose`, or `docker-buildx` plugins.
 
+For measured runtime, I/O, and networking numbers, see [Benchmarks](https://castlemilk.github.io/micropod/benchmarks/).
+
 ---
 
 ## 1. Switching from Docker Desktop, OrbStack, or Colima
 
-### Clean cutover checklist
-
-1. **Quit the old runtime** (Docker Desktop, OrbStack, Rancher Desktop, or `colima stop`) so it releases `/var/run/docker.sock` and ports.
-2. **Check for shell overrides** that hijack `docker`:
-   ```bash
-   env | grep -E '^(DOCKER_HOST|DOCKER_CONTEXT)' || true
-   ```
-   Remove stale `export DOCKER_HOST=...` lines from `~/.zshrc` or `~/.zprofile`.
-3. **Wire the `micropod` Docker context and Micropod's standalone `docker` CLI**:
-   ```bash
-   # Install Micropod's own `docker` and `docker-compose` into ~/.local/bin
-   micropod docker cli install
-
-   # Create and select the `micropod` Docker context + BuildKit builder wiring
-   micropod docker install --use
-
-   # Link ~/.micropod/docker.sock -> ~/.micropod/hvf/run/docker.sock
-   micropod machine link-socket
-   ```
-4. **Optional: link `/var/run/docker.sock`** for legacy scripts, IDEs, or Testcontainers clients that hardcode `/var/run/docker.sock` instead of reading Docker contexts:
-   ```bash
-   # Prints the exact sudo symlink command without running it
-   micropod docker install --use --system-socket
-   ```
-5. **Verify the full wiring**:
-   ```bash
-   micropod docker status
-   micropod docker cli status
-   docker version
-   docker info
-   docker compose version
-   docker buildx version
-   ```
-
-> **Note:** On a fresh Mac with no other container engine installed, `micropod setup --docker` (and first app launch) links `docker` and `docker-compose` into `~/.local/bin` automatically. When another engine (Docker Desktop, OrbStack, Colima, Rancher Desktop, Podman) is already installed, Micropod never shadows it unasked — type `micropod docker cli install` when you want to switch, and `micropod docker cli uninstall` to opt back out cleanly.
-
----
-
-## 2. Everyday Docker CLI Workflows
-
-`micropod-docker` implements Docker 29 CLI grammar, output formatting (`--format` Go templates), exit codes (`125` for refused `run`, `1` otherwise), and detach keys (`Ctrl-P Ctrl-Q`):
+On a fresh Mac with no other engine installed, `micropod setup --docker` (and first app launch) links `docker` and `docker-compose` automatically. When another container runtime is already installed, Micropod never shadows it unasked — quit the old runtime and run:
 
 ```bash
-# Containers
-docker run --rm -it -p 3000:3000 -v "$PWD:/app" -w /app node:22 sh
-docker ps -a
-docker logs -f --tail 100 my-service
-docker exec -it my-service sh
-docker cp ./config.json my-service:/etc/app/config.json
-docker stats --no-stream
+# 1. Remove any stale DOCKER_HOST / DOCKER_CONTEXT exports from ~/.zshrc first
+env | grep -E '^(DOCKER_HOST|DOCKER_CONTEXT)' || true
 
-# Images & registries (logins stored natively in macOS Login Keychain)
-docker login ghcr.io
-docker pull --platform linux/arm64 postgres:16
-docker images
-docker tag app:dev ghcr.io/org/app:v1
-docker push ghcr.io/org/app:v1
-docker save app:dev | gzip > app.tar.gz
-docker load < app.tar.gz          # native arm64 zero-spool fast path
+# 2. Link Micropod's standalone docker CLI, select the context, and link the socket
+micropod docker cli install
+micropod docker install --use
+micropod machine link-socket
 
-# Networks, volumes & cleanup
-docker network create app-net
-docker volume create pg-data
-docker system df -v
-docker system prune -f
+# 3. Verify (opt back out anytime with `micropod docker cli uninstall`)
+micropod docker status && docker info
 ```
 
-### Registry authentication without `docker-credential-desktop`
+For legacy tools or IDEs that hardcode `/var/run/docker.sock`, print the exact `sudo ln -sf` command via:
 
-`micropod-docker` stores registry credentials directly in the macOS login keychain (`docker login` / `docker logout`) and never executes external `docker-credential-*` helper binaries. Credentials are sent only after verifying the socket belongs to Micropod's signed engine.
+```bash
+micropod docker install --use --system-socket
+```
 
 ---
 
-## 3. Docker Compose v2 (`docker compose` & `docker-compose`)
+## 2. Everyday Docker CLI & Compose v2
 
-Compose is compiled directly into `micropod-docker` using `compose-go` v2.17.0 (matching Docker Compose v5.8.1's specification loader) — no `docker-compose` CLI plugin is needed.
-
-Supported Compose features:
-- **Commands:** `up`, `down`, `ps`, `ls`, `logs`, `exec`, `run`, `build`, `pull`, `push`, `create`, `start`, `stop`, `restart`, `kill`, `pause`, `unpause`, `rm`, `images`, `top`, `port`, `events`, `cp`, `wait`, `config`, `version`.
-- **Spec features:** `.env` and `env_file`, variable interpolation with defaults and required checks, multiple `-f` files, `profiles`, `extends`, local `include`, YAML anchors & `x-` extensions, `depends_on` conditions (`service_started`, `service_healthy`, `service_completed_successfully`), `scale` / `deploy.replicas`, `dockerfile_inline`, and read-only file `secrets` / `configs`.
-- **Parallel start waves:** independent services in a dependency DAG start concurrently rather than serially.
-- **Label compatibility:** containers, networks, and volumes use standard `com.docker.compose.*` labels and config hashes (`compose config --hash`), so projects interoperate cleanly.
+`micropod-docker` implements Docker 29 CLI grammar, `--format` Go templates, standard exit codes, macOS Keychain-native `docker login` (zero `docker-credential-*` helpers), and built-in Compose v2 (`compose-go` v2.17.0 with parallel dependency waves, healthcheck waits, profiles, `extends`, and local `include`):
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
-docker compose exec api pytest
+# Containers & images
+docker run --rm -it -p 3000:3000 -v "$PWD:/app" -w /app node:22 sh
+docker login ghcr.io
+docker system prune -f            # automatic FITRIM reclaims APFS space
+
+# Compose v2 (compiled directly into micropod-docker)
+docker compose up -d --build --wait
+docker compose logs -f --tail 50
 docker compose down -v --remove-orphans
 ```
 
----
-
-## 4. BuildKit & `docker buildx`
-
-Micropod runs BuildKit v0.34.1 natively inside the shared HVF Linux VM on top of containerd's snapshotter — no separate builder container is required. See [docs/buildkit.md](./buildkit.md) for the complete BuildKit guide.
-
-```bash
-docker build -t myapp:local .
-docker build --secret id=npmrc,src=$HOME/.npmrc --ssh default -t myapp:private .
-docker buildx build --platform linux/arm64,linux/amd64 --push -t ghcr.io/org/myapp:1.0 .
-docker buildx imagetools inspect ghcr.io/org/myapp:1.0
-docker builder prune
-```
+Need BuildKit cache mounts, `--secret`, `--ssh`, exporters, or multi-arch builds? See [BuildKit & `docker buildx`](./buildkit.md).
 
 ---
 
-## 5. Testcontainers, `kind` (Kubernetes), and DinD
+## 3. Testcontainers, `kind` & `docker:dind`
 
-### Testcontainers & Ryuk
-
-Micropod passes all 5 Testcontainers Go qualification suites with `testcontainers/ryuk:0.13.0`:
-
-```bash
-# Pre-pull Ryuk once so the first test suite starts immediately
-docker pull testcontainers/ryuk:0.13.0
-
-# Ensure your Testcontainers client sees the socket (or link /var/run/docker.sock)
-export DOCKER_HOST="unix://$HOME/.micropod/docker.sock"
-go test ./...
-```
-
-### `kind` (Kubernetes in Docker) & `docker:dind`
-
-Nested `kind` clusters and `docker:dind` work inside the shared HVF engine with cgroup v2 delegation and per-family isolation:
-
-```bash
-kind create cluster --name dev
-kubectl get nodes
-kind delete cluster --name dev
-```
-
-For multi-tenant CI runners, `micropod cache policy --docker-socket any` automatically gives containers that bind-mount `docker.sock` isolated, family-scoped delegated sockets so jobs cannot inspect or kill sibling runners' containers.
+- **Testcontainers + Ryuk:** passes all 5 Go qualification suites with `testcontainers/ryuk:0.13.0`. Set `export DOCKER_HOST="unix://$HOME/.micropod/docker.sock"` (or link `/var/run/docker.sock`) and run `go test ./...`.
+- **`kind` (Kubernetes in Docker) & `docker:dind`:** supported out of the box via rootless cgroup v2 delegation (`kind create cluster --name dev`).
+- **Multi-tenant CI runners:** `micropod cache policy --docker-socket any` isolates containers that bind-mount `docker.sock` behind per-family delegated sockets so jobs never see sibling runners' containers.
 
 ---
 
-## 6. Networking, Multi-Arch (`linux/amd64`), and Built-In Package Caching
+## 4. Networking, Multi-Arch (`linux/amd64`) & Shared Caches
 
-### Networking & `host.docker.internal`
-
-- **High-throughput user-space `eth0`:** 71.5 Gbps concurrent bidirectional TCP (`8,527 MiB/s`), `5,746 MiB/s` single-stream downloads (peak 49.8 Gbps), zero `vmnet`, zero macOS Local Network TCC prompts.
-- **Port publishing:** `-p 5432:5432` binds cleanly on macOS loopback (`127.0.0.1:5432`).
-- **Host access policy:** containers are refused access to the Mac's LAN/loopback services by default for security (`--host-reach refuse`); opt in to specific host ports or toggle host reachability with `micropod machine host-access`.
-- **Built-in Go & npm caching proxy (`depproxy`):** available inside the VM at `http://10.42.0.1:7677`, reading and writing directly into the shared `caches.ext4` volume with single-flight miss deduplication:
+- **User-space `eth0` networking:** terminates guest TCP/UDP/ICMP cleanly in Rust without `vmnet` or macOS Local Network permission prompts. Host LAN/loopback access is blocked by default; opt in explicitly via `micropod machine host-access`.
+- **Built-in Go & npm caching proxy (`depproxy`):** available inside the VM at `http://10.42.0.1:7677`, reading and writing directly into `caches.ext4` with single-flight miss deduplication:
   ```bash
   docker run --rm \
     -e GOPROXY=http://10.42.0.1:7677/go,direct \
     -e npm_config_registry=http://10.42.0.1:7677/npm \
     golang:1.24 go test ./...
-  micropod telemetry proxy
   ```
-
-### Multi-arch (`linux/amd64`)
-
-`linux/amd64` containers and builds run automatically through QEMU 10.0.13 `binfmt_misc` inside Linux — no extra configuration required:
-
-```bash
-docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m
-# x86_64
-```
-
-*(Honest tradeoff: Micropod intentionally avoids Rosetta for Linux because it relies on undocumented Apple Virtualization.framework Virtio-FS ioctls. QEMU user-mode emulation works cleanly for light tools and multi-arch verification, and is 11x–13x slower than native `arm64` on heavy CPU-bound compiles — prefer native `arm64` images whenever available.)*
+- **Multi-arch (`linux/amd64`):** runs automatically via QEMU 10.0.13 `binfmt_misc` (`docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m`). Micropod intentionally avoids Rosetta for Linux to stay clear of undocumented Virtualization.framework ioctls; prefer native `arm64` images for heavy builds (see [Benchmarks](https://castlemilk.github.io/micropod/benchmarks/) for details).
+- **16-ecosystem shared caches:** attaches a persistent `caches.ext4` volume automatically across `gomod`, `gobuild`, `golangcilint`, `npm`, `pnpm`, `yarn`, `yarnberry`, `pip`, `uv`, `cargo`, `corepack`, `maven`, `gradle`, `bun`, `sccache`, and `playwright` (`micropod cache status`).
+- **Single-developer Mac limits:** remove default per-container 1 CPU / 1 GiB caps with `micropod cache policy --default-trust trusted --default-limits none`.
 
 ---
 
-## 7. Automatic 16-Ecosystem Shared Caches
-
-Unlike Docker Desktop, Micropod attaches a dedicated persistent `caches.ext4` disk into the HVF engine and injects warm caches automatically across 16 ecosystems: `gomod`, `gobuild`, `golangcilint`, `npm`, `pnpm`, `yarn`, `yarnberry`, `pip`, `uv`, `cargo`, `corepack`, `maven`, `gradle`, `bun`, `sccache`, and `playwright`.
-
-```bash
-micropod cache status
-micropod cache explain <container-id>
-micropod cache prune --max-bytes 16g --dry-run
-```
-
-For single-developer laptops, you can remove per-container CPU/memory defaults so containers use full HVF VM resources:
-
-```bash
-micropod cache policy --default-trust trusted --default-limits none
-```
-
----
-
-## 8. Parity & Honest Differences Matrix
+## 5. Parity & Honest Differences Matrix
 
 | Feature | Status in Micropod | Notes |
 | --- | --- | --- |
@@ -448,8 +247,7 @@ micropod cache policy --default-trust trusted --default-limits none
 | `docker compose` & `docker-compose` | **Full** | Built-in `compose-go` v2.17.0; `watch` / remote `include` not yet served. |
 | `docker login / pull / push / save / load / tag` | **Full** | macOS Keychain storage; native `arm64` zero-spool `docker load`. |
 | `docker network / volume / system df / system prune / events` | **Full** | Automatic `FITRIM` returns pruned blocks to APFS. |
-| Testcontainers + Ryuk 0.13.0 | **Full** | 5/5 qualification suites passing. |
-| `kind` (Kubernetes in Docker) & `docker:dind` | **Full** | Rootless HVF engine with cgroup v2 delegation. |
+| Testcontainers + Ryuk 0.13.0, `kind`, `docker:dind` | **Full** | Rootless HVF engine with cgroup v2 delegation. |
 | `linux/amd64` containers & builds | **QEMU 10.0.13** | Transparent `binfmt_misc`; no Rosetta (no undocumented VZ ioctls). |
 | `buildx create/rm/stop`, `buildx bake`, `manifest` | **Refused / Planned** | Single built-in BuildKit builder; multi-arch uses `buildx build --platform ... --push`. |
 | `docker swarm / stack / service / plugin / scout` | **Not supported** | Refused cleanly by name with exit code 1. |
@@ -460,419 +258,205 @@ micropod cache policy --default-trust trusted --default-limits none
 
 Micropod embeds **BuildKit v0.34.1** directly inside the shared HVF Linux VM on top of containerd's snapshotter and exposes it over the Docker Engine socket's `/grpc` and `/session` upgrade endpoints.
 
-Both Micropod's standalone `micropod-docker` CLI (linking BuildKit v0.26.3 client) and Docker's upstream `docker buildx` work seamlessly against the same builder — with zero separate `moby/buildkit` builder container to create, start, or manage.
+Both Micropod's standalone `micropod-docker` CLI and upstream `docker buildx` work seamlessly against the same builder — with zero separate `moby/buildkit` builder container to create or manage. See [Full Docker Replacement](./docker-replacement.md) for wiring or [Benchmarks](https://castlemilk.github.io/micropod/benchmarks/) for measured build speeds.
 
 ---
 
-## 1. Everyday BuildKit Commands
+## 1. Everyday Builds
 
 ```bash
-# Standard Dockerfile build (uses BuildKit automatically)
+# Standard Dockerfile build (uses embedded BuildKit automatically)
 docker build -t myapp:dev .
 
-# Target a specific multi-stage build stage with build args
-docker build --target test --build-arg GO_VERSION=1.24 -t myapp:test .
-
-# Stream plain BuildKit logs (great for CI and AI agents)
-docker build --progress=plain -t myapp:dev .
-
-# Write built image digest to a file or quiet output
-docker build -q --iidfile /tmp/image.iid -t myapp:dev .
-
-# Pipe a Dockerfile on stdin
-docker build -f - -t myapp:stdin . <<'EOF'
-FROM alpine:3.20
-RUN apk add --no-cache curl
-EOF
+# Multi-stage target with plain logs (great for CI and AI agents)
+docker build --progress=plain --target release -t myapp:release .
 ```
 
 ---
 
-## 2. BuildKit Cache Mounts, External Caches & Local Build-Context Cache
+## 2. Cache Mounts, External Caches & Build-Context Cache
 
-### `RUN --mount=type=cache` inside Dockerfiles
+### `RUN --mount=type=cache`
 
-BuildKit's persistent cache mounts live on the VM's sparse ext4 disk and persist across builds:
+BuildKit cache mounts persist on the VM's sparse ext4 disk across builds:
 
 ```dockerfile
 # syntax=docker/dockerfile:1.7
 FROM golang:1.24 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod \
-    go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -o /out/app ./cmd/app
 ```
 
-### Registry, inline, and local cache import/export
+### Registry / Local Cache Import & Export
 
 ```bash
-# Export inline cache metadata to a registry
 docker buildx build \
-  --cache-to type=inline \
   --cache-from type=registry,ref=ghcr.io/org/myapp:buildcache \
+  --cache-to type=inline \
   --push -t ghcr.io/org/myapp:latest .
-
-# Export/import local directory cache
-docker buildx build \
-  --cache-to type=local,dest=/tmp/bk-cache,mode=max \
-  --cache-from type=local,src=/tmp/bk-cache \
-  -t myapp:dev .
 ```
 
-### Inspecting Micropod's content-addressed build-context cache
-
-Micropod also maintains an mtime-insensitive, content-addressed build-context extraction cache under `~/.micropod/builds/cache` (LRU-capped via `MICROPOD_BUILD_CACHE_MAX_BYTES`, default 5 GiB):
-
-```bash
-micropod build-cache stats
-micropod build-cache inspect <tree-hash-prefix>
-```
+Inspect Micropod's mtime-insensitive, content-addressed build-context cache (`~/.micropod/builds/cache`, LRU-capped via `MICROPOD_BUILD_CACHE_MAX_BYTES`) with `micropod build-cache stats`.
 
 ---
 
 ## 3. Secrets, SSH Forwarding & Strict `.dockerignore` Isolation
 
-### Build secrets (`--secret`)
-
-Pass credentials at build time without baking them into any image layer:
-
 ```bash
-docker build --secret id=npmrc,src="$HOME/.npmrc" -t web:dev .
+docker build \
+  --secret id=npmrc,src="$HOME/.npmrc" \
+  --ssh default \
+  -t myapp:private .
 ```
 
-```dockerfile
-RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci
-```
+Reference them in the Dockerfile with `RUN --mount=type=secret,id=npmrc,target=/root/.npmrc` and `RUN --mount=type=ssh`.
 
-### SSH agent forwarding (`--ssh`)
-
-```bash
-docker build --ssh default -t private-repo-app:dev .
-```
-
-```dockerfile
-RUN --mount=type=ssh git clone git@github.com:org/private-lib.git
-```
-
-### Strict `.dockerignore` security boundary
-
-Stock `docker buildx` offers entire local directories to the BuildKit frontend — meaning an untrusted `# syntax=` frontend can request files excluded by `.dockerignore` or sibling files near `-f ~/Dockerfile`.
-
-`micropod-docker` enforces a stricter session filter:
-- The `dockerfile` local exposes only the Dockerfile itself and `<Dockerfile>.dockerignore`.
-- Context and `--build-context` directories filter out every `.dockerignore`-excluded file **before bytes ever leave macOS**.
+Unlike stock `docker buildx`, `micropod-docker` filters every `.dockerignore`-excluded file **on macOS before upload** and restricts the `dockerfile` local to the Dockerfile itself so untrusted `# syntax=` frontends cannot read sibling files on your Mac.
 
 ---
 
-## 4. Multi-Platform Builds (`linux/arm64` + `linux/amd64`), Exporters & Attestations
+## 4. Multi-Platform Builds, Exporters & Attestations
 
-Because the HVF Linux VM ships QEMU 10.0.13 `binfmt_misc` pre-registered, multi-architecture builds work out of the box:
+QEMU 10.0.13 `binfmt_misc` is pre-registered inside the HVF engine, so multi-arch builds and custom exporters work out of the box:
 
 ```bash
-# Build and push a multi-arch OCI image index directly to a registry
+# Multi-platform ARM64 + AMD64 image index with SBOM & provenance
 docker buildx build \
   --platform linux/arm64,linux/amd64 \
-  --push \
-  -t ghcr.io/org/myapp:1.2.0 .
+  --sbom=true --provenance=mode=max \
+  --push -t ghcr.io/org/myapp:1.0.0 .
 
-# Inspect the pushed manifest list / OCI index
-docker buildx imagetools inspect ghcr.io/org/myapp:1.2.0
-docker buildx imagetools inspect --raw ghcr.io/org/myapp:1.2.0
-```
+# Inspect pushed manifest list
+docker buildx imagetools inspect ghcr.io/org/myapp:1.0.0
 
-### Custom exporters (`-o` / `--output`)
-
-All standard BuildKit output drivers are supported: `local`, `tar`, `oci`, `docker`, `image`, and `registry`:
-
-```bash
-# Extract compiled binaries straight to ./dist on macOS without creating an image
+# Export compiled artifacts directly to ./dist (no image created)
 docker build --target artifacts -o type=local,dest=./dist .
-
-# Export an OCI image layout tarball
-docker build -o type=oci,dest=./myapp-oci.tar .
 ```
 
-### Provenance & SBOM attestations
-
-Minimal provenance attestations match `buildx` defaults. Control them per-build or via environment variable:
-
-```bash
-# Attach full SBOM and provenance
-docker buildx build --sbom=true --provenance=mode=max --push -t ghcr.io/org/myapp:1.2.0 .
-
-# Disable default attestations (matches buildx behavior)
-BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker build -t myapp:dev .
-```
+Disable default provenance attestations with `BUILDX_NO_DEFAULT_ATTESTATIONS=1`. Supported output drivers: `local`, `tar`, `oci`, `docker`, `image`, and `registry`.
 
 ---
 
-## 5. Managing Builder Disk Usage & Resilience
+## 5. Pruning & Recovery
 
 ```bash
-# Inspect builder capabilities & supported platforms
 docker buildx ls
-docker buildx inspect
-
-# Check BuildKit and image disk usage
-docker system df -v
-micropod machine disk --json
-
-# Reclaim BuildKit build cache (automatic FITRIM returns freed extents to APFS)
-docker builder prune
-docker builder prune --all --filter until=168h
+docker builder prune        # automatic FITRIM returns freed space to APFS
 ```
 
-### Automatic torn-DB recovery
+If macOS loses power mid-build, Micropod automatically detects and prunes torn BuildKit BoltDB metadata on boot so rebuilds recover cleanly.
 
-If a Mac loses power mid-build, Micropod automatically detects and prunes torn BuildKit BoltDB state on startup so the next `docker build` recovers cleanly instead of deadlocking the engine.
-
----
-
-## 6. Supported vs Refused `buildx` Subcommands
+### Supported vs Refused `buildx` Subcommands
 
 - **Served:** `docker build`, `docker image build`, `docker builder build|prune`, `docker buildx build|ls|inspect|version|use|prune`, `docker buildx imagetools inspect`, and `docker compose build`.
-- **Supported flags:** `-t`, `-f` (`-f -`), `--build-arg`, `--label`, `--target`, `--platform`, `--no-cache`, `--no-cache-filter`, `--pull`, `-q`, `--iidfile`, `--metadata-file`, `--progress`, `--load`, `--push`, `-o` (`local|tar|oci|docker|image|registry`), `--cache-from`, `--cache-to`, `--secret`, `--ssh`, `--network`, `--add-host`, `--shm-size`, `--ulimit`, `--build-context`, `--allow`, `--attest`, `--sbom`, `--provenance`, `--annotation`.
-- **Refused cleanly:** `buildx create`, `buildx rm`, and `buildx stop` (Micropod uses its single embedded BuildKit engine — no separate builder containers to manage).
-- **Not yet served:** `buildx bake`, `buildx du`, `buildx history`, `buildx imagetools create` (use `buildx build --platform ... --push` instead), `--call`, and `--check`.
-- **Using upstream Docker CLI with Micropod:** `micropod docker install --use --builder auto` (default) wires the context's native builder automatically; `--builder remote` wires `micropod-buildkit` explicitly when needed.
+- **Refused cleanly:** `buildx create|rm|stop` (single embedded builder — no builder containers to manage).
+- **Not yet served:** `buildx bake`, `buildx du`, `buildx history`, `buildx imagetools create`, `--call`, and `--check`.
+- **Upstream Docker CLI:** `micropod docker install --use --builder auto` configures the native builder automatically.
 
 ---
 
 # AI-Friendly Documentation, MCP Server & Agent Skills
 
-Micropod is designed to be operated directly by AI coding agents (Claude Code, Cursor, OpenAI Codex, Antigravity, Windsurf, and custom MCP clients) as cleanly as by human engineers.
+Micropod is designed to be operated cleanly by AI coding agents (Claude Code, Cursor, OpenAI Codex, Antigravity, Windsurf, and custom MCP clients).
 
 ---
 
-## 1. Machine-Readable Documentation Endpoints (`llms.txt`)
-
-Point any LLM, coding agent, or documentation indexer at these plain-Markdown URLs:
+## 1. Plain-Markdown Endpoints (`llms.txt`)
 
 | Endpoint | Purpose |
 | --- | --- |
-| `https://castlemilk.github.io/micropod/llms.txt` | Structured `llmstxt.org` index of Micropod capabilities, CLI quickstart, safety rules, and doc links |
-| `https://castlemilk.github.io/micropod/llms-full.txt` | Complete single-file Markdown manual (install, Docker replacement, BuildKit, caches, VMs, MCP, troubleshooting) |
-| `https://castlemilk.github.io/micropod/docs/getting-started.md` | Install, sizing, first 5 minutes, storage relocation, and troubleshooting |
+| `https://castlemilk.github.io/micropod/llms.txt` | Structured `llmstxt.org` index of capabilities, quickstart, safety rules, and doc links |
+| `https://castlemilk.github.io/micropod/llms-full.txt` | Complete single-file Markdown handbook for LLM context windows |
+| `https://castlemilk.github.io/micropod/docs/getting-started.md` | Install options (`curl`, `brew`, DMG, headless), quickstart, UI & troubleshooting |
 | `https://castlemilk.github.io/micropod/docs/docker-replacement.md` | Zero-Docker-Inc. CLI, Compose v2, Testcontainers, `kind`, networking, parity matrix |
-| `https://castlemilk.github.io/micropod/docs/buildkit.md` | BuildKit v0.34.1, `docker buildx`, cache mounts, secrets, SSH, multi-arch, exporters |
-| `https://castlemilk.github.io/micropod/docs/ai-agents.md` | MCP server configs, agent skills, safety boundaries, Connect/REST APIs |
+| `https://castlemilk.github.io/micropod/docs/buildkit.md` | Embedded BuildKit v0.34.1, `docker buildx`, cache mounts, secrets, SSH, multi-arch |
 | `https://castlemilk.github.io/micropod/api/openapi.json` | Machine-readable OpenAPI 3.1 REST specification |
-| `https://castlemilk.github.io/micropod/api/mcp-tools.json` | Full JSON Schema catalog of Micropod's MCP tools |
+| `https://castlemilk.github.io/micropod/api/mcp-tools.json` | Full JSON Schema catalog of Micropod's 80+ MCP tools |
 
 ---
 
-## 2. Installing the Agent Skill Library (`npx skills`)
+## 2. Quick Setup: Skills & `micropod-mcp`
 
-Micropod ships four purpose-built agent skills under `plugins/micropod/skills/`:
+### Install the 4-Skill Library
 
 ```bash
-# Install all four skills across Claude Code, Cursor, Codex, Antigravity, Windsurf
 npx skills add castlemilk/micropod
-
-# Install globally without interactive prompts
-npx skills add castlemilk/micropod -g -y
-
-# Install a single targeted skill
-npx skills add castlemilk/micropod --skill micropod-setup
-npx skills add castlemilk/micropod --skill micropod-container-optimizer
-npx skills add castlemilk/micropod --skill micropod-cache-optimizer
 ```
 
-| Skill | When an agent should load it |
+| Skill | Focus |
 | --- | --- |
-| `micropod` | Operating containers, Compose, sandboxes, persistent VMs, MCP tools, Connect/gRPC & REST APIs |
-| `micropod-setup` | Installing/onboarding a developer Mac or headless CI rig, sizing HVF, wiring Docker/BuildKit/Testcontainers, registering MCP, moving APFS storage, signed self-updates |
-| `micropod-container-optimizer` | Speeding up Dockerfiles, BuildKit cache mounts, Compose stacks, Testcontainers, Virtio-FS bind mounts, and `linux/amd64` emulation |
-| `micropod-cache-optimizer` | Read-only audits of `caches.ext4`, L0 dedupe, `depproxy` hit rates, HVF `df`, BuildKit cache, and dry-run eviction reports |
+| `micropod` | Containers, Compose, sandboxes, persistent VMs, MCP tools, Connect/gRPC & REST APIs |
+| `micropod-setup` | Installing, sizing HVF, wiring Docker/BuildKit/Testcontainers, MCP registration, storage migration, updates |
+| `micropod-container-optimizer` | Auditing Dockerfiles, BuildKit cache mounts, Compose DAGs, Testcontainers, Virtio-FS mounts, `linux/amd64` |
+| `micropod-cache-optimizer` | Read-only audits of `caches.ext4`, L0 dedupe, `depproxy`, BuildKit cache, and dry-run eviction reports |
 
----
+### Register the Native STDIO MCP Server (`micropod-mcp`)
 
-## 3. Configuring the `micropod-mcp` Server
+Installed at `~/.local/bin/micropod-mcp` with **80+ tools** across containers, HVF engine, extra volumes, caches, BuildKit, images, Compose, sandboxes, telemetry, and updates:
 
-`micropod-mcp` is a native Swift STDIO JSON-RPC 2.0 MCP server installed at `~/.local/bin/micropod-mcp` (covering **80+ tools** across containers, HVF engine, extra volumes, caches, BuildKit, images, Compose, sandboxes, updates, telemetry, synchronized shares, and Kubernetes).
-
-### Claude Code
-
-```bash
-claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"
-```
-
-*(Claude Code users can also load the repo plugin `plugins/micropod` to install all four skills plus `.mcp.json` together.)*
-
-### Cursor (`.cursor/mcp.json`), Windsurf, Antigravity & Generic MCP Clients
-
-```json
-{
-  "mcpServers": {
-    "micropod": {
-      "command": "/Users/<your-username>/.local/bin/micropod-mcp"
+- **Claude Code** (or load repo plugin `plugins/micropod` for skills + `.mcp.json` together):
+  ```bash
+  claude mcp add micropod -- "$HOME/.local/bin/micropod-mcp"
+  ```
+- **Cursor (`.cursor/mcp.json`), Antigravity, Windsurf & generic MCP JSON:**
+  ```json
+  {
+    "mcpServers": {
+      "micropod": {
+        "command": "/Users/<your-username>/.local/bin/micropod-mcp"
+      }
     }
   }
-}
-```
-
-### OpenAI Codex (`~/.codex/config.toml`)
-
-```toml
-[mcp_servers.micropod]
-command = "/Users/<your-username>/.local/bin/micropod-mcp"
-```
-
-### Verify `micropod-mcp` starts cleanly
-
-```bash
-printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"verify","version":"1.0"}}}\n' \
-  | ~/.local/bin/micropod-mcp | head -c 300
-```
-
-### MCP Tool Families
-
-| Category | Key Tools |
-| --- | --- |
-| Containers | `list_containers`, `run`, `start`, `stop`, `restart`, `kill`, `delete`, `inspect`, `exec`, `logs`, `stats` |
-| HVF Engine & Rig | `machine_status`, `machine_control`, `rig_health`, `rig_drain`, `engine_stats`, `runtime_mode`, `runtimes` |
-| Volumes & Grants | `machine_volumes`, `machine_volume_share`, `machine_volume_grant`, `machine_volume_revoke`, `machine_volume_explain` |
-| Caches & Build Cache | `cache_status`, `cache_ls`, `cache_explain`, `cache_pressure`, `cache_trim`, `cache_reclaim`, `cache_dedupe`, `cache_policy`, `cache_prune`, `build_cache_stats` |
-| Images, Networks & Compose | `list_images`, `pull`, `push`, `list_volumes`, `list_networks`, `df`, `compose_up`, `compose_down`, `compose_ps` |
-| Isolated Sandboxes | `sandbox_run`, `sandbox_exec`, `sandbox_files`, `sandbox_status`, `sandbox_checkpoint`, `sandbox_checkpoint_create`, `sandbox_checkpoint_delete` |
-| Telemetry & Diagnostics | `telemetry_health`, `telemetry_issues`, `telemetry_traces`, `metrics_history` |
-| Signed Updates | `update_status`, `update_check`, `update_apply`, `update_hvf_status`, `update_hvf_apply`, `update_hvf_rollback` |
+  ```
+- **OpenAI Codex (`~/.codex/config.toml`):**
+  ```toml
+  [mcp_servers.micropod]
+  command = "/Users/<your-username>/.local/bin/micropod-mcp"
+  ```
 
 ---
 
-## 4. Safety Guardrails for Autonomous Agents
+## 3. Safety Guardrails for Autonomous Agents
 
-When an AI agent operates a developer Mac or shared CI rig running Micropod, follow these exact boundaries:
-
-### Always safe (read-only, zero disruption)
-- `micropod status`, `micropod doctor`, `micropod df --json`
-- `micropod machine status|resources|capacity|disk|top|logs`
-- `micropod docker status --json`, `micropod docker cli status --json`
-- `micropod cache status|ls|explain|policy`, `micropod build-cache stats`
-- `micropod telemetry health|issues|metrics|ebpf status|proxy`
-- `micropod update status|check`, `micropod update hvf status`
-- Any command with `--dry-run` (and MCP `cache_prune` defaults to dry-run unless `apply: true`).
-
-### Disruptive (interrupts running containers — ask the user first!)
-- `micropod machine stop` / `micropod machine restart` (CLI does not block on active containers; MCP `machine_control` refuses unless `force: true`)
-- `micropod machine resize --restart --force`
-- `micropod update apply --disruptive` / `micropod update hvf apply` / `micropod update hvf rollback --force`
-
-### Hard prohibitions
-- **Never** delete `~/.micropod` or files inside it manually.
-- **Never** uninstall or overwrite Docker Desktop / OrbStack unless the user explicitly asks.
-- **Never** assume `/tmp` or `/Volumes/*` bind mounts work without checking `$HOME` workspace rules or `micropod machine volume ls`.
+- **Always safe (read-only):** `micropod status`, `doctor`, `df --json`, `machine status|resources|capacity|disk|top|logs`, `docker status`, `cache status|ls|explain|policy`, `build-cache stats`, `telemetry health|issues|metrics|ebpf status|proxy`, `update status|check`, and any `--dry-run`.
+- **Disruptive (interrupts running containers — confirm first):** `machine stop|restart`, `machine resize --restart --force`, `update apply --disruptive`, `update hvf apply|rollback --force`.
+- **Never:** delete `~/.micropod`, uninstall/shadow another container runtime unasked, or assume bind mounts outside `$HOME` work without an extra volume grant.
 
 ---
 
-## 5. Running Untrusted Agent Code in Isolated Micro-VMs
+## 4. Isolated Micro-VM Sandboxes for Agent Code Execution
 
-AI agents executing generated code, untrusted repositories, or shell commands should prefer `micropod sandbox run` (separate Linux kernel on HVF, 171.7 ms median cold start, discarded rootfs on exit):
+Prefer `micropod sandbox run` when executing generated code or untrusted repositories (dedicated Linux kernel on HVF, rootfs discarded on exit; see [Benchmarks](https://castlemilk.github.io/micropod/benchmarks/) for measured launch and checkpoint timings):
 
 ```bash
-# 1. Offline code execution with read-only repo mount
+# Offline execution with a read-only repo mount
 micropod sandbox run -v "$PWD:/repo:ro" -w /repo python:3.12 -- pytest
 
-# 2. Network-allowlisted agent with host-side TLS secret injection
-#    Real API keys stay on macOS; the guest only sees placeholder tokens.
-micropod sandbox run \
-  --allow-net \
-  --allow-host api.anthropic.com \
-  --allow-host api.github.com \
+# Network-allowlisted sandbox with host-side TLS secret substitution (keys stay on macOS)
+micropod sandbox run --allow-net --allow-host api.anthropic.com \
   --secret ANTHROPIC_API_KEY=ANTHROPIC_API_KEY@api.anthropic.com \
-  --secret GITHUB_TOKEN=GH_TOKEN@api.github.com \
   ghcr.io/org/agent-runner:latest -- ./run-task.sh
 
-# 3. Pre-warm a dependency snapshot and fork it in ~10.7 ms via APFS CoW
+# Pre-warm a dependency checkpoint and fork it over APFS CoW
 micropod sandbox checkpoint create warm-node --allow-net node:22 -- npm ci
 micropod sandbox run --from warm-node -- npm test
 ```
 
 ---
 
-## 6. Direct Programmatic APIs (Connect/gRPC & REST)
+## 5. Direct Programmatic APIs (Connect/gRPC & REST)
 
-All control-plane capabilities are also exposed over `~/.micropod/api.sock` (and `http://127.0.0.1:45454`):
+All 12 Connect/gRPC services (`ContainerService`, `ImageService`, `VolumeService`, `NetworkService`, `ComposeService`, `SystemService`, `MachineService`, `SandboxService`, `CacheService`, `RigService`, `TelemetryService`, `K8sService`) and REST `/v1/*` routes listen on `~/.micropod/api.sock` (and `http://127.0.0.1:45454`):
 
 ```bash
-# Health & capacity
-curl -s --unix-socket ~/.micropod/api.sock http://localhost/health
 curl -s --unix-socket ~/.micropod/api.sock http://localhost/v1/rig/health
-curl -s --unix-socket ~/.micropod/api.sock http://localhost/v1/rig/capacity
-
-# Caches & observability
-curl -s --unix-socket ~/.micropod/api.sock http://localhost/v1/caches
-curl -s --unix-socket ~/.micropod/api.sock http://localhost/v1/ci/metrics
-
-# Connect RPC (always pass Content-Type: application/json on POST)
-curl -s --unix-socket ~/.micropod/api.sock \
-  -X POST -H 'Content-Type: application/json' -d '{}' \
+curl -s --unix-socket ~/.micropod/api.sock -X POST -H 'Content-Type: application/json' -d '{}' \
   http://localhost/api/micropod.v1.SystemService/Ping
 ```
 
-12 Connect/gRPC services live under `/api/micropod.v1.<Service>/<Method>`: `ContainerService`, `ImageService`, `VolumeService`, `NetworkService`, `ComposeService`, `SystemService`, `MachineService`, `SandboxService`, `CacheService`, `RigService`, `TelemetryService`, and `K8sService`. Interactive schemas live at `https://castlemilk.github.io/micropod/api/`.
----
-
-# Observability, Lock-Free Per-CPU eBPF, Flamecharts & CI Fleets
-
-## Telemetry, eBPF & Flamechart Commands
-
-```bash
-# Live engine health, diagnostics, and Prometheus/OTLP metrics
-micropod telemetry health
-micropod telemetry issues
-micropod telemetry metrics --format prometheus
-
-# On-demand distributed OTLP tracing (zero overhead when off)
-micropod telemetry trace enable
-micropod telemetry trace dump --summary
-micropod telemetry trace disable
-
-# Linux PSI + lock-free 13-instruction per-CPU eBPF across 11 raw tracepoints
-# (sched_wakeup, sched_switch, sched_process_exec, sched_process_fork,
-#  block_rq_issue, block_rq_complete, ext4_sync_file_enter, tcp_retransmit_skb,
-#  tcp_send_reset, mm_vmscan_direct_reclaim_begin, mm_vmscan_kswapd_wake)
-micropod telemetry ebpf status
-micropod telemetry ebpf capture --seconds 5 --cpu-profile
-
-# Live Go pprof & interactive HTML CPU flamecharts (host VMM or guest runner)
-micropod telemetry pprof profile --seconds 5 -o runner.pb.gz
-micropod telemetry flamegraph --target vmm --seconds 5 -o vmm-cpu.html
-micropod telemetry flamegraph --target runner --seconds 5 -o runner-cpu.html
-
-# Built-in Go/npm caching proxy (depproxy on 10.42.0.1:7677) hit-rate stats
-micropod telemetry proxy
-```
-
-## Multi-Tenant GitHub Actions Runners & Cuttlefish Fleets
-
-```bash
-# Hardened CI rig policy: untrusted fork PRs get volatile CoW cache views;
-# docker.sock mounts receive isolated per-family delegated sockets.
-micropod cache policy \
-  --default-trust untrusted \
-  --docker-socket any \
-  --share-l0 on \
-  --max-bytes 40g \
-  --max-age-days 21 \
-  --min-free-bytes 4g
-
-# Cuttlefish fleet bootstrap & drain-safe upgrades
-cuttle setup
-cuttle micropod install
-cuttle micropod upgrade
-```
-
-## Verified Performance Highlights (Apple M5 Max, 128 GiB, Linux 7.3.5)
-
-- **Quiet cold Linux boot:** `98.36 ms` median (`236` boot MMIO exits, down 154x from 36,460).
-- **Idle VM efficiency:** `27.5` interrupt wakeups/s (15.4x lower), `0.299%` quiet idle host CPU (`0.252%` on persistent `micropod vm`).
-- **User-space `eth0` TCP:** `8,527.2 MiB/s` (**71.5 Gbps**) concurrent bidirectional (2 UL + 2 DL), `5,745.6 MiB/s` 1-stream download median (peak `5,930.7 MiB/s` / 49.8 Gbps), zero `vmnet`, zero TCC prompts.
-- **VirtioBlk under fsync storm:** `87,894 IOPS` 16 KiB random reads (4.09x via 4-queue `VIRTIO_BLK_F_MQ`), `5,988 MiB/s` sequential write + fsync.
-- **Virtio-FS:** `6.98 us` `readdir` (11.1x faster than OrbStack), `1.33 ms` host-edit coherence, `30,596 files/s` 4-worker walk+read (2.29x at -70.6% host CPU), zero `.fseventsd` clutter.
-- **APFS sparse unpack (`zstd --sparse`):** 2 GiB ext4 image unpacks to `64.1 MiB` on APFS (`-96.9%`, `207 ms`, 5.27x faster) + automatic `FITRIM` + Spotlight/Time Machine exclusions.
-- **Ephemeral sandboxes & CoW forks:** `171.7 ms` median HVF sandbox (2.03x faster than Apple VZ), `10.68 ms` median APFS CoW warm checkpoint restore.
+Explore full schemas at `https://castlemilk.github.io/micropod/api/`.
