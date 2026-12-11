@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "source": "47534c23fd0531caf1c2e18890eed72753bae054",
+  "targetVersion": "0.23.0",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-11",
+  "host": "a 64 GB Apple silicon Mac (Micropod engine only, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.23.0 CHANNEL=qualification: release-manifest.json Ed25519 signature valid, the qualification feed item matches the signed manifest (signature and length), feed served 200.",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.23.0 --yes from 0.22.3 with five containers running (restart policies always, unless-stopped, on-failure:3, two with none) and one stopped by hand: downloaded and verified, installed, running and verified in 1m17s. The engine started the three containers with a policy again itself; the two with none read Exited (255); the one stopped by hand stayed stopped. micropod update hvf status shows Current 0.23.0 (47534c23fd05), nothing staged.",
+    "smokePassed": "on 0.23.0. Restart by policy across two further graceful machine restarts: the always, unless-stopped and on-failure:3 containers ran again each time, the others stayed down. The 0.16.0 suite (28 checks): 27 passed and 1 reported a failure that is the check's own expectation (it looks for the text 'No such' where the client prints 'no such object'), as on earlier releases. The 0.18.0 additions: 17 passed, 0 failed. The 0.19.0 published-port checks (8, all passed), run three times: 60,000 connections churned through one published port with 0 failures each time, at 2,960/s, 3,944/s and 3,947/s while the Mac's load average was between 15 and 36; a second container's port kept answering throughout. The 0.20.0 checks (11, all passed): 18 containers created and run during an 18 s pull with a removal queued behind it, the slowest 0.7 s. The 0.21.0 Compose env_file checks (6, all passed). The 0.22.0 checks (15, all passed): a linux/amd64 tag rebuilt three times and an amd64 tag moved, with no engine exit recorded; micropod compose up and down on this engine-only Mac.",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: the 0.22.3 payload booted, passed the health probes and activated (switchover 573 ms); a container ran on it. Returning with the same command brought the engine back to 0.23.0 (switchover 3,585 ms); a container ran."
+  },
+  "notCovered": [
+    "a second rig: the upgrade was applied on one Mac only",
+    "the performance this release claims for the machine's network, vsock and shared filesystem paths: no throughput measurement was taken here; the suites above show these paths work under churn, pulls, builds and runs, not how fast they are. The published-port churn rate here varied with the Mac's load and is not a comparison with 0.22.3",
+    "kind clusters and the conformance changes in this release: not exercised",
+    "the dependency proxy and per-CPU eBPF changes: exercised only as far as the suites' pulls, builds and runs reach them",
+    "the app's dashboard, log filter and troubleshooting changes: not exercised (this Mac runs the engine through the CLI)",
+    "a machine that stops without warning: the stops here were graceful"
+  ]
+}
