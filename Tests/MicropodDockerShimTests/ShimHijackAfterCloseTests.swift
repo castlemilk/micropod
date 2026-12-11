@@ -109,7 +109,8 @@ final class ShimHijackAfterCloseTests: XCTestCase {
     private func ping(_ fd: Int32) -> String {
         send(fd, "GET /_ping HTTP/1.1\r\nHost: docker\r\n\r\n")
         var out = Data()
-        let deadline = Date().addingTimeInterval(5)
+        // A failure bound: returns as soon as the body is in.
+        let deadline = Date().addingTimeInterval(30)
         var buffer = [UInt8](repeating: 0, count: 4096)
         while Date() < deadline, !String(decoding: out, as: UTF8.self).hasSuffix("OK") {
             var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
@@ -141,7 +142,9 @@ final class ShimHijackAfterCloseTests: XCTestCase {
         }
         guard named == 0 else { return nil }
         let limit = min(getdtablesize(), 16384)
-        for _ in 0..<100 {
+        // A failure bound: returns as soon as the shim has accepted.
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
             for fd in 0..<limit where fd != client {
                 var peer = sockaddr_in()
                 var peerLength = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -184,7 +187,8 @@ final class ShimHijackAfterCloseTests: XCTestCase {
                 + "Host: docker\r\nContent-Length: 0\r\n\r\n")
         // The client leaves (its fd stays ours, so its number is not free).
         _ = Darwin.shutdown(leaver, SHUT_RDWR)
-        for _ in 0..<250 where identity(of: leaverShimSide) == leaverSocket {
+        let released = Date().addingTimeInterval(30)
+        while identity(of: leaverShimSide) == leaverSocket, Date() < released {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertNotEqual(
@@ -204,7 +208,8 @@ final class ShimHijackAfterCloseTests: XCTestCase {
         // The attach resolves its container and reaches the hijack.
         await backend.release()
         var parked: ShimConnection?
-        for _ in 0..<250 where parked == nil {
+        let parkedBy = Date().addingTimeInterval(30)
+        while parked == nil, Date() < parkedBy {
             parked = AttachRegistry.shared.claim(containerID: containerID)
             if parked == nil { try await Task.sleep(for: .milliseconds(20)) }
         }

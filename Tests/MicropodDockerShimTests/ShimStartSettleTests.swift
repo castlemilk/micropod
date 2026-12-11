@@ -8,7 +8,14 @@ import XCTest
 /// `Error:` line) reaches the client as the start response — 409 for
 /// `failedPrecondition`, the runtime's words — and a parked `docker run`
 /// attach stream and a pending `/wait` end with it instead of hanging.
+///
+/// Every read here waits up to `RawHTTPClient.responseCeiling` and returns
+/// as soon as what it waits for is in: each request runs the mock CLI, a
+/// shell script that a loaded rig takes seconds to start (a 10 s read once
+/// ended with the wait's body still to come).
 final class ShimStartSettleTests: XCTestCase {
+    private let ceiling = RawHTTPClient.responseCeiling
+
     private var shim: ShimTestSupport.MockShim!
 
     override func setUp() async throws {
@@ -57,7 +64,7 @@ final class ShimStartSettleTests: XCTestCase {
             Data(
                 ("POST /containers/\(id)/attach?stream=1&stdout=1&stderr=1 HTTP/1.1\r\nHost: docker\r\n"
                     + "Upgrade: tcp\r\nConnection: Upgrade\r\nContent-Length: 0\r\n\r\n").utf8))
-        let head = try client.readUntil(timeout: 10) { $0.range(of: Data("\r\n\r\n".utf8)) != nil }
+        let head = try client.readUntil(timeout: ceiling) { $0.range(of: Data("\r\n\r\n".utf8)) != nil }
         XCTAssertTrue(String(decoding: head, as: UTF8.self).contains("101"), "attach must upgrade")
         return client
     }
@@ -67,6 +74,7 @@ final class ShimStartSettleTests: XCTestCase {
     /// `waited` resolves it to the wait's body once it ends.
     private func pendingWait(_ id: String, condition: String = "next-exit") async -> Task<Data?, Never> {
         let port = shim.port
+        let ceiling = self.ceiling
         let (headers, headersIn) = AsyncStream<Void>.makeStream()
         let wait = Task.detached { () -> Data? in
             defer { headersIn.finish() }
@@ -77,11 +85,11 @@ final class ShimStartSettleTests: XCTestCase {
                     Data(
                         ("POST /containers/\(id)/wait?condition=\(condition) HTTP/1.1\r\nHost: docker\r\n"
                             + "Connection: close\r\nContent-Length: 0\r\n\r\n").utf8))) != nil,
-                let head = try? client.readUntil(timeout: 10, { $0.range(of: terminator) != nil }),
+                let head = try? client.readUntil(timeout: ceiling, { $0.range(of: terminator) != nil }),
                 head.range(of: terminator) != nil
             else { return nil }
             headersIn.yield()
-            guard let rest = try? client.readUntilClose(timeout: 10),
+            guard let rest = try? client.readUntilClose(timeout: ceiling),
                 let response = try? RawHTTPClient.parseResponse(head + rest),
                 response.status == 200
             else { return nil }
@@ -118,10 +126,10 @@ final class ShimStartSettleTests: XCTestCase {
         XCTAssertTrue(message(start).contains("attached read-write to running container 'job-41'"), message(start))
 
         // The parked stream ends now, carrying nothing: the refusal was the
-        // CLI's, not the container's output.
-        let began = Date()
-        let rest = try stream.readUntilClose(timeout: 8)
-        XCTAssertLessThan(Date().timeIntervalSince(began), 5, "the attach stream must end with the refusal")
+        // CLI's, not the container's output. A container that never ran
+        // ends no stream, so only the refusal can have closed it.
+        let (rest, closed) = stream.readToClose()
+        XCTAssertTrue(closed, "the attach stream must end with the refusal")
         XCTAssertFalse(String(decoding: rest, as: UTF8.self).contains("attached read-write"))
 
         let waited = await waited(wait)
@@ -139,7 +147,7 @@ final class ShimStartSettleTests: XCTestCase {
         let start = try shim.raw().request("POST", "/containers/\(id)/start")
         XCTAssertEqual(start.status, 500, message(start))
         XCTAssertTrue(message(start).contains("The storage device attachment is invalid."), message(start))
-        _ = try stream.readUntilClose(timeout: 8)
+        XCTAssertTrue(stream.readToClose().closed, "the attach stream must end with the refusal")
         let waited = await waited(wait)
         XCTAssertTrue(waitError(waited)?.contains("storage device attachment") == true, "\(String(describing: waited))")
     }
@@ -164,7 +172,7 @@ final class ShimStartSettleTests: XCTestCase {
 
         let start = try shim.raw().request("POST", "/containers/\(id)/start")
         XCTAssertEqual(start.status, 409, message(start))
-        _ = try stream.readUntilClose(timeout: 8)
+        XCTAssertTrue(stream.readToClose().closed, "the attach stream must end with the refusal")
         let waited = await waited(wait)
         XCTAssertTrue(waitError(waited)?.contains("attached read-write") == true, "\(String(describing: waited))")
         XCTAssertEqual(try shim.raw().request("GET", "/containers/\(id)/json").status, 404)
@@ -182,7 +190,7 @@ final class ShimStartSettleTests: XCTestCase {
         try refuseStarts(with: guardRefusal)
         let refused = try shim.raw().request("POST", "/containers/\(id)/start")
         XCTAssertEqual(refused.status, 409, message(refused))
-        _ = try refusedStream.readUntilClose(timeout: 8)
+        XCTAssertTrue(refusedStream.readToClose().closed, "the attach stream must end with the refusal")
         let refusedBody = await waited(refusedWait)
         XCTAssertTrue(
             waitError(refusedBody)?.contains("attached read-write") == true, "\(String(describing: refusedBody))")
@@ -200,7 +208,7 @@ final class ShimStartSettleTests: XCTestCase {
         let wait = await pendingWait(id)
         let start = try shim.raw().request("POST", "/containers/\(id)/start")
         XCTAssertEqual(start.status, 204, message(start))
-        let output = try stream.readUntilClose(timeout: 10)
+        let output = try stream.readUntilClose(timeout: ceiling)
         XCTAssertTrue(
             String(decoding: output, as: UTF8.self).contains("mock attached output from \(id)"),
             String(decoding: output, as: UTF8.self))
@@ -223,7 +231,7 @@ final class ShimStartSettleTests: XCTestCase {
         let start = try shim.raw().request("POST", "/containers/\(id)/start")
         XCTAssertEqual(start.status, 204, message(start))
 
-        let output = try stream.readUntilClose(timeout: 10)
+        let output = try stream.readUntilClose(timeout: ceiling)
         var frames: [String] = []
         var rest = output
         while let frame = decodeFrame(rest) {

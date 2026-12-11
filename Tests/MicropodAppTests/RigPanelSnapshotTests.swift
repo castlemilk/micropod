@@ -223,7 +223,7 @@ final class RigPanelSnapshotTests: XCTestCase {
         window.contentView = hosting
         window.orderBack(nil)
         defer { window.orderOut(nil) }
-        try await waitUntil(timeout: .seconds(5)) {
+        try await waitUntil {
             reader.calls.contains("engineContainerStats \(list.containers[0].id)")
         }
     }

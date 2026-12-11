@@ -405,25 +405,35 @@ final class HVFGuestWatchdogTests: XCTestCase {
         return (root.appendingPathComponent("d.sock"), root.appendingPathComponent("t.sock"))
     }
 
-    private func liveProbe(_ docker: URL, _ telemetry: URL) -> HVFLiveGuestProbe {
+    /// A probe whose reads expect an answer: their timeouts are failure
+    /// bounds that end as soon as the stub answers. Pass short ones only
+    /// where nothing answers and the timeout is what ends the read.
+    private func liveProbe(
+        _ docker: URL, _ telemetry: URL, pingTimeout: Duration = .seconds(30),
+        telemetryTimeout: Duration = .seconds(30)
+    ) -> HVFLiveGuestProbe {
         HVFLiveGuestProbe(
             dockerSocket: docker, telemetrySocket: telemetry, consoleLog: root.appendingPathComponent("console.log"),
-            logsDirectory: root.appendingPathComponent("logs"), pingTimeout: .seconds(1),
-            telemetryTimeout: .milliseconds(500))
+            logsDirectory: root.appendingPathComponent("logs"), pingTimeout: pingTimeout,
+            telemetryTimeout: telemetryTimeout)
     }
 
     func testTheLiveProbeAgainstAnEngineThatAcceptsAndNeverAnswers() async throws {
         let (docker, telemetry) = try socketPaths()
         let engine = try UnixStubServer(path: docker.path, behavior: .silent)
         defer { engine.stop() }
-        let probe = liveProbe(docker, telemetry)
+        // The ping never answers here, so its 1 s timeout is what ends it;
+        // the telemetry stub answers, so its reads get failure bounds.
+        let probe = liveProbe(docker, telemetry, pingTimeout: .seconds(1))
 
         // Frozen counters: the 28 Nov signature.
         var vmm = try UnixStubServer(path: telemetry.path, behavior: .http { _ in (200, Self.healthz(pid: 4321)) })
         var started = ContinuousClock.now
         let dead = await probe.round(vmmPID: 4321)
         XCTAssertEqual(dead.kind, .dead, "\(dead)")
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(3), "the ping gives up at its 1 s timeout")
+        // A ping without its deadline would hold on the silent engine until
+        // the test stops it.
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30), "the ping gives up at its 1 s timeout")
         XCTAssertEqual(vmm.requests.count, 2, "/healthz before and after the failed ping")
         XCTAssertTrue(vmm.requests.allSatisfy { $0.hasPrefix("GET /healthz HTTP/1.1") }, "\(vmm.requests)")
         vmm.stop()
@@ -454,14 +464,17 @@ final class HVFGuestWatchdogTests: XCTestCase {
         XCTAssertEqual(nobody.kind, .blind, "\(nobody)")
         XCTAssertTrue(nobody.detail?.contains("no valid /healthz") ?? false, "\(nobody)")
 
-        // A telemetry listener that never answers either: each read stops at its deadline.
+        // A telemetry listener that never answers either: each read stops at
+        // its deadline (0.5 s + 1 s + 0.5 s). A read without one would hold
+        // on the silent listener until the test stops it.
+        let short = liveProbe(docker, telemetry, pingTimeout: .seconds(1), telemetryTimeout: .milliseconds(500))
         vmm = try UnixStubServer(path: telemetry.path, behavior: .silent)
         started = ContinuousClock.now
-        let unanswered = await probe.round(vmmPID: 4321)
+        let unanswered = await short.round(vmmPID: 4321)
         XCTAssertEqual(unanswered.kind, .blind, "\(unanswered)")
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(3500), "0.5 s + 1 s + 0.5 s, and margin")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30), "each read stops at its deadline")
         vmm.stop()
-        let answered = await probe.ping()
+        let answered = await short.ping()
         XCTAssertFalse(answered)
     }
 
@@ -476,12 +489,14 @@ final class HVFGuestWatchdogTests: XCTestCase {
                 (200, Self.healthz(pid: 4321, mmio: 1000 + UInt64(15 * ((ContinuousClock.now - begun) / .seconds(1)))))
             })
         defer { vmm.stop() }
-        let probe = liveProbe(docker, telemetry)
+        // `.blind` needs the failing ping back before half its timeout: 20 s
+        // leaves a busy machine 10 s for a failure that takes microseconds.
+        let probe = liveProbe(docker, telemetry, pingTimeout: .seconds(20))
 
         // No docker.sock: the ping fails before it connects.
         var started = ContinuousClock.now
         let missing = await probe.round(vmmPID: 4321)
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(500), "nothing waits on a missing socket")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(10), "nothing waits on a missing socket")
         XCTAssertEqual(missing.kind, .blind, "\(missing)")
         XCTAssertTrue(missing.detail?.contains("before half its") ?? false, "\(missing)")
 
@@ -502,7 +517,7 @@ final class HVFGuestWatchdogTests: XCTestCase {
         XCTAssertEqual(bound, 0)
         started = ContinuousClock.now
         let refused = await probe.round(vmmPID: 4321)
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(500))
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(10))
         XCTAssertEqual(refused.kind, .blind, "\(refused)")
     }
 
@@ -526,10 +541,11 @@ final class HVFGuestWatchdogTests: XCTestCase {
         let (_, telemetry) = try socketPaths()
         let stub = try UnixStubServer(path: telemetry.path, behavior: .http { _ in (404, "not found\n") })
         defer { stub.stop() }
-        let notFound = await HVFUnixHTTP.get(telemetry.path, "/healthz", timeout: .seconds(1))
+        // Failure bounds: the 404 and the missing socket both answer at once.
+        let notFound = await HVFUnixHTTP.get(telemetry.path, "/healthz", timeout: .seconds(30))
         XCTAssertNil(notFound, "only a 200 has a body")
         let missing = await HVFUnixHTTP.get(
-            root.appendingPathComponent("none.sock").path, "/healthz", timeout: .seconds(1))
+            root.appendingPathComponent("none.sock").path, "/healthz", timeout: .seconds(30))
         XCTAssertNil(missing)
         XCTAssertEqual(
             HVFUnixHTTP.body(of: Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOKextra".utf8), complete: false),
@@ -618,7 +634,8 @@ final class HVFGuestWatchdogTests: XCTestCase {
 
     private func incidentEvents() -> [String] { incidents().compactMap { $0["event"] as? String } }
 
-    private func waitFor(_ what: String, timeout: Duration = .seconds(10), _ condition: () throws -> Bool) async throws
+    /// Polls until `condition` holds. `timeout` is a failure bound only.
+    private func waitFor(_ what: String, timeout: Duration = .seconds(60), _ condition: () throws -> Bool) async throws
     {
         let deadline = ContinuousClock.now + timeout
         while !(try condition()) {
@@ -1122,7 +1139,8 @@ final class UnixStubServer: @unchecked Sendable {
             case .silent:
                 lock.withLock { held.append(client) }
             case .http(let respond):
-                var tv = timeval(tv_sec: 2, tv_usec: 0)
+                // A failure bound: the read returns as soon as the request is in.
+                var tv = timeval(tv_sec: 30, tv_usec: 0)
                 setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
                 var one: Int32 = 1
                 setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))

@@ -29,8 +29,19 @@ public enum StreamFrameCoalescer {
         maxBytes: Int = defaultMaxBytes,
         maxDelay: Duration = defaultMaxDelay
     ) -> AsyncStream<Data> {
+        coalesce(source, maxBytes: maxBytes, maxDelay: maxDelay, now: { .now })
+    }
+
+    /// `now` is the clock the quiet-spell check reads. A variable for tests:
+    /// they pass a clock they move, so a quiet spell takes no real time.
+    static func coalesce(
+        _ source: AsyncStream<Data>,
+        maxBytes: Int,
+        maxDelay: Duration,
+        now: @escaping @Sendable () -> ContinuousClock.Instant
+    ) -> AsyncStream<Data> {
         AsyncStream { continuation in
-            let batch = Batch(continuation: continuation, maxBytes: maxBytes, maxDelay: maxDelay)
+            let batch = Batch(continuation: continuation, maxBytes: maxBytes, maxDelay: maxDelay, now: now)
             let pump = Task {
                 for await frame in source {
                     if let generation = batch.append(frame) {
@@ -58,15 +69,20 @@ public enum StreamFrameCoalescer {
         private let continuation: AsyncStream<Data>.Continuation
         private let maxBytes: Int
         private let maxDelay: Duration
+        private let now: @Sendable () -> ContinuousClock.Instant
         private var buffer = Data()
         private var generation = 0
         /// When the last batch left; nil before the first.
         private var lastEmit: ContinuousClock.Instant?
 
-        init(continuation: AsyncStream<Data>.Continuation, maxBytes: Int, maxDelay: Duration) {
+        init(
+            continuation: AsyncStream<Data>.Continuation, maxBytes: Int, maxDelay: Duration,
+            now: @escaping @Sendable () -> ContinuousClock.Instant
+        ) {
             self.continuation = continuation
             self.maxBytes = maxBytes
             self.maxDelay = maxDelay
+            self.now = now
         }
 
         /// Adds a frame; returns the batch generation when this frame opened
@@ -85,7 +101,7 @@ public enum StreamFrameCoalescer {
                 guard opened else { return nil }
                 // Nothing pending and nothing sent within maxDelay: no
                 // batch to join, so this frame leaves now.
-                if lastEmit.map({ ContinuousClock.now - $0 >= maxDelay }) ?? true {
+                if lastEmit.map({ now() - $0 >= maxDelay }) ?? true {
                     emit()
                     return nil
                 }
@@ -106,7 +122,7 @@ public enum StreamFrameCoalescer {
             continuation.yield(buffer)
             buffer = Data()
             generation += 1
-            lastEmit = .now
+            lastEmit = now()
         }
     }
 }

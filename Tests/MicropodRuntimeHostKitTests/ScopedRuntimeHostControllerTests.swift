@@ -310,7 +310,9 @@ private actor ScopedHostDriverFixture: IsolatedRuntimeHostDriving {
 @MainActor
 final class ScopedRuntimeHostControllerTests: XCTestCase {
     private func terminal(_ controller: IsolatedRuntimeHostController) async throws -> IsolatedRuntimeStatus {
-        for _ in 0..<200 {
+        // A failure bound: returns as soon as the operation settles.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while ContinuousClock.now < deadline {
             let status = try await controller.submit(.init(action: .status), ownerUID: getuid())
             if status.isTerminal {
                 // The prune a settled operation starts runs off the actor:
@@ -321,6 +323,17 @@ final class ScopedRuntimeHostControllerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         throw CocoaError(.fileReadUnknown)
+    }
+    /// Polls `condition` every 5 ms; false if it never held. A failure
+    /// bound: returns as soon as it holds.
+    @discardableResult
+    fileprivate func eventually(_ condition: () async -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return await condition()
     }
     private func fixture(peer: RuntimeProcessBirth? = nil, drainTimeout: Duration = .seconds(120)) async throws -> (
         IsolatedRuntimeHostController, ScopedHostDriverFixture, URL
@@ -350,7 +363,8 @@ final class ScopedRuntimeHostControllerTests: XCTestCase {
     }
 
     func testDrainTimeoutAbandonsScopedHandoffAndLeavesRuntimeRunning() async throws {
-        let (controller, driver, root) = try await fixture(drainTimeout: .milliseconds(50))
+        // Long enough for a second drain (one every 500 ms) under load.
+        let (controller, driver, root) = try await fixture(drainTimeout: .seconds(2))
         let admission = RuntimeAdmission(root: root.appendingPathComponent("admission"))
         _ = try await controller.submit(.init(action: .start), ownerUID: getuid())
         let started = try await terminal(controller)
@@ -455,11 +469,8 @@ final class ScopedRuntimeHostControllerTests: XCTestCase {
         await driver.setHoldDrain(true)
         let (_, before, _) = await driver.snapshot()
         _ = try await controller.submit(.init(action: .restart), ownerUID: getuid())
-        for _ in 0..<400 {
-            let (_, history, _) = await driver.snapshot()
-            if history.count > before.count { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        let drained = try await eventually { await driver.snapshot().1.count > before.count }
+        guard drained else { return XCTFail("The restart never asked the coordinator to drain") }
         await driver.answerNotRecorded(["drain"])
         let retained = try await terminal(controller)
         XCTAssertEqual(retained.phase, "recoveryRequired", retained.error ?? "")
@@ -733,13 +744,14 @@ extension ScopedRuntimeHostControllerTests {
         let coordinatorURL = root.appendingPathComponent("runtime-coordinator.json")
         let verifier = proofs.verifier
         let make: (RelaunchRecorder?) -> IsolatedRuntimeHostController = { recorder in
-            // A relaunched helper reads its enrollment from disk.
+            // A relaunched helper reads its enrollment from disk. A prune
+            // reply waits for the outcome however slowly the prune runs.
             IsolatedRuntimeHostController(
                 driver: driver, journal: journal, admissionRoot: admissionRoot,
                 coordinator: RuntimeCoordinatorAuthority(
                     fileURL: coordinatorURL, ownerUID: getuid(), verifier: verifier),
                 verifyCoordinatorAccount: { _ in }, components: updater,
-                relaunch: { recorder?.mark() }, liveExecutables: { _ in [] })
+                relaunch: { recorder?.mark() }, liveExecutables: { _ in [] }, pruneReplyWait: .seconds(60))
         }
         let first = make(nil)
         _ = try await first.submit(.init(action: .start), ownerUID: getuid())
@@ -751,7 +763,9 @@ extension ScopedRuntimeHostControllerTests {
     private func componentOutcome(_ controller: IsolatedRuntimeHostController, _ operation: UUID) async throws
         -> RuntimeComponentUpdateSummary
     {
-        for _ in 0..<400 {
+        // A failure bound: returns as soon as the update settles.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while ContinuousClock.now < deadline {
             let status = try await controller.submit(.init(action: .status), ownerUID: getuid())
             if let summary = status.componentUpdate, summary.operation == operation, summary.isTerminal,
                 status.isTerminal
@@ -784,7 +798,7 @@ extension ScopedRuntimeHostControllerTests {
         // A lost reply: the same request again is answered, never repeated.
         let repeated = try await old.submit(.init(operation: operation, action: .update), ownerUID: getuid())
         XCTAssertEqual(repeated.componentUpdate?.operation, operation)
-        for _ in 0..<400 where recorder.relaunches == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try await eventually { recorder.relaunches > 0 }
         XCTAssertEqual(recorder.relaunches, 1)
         XCTAssertEqual(rig.environment.copies, 2, "One request stages once: the swapped and the verified copy")
         XCTAssertEqual(try rig.environment.inspect(rig.environment.installedBundle), ComponentEnvironmentFixture.target)
@@ -953,7 +967,7 @@ extension ScopedRuntimeHostControllerTests {
         let current = rig.make(recorder)
         let back = UUID()
         _ = try await current.submit(.init(operation: back, action: .rollback), ownerUID: getuid())
-        for _ in 0..<400 where recorder.relaunches == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try await eventually { recorder.relaunches > 0 }
         XCTAssertEqual(try rig.environment.inspect(rig.environment.installedBundle), ComponentEnvironmentFixture.source)
         let previous = try await relaunchInstalled(rig)
         let rolled = try await componentOutcome(previous, back)
@@ -1031,7 +1045,7 @@ extension ScopedRuntimeHostControllerTests {
         let current = rig.make(recorder)
         let back = UUID()
         _ = try await current.submit(.init(operation: back, action: .rollback), ownerUID: getuid())
-        for _ in 0..<400 where recorder.relaunches == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try await eventually { recorder.relaunches > 0 }
         XCTAssertEqual(recorder.relaunches, 1)
         let restored = await rig.driver.restoredRuntimes()
         XCTAssertEqual(restored.map(\.workerSHA256), [ComponentEnvironmentFixture.source.helperSHA256])
@@ -1209,9 +1223,7 @@ extension ScopedRuntimeHostControllerTests {
         let offered = await rig.driver.reusedCandidates
         XCTAssertEqual(offered.last?.first, serving, "Staging restarts onto the serving build first")
 
-        for _ in 0..<400 where entries(rig.root, "apple/versions").count > 1 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await eventually { entries(rig.root, "apple/versions").count <= 1 }
         XCTAssertEqual(entries(rig.root, "apple/versions"), [serving.directoryName])
         XCTAssertEqual(entries(rig.root, "apple/staging"), [])
         XCTAssertEqual(
@@ -1267,7 +1279,9 @@ extension ScopedRuntimeHostControllerTests {
     }
 
     func testPruneWaitsWhileARuntimeOperationIsInFlight() async throws {
-        let (controller, driver, root) = try await fixture(drainTimeout: .milliseconds(500))
+        // The held drain keeps the restart in flight past the prune and
+        // storage requests below, however slowly they arrive.
+        let (controller, driver, root) = try await fixture(drainTimeout: .seconds(10))
         _ = try await controller.submit(.init(action: .start), ownerUID: getuid())
         _ = try await terminal(controller)
         let abandoned = freshSelection()
@@ -1294,9 +1308,7 @@ extension ScopedRuntimeHostControllerTests {
         // Once it settles (here: the drain is abandoned), the leftover goes.
         _ = try await terminal(controller)
         await driver.setHoldDrain(false)
-        for _ in 0..<400 where entries(root, "apple/versions").count > 1 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await eventually { entries(root, "apple/versions").count <= 1 }
         XCTAssertEqual(entries(root, "apple/versions"), [driver.selection.directoryName])
     }
 
@@ -1395,7 +1407,7 @@ extension ScopedRuntimeHostControllerTests {
             liveExecutables: { _ in
                 if unlistable.value { throw MicropodError.message("process 42 could not be identified") }
                 return [executable]
-            })
+            }, pruneReplyWait: .seconds(60))
 
         unlistable.value = true
         let unknown = try await storage(controller, .init(action: .storage))
@@ -1448,7 +1460,9 @@ extension ScopedRuntimeHostControllerTests {
         let started = clock.now
         let status = try await controller.submit(.init(action: .status), ownerUID: getuid())
         XCTAssertTrue(status.isTerminal)
-        XCTAssertLessThan(clock.now - started, .seconds(1), "Status does not wait behind a prune")
+        // The gated prune never finishes on its own, so status waiting
+        // behind it would never return; the bound only absorbs load.
+        XCTAssertLessThan(clock.now - started, .seconds(30), "Status does not wait behind a prune")
         // A dry run meanwhile reports nothing reclaimable: it is being removed.
         let meanwhile = try await storage(controller, .init(action: .storage))
         XCTAssertEqual(meanwhile.reclaimableBytes, 0)
@@ -1459,7 +1473,9 @@ extension ScopedRuntimeHostControllerTests {
 
         gate.value = false
         var outcome = first
-        for _ in 0..<100 where outcome.inProgress == true {
+        // A failure bound: returns as soon as the prune finishes.
+        let finished = ContinuousClock.now.advanced(by: .seconds(60))
+        while outcome.inProgress == true, ContinuousClock.now < finished {
             outcome = try await storage(controller, request)
         }
         XCTAssertNil(outcome.inProgress)
@@ -1480,7 +1496,8 @@ extension ScopedRuntimeHostControllerTests {
         gate.value = false
         _ = try await terminal(controller)
         var stopped = running
-        for _ in 0..<100 where stopped.inProgress == true {
+        let settled = ContinuousClock.now.advanced(by: .seconds(60))
+        while stopped.inProgress == true, ContinuousClock.now < settled {
             stopped = try await storage(controller, interrupted)
         }
         XCTAssertEqual(stopped.incomplete, true)

@@ -90,8 +90,11 @@ final class AgentSupervisorTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: pidFile.path))
 
         // Quit-time teardown kills the owned child and removes the pid file.
+        // The kill can land before the child is reaped, and a zombie still
+        // answers kill(pid, 0), so wait for it to be gone.
         supervisor.terminateOwnedSync()
-        XCTAssertFalse(processAlive(pid!))
+        let gone = await waitFor(seconds: 30) { !self.processAlive(pid!) }
+        XCTAssertTrue(gone, "the owned child outlived quit-time teardown")
         XCTAssertFalse(FileManager.default.fileExists(atPath: pidFile.path))
     }
 
@@ -125,7 +128,7 @@ final class AgentSupervisorTests: XCTestCase {
         setenv(LaunchOutput.environmentKey, LaunchOutput.untilControlSocket, 1)
         await supervisor.tick()
         await supervisor.tick()
-        let written = await waitFor(seconds: 5) {
+        let written = await waitFor(seconds: 30) {
             let text = (try? String(contentsOf: agentLog, encoding: .utf8)) ?? ""
             return text.contains("out[") && text.contains("err")
         }
@@ -146,6 +149,7 @@ final class AgentSupervisorTests: XCTestCase {
         XCTAssertFalse(launch.contains("err\n"), "the agent wrote to the app's launch log: \(launch)")
     }
 
+    /// A failure bound: returns as soon as `condition` holds.
     private func waitFor(seconds: Double, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
@@ -357,9 +361,10 @@ final class AgentSupervisorTests: XCTestCase {
 
         let status = await supervisor.statuses().first
         XCTAssertEqual(status?.state, .retryPending)
-        XCTAssertFalse(
-            processAlive(stale.processIdentifier),
-            "a stale same-name copy must be reaped so a fresh binary can bind")
+        // A killed child stays a zombie until it is reaped, and a zombie
+        // still answers kill(pid, 0).
+        let reaped = await waitFor(seconds: 30) { !self.processAlive(stale.processIdentifier) }
+        XCTAssertTrue(reaped, "a stale same-name copy must be reaped so a fresh binary can bind")
     }
 
     /// A same-name process serving a *different* endpoint — the installed
@@ -434,14 +439,10 @@ final class AgentSupervisorTests: XCTestCase {
     /// A wedged-but-listening API port owned by a different binary gets
     /// the same treatment — this is the stale-MicropodAPI-on-45454 case.
     func testForeignHTTPListenerIsNotAdopted() async throws {
-        // Find a free port, then hand it to a dumb HTTP responder.
-        let port = try ephemeralTCPPort()
-        let http = Process()
-        http.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        http.arguments = ["-m", "http.server", "\(port)", "--bind", "127.0.0.1"]
-        try http.run()
-        defer { if http.isRunning { http.terminate() } }
-        try await waitForHTTP(port: port)
+        // A port that answers HTTP 200 and that a foreign process (a
+        // `/bin/sleep`) holds from the moment it is bound.
+        let http = try foreignHTTPListener()
+        let port = http.port
 
         // The spec reaps foreign copies of its binary: name it after a
         // private copy, never a system binary, or the tick SIGTERMs every
@@ -462,8 +463,10 @@ final class AgentSupervisorTests: XCTestCase {
 
         let status = await supervisor.statuses().first
         XCTAssertEqual(status?.state, .retryPending)
-        XCTAssertTrue(
-            processAlive(http.processIdentifier),
+        // The holder is not reaped until teardown: a killed one is a zombie,
+        // which kill(pid, 0) still finds, so ask waitpid instead.
+        XCTAssertEqual(
+            waitpid(http.holder, nil, WNOHANG), 0,
             "a foreign-named process must be left alone")
     }
 
@@ -523,59 +526,82 @@ final class AgentSupervisorTests: XCTestCase {
         return nc
     }
 
+    /// A failure bound: returns as soon as the listener accepts.
     private func waitForSocket(_ path: String) async throws {
-        for _ in 0..<50 {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
             if AgentSupervisor.unixSocketAccepts(path) { return }
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(50))
         }
+        if AgentSupervisor.unixSocketAccepts(path) { return }
         XCTFail("listener never bound \(path)")
     }
 
-    /// Reserve-then-release an ephemeral TCP port for a test responder.
-    private func ephemeralTCPPort() throws -> UInt16 {
+    /// A TCP listener on an ephemeral 127.0.0.1 port, kept bound from here on
+    /// so no other process can take the port in between. This process
+    /// answers it with HTTP 200 from a thread, and a `/bin/sleep` holds it
+    /// too, so the port has a foreign owner and nothing waits for a server
+    /// to start. Both are stopped at teardown.
+    private func foreignHTTPListener() throws -> (port: UInt16, holder: pid_t) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw POSIXError(.EIO) }
-        defer { close(fd) }
+        guard fd >= 0 else { throw POSIXError(POSIXError.Code(rawValue: errno) ?? .EIO) }
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
         addr.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
-        guard
-            withUnsafePointer(
-                to: &addr,
-                {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    }
-                }) == 0
-        else { throw POSIXError(.EIO) }
-        var bound = sockaddr_in()
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-        guard
-            withUnsafeMutablePointer(
-                to: &bound,
-                {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        getsockname(fd, $0, &len)
-                    }
-                }) == 0
-        else { throw POSIXError(.EIO) }
-        return UInt16(bigEndian: bound.sin_port)
+        let bound = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, len) }
+        }
+        guard bound == 0, listen(fd, 16) == 0 else {
+            let code = errno
+            close(fd)
+            throw POSIXError(POSIXError.Code(rawValue: code) ?? .EIO)
+        }
+        let named = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) }
+        }
+        let port = UInt16(bigEndian: addr.sin_port)
+        guard named == 0, port != 0 else {
+            close(fd)
+            throw POSIXError(.EADDRNOTAVAIL)
+        }
+        let holderPID: pid_t
+        do {
+            holderPID = try holder(of: fd)
+        } catch {
+            close(fd)
+            throw error
+        }
+        let responder = HTTPOKResponder(listening: fd)
+        responder.start()
+        addTeardownBlock { responder.stop() }
+        return (port, holderPID)
     }
 
-    private func waitForHTTP(port: UInt16) async throws {
-        let url = URL(string: "http://127.0.0.1:\(port)/")!
-        for _ in 0..<50 {
-            if let (_, response) = try? await URLSession.shared.data(from: url),
-                (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) })
-                    == true
-            {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(100))
+    /// Starts `/bin/sleep` with `fd` as its stdin and no other descriptor of
+    /// this process; it is ended at teardown. posix_spawn applies the file
+    /// actions before it returns, so the child holds `fd` once it has a pid.
+    private func holder(of fd: Int32) throws -> pid_t {
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        posix_spawn_file_actions_adddup2(&actions, fd, 0)
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
+        let argv: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("600"), nil]
+        defer { argv.forEach { free($0) } }
+        var pid: pid_t = 0
+        let spawned = posix_spawn(&pid, "/bin/sleep", &actions, &attributes, argv, environ)
+        guard spawned == 0 else { throw POSIXError(POSIXError.Code(rawValue: spawned) ?? .EIO) }
+        let child = pid
+        addTeardownBlock {
+            kill(child, SIGKILL)
+            waitpid(child, nil, 0)
         }
-        XCTFail("HTTP responder never came up on \(port)")
+        return child
     }
 
     private func bindUnixListener(at path: String) throws -> Int32 {
@@ -600,6 +626,63 @@ final class AgentSupervisorTests: XCTestCase {
         guard bound == 0 else { throw NSError(domain: "bind", code: Int(errno)) }
         guard listen(fd, 1) == 0 else { throw NSError(domain: "listen", code: Int(errno)) }
         return fd
+    }
+}
+
+/// Answers every connection on a listening socket with an empty HTTP 200,
+/// from its own thread, until stopped; then closes the socket.
+private final class HTTPOKResponder: @unchecked Sendable {
+    private let fd: Int32
+    private let lock = NSLock()
+    private var stopped = false
+    private let finished = DispatchSemaphore(value: 0)
+
+    init(listening fd: Int32) { self.fd = fd }
+
+    func start() {
+        Thread.detachNewThread { [self] in
+            defer { finished.signal() }
+            while !isStopped {
+                var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                guard poll(&ready, 1, 100) > 0 else { continue }
+                let connection = accept(fd, nil, nil)
+                guard connection >= 0 else { continue }
+                answer(connection)
+            }
+        }
+    }
+
+    func stop() {
+        lock.withLock { stopped = true }
+        finished.wait()
+        close(fd)
+    }
+
+    private var isStopped: Bool { lock.withLock { stopped } }
+
+    private func answer(_ connection: Int32) {
+        defer { close(connection) }
+        var on: Int32 = 1
+        setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        // Read the request head first: closing with it unread can reset the
+        // connection before the client reads the reply.
+        var head = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while head.range(of: Data("\r\n\r\n".utf8)) == nil {
+            let count = recv(connection, &chunk, chunk.count, 0)
+            if count <= 0 { return }
+            head.append(contentsOf: chunk[0..<count])
+        }
+        let reply = Array("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+        var offset = 0
+        while offset < reply.count {
+            let count = reply[offset...].withUnsafeBytes { send(connection, $0.baseAddress, $0.count, 0) }
+            if count < 0, errno == EINTR { continue }
+            guard count > 0 else { return }
+            offset += count
+        }
     }
 }
 

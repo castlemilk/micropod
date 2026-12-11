@@ -278,16 +278,18 @@ final class StatusCommandTests: XCTestCase {
             return try UnixHTTPServer(
                 path: environment["MICROPOD_API_SOCK"]!, contentType: "application/proto", body: reply)
         }
+        // A failure bound on each answer, not the CLI's 2 s: a loaded
+        // machine must not turn an answering API into a disk read.
         let ours = try answering(hvf)
-        let believed = await StatusCommand.gather(environment: environment)
+        let believed = await StatusCommand.gather(environment: environment, apiTimeoutSeconds: 30)
+        // Returns once its socket is gone: the next server's stays.
         ours.stop()
         XCTAssertEqual(believed.source, .api(environment["MICROPOD_API_SOCK"]!))
         XCTAssertEqual(believed.machine.containersRunning, 4)
         XCTAssertEqual(ours.requests, 1)
-        try await Task.sleep(for: .milliseconds(50))
 
         let theirs = try answering("/Users/someone/.micropod/hvf")
-        let doubted = await StatusCommand.gather(environment: environment)
+        let doubted = await StatusCommand.gather(environment: environment, apiTimeoutSeconds: 30)
         theirs.stop()
         XCTAssertEqual(
             doubted.source, .otherRoot(api: environment["MICROPOD_API_SOCK"]!, root: "/Users/someone/.micropod/hvf"))

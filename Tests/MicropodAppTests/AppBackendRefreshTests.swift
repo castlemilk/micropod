@@ -16,7 +16,8 @@ final class AppBackendRefreshTests: XCTestCase {
 
     func testInvalidatedNativeConnectionIsReplaced() async throws {
         let dead = APIServerClient(service: "com.micropod.tests.unregistered-\(UUID().uuidString)")
-        _ = try? await dead.ping(timeout: .seconds(2))
+        // A failure bound: the invalid-connection reply returns at once.
+        _ = try? await dead.ping(timeout: .seconds(30))
         XCTAssertTrue(dead.isInvalidated, "a send to an unregistered service latches invalidation")
 
         let dependencies = AppDependencies(client: Self.client)

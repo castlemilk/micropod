@@ -46,13 +46,15 @@ final class RuntimeControlSocketTests: XCTestCase {
         let server = AppControlServer(socketPath: socket, runtimeController: { controller })
         server.start()
         defer { server.stop() }
-        try await waitUntil { FileManager.default.fileExists(atPath: socket) }
-        let client = AppControlClient(socketPath: socket, requestTimeout: 2)
+        try await waitUntil { ComponentProbe.observeSocket(socket) == .accepting }
+        let client = AppControlClient(socketPath: socket)
         let initial = try await client.call("runtime.status")
         XCTAssertEqual(initial["phase"] as? String, "idle")
         _ = try await client.call("runtime.install")
+        // Failure bounds: each poll returns as soon as the phase is reached.
         var report: [String: Any] = [:]
-        for _ in 0..<100 {
+        var deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
             report = try await client.call("runtime.status")
             if report["phase"] as? String == "blocked" { break }
             try await Task.sleep(for: .milliseconds(10))
@@ -63,7 +65,8 @@ final class RuntimeControlSocketTests: XCTestCase {
         XCTAssertNil(try ManagedRuntimeLocation.selection(at: root))
         XCTAssertFalse(RuntimeAdmission(root: root.appendingPathComponent("admission")).isClosed)
         _ = try await client.call("runtime.recover")
-        for _ in 0..<100 {
+        deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
             report = try await client.call("runtime.status")
             if report["phase"] as? String == "cancelled" { break }
             try await Task.sleep(for: .milliseconds(10))

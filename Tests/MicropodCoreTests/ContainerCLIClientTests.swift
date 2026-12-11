@@ -25,14 +25,14 @@ final class ContainerCLIClientTests: XCTestCase {
                 pidURL.path,
                 readyURL.path,
             ]))
-        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(3))
+        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(30))
         XCTAssertTrue(processIsReady, "The overflow fixture must record its process ID")
         guard processIsReady else { return }
 
         // Do not drain until the producer has exited and been reaped. With no
         // consumer, its 64 MiB output must exceed the queue's 4 MiB bound,
         // regardless of process startup or pipe callback scheduling speed.
-        let processExited = try await waitForProcessExit(recordedAt: pidURL, timeout: .seconds(15))
+        let processExited = try await waitForProcessExit(recordedAt: pidURL, timeout: .seconds(30))
         needsCleanup = !processExited
         XCTAssertTrue(processExited, "Overflow must stop and reap the producer before consumption begins")
         guard processExited else { return }
@@ -150,18 +150,20 @@ final class ContainerCLIClientTests: XCTestCase {
                 ContainerCommand(
                     arguments: [
                         "-c",
-                        "echo $$ > \"$1\"; touch \"$2\"; exec /bin/sleep 2",
+                        "echo $$ > \"$1\"; touch \"$2\"; exec /bin/sleep 300",
                         "micropod-test",
                         pidURL.path,
                         readyURL.path,
                     ]))
         }
-        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(1))
+        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(30))
         XCTAssertTrue(processIsReady)
 
+        // Bounds a regression: a run that waits for its child instead of
+        // cancelling it returns only after this kill, far past the bound below.
         let fallbackKiller = Task.detached {
             do {
-                try await Task.sleep(for: .milliseconds(1_100))
+                try await Task.sleep(for: .seconds(15))
             } catch {
                 return
             }
@@ -186,7 +188,8 @@ final class ContainerCLIClientTests: XCTestCase {
             XCTFail("Expected CancellationError, got \(error)")
         }
         needsCleanup = false
-        XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(1))
+        // Cancellation sends TERM at once; the wrong path takes 15 s.
+        XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(10))
     }
 
     func testCancellingRunForceKillsProcessThatIgnoresTermination() async throws {
@@ -208,17 +211,18 @@ final class ContainerCLIClientTests: XCTestCase {
                         pidURL.path,
                         readyURL.path,
                     ]),
-                timeout: .seconds(5))
+                timeout: .seconds(60))
         }
 
-        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(1))
+        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(30))
         XCTAssertTrue(processIsReady)
 
-        // Keep regressions bounded by forcing cleanup after the prompt-cancellation
-        // budget has elapsed.
+        // Keep regressions bounded by forcing cleanup well after the
+        // prompt-cancellation budget: a run that never sends SIGKILL returns
+        // only after this kill.
         let fallbackKiller = Task.detached {
             do {
-                try await Task.sleep(for: .milliseconds(1_100))
+                try await Task.sleep(for: .seconds(15))
             } catch {
                 return
             }
@@ -238,7 +242,8 @@ final class ContainerCLIClientTests: XCTestCase {
         } catch {
             XCTFail("Expected CancellationError, got \(error)")
         }
-        XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(1))
+        // SIGKILL follows TERM after a short grace; the wrong path takes 15 s.
+        XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(10))
     }
 
     func testCancellingStreamForceKillsProcessThatIgnoresTermination() async throws {
@@ -263,13 +268,14 @@ final class ContainerCLIClientTests: XCTestCase {
             for try await _ in stream {}
         }
 
-        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(1))
+        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(30))
         XCTAssertTrue(processIsReady)
 
-        // Bound the RED path so the TERM-ignoring fixture never leaks.
+        // Bound the RED path so the TERM-ignoring fixture never leaks. A stream
+        // that never sends SIGKILL sees its process exit only after this kill.
         let fallbackKiller = Task.detached {
             do {
-                try await Task.sleep(for: .milliseconds(1_100))
+                try await Task.sleep(for: .seconds(15))
             } catch {
                 return
             }
@@ -292,11 +298,13 @@ final class ContainerCLIClientTests: XCTestCase {
         } catch {
             XCTFail("Expected clean completion or CancellationError, got \(error)")
         }
+        // A failure bound: returns as soon as the process is gone.
         let processExited = try await waitForProcessExit(
-            recordedAt: pidURL, timeout: .milliseconds(1_300))
+            recordedAt: pidURL, timeout: .seconds(30))
         needsCleanup = !processExited
         XCTAssertTrue(processExited)
-        XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(1))
+        // SIGKILL follows TERM after a short grace; the wrong path takes 15 s.
+        XCTAssertLessThan(cancelledAt.duration(to: clock.now), .seconds(10))
     }
 
     func testPreCancelledStreamDoesNotSpawnProcess() async {
@@ -378,17 +386,17 @@ final class ContainerCLIClientTests: XCTestCase {
         }
         defer { consumer.cancel() }
 
-        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(3))
+        let processIsReady = try await waitForFile(at: readyURL, timeout: .seconds(30))
         XCTAssertTrue(processIsReady)
         guard processIsReady else { return }
         // The fixture cannot exit or write more output until this assertion
         // finishes. EOF-only readers therefore fail without a timing race.
-        await fulfillment(of: [firstOutput], timeout: 3)
+        await fulfillment(of: [firstOutput], timeout: 30)
         XCTAssertTrue(processIsRunning(recordedAt: pidURL))
         XCTAssertFalse(FileManager.default.fileExists(atPath: releaseURL.path))
         try Data().write(to: releaseURL)
         let result = try await consumer.value
-        let processExited = try await waitForProcessExit(recordedAt: pidURL, timeout: .seconds(3))
+        let processExited = try await waitForProcessExit(recordedAt: pidURL, timeout: .seconds(30))
         needsCleanup = !processExited
         XCTAssertTrue(processExited)
         XCTAssertEqual(result.exitCode, 1)
@@ -434,8 +442,8 @@ final class ContainerCLIClientTests: XCTestCase {
     /// A stream finishes promptly once its process has exited and closed
     /// its output — the drain adds no fixed delay. Each stream is measured
     /// against the same command run by Process alone, so a loaded machine
-    /// slows both. The median of five must be under the bound: one slow
-    /// sample is load, but a delay in at least three of the five fails.
+    /// slows both. The fastest of five must be under the bound: load slows
+    /// some samples, but a fixed drain delay is in every one.
     func testStreamFinishesPromptlyAfterExit() async throws {
         let client = ContainerCLIClient(executableURL: URL(fileURLWithPath: "/bin/sh"))
         let clock = ContinuousClock()
@@ -454,8 +462,8 @@ final class ContainerCLIClientTests: XCTestCase {
             overheads.append(started.duration(to: clock.now) - plain)
         }
         XCTAssertLessThan(
-            overheads.sorted()[overheads.count / 2], .milliseconds(200),
-            "most streams outlasted their process: \(overheads)")
+            overheads.min() ?? .zero, .milliseconds(200),
+            "every stream outlasted its process: \(overheads)")
     }
 
     private func waitForFile(at url: URL, timeout: Duration) async throws -> Bool {

@@ -11,6 +11,9 @@ final class UnixHTTPServer: @unchecked Sendable {
     private var stopped = false
     private var served = 0
     private let reply: Data
+    /// Signalled once the serve thread has closed the socket and unlinked
+    /// its path.
+    private let finished = DispatchSemaphore(value: 0)
 
     init(path: String, contentType: String = "text/plain", body: Data = Data("OK".utf8)) throws {
         self.path = path
@@ -36,13 +39,21 @@ final class UnixHTTPServer: @unchecked Sendable {
         Thread.detachNewThread { [self] in serve() }
     }
 
-    func stop() { lock.withLock { stopped = true } }
+    /// Stops serving and returns once the socket is closed and its path
+    /// unlinked, so a server started next on the same path keeps its
+    /// socket. A failure bound: returns as soon as the serve thread ends.
+    func stop() {
+        lock.withLock { stopped = true }
+        _ = finished.wait(timeout: .now() + 30)
+        finished.signal()
+    }
     var requests: Int { lock.withLock { served } }
 
     private func serve() {
         defer {
             close(fd)
             unlink(path)
+            finished.signal()
         }
         while !lock.withLock({ stopped }) {
             var poll = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)

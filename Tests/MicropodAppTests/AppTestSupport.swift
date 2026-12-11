@@ -11,7 +11,9 @@ enum AppTestCLI {
         let traceURL: URL
     }
 
-    static func makeMock(listDelaySeconds: Double? = nil) throws -> Fixture {
+    /// `failingExec` makes every `exec` fail after it is traced, so a
+    /// readiness probe never succeeds.
+    static func makeMock(listDelaySeconds: Double? = nil, failingExec: Bool = false) throws -> Fixture {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("micropod-app-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -30,11 +32,12 @@ enum AppTestCLI {
             listDelaySeconds.map {
                 "if [ \"${1:-}\" = \"list\" ]; then sleep \($0); fi\n"
             } ?? ""
+        let execFailure = failingExec ? "if [ \"${1:-}\" = \"exec\" ]; then exit 1; fi\n" : ""
         let contents = """
             #!/bin/bash
             export MICROPOD_MOCK_STATE_DIR="\(directory.path)"
             printf '%s\n' "$*" >> "\(traceURL.path)"
-            \(listDelay)"\(script.path)" "$@"
+            \(execFailure)\(listDelay)"\(script.path)" "$@"
             result=$?
             printf 'completed %s\n' "$*" >> "\(traceURL.path)"
             exit "$result"
@@ -66,9 +69,11 @@ func makeRunningStore(client: ContainerCLIClient) -> AppStore {
     return store
 }
 
+/// A failure bound: returns as soon as `condition` holds. The default is long
+/// because a loaded machine can take seconds to run what a test waits for.
 @MainActor
 func waitUntil(
-    timeout: Duration = .seconds(3),
+    timeout: Duration = .seconds(30),
     pollInterval: Duration = .milliseconds(10),
     _ condition: @MainActor () -> Bool
 ) async throws {

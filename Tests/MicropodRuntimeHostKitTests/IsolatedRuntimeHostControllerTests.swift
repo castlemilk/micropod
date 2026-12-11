@@ -120,7 +120,9 @@ private actor HostDriverFixture: IsolatedRuntimeHostDriving {
 @MainActor
 final class IsolatedRuntimeHostControllerTests: XCTestCase {
     private func terminal(_ controller: IsolatedRuntimeHostController) async throws -> IsolatedRuntimeStatus {
-        for _ in 0..<100 {
+        // A failure bound: returns as soon as the operation settles.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while ContinuousClock.now < deadline {
             let state = try await controller.submit(.init(action: .status), ownerUID: 501)
             if state.isTerminal { return state }
             try await Task.sleep(for: .milliseconds(5))
@@ -356,7 +358,8 @@ final class IsolatedRuntimeHostControllerTests: XCTestCase {
         let controller = IsolatedRuntimeHostController(
             driver: driver, journal: root.appendingPathComponent("operation.json"),
             admissionRoot: root.appendingPathComponent("admission"),
-            registration: { .init(identity: $0, hostID: "host-a") }, drainTimeout: .milliseconds(50))
+            // Long enough for a second drain (one every 500 ms) under load.
+            registration: { .init(identity: $0, hostID: "host-a") }, drainTimeout: .seconds(2))
         _ = try await controller.submit(.init(action: .install), ownerUID: 501)
         _ = try await terminal(controller)
         _ = try await controller.submit(.init(action: .start), ownerUID: 501)

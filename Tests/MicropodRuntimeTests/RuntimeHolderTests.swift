@@ -12,10 +12,12 @@ import XCTest
 /// tests can tell which instance is current.
 final class RuntimeHolderTests: XCTestCase {
 
-    private static let interval: Duration = .milliseconds(300)
+    /// Long enough that two back-to-back refreshes on a busy rig still fall
+    /// inside one interval.
+    private static let interval: Duration = .seconds(2)
     /// Comfortably past `interval` — `Task.sleep` and the holder share the
     /// continuous clock, so this is always "after the interval".
-    private static let pastInterval: Duration = .milliseconds(350)
+    private static let pastInterval: Duration = .milliseconds(2100)
 
     func testRefreshWithinTheIntervalIsANoOp() async throws {
         let resolver = ScriptedResolver([.native])
@@ -102,7 +104,8 @@ final class RuntimeHolderTests: XCTestCase {
     /// whatever the resolver finds — here the CLI, while the runtime is down.
     func testInvalidatedNativeConnectionIsReResolved() async throws {
         let api = APIServerClient(service: "com.micropod.tests.absent.\(UUID().uuidString)")
-        _ = try? await api.ping(timeout: .seconds(5))
+        // A failure bound: an unregistered service fails at once.
+        _ = try? await api.ping(timeout: .seconds(60))
         XCTAssertTrue(api.isInvalidated, "an unregistered mach service invalidates the connection")
 
         let resolver = ScriptedResolver([.cli])

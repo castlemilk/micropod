@@ -63,6 +63,7 @@ final class FakeLocalAPI: @unchecked Sendable {
     private var seen: [Request] = []
     private var stopped = false
     private var accepted = 0
+    private var closed = 0
     private var responder: @Sendable (Request) -> Reply = { _ in .unary(Data()) }
 
     /// Answers each request with `responder` from now on.
@@ -124,6 +125,8 @@ final class FakeLocalAPI: @unchecked Sendable {
     var requests: [Request] { lock.withLock { seen } }
     /// Connections accepted so far.
     var connections: Int { lock.withLock { accepted } }
+    /// Connections this side has closed so far.
+    var closedConnections: Int { lock.withLock { closed } }
 
     func stop() {
         lock.withLock { stopped = true }
@@ -148,6 +151,7 @@ final class FakeLocalAPI: @unchecked Sendable {
             Thread.detachNewThread { [self] in
                 serveConnection(client, id: id)
                 Darwin.close(client)
+                lock.withLock { closed += 1 }
             }
         }
     }

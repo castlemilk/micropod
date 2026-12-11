@@ -201,7 +201,8 @@ final class RigUpgradeEngineTests: XCTestCase {
                 // app stop suspended until two further calls return unavailable.
                 let callsAtStop = drain.drains.get()
                 let clock = ContinuousClock()
-                let deadline = clock.now.advanced(by: .seconds(3))
+                // A failure bound: returns as soon as two more calls land.
+                let deadline = clock.now.advanced(by: .seconds(30))
                 while drain.drains.get() < callsAtStop + 2 {
                     guard clock.now < deadline else {
                         throw MicropodError.message("drain heartbeat did not repeat while the app was stopping")

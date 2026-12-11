@@ -77,9 +77,10 @@ final class H2Client: @unchecked Sendable {
 
     /// One request. `authority`: nil leaves it out. `body`: one DATA frame
     /// ending the stream (none, and the HEADERS end it, when nil).
+    /// `timeout`: a failure bound; the answer returns as soon as it ends.
     func request(
         method: String = "GET", path: String, authority: String? = "localhost", scheme: String = "http",
-        headers extra: [(String, String)] = [], body: Data? = nil, timeout: TimeAmount = .seconds(10),
+        headers extra: [(String, String)] = [], body: Data? = nil, timeout: TimeAmount = .seconds(30),
         onStream: (@Sendable (any Channel) -> Void)? = nil
     ) async throws -> H2Response {
         var headers = HPACKHeaders()
@@ -119,7 +120,7 @@ final class H2Client: @unchecked Sendable {
     /// A gRPC unary or server-streaming call with one message.
     func grpc(
         _ path: String, _ message: Data, contentType: String = "application/grpc", authority: String = "localhost",
-        extra: [(String, String)] = [], timeout: TimeAmount = .seconds(10)
+        extra: [(String, String)] = [], timeout: TimeAmount = .seconds(30)
     ) async throws -> H2Response {
         try await request(
             method: "POST", path: path, authority: authority,
@@ -193,14 +194,35 @@ final class H2Raw: @unchecked Sendable {
     }
 
     /// The preface, SETTINGS (`settings`: id and value pairs) and the ACK
-    /// of the server's SETTINGS, so its limits apply at once.
-    func start(settings: [(UInt16, UInt32)] = []) throws {
+    /// of the server's SETTINGS, so its limits apply at once. `first`:
+    /// frames sent in the same write, so a server with a short first-stream
+    /// or idle deadline has them however long this thread is held.
+    func start(settings: [(UInt16, UInt32)] = [], then first: Data = Data()) throws {
         var payload = Data()
         for (id, value) in settings {
             payload.append(contentsOf: withUnsafeBytes(of: id.bigEndian) { Array($0) })
             payload.append(contentsOf: withUnsafeBytes(of: value.bigEndian) { Array($0) })
         }
-        try wire.send(HTTP2Preface.bytes + Self.frame(type: 0x4, payload) + Self.frame(type: 0x4, flags: 0x1))
+        try wire.send(
+            HTTP2Preface.bytes + Self.frame(type: 0x4, payload) + Self.frame(type: 0x4, flags: 0x1) + first)
+    }
+
+    /// Reads until the server's SETTINGS and its ACK of ours came: its
+    /// limits are in force and it has read ours (and the ACK sent with
+    /// them). Other frames before them are skipped. A failure bound: it
+    /// returns as soon as both came.
+    func awaitSettings(timeout: TimeInterval = 30) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        var settings = false
+        var acknowledged = false
+        while !(settings && acknowledged) {
+            let head = try wire.read(9, timeout: max(0.01, deadline.timeIntervalSinceNow))
+            let start = head.startIndex
+            let length = Int(head[start]) << 16 | Int(head[start + 1]) << 8 | Int(head[start + 2])
+            if length > 0 { _ = try wire.read(length, timeout: max(0.01, deadline.timeIntervalSinceNow)) }
+            guard head[start + 3] == 0x4 else { continue }
+            if head[start + 4] & 0x1 == 0 { settings = true } else { acknowledged = true }
+        }
     }
 
     func data(stream: UInt32, _ bytes: Data, endStream: Bool = false) throws {
@@ -219,8 +241,13 @@ final class H2Raw: @unchecked Sendable {
         [(":method", method), (":scheme", "http"), (":path", path), (":authority", authority)]
     }
 
+    /// A HEADERS frame (END_HEADERS) of `fields`, for `start(then:)`.
+    func headersFrame(stream: UInt32, _ fields: [(String, String)], endStream: Bool = true) -> Data {
+        Self.frame(type: 0x1, flags: 0x4 | (endStream ? 0x1 : 0), stream: stream, block(fields))
+    }
+
     func headers(stream: UInt32, _ fields: [(String, String)], endStream: Bool = true) throws {
-        try wire.send(Self.frame(type: 0x1, flags: 0x4 | (endStream ? 0x1 : 0), stream: stream, block(fields)))
+        try wire.send(headersFrame(stream: stream, fields, endStream: endStream))
     }
 
     func reset(stream: UInt32, code: UInt32 = 0x8) throws {
@@ -229,7 +256,9 @@ final class H2Raw: @unchecked Sendable {
 
     /// Frames until the server closes (or `timeout`): their types, and
     /// GOAWAY's error code when one came, and each RST_STREAM's stream and code.
-    func drain(timeout: TimeInterval = 5, until: ((UInt8, UInt32) -> Bool)? = nil) -> (
+    /// `timeout`: a failure bound; it returns at the close, or at the frame
+    /// `until` accepts. A check that the server stays silent passes its own.
+    func drain(timeout: TimeInterval = 30, until: ((UInt8, UInt32) -> Bool)? = nil) -> (
         types: [UInt8], goAway: UInt32?, closed: Bool, resets: [(stream: UInt32, code: UInt32)]
     ) {
         var types: [UInt8] = []
@@ -279,4 +308,14 @@ func offPool<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async thro
     try await withCheckedThrowingContinuation { done in
         DispatchQueue.global().async { done.resume(with: Result { try body() }) }
     }
+}
+
+/// Polls `condition` every 20 ms until it holds. A failure bound: it
+/// returns as soon as the condition holds, or after `timeout` for the
+/// caller's assertion to report.
+func eventually(
+    timeout: TimeInterval = 30, isolation: isolated (any Actor)? = #isolation, _ condition: () -> Bool
+) async throws {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
 }

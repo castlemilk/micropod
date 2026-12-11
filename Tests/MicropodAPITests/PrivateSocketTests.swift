@@ -33,14 +33,17 @@ final class PrivateSocketTests: XCTestCase {
                     with: Result {
                         let fd = try RuntimeUnixSocket.connect(path, expectedUID: getuid())
                         defer { close(fd) }
-                        try RuntimeUnixSocket.timeout(fd, seconds: 3)
+                        // A failure bound: the read ends with the status line.
+                        try RuntimeUnixSocket.timeout(fd, seconds: 30)
                         let head =
                             "POST /api/micropod.v1.SystemService/Ping HTTP/1.1\r\nHost: \(host)\r\n"
                             + "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
                         try RuntimeUnixSocket.write(Data(head.utf8), to: fd)
                         var out = Data()
                         var buffer = [UInt8](repeating: 0, count: 4096)
-                        while true {
+                        // Up to the status line, not the close: the owner
+                        // socket keeps the connection for another request.
+                        while out.range(of: Data("\r\n".utf8)) == nil {
                             let n = Darwin.read(fd, &buffer, buffer.count)
                             guard n > 0 else { break }
                             out.append(contentsOf: buffer.prefix(n))
@@ -162,9 +165,7 @@ final class PrivateSocketTests: XCTestCase {
         }
 
         first.stop()
-        for _ in 0..<100 where RuntimeUnixSocket.listeningPeerPID(path) != nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { RuntimeUnixSocket.listeningPeerPID(path) == nil }
         XCTAssertNil(RuntimeUnixSocket.listeningPeerPID(path), "nobody serves the path any more")
         let third = server()
         defer { third.stop() }

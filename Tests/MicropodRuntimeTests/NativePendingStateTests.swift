@@ -67,7 +67,7 @@ final class NativePendingStateTests: XCTestCase {
     func testKnownExitWinsOverPendingSnapshot() async throws {
         let exits = ExitCodeRegistry()
         await exits.track(id: "job") { 7 }
-        _ = await exits.await(id: "job", timeout: .seconds(2))
+        _ = await exits.await(id: "job", timeout: .seconds(60))
         let outcome = try await ContainerExitWait.wait(id: "job", timeout: .zero, exitCodes: exits) { _, _ in "starting"
         }
         XCTAssertEqual(outcome, .init(exited: true, known: true, exitCode: 7, state: "starting"))

@@ -14,8 +14,9 @@ final class SharedFSDaemonTests: XCTestCase {
         weak var released = daemon
         _ = try await daemon?.mount(src: source, readonly: false)
         daemon = nil
-        for _ in 0..<100 {
-            if released == nil { break }
+        // A failure bound: returns as soon as the daemon is released.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while released != nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertNil(released, "Background maintenance must not keep a discarded daemon and its watchers alive")

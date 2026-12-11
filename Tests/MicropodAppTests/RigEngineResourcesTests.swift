@@ -285,7 +285,7 @@ final class RigEngineResourcesTests: XCTestCase {
         XCTAssertFalse(RigMonitor.Source.sizing.needsEngine)
         XCTAssertNil(RigMonitor.Source.sizing.cadence.hidden)
         _ = await monitor.pass()
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while monitor.sizing.value == nil, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }

@@ -16,8 +16,8 @@ final class UpdateControlSocketTests: XCTestCase {
         let server = AppControlServer(socketPath: socket, updateController: { controller })
         server.start()
         defer { server.stop() }
-        try await waitUntil { FileManager.default.fileExists(atPath: socket) }
-        let client = AppControlClient(socketPath: socket, requestTimeout: 2)
+        try await waitUntil { ComponentProbe.observeSocket(socket) == .accepting }
+        let client = AppControlClient(socketPath: socket)
         let report = try await client.call(
             "update.configure", params: ["automaticInstallation": false, "idleSeconds": 12])
         XCTAssertEqual(report["automaticInstallation"] as? Bool, false)
@@ -52,8 +52,8 @@ final class UpdateControlSocketTests: XCTestCase {
         let server = AppControlServer(socketPath: socket, updateController: { controller })
         server.start()
         defer { server.stop() }
-        try await waitUntil { FileManager.default.fileExists(atPath: socket) }
-        let client = AppControlClient(socketPath: socket, requestTimeout: 2)
+        try await waitUntil { ComponentProbe.observeSocket(socket) == .accepting }
+        let client = AppControlClient(socketPath: socket)
         let report = try await client.updateStatus()
         XCTAssertEqual(report["state"] as? String, "readyToInstall")
         XCTAssertEqual(report["restartGuard"] as? String, "unavailable")

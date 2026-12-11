@@ -148,7 +148,8 @@ final class HVFHostReachTests: XCTestCase {
                 readiness: { _ in launcher.currentIsReady }, osDiskFlushSupport: { _ in .supported },
                 log: { log.append($0) }, pid: 4242)
             let run = Task { try await supervisor.run() }
-            let deadline = ContinuousClock.now + .seconds(5)
+            // A failure bound: the fake VMM is ready at once.
+            let deadline = ContinuousClock.now + .seconds(60)
             while (try? HVFMachineState.load(from: layout.state))?.phase != .running {
                 guard ContinuousClock.now < deadline else { return XCTFail("the machine never became ready") }
                 try await Task.sleep(for: .milliseconds(5))

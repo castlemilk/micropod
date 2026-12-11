@@ -39,7 +39,7 @@ final class ShimRequestFramingTests: XCTestCase {
         raw.append(body)
         raw.append(Data("GET /_ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".utf8))
         try client.writeRaw(raw)
-        let response = try client.readUntilClose(timeout: 10)
+        let response = try client.readUntilClose()
         XCTAssertEqual(statuses(response).count, 2, String(decoding: response, as: UTF8.self))
         XCTAssertTrue(statuses(response).allSatisfy { $0.hasPrefix("HTTP/1.1 200") }, "\(statuses(response))")
         XCTAssertTrue(String(decoding: response, as: UTF8.self).hasSuffix("OK"))
@@ -66,7 +66,7 @@ final class ShimRequestFramingTests: XCTestCase {
             try client.writeRaw(Data(wire[offset..<min(offset + 97, wire.count)]))
             usleep(2000)
         }
-        let response = try client.readUntilClose(timeout: 10)
+        let response = try client.readUntilClose()
         XCTAssertEqual(statuses(response).first?.hasPrefix("HTTP/1.1 200"), true, "\(statuses(response))")
     }
 
@@ -84,7 +84,7 @@ final class ShimRequestFramingTests: XCTestCase {
         try client.writeRaw(Data("X-Trailer: v\r\n".utf8))
         usleep(100_000)
         try client.writeRaw(Data("\r\n".utf8))
-        let response = try client.readUntilClose(timeout: 10)
+        let response = try client.readUntilClose()
         XCTAssertEqual(statuses(response).first?.hasPrefix("HTTP/1.1 200"), true, "\(statuses(response))")
     }
 
@@ -93,7 +93,7 @@ final class ShimRequestFramingTests: XCTestCase {
         defer { client.close() }
         try client.writeRaw(
             Data("POST /build/prune HTTP/1.1\r\nHost: localhost\r\nContent-Length: nope\r\n\r\n".utf8))
-        let response = try client.readUntilClose(timeout: 10)
+        let response = try client.readUntilClose()
         XCTAssertEqual(statuses(response).first, "HTTP/1.1 400 Bad Request")
     }
 
@@ -104,7 +104,7 @@ final class ShimRequestFramingTests: XCTestCase {
             Data(
                 "POST /build/prune HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXY\r\n0\r\n\r\n"
                     .utf8))
-        let response = try client.readUntilClose(timeout: 10)
+        let response = try client.readUntilClose()
         XCTAssertEqual(statuses(response).first, "HTTP/1.1 400 Bad Request")
     }
 
@@ -115,7 +115,7 @@ final class ShimRequestFramingTests: XCTestCase {
         raw.append(Data(repeating: UInt8(ascii: "a"), count: 1024 * 1024 + 16))
         // The server may refuse (and close) before every byte is written.
         try? client.writeRaw(raw)
-        let response = try client.readUntilClose(timeout: 10)
+        let response = try client.readUntilClose()
         XCTAssertEqual(statuses(response).first, "HTTP/1.1 431 Request Header Fields Too Large")
     }
 
@@ -129,8 +129,9 @@ final class ShimRequestFramingTests: XCTestCase {
         try client.writeRaw(
             Data("POST /build/prune HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\nabc".utf8))
         let started = Date()
-        let response = try client.readUntilClose(timeout: 10)
+        let response = try client.readUntilClose()
         XCTAssertEqual(statuses(response).first, "HTTP/1.1 408 Request Timeout")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        // The 300 ms idle timeout answered, not the 60 s default.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 30)
     }
 }

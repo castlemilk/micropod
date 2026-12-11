@@ -54,8 +54,9 @@ final class SharedReadsTests: XCTestCase {
     }
 
     /// Polls `condition` (the reads hop through unstructured tasks).
+    /// `timeout` is a failure bound only.
     private func eventually(
-        _ what: String, timeout: Duration = .seconds(5), _ condition: () async -> Bool
+        _ what: String, timeout: Duration = .seconds(60), _ condition: () async -> Bool
     ) async throws {
         let deadline = ContinuousClock.now + timeout
         while !(await condition()) {

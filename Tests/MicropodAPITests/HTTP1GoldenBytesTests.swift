@@ -432,8 +432,9 @@ final class GoldenWire: @unchecked Sendable {
         return false
     }
 
-    /// Exactly `count` bytes.
-    func read(_ count: Int, timeout: TimeInterval = 5) throws -> Data {
+    /// Exactly `count` bytes. `timeout`: a failure bound; it returns as
+    /// soon as they came (`silent(for:)` checks that nothing comes).
+    func read(_ count: Int, timeout: TimeInterval = 30) throws -> Data {
         let deadline = Date().addingTimeInterval(timeout)
         while buffer.count < count {
             guard fill(until: deadline) == true else {
@@ -446,8 +447,8 @@ final class GoldenWire: @unchecked Sendable {
         return Data(taken)
     }
 
-    /// Everything up to the server's close.
-    func readToEOF(timeout: TimeInterval = 5) throws -> Data {
+    /// Everything up to the server's close (`timeout`: a failure bound).
+    func readToEOF(timeout: TimeInterval = 30) throws -> Data {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
             switch fill(until: deadline) {

@@ -110,17 +110,19 @@ final class NativeStatsSamplerTests: XCTestCase {
     func testBoundedAbandonsSlowGuest() async {
         let start = ContinuousClock.now
         let value: UInt64? = await NativeStatsSampler.bounded(.milliseconds(100)) {
-            try await Task.sleep(for: .seconds(30))
+            try await Task.sleep(for: .seconds(60))
             return 7
         }
         XCTAssertNil(value)
-        XCTAssertLessThan(start.duration(to: .now), .seconds(5))
+        // Far below the 60 s the guest would take.
+        XCTAssertLessThan(start.duration(to: .now), .seconds(30))
     }
 
     func testBoundedReturnsPromptValueAndSwallowsErrors() async {
-        let ok: UInt64? = await NativeStatsSampler.bounded(.seconds(5)) { 4 }
+        // Failure bounds: both bodies return at once.
+        let ok: UInt64? = await NativeStatsSampler.bounded(.seconds(60)) { 4 }
         XCTAssertEqual(ok, 4)
-        let failed: UInt64? = await NativeStatsSampler.bounded(.seconds(5)) {
+        let failed: UInt64? = await NativeStatsSampler.bounded(.seconds(60)) {
             throw MicropodError.message("guest gone")
         }
         XCTAssertNil(failed)

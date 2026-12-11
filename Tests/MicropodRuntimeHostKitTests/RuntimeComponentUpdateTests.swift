@@ -459,7 +459,8 @@ final class RuntimeComponentUpdateTests: XCTestCase {
         XCTAssertThrowsError(try plan(updater)) {
             XCTAssertTrue("\($0.localizedDescription)".contains("not a sealed"), "\($0)")
         }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        // Opening the FIFO would block forever; the bound only absorbs load.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 30)
     }
 
     // M1: the helper's compiled-in release decides, not a plist in the
@@ -605,7 +606,8 @@ final class RuntimeComponentUpdateTests: XCTestCase {
         XCTAssertThrowsError(try RuntimeNonblockingFile.read(plist, limit: 1024))
         XCTAssertThrowsError(try ManagedRuntimeInstaller.sha256(plist))
         XCTAssertThrowsError(try RuntimeDurableFile.read(plist, maximumBytes: 1024))
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        // Opening the FIFO would block forever; the bound only absorbs load.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 30)
         _ = updater
     }
 

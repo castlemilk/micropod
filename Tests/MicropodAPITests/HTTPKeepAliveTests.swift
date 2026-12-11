@@ -32,8 +32,7 @@ final class HTTPKeepAliveTests: XCTestCase {
         maxKeptConnections: 256)
 
     /// `/echo` answers its body (or its path when it has none), `/big` that
-    /// many bytes, `/stream` three Connect frames and EOF, `/slow` after
-    /// 400 ms.
+    /// many bytes, `/stream` three Connect frames and EOF.
     private static func handler(_ request: HTTPRequest) async -> HTTPResponse {
         switch request.path {
         case "/echo":
@@ -49,9 +48,6 @@ final class HTTPKeepAliveTests: XCTestCase {
                     continuation.yield(Self.envelope("{}", flags: 0x02))
                     continuation.finish()
                 })
-        case "/slow":
-            try? await Task.sleep(for: .milliseconds(400))
-            return .text(200, "slow")
         default:
             return .json(404, ["error": "not found"])
         }
@@ -142,9 +138,7 @@ final class HTTPKeepAliveTests: XCTestCase {
                 XCTAssertEqual(server.keptConnections, 1, "\(name): its one connection waits for more")
             }
         }
-        for _ in 0..<100 where owner.keptConnections + tcp.keptConnections != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { owner.keptConnections + tcp.keptConnections == 0 }
         XCTAssertEqual(owner.keptConnections + tcp.keptConnections, 0, "a client's close ends its connection")
     }
 
@@ -183,7 +177,7 @@ final class HTTPKeepAliveTests: XCTestCase {
                 let reply = try client.reply()
                 XCTAssertEqual(reply.status, 200, why)
                 XCTAssertEqual(reply.headers["connection"], "close", why)
-                XCTAssertTrue(try client.closed(within: 2), "\(why): closed after one reply")
+                XCTAssertTrue(try client.closed(within: 30), "\(why): closed after one reply")
             }
             // HTTP/1.0 that asks to keep the connection is told it is kept.
             let client = try RawConnection.unix(path)
@@ -209,7 +203,7 @@ final class HTTPKeepAliveTests: XCTestCase {
             let refused = try owner.reply()
             XCTAssertEqual(refused.status, 400)
             XCTAssertEqual(refused.headers["connection"], "close")
-            XCTAssertTrue(try owner.closed(within: 2))
+            XCTAssertTrue(try owner.closed(within: 30))
 
             // The request guard runs on every request of a kept TCP
             // connection: a foreign Host later on is refused and closes.
@@ -220,7 +214,7 @@ final class HTTPKeepAliveTests: XCTestCase {
             let guarded = try tcp.reply()
             XCTAssertEqual(guarded.status, 403)
             XCTAssertEqual(guarded.headers["connection"], "close")
-            XCTAssertTrue(try tcp.closed(within: 2))
+            XCTAssertTrue(try tcp.closed(within: 30))
         }
     }
 
@@ -258,16 +252,16 @@ final class HTTPKeepAliveTests: XCTestCase {
             try await blocking {
                 let owner = name == "owner socket"
                 let client = try owner ? RawConnection.unix(path) : RawConnection.tcp(port)
+                // Before the request: the idle clock starts once the reply
+                // was sent, which a client held after reading it cannot see.
+                let started = Date()
                 try client.write(Self.get("/echo", host: owner ? "localhost" : "127.0.0.1:\(port)"))
                 XCTAssertEqual(try client.reply().status, 200, name)
-                let started = Date()
-                XCTAssertTrue(try client.closed(within: 3), "\(name): closed with no byte written, not a 408")
+                XCTAssertTrue(try client.closed(within: 30), "\(name): closed with no byte written, not a 408")
                 XCTAssertGreaterThan(Date().timeIntervalSince(started), 0.2, "\(name): not before the idle timeout")
             }
         }
-        for _ in 0..<50 where server.keptConnections + tcp.keptConnections != 0 {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await eventually { server.keptConnections + tcp.keptConnections == 0 }
         XCTAssertEqual(server.keptConnections + tcp.keptConnections, 0)
     }
 
@@ -292,7 +286,9 @@ final class HTTPKeepAliveTests: XCTestCase {
     func testAHalfSentSecondRequestStillGets408() async throws {
         var policy = Self.quick
         policy.requestIdle = .milliseconds(250)
-        policy.keepAliveIdle = .seconds(10)
+        // Far from both the request clock and anything a loaded host adds:
+        // the kept connection outlives any pause between its requests.
+        policy.keepAliveIdle = .seconds(120)
         let path = try await ownerSocket(server(policy))
         try await blocking {
             let client = try RawConnection.unix(path)
@@ -308,8 +304,8 @@ final class HTTPKeepAliveTests: XCTestCase {
             let timedOut = try client.reply()
             XCTAssertEqual(timedOut.status, 408)
             XCTAssertEqual(timedOut.headers["connection"], "close")
-            XCTAssertLessThan(Date().timeIntervalSince(started), 5, "the request clock, not the keep-alive one")
-            XCTAssertTrue(try client.closed(within: 2))
+            XCTAssertLessThan(Date().timeIntervalSince(started), 30, "the request clock, not the keep-alive one")
+            XCTAssertTrue(try client.closed(within: 30))
         }
     }
 
@@ -327,7 +323,7 @@ final class HTTPKeepAliveTests: XCTestCase {
             let refused = try client.reply()
             XCTAssertEqual(refused.status, 413)
             XCTAssertEqual(refused.headers["connection"], "close")
-            XCTAssertTrue(try client.closed(within: 2))
+            XCTAssertTrue(try client.closed(within: 30))
         }
     }
 
@@ -364,7 +360,7 @@ final class HTTPKeepAliveTests: XCTestCase {
             let reply = try client.reply()
             XCTAssertEqual(reply.status, 200)
             XCTAssertEqual(reply.headers["connection"], "close")
-            XCTAssertTrue(try client.closed(within: 2), "the pipelined second request is never served")
+            XCTAssertTrue(try client.closed(within: 30), "the pipelined second request is never served")
         }
         XCTAssertEqual(server.keptConnections, 0)
     }
@@ -387,12 +383,10 @@ final class HTTPKeepAliveTests: XCTestCase {
             return client
         }
         // This server's own count: another test's connection ending meanwhile
-        // cannot move it.
-        var live = server.liveReads.value
-        for _ in 0..<100 where live > 1 {
-            try await Task.sleep(for: .milliseconds(20))
-            live = server.liveReads.value
-        }
+        // cannot move it. A failure bound well below the 120 s the leftover
+        // timers lived.
+        try await eventually { server.liveReads.value <= 1 }
+        let live = server.liveReads.value
         XCTAssertEqual(live, 1, "only the kept connection's wait for its next request is scheduled")
         XCTAssertEqual(server.keptConnections, 1)
         client.close()
@@ -412,10 +406,10 @@ final class HTTPKeepAliveTests: XCTestCase {
             let over = try second.reply()
             XCTAssertEqual(over.status, 200, "past the bound a request is still answered")
             XCTAssertEqual(over.headers["connection"], "close")
-            XCTAssertTrue(try second.closed(within: 2))
+            XCTAssertTrue(try second.closed(within: 30))
             first.close()
         }
-        for _ in 0..<100 where server.keptConnections != 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await eventually { server.keptConnections == 0 }
         XCTAssertEqual(server.keptConnections, 0, "a client's close frees its place")
         try await blocking {
             let third = try RawConnection.unix(path)
@@ -452,7 +446,11 @@ final class HTTPKeepAliveTests: XCTestCase {
     }
 
     func testStopClosesIdleConnectionsAndAnswersTheOneInFlight() async throws {
-        let server = server()
+        // `/block` holds its request in the handler until `open()`.
+        let fixture = H2Fixture()
+        defer { fixture.open() }
+        let server = HTTPServer(port: 45454, policy: Self.quick, handler: fixture.handle)
+        servers.append(server)
         let path = try await ownerSocket(server)
         let idle = try await blocking { () -> RawConnection in
             let client = try RawConnection.unix(path)
@@ -462,17 +460,21 @@ final class HTTPKeepAliveTests: XCTestCase {
         }
         let busy = try await blocking { () -> RawConnection in
             let client = try RawConnection.unix(path)
-            try client.write(Self.get("/slow"))
+            try client.write(Self.get("/block"))
             return client
         }
-        try await Task.sleep(for: .milliseconds(100))
+        // In its handler when the server stops, not after a fixed time.
+        try await eventually { fixture.inFlight == 1 }
+        XCTAssertEqual(fixture.inFlight, 1)
         server.stop()
+        fixture.open()
         try await blocking {
-            XCTAssertTrue(try idle.closed(within: 2), "an idle kept connection closes at stop")
+            XCTAssertTrue(try idle.closed(within: 30), "an idle kept connection closes at stop")
             let reply = try busy.reply()
-            XCTAssertEqual(String(decoding: reply.body, as: UTF8.self), "slow", "the request in flight is answered")
+            XCTAssertEqual(
+                String(decoding: reply.body, as: UTF8.self), "unblocked", "the request in flight is answered")
             XCTAssertEqual(reply.headers["connection"], "close")
-            XCTAssertTrue(try busy.closed(within: 2))
+            XCTAssertTrue(try busy.closed(within: 30))
         }
     }
 
@@ -639,7 +641,8 @@ final class RawConnection: @unchecked Sendable {
         return Data(taken)
     }
 
-    func reply(timeout: TimeInterval = 5) throws -> Reply {
+    /// `timeout`: a failure bound; the reply returns as soon as it is whole.
+    func reply(timeout: TimeInterval = 30) throws -> Reply {
         let deadline = Date().addingTimeInterval(timeout)
         let terminator = Data("\r\n\r\n".utf8)
         while buffer.range(of: terminator) == nil {

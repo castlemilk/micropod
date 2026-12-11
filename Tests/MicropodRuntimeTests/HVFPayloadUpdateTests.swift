@@ -241,9 +241,11 @@ final class HVFPayloadUpdateTests: XCTestCase {
             XCTAssertEqual(Set(assetDirectories(command.executable, command.arguments)).count, 1)
         }
 
-        // 200 relaunches of one supervisor while the flips continue.
+        // 200 relaunches of one supervisor while the flips continue. The
+        // fake is ready at once, so the readiness bound only has to outlast
+        // a loaded rig: running out of it would relaunch a 202nd time.
         let policy = HVFSupervisorPolicy(
-            readinessTimeout: .seconds(5), readinessInterval: .milliseconds(2), stopTimeout: .milliseconds(100),
+            readinessTimeout: .seconds(300), readinessInterval: .milliseconds(2), stopTimeout: .milliseconds(100),
             backoffBase: .milliseconds(1), backoffMax: .milliseconds(1), rapidFailureWindow: .seconds(30),
             maxRapidFailures: 1000, lockWait: .milliseconds(20))
         let launcher = FakeLauncher(Array(repeating: .crashImmediately(code: 3), count: 200) + [.healthy])
@@ -251,7 +253,9 @@ final class HVFPayloadUpdateTests: XCTestCase {
             layout: layout, config: HVFMachineConfig(), policy: policy, launcher: launcher, inspector: FakeInspector(),
             readiness: { _ in launcher.currentIsReady }, log: { _ in }, pid: 4242)
         let run = Task { try await supervisor.run() }
-        try await waitFor("201 launches", timeout: .seconds(60)) {
+        // A loaded rig took over 60 s for these, with the flipper spinning
+        // beside them; the wait ends as soon as the 201st is up.
+        try await waitFor("201 launches", timeout: .seconds(600)) {
             launcher.launchCount == 201 && (try? HVFMachineState.load(from: layout.state))?.phase == .running
         }
         flipping.value = false
@@ -533,7 +537,8 @@ final class HVFPayloadUpdateTests: XCTestCase {
             default: return (404, Data())
             }
         }
-        let drain = HVFGuestWorkloadDrain(client: HVFMachineClient(layout: layout), timeout: .seconds(2))
+        // A failure bound: the fake answers at once.
+        let drain = HVFGuestWorkloadDrain(client: HVFMachineClient(layout: layout), timeout: .seconds(30))
         let workloads = try await drain.activeWorkloads()
         // Image work and builds run with no container to show for them: a
         // restart would cut them off all the same.
@@ -563,7 +568,8 @@ final class HVFPayloadUpdateTests: XCTestCase {
             default: return (404, Data())
             }
         }
-        let probe = HVFGuestHealthProbe(client: HVFMachineClient(layout: layout), timeout: .seconds(2))
+        // A failure bound: the fake answers at once.
+        let probe = HVFGuestHealthProbe(client: HVFMachineClient(layout: layout), timeout: .seconds(30))
         let healthy = await probe.failure()
         XCTAssertNil(healthy)
         XCTAssertEqual(server?.requests.filter { $0.path == "/micropod/caches" }.first?.query["stats"], "0")
@@ -588,7 +594,8 @@ final class HVFPayloadUpdateTests: XCTestCase {
             default: return (404, Data())
             }
         }
-        let probe = HVFGuestHealthProbe(client: HVFMachineClient(layout: layout), timeout: .seconds(2))
+        // A failure bound: the fake answers at once.
+        let probe = HVFGuestHealthProbe(client: HVFMachineClient(layout: layout), timeout: .seconds(30))
         func failure(_ inventory: String) async -> String? {
             reported.value = inventory
             return await probe.failure()
@@ -660,16 +667,21 @@ final class HVFPayloadUpdateTests: XCTestCase {
 
     /// v1 current and known-good while the machine runs `running` (what an
     /// activator that died after its trial boot leaves).
-    private func machineAhead(stopDelay: Duration = .zero) throws -> (FakeUpdateMachine, v1: String, v2: String) {
+    private func machineAhead(holdingStopsUntil release: UpdateFlag? = nil) throws -> (
+        FakeUpdateMachine, v1: String, v2: String
+    ) {
         let v1 = try stage("v1")
         try HVFPayloadStore.atomicSymlink(destination: "versions/\(v1)", at: layout.currentLink)
         try HVFPayloadStore.atomicSymlink(destination: "versions/\(v1)", at: layout.knownGoodLink)
         let v2 = try stage("v2")
-        return (FakeUpdateMachine(layout: layout, runningOn: dir(v2), stopDelay: stopDelay), v1, v2)
+        return (FakeUpdateMachine(layout: layout, runningOn: dir(v2), stopGate: release), v1, v2)
     }
 
+    /// The first rollback's stop is held open until the second has been
+    /// turned away, so the two overlap however the rig schedules them.
     func testTwoConcurrentRollbacksRunOneRestartAndTheOtherIsBusy() async throws {
-        let (machine, v1, _) = try machineAhead(stopDelay: .seconds(1))
+        let release = UpdateFlag(false)
+        let (machine, v1, _) = try machineAhead(holdingStopsUntil: release)
         let env = environment(machine)
         let layout = self.layout
         let first = Task { () -> Result<HVFActivationResult, any Error> in
@@ -677,13 +689,15 @@ final class HVFPayloadUpdateTests: XCTestCase {
                 return .failure(error)
             }
         }
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitFor("the first rollback to stop the machine") { machine.stopsBegun == 1 }
         let second = Task { () -> Result<HVFActivationResult, any Error> in
             do { return .success(try await HVFPayloadStore.rollback(layout: layout, environment: env)) } catch {
                 return .failure(error)
             }
         }
-        let results = [await first.value, await second.value]
+        let turnedAway = await second.value
+        release.value = true
+        let results = [await first.value, turnedAway]
         let actions = results.compactMap { try? $0.get().action }
         let busy = results.compactMap { result -> String? in
             guard case .failure(let error) = result else { return nil }
@@ -957,18 +971,21 @@ final class UpdateBox: @unchecked Sendable {
 /// unless its id is in `failingBoots` (a VMM that exits 1).
 final class FakeUpdateMachine: HVFUpdateMachine, @unchecked Sendable {
     let layout: HVFMachineLayout
-    let stopDelay: Duration
+    /// When set, `stop` waits until it turns true (a 120 s failure bound):
+    /// the test holds a stop open.
+    let stopGate: UpdateFlag?
     private let lock = NSLock()
     private var running: String?
     private var trialIgnored = false
+    private var stopEntries = 0
     private var stopCount = 0
     private var startCount = 0
     private var booted: [String] = []
     private var failing: Set<String> = []
 
-    init(layout: HVFMachineLayout, runningOn payload: URL? = nil, stopDelay: Duration = .zero) {
+    init(layout: HVFMachineLayout, runningOn payload: URL? = nil, stopGate: UpdateFlag? = nil) {
         self.layout = layout
-        self.stopDelay = stopDelay
+        self.stopGate = stopGate
         running = payload.map { HVFMachineLayout.canonicalPath($0.path) }
     }
 
@@ -983,6 +1000,8 @@ final class FakeUpdateMachine: HVFUpdateMachine, @unchecked Sendable {
         set { lock.withLock { trialIgnored = newValue } }
     }
     var stops: Int { lock.withLock { stopCount } }
+    /// Stops begun, finished or not.
+    var stopsBegun: Int { lock.withLock { stopEntries } }
     var starts: Int { lock.withLock { startCount } }
     var boots: [String] { lock.withLock { booted } }
 
@@ -991,7 +1010,11 @@ final class FakeUpdateMachine: HVFUpdateMachine, @unchecked Sendable {
     func loadedPayloadPath() -> String? { lock.withLock { running } }
 
     func stop() async throws {
-        if stopDelay > .zero { try await Task.sleep(for: stopDelay) }
+        lock.withLock { stopEntries += 1 }
+        if let stopGate {
+            let bound = ContinuousClock.now + .seconds(120)
+            while !stopGate.value, ContinuousClock.now < bound { try await Task.sleep(for: .milliseconds(5)) }
+        }
         lock.withLock {
             stopCount += 1
             running = nil
@@ -1081,7 +1104,8 @@ final class WarmLog: @unchecked Sendable {
 }
 
 extension HVFPayloadUpdateTests {
-    fileprivate func waitFor(_ what: String, timeout: Duration = .seconds(10), _ condition: () throws -> Bool)
+    /// Polls until `condition` holds. `timeout` is a failure bound only.
+    fileprivate func waitFor(_ what: String, timeout: Duration = .seconds(120), _ condition: () throws -> Bool)
         async throws
     {
         let deadline = ContinuousClock.now + timeout

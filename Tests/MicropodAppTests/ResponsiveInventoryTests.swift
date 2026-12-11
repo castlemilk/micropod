@@ -88,16 +88,42 @@ final class ResponsiveInventoryTests: XCTestCase {
         window.contentView = hosting
         window.orderBack(nil)
         defer { window.orderOut(nil) }
+        // The checks below as one condition, to tell when a resize has settled.
+        func layoutHolds(at size: NSSize) -> Bool {
+            let descendants = allSubviews(of: hosting)
+            func inside(_ rect: NSRect) -> Bool { rect.minX >= -0.5 && rect.maxX <= size.width + 0.5 }
+            let searchFields = descendants.compactMap { $0 as? NSTextField }.filter { $0.placeholderString == "Search" }
+            let filters = descendants.compactMap { $0 as? NSSegmentedControl }
+            let scrolls = descendants.compactMap { $0 as? NSScrollView }.filter { !$0.isHidden }
+            let searchFits = searchFields.allSatisfy { field -> Bool in
+                inside(hosting.convert(field.bounds, from: field))
+            }
+            let filtersFit = filters.allSatisfy { filter -> Bool in
+                let shown = filter.bounds.intersection(filter.visibleRect).width
+                return inside(hosting.convert(filter.bounds, from: filter)) && abs(shown - filter.bounds.width) <= 0.5
+            }
+            let scrollsFit = scrolls.allSatisfy { scroll -> Bool in
+                let rect = hosting.convert(scroll.contentView.visibleRect, from: scroll.contentView)
+                return inside(rect) && rect.width >= min(320, size.width / 2)
+            }
+            return !searchFields.isEmpty && !filters.isEmpty && searchFits && filtersFit && scrollsFit
+        }
         for size in [
             NSSize(width: 660, height: 420), NSSize(width: 820, height: 620),
             NSSize(width: 1200, height: 780), NSSize(width: 660, height: 420),
         ] {
             window.setContentSize(size)
             hosting.frame = NSRect(origin: .zero, size: size)
-            for _ in 0..<3 {
+            // SwiftUI settles a resize over a few run-loop turns, more on a
+            // loaded machine. A failure bound: after the first three turns it
+            // stops as soon as the layout holds.
+            let deadline = Date().addingTimeInterval(10)
+            var turns = 0
+            repeat {
                 hosting.layoutSubtreeIfNeeded()
                 RunLoop.current.run(until: Date().addingTimeInterval(0.02))
-            }
+                turns += 1
+            } while turns < 3 || (!layoutHolds(at: size) && Date() < deadline)
             let descendants = allSubviews(of: hosting)
             let searchFields = descendants.compactMap { $0 as? NSTextField }.filter {
                 $0.placeholderString == "Search"

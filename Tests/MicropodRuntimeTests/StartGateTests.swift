@@ -52,9 +52,9 @@ final class StartGateTests: XCTestCase {
     }
 
     /// Polls `condition` until it holds; fails (instead of hanging) after
-    /// `timeout`.
+    /// `timeout`, a failure bound only.
     private func waitUntil(
-        _ what: String, timeout: Duration = .seconds(10), _ condition: () async -> Bool
+        _ what: String, timeout: Duration = .seconds(60), _ condition: () async -> Bool
     ) async throws {
         let deadline = ContinuousClock.now + timeout
         while !(await condition()) {

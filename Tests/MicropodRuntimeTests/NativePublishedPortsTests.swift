@@ -89,7 +89,8 @@ final class NativePublishedPortsTests: XCTestCase {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var timeout = timeval(tv_sec: 8, tv_usec: 0)
+        // Failure bounds: every read and write here expects data or EOF.
+        var timeout = timeval(tv_sec: 30, tv_usec: 0)
         for opt in [SO_RCVTIMEO, SO_SNDTIMEO] {
             XCTAssertEqual(setsockopt(fd, SOL_SOCKET, opt, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))), 0)
         }
@@ -135,7 +136,8 @@ final class NativePublishedPortsTests: XCTestCase {
             guard address.withSockAddr({ Darwin.connect(fd, $0, socklen_t($1)) }) == 0 else {
                 throw POSIXError(.ECONNREFUSED)
             }
-            var timeout = timeval(tv_sec: 2, tv_usec: 0)
+            // A failure bound: every read here expects a reply.
+            var timeout = timeval(tv_sec: 30, tv_usec: 0)
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout)))
             return file
         }
@@ -166,7 +168,9 @@ final class NativePublishedPortsTests: XCTestCase {
         XCTAssertEqual(try next.read(upToCount: 2), port)
         XCTAssertEqual(try query(), Data([0]))
         try next.close()
-        for _ in 0..<100 {
+        // A failure bound: returns as soon as the broker retires the owner.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
             if try query() == Data([0x52]) { return }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -229,7 +233,8 @@ final class NativePublishedPortsTests: XCTestCase {
         let client = try connect(port)
         try client.write(contentsOf: Data("once".utf8))
         var ready = pollfd(fd: client.fileDescriptor, events: Int16(POLLIN), revents: 0)
-        let deadline = ContinuousClock.now + .seconds(3)
+        // A failure bound: returns as soon as the FIN arrives.
+        let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             mp_tcp_relay_drain(relay, 1)
             if poll(&ready, 1, 5) > 0 {
@@ -271,7 +276,8 @@ final class NativePublishedPortsTests: XCTestCase {
         }
         func waitReadable(_ socket: Int32) throws {
             var f = pollfd(fd: socket, events: Int16(POLLIN), revents: 0)
-            let limit = ContinuousClock.now + .seconds(2)
+            // A failure bound: returns as soon as the socket is readable.
+            let limit = ContinuousClock.now + .seconds(30)
             while ContinuousClock.now < limit {
                 mp_tcp_relay_drain(relay, 1)
                 if poll(&f, 1, 2) > 0 { return }
@@ -339,7 +345,8 @@ final class NativePublishedPortsTests: XCTestCase {
         }
         let client = try connect(port)
         var readable = pollfd(fd: client.fileDescriptor, events: Int16(POLLIN), revents: 0)
-        let deadline = ContinuousClock.now + .seconds(3)
+        // A failure bound: returns as soon as the close arrives.
+        let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             mp_tcp_relay_drain(relay, 1)
             if poll(&readable, 1, 5) > 0 {
@@ -382,7 +389,8 @@ final class NativePublishedPortsTests: XCTestCase {
         var event = pollfd(fd: client.fileDescriptor, events: Int16(POLLIN), revents: 0)
         XCTAssertEqual(poll(&event, 1, 180), 0)
         XCTAssertEqual(mp_tcp_relay_scope(relay, "127.0.0.1"), 0)
-        let deadline = ContinuousClock.now + .seconds(3)
+        // A failure bound: the loop ends once all nine bytes are in.
+        let deadline = ContinuousClock.now + .seconds(30)
         var received = Data()
         while ContinuousClock.now < deadline && received.count < 9 {
             mp_tcp_relay_drain(relay, 0)
@@ -419,7 +427,7 @@ final class NativePublishedPortsTests: XCTestCase {
         XCTAssertEqual(try relay.bind(host: port, guest: target), port)
         for client in clients {
             var event = pollfd(fd: client.fileDescriptor, events: Int16(POLLIN), revents: 0)
-            XCTAssertGreaterThan(poll(&event, 1, 1000), 0)
+            XCTAssertGreaterThan(poll(&event, 1, 30_000), 0)
             XCTAssertTrue(try client.read(upToCount: 1)?.isEmpty ?? true)
         }
         relay.release(port)
@@ -468,7 +476,7 @@ final class NativePublishedPortsTests: XCTestCase {
         let closed = expectation(description: "active client closed")
         active.closeFuture.whenComplete { _ in closed.fulfill() }
         clients.close()
-        await fulfillment(of: [closed], timeout: 2)
+        await fulfillment(of: [closed], timeout: 30)
         let late = try await ClientBootstrap(group: group).connect(to: address).get()
         defer { late.close(promise: nil) }
         XCTAssertFalse(clients.track(late))

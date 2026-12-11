@@ -75,16 +75,21 @@ public struct HVFMachineReadiness: Sendable, Equatable {
 
     /// How long a `_ping` answer stands for the guest being up. Within it a
     /// readiness check makes no guest round trip.
-    public static let pingFreshness: Duration = .seconds(3)
+    public static var pingFreshness: Duration { freshness.withLock { $0 } }
+
+    /// `pingFreshness`, 3 s. Tests that count guest round trips lengthen
+    /// it: a loaded machine can run two reads further apart than this.
+    static let freshness = Mutex<Duration>(.seconds(3))
 
     /// The last `_ping` answer per Docker socket and VMM pid, so a VMM the
     /// supervisor relaunched is pinged afresh.
     private static let answered = Mutex<[String: ContinuousClock.Instant]>([:])
 
     static func answeredRecently(_ key: String, now: ContinuousClock.Instant) -> Bool {
-        answered.withLock { entries in
+        let stands = pingFreshness
+        return answered.withLock { entries in
             guard let at = entries[key] else { return false }
-            return now - at < pingFreshness
+            return now - at < stands
         }
     }
 

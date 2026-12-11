@@ -68,6 +68,7 @@ final class HVFReadinessAPITests: XCTestCase {
 
     private func handlers(
         _ registry: EngineRegistry, helperScans: Tally? = nil, cli: URL? = nil,
+        hostComponents: HostComponentCache = HostComponentCache(),
         configure: (inout VersionEnvironment) -> Void = { _ in }
     ) -> APIHandlers {
         let client = ContainerCLIClient(executableURL: cli ?? URL(fileURLWithPath: "/usr/bin/false"))
@@ -88,7 +89,7 @@ final class HVFReadinessAPITests: XCTestCase {
             client: client, system: SystemService(client: client), images: ImageService(client: client),
             networks: NetworkService(client: client), compose: ComposeService(client: client),
             runtime: RuntimeHolder(initial: services, resolve: { services }, managedSelectionPresent: { false }),
-            versionEnvironment: versionEnvironment, engineRegistry: registry)
+            versionEnvironment: versionEnvironment, hostComponents: hostComponents, engineRegistry: registry)
     }
 
     private func call<M: Message>(_ api: APIHandlers, _ method: String, _ request: some Message, as type: M.Type)
@@ -109,6 +110,11 @@ final class HVFReadinessAPITests: XCTestCase {
     // MARK: Readiness
 
     func testPingAndGetSystemAreRunningOnlyWhileTheGuestAnswers() async throws {
+        // A `_ping` answer stands for minutes here: GetSystem's reuse of
+        // Ping's must not rest on how far apart a loaded host runs them.
+        let freshness = HVFMachineReadiness.freshness.withLock { $0 }
+        HVFMachineReadiness.freshness.withLock { $0 = .seconds(600) }
+        defer { HVFMachineReadiness.freshness.withLock { $0 = freshness } }
         try install()
         let guest = try serve { _ in (404, Data()) }
         let api = handlers(registry(defaultRuntime: "hvf"))
@@ -126,7 +132,7 @@ final class HVFReadinessAPITests: XCTestCase {
 
         // The guest goes away while the supervisor still says running.
         guest.stop()
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while FileManager.default.fileExists(atPath: layout.dockerSocket.path) {
             guard ContinuousClock.now < deadline else { return XCTFail("the fake guest never closed its socket") }
             try await Task.sleep(for: .milliseconds(10))
@@ -222,11 +228,14 @@ final class HVFReadinessAPITests: XCTestCase {
 
     /// The host components Ping keeps for 2 s never include readiness: with
     /// them warm, the very next Ping after the guest goes away says so.
+    /// They are kept for ten minutes here, so a loaded host cannot age them
+    /// (and start a new observation) in the middle of the test.
     func testReadinessFlipsOnTheNextPingWhileTheHostComponentsAreKept() async throws {
         try install()
         let guest = try serve { _ in (404, Data()) }
         let scans = Tally()
-        let api = handlers(registry(defaultRuntime: "hvf"), helperScans: scans)
+        let kept = HostComponentCache(maxAge: .seconds(600))
+        let api = handlers(registry(defaultRuntime: "hvf"), helperScans: scans, hostComponents: kept)
         for _ in 0..<5 {
             let live = try await ping(api)
             XCTAssertEqual(live.status, "running")
@@ -235,7 +244,7 @@ final class HVFReadinessAPITests: XCTestCase {
         XCTAssertEqual(scans.value, 1, "the host was observed once")
 
         guest.stop()
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while FileManager.default.fileExists(atPath: layout.dockerSocket.path) {
             guard ContinuousClock.now < deadline else { return XCTFail("the fake guest never closed its socket") }
             try await Task.sleep(for: .milliseconds(10))
@@ -392,7 +401,8 @@ final class HVFReadinessAPITests: XCTestCase {
         let api = handlers(registry())
         let request = Micropod_V1_WaitContainerRequest.with {
             $0.id = "job"
-            $0.timeoutSeconds = 10
+            // A failure bound: the wait returns at the exit it polls for.
+            $0.timeoutSeconds = 60
         }
         let wait = try await call(api, "WaitContainer", request, as: Micropod_V1_WaitContainerResponse.self)
         XCTAssertTrue(wait.exited)

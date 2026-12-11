@@ -31,7 +31,7 @@ import MicropodCore
 ///   when the stream ends.
 public struct NativeLogStreamer: LogStreaming {
     /// How often a following stream reads the log files for new bytes.
-    private static let drainTick: Duration = .milliseconds(80)
+    static let defaultDrainTick: Duration = .milliseconds(80)
 
     private let sourceProvider: @Sendable (String, Bool) async throws -> [FileHandle]
     private let liveness: @Sendable (String) async -> Liveness
@@ -40,6 +40,9 @@ public struct NativeLogStreamer: LogStreaming {
     private let unknownLivenessLimit: Duration
     /// Called after every follow-loop pause, before its drain.
     private let onTick: @Sendable () -> Void
+    /// ``defaultDrainTick``; a test sets a tick no stream could outlast, so
+    /// an ending stream proves that something other than the tick woke it.
+    private let drainTick: Duration
     private let exitCodes: ExitCodeRegistry?
 
     /// A log fd plus the read cursor, reopened once per stream.
@@ -145,12 +148,14 @@ public struct NativeLogStreamer: LogStreaming {
         sourceProvider: @escaping @Sendable (String, Bool) async throws -> [FileHandle],
         isLive: @escaping @Sendable (String) async -> Bool,
         exitCodes: ExitCodeRegistry? = nil,
+        drainTick: Duration = NativeLogStreamer.defaultDrainTick,
         onTick: @escaping @Sendable () -> Void = {}
     ) {
         self.init(
             sourceProvider: sourceProvider,
             liveness: { await isLive($0) ? .live : .stopped },
             exitCodes: exitCodes,
+            drainTick: drainTick,
             onTick: onTick)
     }
 
@@ -163,12 +168,14 @@ public struct NativeLogStreamer: LogStreaming {
         liveness: @escaping @Sendable (String) async -> Liveness,
         exitCodes: ExitCodeRegistry? = nil,
         unknownLivenessLimit: Duration = NativeLogStreamer.defaultUnknownLivenessLimit,
+        drainTick: Duration = NativeLogStreamer.defaultDrainTick,
         onTick: @escaping @Sendable () -> Void = {}
     ) {
         self.sourceProvider = sourceProvider
         self.liveness = liveness
         self.exitCodes = exitCodes
         self.unknownLivenessLimit = unknownLivenessLimit
+        self.drainTick = drainTick
         self.onTick = onTick
     }
 
@@ -334,10 +341,10 @@ public struct NativeLogStreamer: LogStreaming {
     /// tick. Throws `CancellationError` when the stream is torn down.
     private func pause(id: String) async throws {
         if let exitCodes, await exitCodes.entry(for: id) == nil {
-            _ = await exitCodes.await(id: id, timeout: Self.drainTick)
+            _ = await exitCodes.await(id: id, timeout: drainTick)
             try Task.checkCancellation()
         } else {
-            try await Task.sleep(for: Self.drainTick)
+            try await Task.sleep(for: drainTick)
         }
     }
 

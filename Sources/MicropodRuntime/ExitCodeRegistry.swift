@@ -128,6 +128,12 @@ public actor ExitCodeRegistry {
         }
     }
 
+    /// How many callers are parked in ``await(id:timeout:)`` for `id`: lets
+    /// a test record an exit only once a follower waits for it.
+    func parkedCount(for id: String) -> Int {
+        parked[id]?.count ?? 0
+    }
+
     /// Cancels the waiter task for `id` and drops its entry.
     public func forget(id: String) {
         waiters.removeValue(forKey: id)?.cancel()

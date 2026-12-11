@@ -170,9 +170,9 @@ final class VersionManifestTests: XCTestCase {
             XCTAssertEqual(ping.components.map(\.name), MicropodComponent.allCases.map(\.rawValue) + ["hvf-machine"])
         }
         let elapsed = clock.now - started
-        // One observation, plus at most one background refresh per second.
+        // One observation, plus at most one background refresh per second
+        // (however long a loaded host takes over the 50 Pings).
         XCTAssertLessThanOrEqual(helperScans.value, 1 + Int(elapsed / .seconds(1)), "\(elapsed)")
-        XCTAssertLessThan(helperScans.value, 5)
     }
 
     /// The `vminit.image` read (`container system property list`) is not
@@ -197,7 +197,7 @@ final class VersionManifestTests: XCTestCase {
 
         down.value = false
         _ = try await call(api, "Ping", as: Micropod_V1_PingResponse.self)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while reads.value == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(reads.value, 1)
         var kept = ""

@@ -113,7 +113,9 @@ final class CloneCleanupTests: XCTestCase {
         await held.wait()
 
         let deletion = Task { try await containers.delete(id, force: true) }
-        for _ in 0..<100 where !cliCalls().contains(where: { $0.hasPrefix("delete ") }) {
+        // A failure bound: returns as soon as the CLI delete is logged.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while !cliCalls().contains(where: { $0.hasPrefix("delete ") }), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertTrue(cliCalls().contains { $0.hasPrefix("delete ") }, "\(cliCalls())")

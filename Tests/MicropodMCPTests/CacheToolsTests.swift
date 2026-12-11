@@ -22,7 +22,7 @@ final class CacheToolsTests: XCTestCase {
 
     private var socketPath: String { directory.appendingPathComponent("api.sock").path }
 
-    private func makeServer(tcpPort: Int = 1, socketTimeoutSeconds: Int = 5, longCallSeconds: Int? = nil)
+    private func makeServer(tcpPort: Int = 1, socketTimeoutSeconds: Int = 30, longCallSeconds: Int? = nil)
         -> MCPServer
     {
         MCPTestServer.make(
@@ -362,18 +362,25 @@ final class CacheToolsTests: XCTestCase {
     /// Nothing is resent, so a call whose route replies only when the work
     /// is done waits the long deadline; ordinary calls keep the short one.
     func testLongCallsWaitForASlowReplyAndShortOnesDoNot() async throws {
-        let fake = try FakeLocalAPI(unixSocket: socketPath, behavior: .respondAfter(seconds: 2))
+        // The reply comes 4 s late: well past the 1 s short deadline however
+        // late load fires it, and well inside the 30 s long one.
+        let fake = try FakeLocalAPI(unixSocket: socketPath, behavior: .respondAfter(seconds: 4))
         let tcp = try FakeLocalAPI(tcpLoopback: .respond)
         defer {
             fake.stop()
             tcp.stop()
         }
-        let server = makeServer(tcpPort: tcp.port, socketTimeoutSeconds: 1, longCallSeconds: 6)
+        let server = makeServer(tcpPort: tcp.port, socketTimeoutSeconds: 1, longCallSeconds: 30)
         let pruned = try await call(server, "cache_prune", ["dry_run": true])
         XCTAssertFalse(pruned.isError, pruned.text)
         let policy = try await call(server, "cache_policy", [:])
-        XCTAssertTrue(policy.isError, "a 2 s reply to a 1 s call: \(policy.text)")
+        XCTAssertTrue(policy.isError, "a 4 s reply to a 1 s call: \(policy.text)")
         XCTAssertTrue(policy.text.contains("It was not resent"), policy.text)
+        // Recorded once the fake's thread has read it. A failure bound.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while fake.requests.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(fake.requests.map(\.rpc), ["PruneCaches", "GetCachePolicy"])
         XCTAssertEqual(tcp.requests.count, 0)
     }
@@ -399,6 +406,13 @@ final class CacheToolsTests: XCTestCase {
             let reply = try await call(server, tool, arguments)
             XCTAssertTrue(reply.isError, "\(tool): \(reply.text)")
             XCTAssertTrue(reply.text.contains("It was not resent"), "\(tool): \(reply.text)")
+            // The fake records a request once its thread has read it, which
+            // load can delay past the 1 s timeout. A failure bound: ends as
+            // soon as it is recorded.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while socket.requests.count < index + 1, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             XCTAssertEqual(socket.requests.count, index + 1, "\(tool) reached the socket exactly once")
             XCTAssertEqual(tcp.requests.count, 0, "\(tool) was replayed over TCP")
         }
@@ -510,7 +524,7 @@ final class CacheEvictionToolsTests: XCTestCase {
             }
         }
         let server = MCPTestServer.make(
-            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 5, longCallSeconds: nil)
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 30, longCallSeconds: nil)
 
         var reply = try await MCPTestServer.call(server, "cache_pressure", ["measure": true])
         XCTAssertFalse(reply.isError, reply.text)
@@ -590,7 +604,7 @@ final class CacheEvictionToolsTests: XCTestCase {
                 : FakeLocalAPI.unary(Micropod_V1_PruneCachesResponse())
         }
         let server = MCPTestServer.make(
-            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 5, longCallSeconds: nil)
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 30, longCallSeconds: nil)
         let reply = try await MCPTestServer.call(
             server, "cache_trim", ["apply": true, "target_free_bytes": "12g", "unit": "gobuild"])
         XCTAssertTrue(reply.isError, reply.text)
@@ -620,7 +634,7 @@ final class CacheEvictionToolsTests: XCTestCase {
                 })
         }
         let server = MCPTestServer.make(
-            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 5, longCallSeconds: nil)
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 30, longCallSeconds: nil)
 
         var reply = try await MCPTestServer.call(server, "cache_reclaim", ["system": true, "budget_seconds": "90s"])
         XCTAssertFalse(reply.isError, reply.text)
@@ -653,7 +667,7 @@ final class CacheEvictionToolsTests: XCTestCase {
             + "nothing was sent"
         fake.respond { _ in .error(status: 412, code: "failed_precondition", message: refusal) }
         let server = MCPTestServer.make(
-            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 5, longCallSeconds: nil)
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 30, longCallSeconds: nil)
         var reply = try await MCPTestServer.call(server, "cache_reclaim", ["system": true])
         XCTAssertTrue(reply.isError, reply.text)
         XCTAssertTrue(reply.text.contains("cache-reclaim") && reply.text.contains("nothing was sent"), reply.text)

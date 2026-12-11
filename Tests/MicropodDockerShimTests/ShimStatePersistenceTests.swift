@@ -84,6 +84,6 @@ final class ShimStatePersistenceTests: XCTestCase {
             XCTAssertEqual(count, 0)
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 5)
+        wait(for: [expectation], timeout: 30)
     }
 }

@@ -7,7 +7,14 @@ import XCTest
 /// The native log follow loop without a live runtime: log sources are temp
 /// files (the apiserver hands out regular-file fds too) and the running
 /// state comes from a scripted probe.
+///
+/// Nothing here holds the loop to a wall-clock budget: a loaded CI rig
+/// stretches every tick. Cadence is checked by counting ticks (`onTick`) and
+/// by lower bounds between them, which a slow machine only makes longer.
 final class NativeLogStreamerTests: XCTestCase {
+    /// A failure bound, not a budget: `collect` returns as soon as its
+    /// stream ends and `until` as soon as its condition holds.
+    private static let bound: Duration = .seconds(120)
 
     func testPendingNewStartDoesNotEndLogsOnPreviousRunsExit() async throws {
         try append("backlog\n")
@@ -18,7 +25,7 @@ final class NativeLogStreamerTests: XCTestCase {
         let claim = try XCTUnwrap(acquired)
         let exits = ExitCodeRegistry()
         await exits.track(id: id) { 0 }
-        _ = await exits.await(id: id, timeout: .seconds(2))
+        _ = await exits.await(id: id, timeout: Self.bound)
         let logs = NativeLogStreamer(
             sourceProvider: { _, _ in [try FileHandle(forReadingFrom: url)] },
             liveness: { _ in
@@ -29,7 +36,7 @@ final class NativeLogStreamerTests: XCTestCase {
                 return .stopped
             }, exitCodes: exits)
         do {
-            let result = try await collect(logs.stream(id: id), timeout: .seconds(3))
+            let result = try await Self.collect(logs.stream(id: id))
             XCTAssertTrue(result.finished)
             XCTAssertEqual(result.lines, ["backlog", "cf-steps: actual attempt output"])
             await claims.finish(claim)
@@ -60,7 +67,7 @@ final class NativeLogStreamerTests: XCTestCase {
             try? Self.append("tail\nno-newline", to: url)
         }
 
-        let result = try await collect(streamer(probe: probe).stream(id: "job"), timeout: .seconds(5))
+        let result = try await Self.collect(streamer(probe: probe).stream(id: "job"))
 
         XCTAssertTrue(result.finished, "the stream ends once the container is observed stopped")
         XCTAssertEqual(
@@ -75,15 +82,18 @@ final class NativeLogStreamerTests: XCTestCase {
     func testStoppedBeforeStreamReturnsBacklogAndEnds() async throws {
         try append("first\nsecond\nthird\n")
         let probe = StateProbe(runningCalls: 0)
+        let ticks = TickCounter()
 
-        let started = ContinuousClock.now
-        let result = try await collect(streamer(probe: probe).stream(id: "job"), timeout: .seconds(5))
+        let result = try await Self.collect(
+            streamer(probe: probe, onTick: { ticks.increment() }).stream(id: "job"))
 
         XCTAssertTrue(result.finished)
         XCTAssertEqual(result.lines, ["first", "second", "third"])
-        XCTAssertLessThan(
-            ContinuousClock.now - started, .seconds(1),
-            "the first state check is due immediately after the backlog")
+        let calls = await probe.calls
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(
+            ticks.value, 1,
+            "the first state check is due immediately after the backlog: the first tick asks, and it ends there")
     }
 
     /// A recorded exit code is the stop signal: the stream ends even though
@@ -98,14 +108,13 @@ final class NativeLogStreamerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
             return 0
         }
+        // The runtime reports the container running for good, so only the
+        // registry entry can end the stream.
         let probe = StateProbe(runningCalls: .max)
 
-        let started = ContinuousClock.now
-        let result = try await collect(
-            streamer(probe: probe, exitCodes: registry).stream(id: "job"), timeout: .seconds(3))
+        let result = try await Self.collect(streamer(probe: probe, exitCodes: registry).stream(id: "job"))
 
         XCTAssertTrue(result.finished, "the registry entry must end the stream")
-        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1))
         XCTAssertEqual(result.lines, ["backlog", "live"])
     }
 
@@ -113,62 +122,66 @@ final class NativeLogStreamerTests: XCTestCase {
     /// next drain tick, and the lines written just before the exit are
     /// still delivered by the final drain.
     ///
-    /// The exit lands at four phases 20 ms apart across one 80 ms tick, so
-    /// a plain-sleep tick ends at least one of these streams 60 ms or more
-    /// after its exit, whatever the tick alignment.
+    /// The tick is an hour, so a stream that ends at all was woken by the
+    /// exit; and the container exits only once the follower is parked on
+    /// the registry for that tick, so the exit has a tick to cut short.
     func testRecordedExitEndsStreamPromptlyWithLateLines() async throws {
-        for delay in [250, 270, 290, 310] {
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("native-log-\(UUID().uuidString).log")
-            XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
-            defer { try? FileManager.default.removeItem(at: url) }
-            try Self.append("backlog\n", to: url)
-            let registry = ExitCodeRegistry()
-            let exitAt = ExitMark()
-            await registry.track(id: "job") {
-                try await Task.sleep(for: .milliseconds(delay))
-                try Self.append("late-1\nlate-2\n", to: url)
-                await exitAt.mark()
-                return 0
-            }
-            let probe = StateProbe(runningCalls: .max)
-
-            let result = try await collect(
-                streamer(probe: probe, exitCodes: registry, url: url).stream(id: "job"),
-                timeout: .seconds(3))
-            let ended = ContinuousClock.now
-
-            XCTAssertTrue(result.finished, "exit after \(delay) ms")
-            XCTAssertEqual(result.lines, ["backlog", "late-1", "late-2"], "exit after \(delay) ms")
-            let recorded = await exitAt.instant
-            let exited = try XCTUnwrap(recorded)
-            XCTAssertLessThan(
-                ended - exited, .milliseconds(40),
-                "exit after \(delay) ms: the exit signal, not the 80 ms tick, ends the stream")
+        try append("backlog\n")
+        let url = logURL!
+        let registry = ExitCodeRegistry()
+        let (exitNow, letItExit) = AsyncStream<Void>.makeStream()
+        await registry.track(id: "job") {
+            for await _ in exitNow { break }
+            try Self.append("late-1\nlate-2\n", to: url)
+            return 0
         }
+        let probe = StateProbe(runningCalls: .max)
+        let ticks = TickCounter()
+        let logs = streamer(
+            probe: probe, exitCodes: registry, drainTick: .seconds(3600), onTick: { ticks.increment() })
+        let stream = logs.stream(id: "job")
+        let following = Task { try await NativeLogStreamerTests.collect(stream) }
+
+        try await until("the follower to park on the registry") { await registry.parkedCount(for: "job") == 1 }
+        letItExit.yield()
+        letItExit.finish()
+        let result = try await following.value
+
+        XCTAssertTrue(result.finished, "the exit signal, not the hour-long tick, ends the stream")
+        XCTAssertEqual(result.lines, ["backlog", "late-1", "late-2"])
+        XCTAssertEqual(ticks.value, 1, "one tick, cut short by the exit")
     }
 
     /// A registry entry without a code never wakes a parked tick, so the
     /// follow loop must fall back to the plain 80 ms tick for it rather than
     /// return from the registry at once and spin until the next state check.
+    /// Each tick is held to a lower bound, which a loaded machine only
+    /// lengthens; a spin puts its ticks microseconds apart.
     func testUnknownExitCodeEntryKeepsTheTickCadence() async throws {
         let registry = ExitCodeRegistry(ceiling: .milliseconds(20))
         await registry.track(id: "job") {
             try await Task.sleep(for: .seconds(60))
             return 0
         }
-        _ = await registry.await(id: "job", timeout: .seconds(2))
+        let entry = await registry.await(id: "job", timeout: Self.bound)
+        XCTAssertNotNil(entry)
+        XCTAssertNil(entry?.exitCode, "the waiter aged out: an entry without a code")
         let probe = StateProbe(runningCalls: .max)
-        let ticks = TickCounter()
+        let ticks = TickTimes()
+        let ended = UpdateFlag(false)
+        let logs = streamer(probe: probe, exitCodes: registry, onTick: { ticks.record() })
+        let following = Task {
+            for try await _ in logs.stream(id: "job") {}
+            ended.value = true
+        }
+        defer { following.cancel() }
 
-        let result = try await collect(
-            streamer(probe: probe, exitCodes: registry, onTick: { ticks.increment() }).stream(id: "job"),
-            timeout: .milliseconds(480))
-
-        XCTAssertFalse(result.finished, "the runtime still reports the container running")
-        let count = ticks.value
-        XCTAssertGreaterThanOrEqual(count, 3)
-        XCTAssertLessThanOrEqual(count, 8, "480 ms at 80 ms ticks, not a spin (\(count) ticks)")
+        try await until("four ticks") { ticks.instants.count >= 4 }
+        XCTAssertFalse(ended.value, "the runtime still reports the container running")
+        let instants = ticks.instants
+        let gaps = zip(instants.dropFirst(), instants).map { $0 - $1 }
+        XCTAssertTrue(
+            gaps.allSatisfy { $0 >= .milliseconds(60) }, "each tick waits out the 80 ms tick, not a spin (\(gaps))")
     }
 
     /// An exit recorded before the stream opened ends it right after the
@@ -177,16 +190,16 @@ final class NativeLogStreamerTests: XCTestCase {
         try append("only\n")
         let registry = ExitCodeRegistry()
         await registry.track(id: "job") { 0 }
-        _ = await registry.await(id: "job", timeout: .seconds(2))
+        _ = await registry.await(id: "job", timeout: Self.bound)
         let probe = StateProbe(runningCalls: .max)
+        let ticks = TickCounter()
 
-        let started = ContinuousClock.now
-        let result = try await collect(
-            streamer(probe: probe, exitCodes: registry).stream(id: "job"), timeout: .seconds(3))
+        let result = try await Self.collect(
+            streamer(probe: probe, exitCodes: registry, onTick: { ticks.increment() }).stream(id: "job"))
 
         XCTAssertTrue(result.finished)
         XCTAssertEqual(result.lines, ["only"])
-        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(60))
+        XCTAssertEqual(ticks.value, 0, "it ends right after the backlog, before the first tick")
         let calls = await probe.calls
         XCTAssertEqual(calls, 0, "the registry answers; the runtime is not asked")
     }
@@ -200,13 +213,12 @@ final class NativeLogStreamerTests: XCTestCase {
             try await Task.sleep(for: .seconds(60))
             return 0
         }
-        let entry = await registry.await(id: "job", timeout: .seconds(2))
+        let entry = await registry.await(id: "job", timeout: Self.bound)
         XCTAssertNotNil(entry)
         XCTAssertNil(entry?.exitCode)
         let probe = StateProbe(runningCalls: 1)
 
-        let result = try await collect(
-            streamer(probe: probe, exitCodes: registry).stream(id: "job"), timeout: .seconds(5))
+        let result = try await Self.collect(streamer(probe: probe, exitCodes: registry).stream(id: "job"))
 
         XCTAssertTrue(result.finished)
         XCTAssertEqual(result.lines, ["line"])
@@ -215,16 +227,27 @@ final class NativeLogStreamerTests: XCTestCase {
     }
 
     /// A quiet running container is not polled on every drain tick: state
-    /// checks back off 250 ms → 500 ms → 1 s.
+    /// checks back off 250 ms → 500 ms → 1 s. The gaps between checks are
+    /// lower bounds, which a loaded machine only lengthens; checks on every
+    /// 80 ms tick would put them 80 ms apart.
     func testQuietStreamBacksOffStateChecks() async throws {
         let probe = StateProbe(runningCalls: .max)
+        let ended = UpdateFlag(false)
+        let logs = streamer(probe: probe)
+        let following = Task {
+            for try await _ in logs.stream(id: "job") {}
+            ended.value = true
+        }
+        defer { following.cancel() }
 
-        let result = try await collect(streamer(probe: probe).stream(id: "job"), timeout: .milliseconds(1200))
-
-        XCTAssertFalse(result.finished, "a running container keeps the stream open")
-        let calls = await probe.calls
-        XCTAssertGreaterThanOrEqual(calls, 1)
-        XCTAssertLessThanOrEqual(calls, 4, "80 ms drain ticks must not each ask the runtime (\(calls) checks)")
+        try await until("four state checks") { await probe.calls >= 4 }
+        XCTAssertFalse(ended.value, "a running container keeps the stream open")
+        let instants = await probe.instants
+        let gaps = zip(instants.dropFirst(), instants).map { $0 - $1 }
+        for (gap, interval) in zip(gaps, [250, 500, 1000]) {
+            XCTAssertGreaterThanOrEqual(
+                gap, .milliseconds(interval), "80 ms drain ticks must not each ask the runtime (gaps \(gaps))")
+        }
     }
 
     /// Empty lines are dropped, and `tail` counts the lines delivered.
@@ -232,8 +255,7 @@ final class NativeLogStreamerTests: XCTestCase {
         try append("a\n\nb\n\nc\n\n")
         let probe = StateProbe(runningCalls: 0)
 
-        let result = try await collect(
-            streamer(probe: probe).stream(id: "job", tail: 2), timeout: .seconds(5))
+        let result = try await Self.collect(streamer(probe: probe).stream(id: "job", tail: 2))
 
         XCTAssertTrue(result.finished)
         XCTAssertEqual(result.lines, ["b", "c"])
@@ -243,7 +265,7 @@ final class NativeLogStreamerTests: XCTestCase {
         let expected = (0..<5000).map { "line \($0): café 👩🏽‍💻" }
         try append(expected.joined(separator: "\n") + "\n")
         let probe = StateProbe(runningCalls: 0)
-        let result = try await collect(streamer(probe: probe).stream(id: "job"), timeout: .seconds(5))
+        let result = try await Self.collect(streamer(probe: probe).stream(id: "job"))
         XCTAssertTrue(result.finished)
         XCTAssertEqual(result.lines, expected, "a bounded queue must preserve the full CLI/MCP backlog")
     }
@@ -257,7 +279,7 @@ final class NativeLogStreamerTests: XCTestCase {
         try append(expected.joined(separator: "\n") + "\n")
         let probe = StateProbe(runningCalls: 0)
         let start = ContinuousClock.now
-        let result = try await collect(streamer(probe: probe).stream(id: "job"), timeout: .seconds(30))
+        let result = try await Self.collect(streamer(probe: probe).stream(id: "job"), timeout: .seconds(30))
         let elapsed = ContinuousClock.now - start
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
         XCTAssertTrue(result.finished)
@@ -276,7 +298,7 @@ final class NativeLogStreamerTests: XCTestCase {
         let probe = StateProbe(runningCalls: 0)
         let tail = try await streamer(probe: probe).tail(id: "job", lines: 3)
         XCTAssertEqual(tail.map(\.text), ["line 19998: café 👩🏽‍💻", "line 19999: café 👩🏽‍💻", "final 👩🏽‍💻"])
-        let result = try await collect(streamer(probe: probe).stream(id: "job", tail: 3), timeout: .seconds(5))
+        let result = try await Self.collect(streamer(probe: probe).stream(id: "job", tail: 3))
         XCTAssertEqual(
             result.lines,
             ["line 19997: café 👩🏽‍💻", "line 19998: café 👩🏽‍💻", "line 19999: café 👩🏽‍💻", "final 👩🏽‍💻"])
@@ -286,7 +308,7 @@ final class NativeLogStreamerTests: XCTestCase {
         try append(String(repeating: "x", count: 2 * 1024 * 1024))
         let probe = StateProbe(runningCalls: 0)
         do {
-            _ = try await collect(streamer(probe: probe).stream(id: "job"), timeout: .seconds(5))
+            _ = try await Self.collect(streamer(probe: probe).stream(id: "job"))
             XCTFail("Expected an explicit oversized-line error")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("1 MiB delivery limit"), "\(error)")
@@ -345,7 +367,7 @@ final class NativeLogStreamerTests: XCTestCase {
         let streamer = NativeLogStreamer(
             sourceProvider: { _, _ in [try FileHandle(forReadingFrom: url)] },
             liveness: { _ in await answers.next() })
-        let result = try await collect(streamer.stream(id: "job"), timeout: .seconds(10))
+        let result = try await Self.collect(streamer.stream(id: "job"))
         XCTAssertTrue(result.finished, "the stream must end once the runtime says stopped")
         XCTAssertEqual(result.lines, ["before", "after"])
     }
@@ -373,14 +395,24 @@ final class NativeLogStreamerTests: XCTestCase {
 
     private func streamer(
         probe: StateProbe, exitCodes: ExitCodeRegistry? = nil, url: URL? = nil,
-        onTick: @escaping @Sendable () -> Void = {}
+        drainTick: Duration = NativeLogStreamer.defaultDrainTick, onTick: @escaping @Sendable () -> Void = {}
     ) -> NativeLogStreamer {
         let url = url ?? logURL!
         return NativeLogStreamer(
             sourceProvider: { _, _ in [try FileHandle(forReadingFrom: url)] },
             isLive: { _ in await probe.isLive() },
             exitCodes: exitCodes,
+            drainTick: drainTick,
             onTick: onTick)
+    }
+
+    /// Polls until `condition` holds, failing after ``bound``.
+    private func until(_ what: String, _ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + Self.bound
+        while !(await condition()) {
+            guard ContinuousClock.now < deadline else { return XCTFail("timed out waiting for \(what)") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
     }
 
     private func append(_ text: String) throws {
@@ -396,8 +428,8 @@ final class NativeLogStreamerTests: XCTestCase {
 
     /// Consumes `stream` until it finishes on its own or `timeout` elapses;
     /// `finished` is false when the timeout cut it off.
-    private func collect(
-        _ stream: AsyncThrowingStream<LogLine, Error>, timeout: Duration
+    private static func collect(
+        _ stream: AsyncThrowingStream<LogLine, Error>, timeout: Duration = NativeLogStreamerTests.bound
     ) async throws -> (lines: [String], finished: Bool) {
         let sink = LineSink()
         let finished = try await withThrowingTaskGroup(of: Bool.self) { group in
@@ -423,6 +455,8 @@ private actor StateProbe {
     private let runningCalls: Int
     private var beforeStop: (@Sendable () -> Void)?
     private(set) var calls = 0
+    /// When each check was asked.
+    private(set) var instants: [ContinuousClock.Instant] = []
 
     init(runningCalls: Int, beforeStop: (@Sendable () -> Void)? = nil) {
         self.runningCalls = runningCalls
@@ -431,6 +465,7 @@ private actor StateProbe {
 
     func isLive() -> Bool {
         calls += 1
+        instants.append(.now)
         if calls <= runningCalls { return true }
         beforeStop?()
         beforeStop = nil
@@ -467,11 +502,6 @@ private actor LineSink {
     func append(_ line: String) { lines.append(line) }
 }
 
-private actor ExitMark {
-    private(set) var instant: ContinuousClock.Instant?
-    func mark() { instant = .now }
-}
-
 /// Counts follow-loop ticks from the streamer's synchronous tick hook.
 private final class TickCounter: @unchecked Sendable {
     private let lock = NSLock()
@@ -479,4 +509,13 @@ private final class TickCounter: @unchecked Sendable {
 
     var value: Int { lock.withLock { count } }
     func increment() { lock.withLock { count += 1 } }
+}
+
+/// When each follow-loop tick ran, from the streamer's tick hook.
+private final class TickTimes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [ContinuousClock.Instant] = []
+
+    var instants: [ContinuousClock.Instant] { lock.withLock { seen } }
+    func record() { lock.withLock { seen.append(.now) } }
 }

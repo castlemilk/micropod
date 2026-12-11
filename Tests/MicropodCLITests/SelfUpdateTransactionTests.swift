@@ -140,7 +140,8 @@ final class SelfUpdateTransactionTests: XCTestCase {
         try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: shim)
         let process = Process()
         process.executableURL = shim
-        process.arguments = ["30"]
+        // Outlives the update however slowly load runs it; the defer ends it.
+        process.arguments = ["3600"]
         try process.run()
         defer {
             process.terminate()

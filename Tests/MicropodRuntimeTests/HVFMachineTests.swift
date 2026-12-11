@@ -413,18 +413,19 @@ final class HVFMachineTests: XCTestCase {
         XCTAssertEqual(again, exit)
     }
 
-    /// `/bin/sleep 5` stopped with SIGSTOP. Should the test fail, the
-    /// process is continued after 3 s and exits 0 on its own, so nothing is
-    /// left behind and the failure shows as status 0.
+    /// `/bin/sleep 60` stopped with SIGSTOP. Should the test fail, the
+    /// process is continued after 30 s and exits 0 on its own, so nothing is
+    /// left behind and the failure shows as status 0. Both outlast the
+    /// test's own steps on a busy rig: neither may act before the test does.
     private func stoppedSleep(_ log: LogRecorder) async throws -> (any HVFVMMProcess, Task<Void, any Error>) {
         let launcher = HVFDarwinLauncher(
             consoleLog: layout.consoleLog, maxBytes: 1 << 20, environment: [:], report: { log.append($0) })
-        let process = try launcher.launch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["5"])
+        let process = try launcher.launch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["60"])
         let pid = process.pid
         XCTAssertEqual(kill(pid, SIGSTOP), 0)
         try await waitFor("the waiter to see the stop") { log.lines.contains { $0.contains("is stopped") } }
         let resume = Task {
-            try await Task.sleep(for: .seconds(3))
+            try await Task.sleep(for: .seconds(30))
             kill(pid, SIGCONT)
         }
         return (process, resume)
@@ -489,7 +490,9 @@ final class HVFMachineTests: XCTestCase {
 
     private func state() throws -> HVFMachineState { try XCTUnwrap(try HVFMachineState.load(from: layout.state)) }
 
-    private func waitFor(_ what: String, timeout: Duration = .seconds(5), _ condition: () throws -> Bool) async throws {
+    /// Polls until `condition` holds. `timeout` is a failure bound only.
+    private func waitFor(_ what: String, timeout: Duration = .seconds(60), _ condition: () throws -> Bool) async throws
+    {
         let deadline = ContinuousClock.now + timeout
         while !(try condition()) {
             guard ContinuousClock.now < deadline else { return XCTFail("timed out waiting for \(what)") }
@@ -679,7 +682,9 @@ final class HVFMachineTests: XCTestCase {
         let launcher = FakeLauncher([.neverReadyIgnoresSIGTERM])
         var policy = HVFSupervisorPolicy.fast
         policy.readinessTimeout = .milliseconds(30)
-        policy.stopTimeout = .milliseconds(400)
+        // The stop request must land inside the poweroff window, before the
+        // scheduled SIGKILL: 5 s outlasts a busy rig's poll.
+        policy.stopTimeout = .seconds(5)
         let supervisor = supervisor(launcher, policy: policy)
         let run = Task { try await supervisor.run() }
         try await waitFor("the readiness timeout's SIGTERM") { launcher.processes.first?.signals == [SIGTERM] }
@@ -899,7 +904,11 @@ final class HVFMachineTests: XCTestCase {
             [orphan.processIdentifier])
 
         let launcher = FakeLauncher([.healthy])
-        let supervisor = supervisor(launcher, inspector: inspector)
+        // The SIGTERM grace ends as soon as cat dies; a busy rig must not
+        // run it out and send the SIGKILL the assertions below rule out.
+        var policy = HVFSupervisorPolicy.fast
+        policy.stopTimeout = .seconds(10)
+        let supervisor = supervisor(launcher, policy: policy, inspector: inspector)
         let run = Task { try await supervisor.run() }
         try await waitFor("the orphan to be reaped") { !orphan.isRunning }
         try await waitFor("running") { (try? HVFMachineState.load(from: layout.state))?.phase == .running }
@@ -1855,7 +1864,9 @@ extension HVFMachineTests {
         let layout = policyLayout
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try HVFMachineConfig(cache: HVFMachineCachePolicy(tools: ["go"])).save(to: layout.config)
-        let launcher = FakeLauncher([.crashAfterReady(signal: SIGKILL), .healthy])
+        // The first VMM dies only when the test kills it, after the edit
+        // below: a timed crash could relaunch before the edit on a busy rig.
+        let launcher = FakeLauncher([.healthy, .healthy])
         let seen = LogRecorder()
         let file = layout.cachePolicyFile
         launcher.onLaunch = { seen.append((try? String(contentsOf: file, encoding: .utf8)) ?? "<missing>") }
@@ -1881,6 +1892,7 @@ extension HVFMachineTests {
         XCTAssertEqual(
             leftovers, ["cache-policy.json", "volumes-policy.json"],
             "temp+rename leaves nothing else in the share")
+        launcher.processes.first?.finish(HVFVMMExit(signal: SIGKILL))
         try await waitForPhase(.running, launches: 2, launcher)
         XCTAssertEqual(seen.lines.last, String(decoding: try HVFMachineCachePolicy(mode: .off).render(), as: UTF8.self))
 
@@ -1893,8 +1905,9 @@ extension HVFMachineTests {
         _ = try await run.value
     }
 
+    /// A failure bound: returns as soon as the phase is reached.
     private func waitForPhase(_ phase: HVFMachinePhase, launches: Int, _ launcher: FakeLauncher) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !(launcher.launchCount >= launches
             && (try? HVFMachineState.load(from: policyLayout.state))?.phase == phase)
         {
@@ -1992,10 +2005,11 @@ extension HVFMachineTests {
         let server = try FakeDockerServer(path: socket) { _ in (Int(status.lines.last!)!, Data()) }
         defer { server.stop() }
         let client = DockerClient(endpoint: .unix(socket), apiVersion: "v1.44")
-        let refused = try await client.upgradeStatus("POST", "/grpc", protocol: "h2c", timeout: .seconds(2))
+        // Failure bounds: the fake answers at once.
+        let refused = try await client.upgradeStatus("POST", "/grpc", protocol: "h2c", timeout: .seconds(30))
         XCTAssertEqual(refused, 501)
         status.append("101")
-        let upgraded = try await client.upgradeStatus("POST", "/grpc", protocol: "h2c", timeout: .seconds(2))
+        let upgraded = try await client.upgradeStatus("POST", "/grpc", protocol: "h2c", timeout: .seconds(30))
         XCTAssertEqual(upgraded, 101)
         let request = try XCTUnwrap(server.requests.last)
         XCTAssertEqual(request.method, "POST")
