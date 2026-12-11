@@ -160,7 +160,7 @@
             <span class="expander-tag">Apple M5 Max · 128 GB · macOS 26.5.1</span>
           </summary>
           <div class="expander-body">
-            <p>December 10 VMM, sandbox, and persistent VM metrics were captured on Gamma (18-core Apple M5 Max, 128 GB RAM, macOS 26.5.1, Linux <code>7.3.5-micropod-cc</code> with 16 KiB pages) comparing <code>v0.20.0</code> (<code>c6dbe1837</code>) against <code>perf/vmm-linux-vms</code> (<code>77356ad78</code>), with raw JSON receipts in <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-10/hvf-vmm-and-linux-vms.json" target="_blank" rel="noopener">docs/benchmarks/2026-12-10/</a>.</p>
+            <p>December 10–11 VMM, engine, conformance, <code>kind</code>, sandbox, and persistent VM metrics were captured on Gamma (18-core Apple M5 Max, 128 GB RAM, macOS 26.5.1, Linux <code>7.3.5-micropod-cc</code> with 16 KiB pages), with raw JSON receipts in <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-11/conformance-kind-and-engine-perf.json" target="_blank" rel="noopener">docs/benchmarks/2026-12-11/</a> and <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-10/hvf-vmm-and-linux-vms.json" target="_blank" rel="noopener">docs/benchmarks/2026-12-10/</a>.</p>
             <p>Measured tradeoffs: single-stream <code>eth0</code> upload stayed flat (-2.0%), default <code>VirtioFs</code> keeps 1 queue because 4 queues regressed parallel metadata walks by 79% under lock contention, <code>micropod sandbox</code> falls back to Apple VZ for host MITM TLS or <code>--rootless-docker</code>, and stock <code>kind</code> sits within a second of Docker Desktop and Colima. All 10 caveats are documented on the <a href="benchmarks/">benchmarks page</a>.</p>
           </div>
         </details>
@@ -540,13 +540,23 @@ $ micropod mcp serve --stdio
 
         <div class="ledger">
           <div class="ledger-row">
+            <h3><a href="blog/why-micropod-on-mac/">Why Micropod on Mac: one native Apple Silicon engine for Docker, Kubernetes, Linux VMs, and AI sandboxes</a></h3>
+            <p>0.30% quiet idle CPU, 3.99× faster CI edit passes, 5.5× faster <code>docker save</code>, 259-check Docker parity, 13.2 s <code>micropod kind</code>, 13.8 ms <code>vm exec</code>, and live VMM flamecharts.</p>
+            <div class="ledger-meta">2026-12-11</div>
+          </div>
+          <div class="ledger-row">
+            <h3><a href="blog/flamechart-driven-vmm-caches-and-71gbps-networking/">71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization</a></h3>
+            <p>8,527 MiB/s bidirectional <code>eth0</code> at −63% CPU, 30.6k/s Virtio-FS walks, built-in Go/npm <code>depproxy</code>, and lock-free per-CPU eBPF tracepoints.</p>
+            <div class="ledger-meta">2026-12-11</div>
+          </div>
+          <div class="ledger-row">
             <h3><a href="blog/sub-100ms-linux-vms-and-vmm-optimizations/">Sub-100 ms Linux VMs, 7.2 GiB/s eth0, and 15× fewer idle wakeups</a></h3>
             <p>154× fewer boot MMIO exits, 4.09× VirtioBlk IOPS under fsync storms, 2.03× faster HVF sandboxes than Apple VZ, and the 4-queue VirtioFs mutex lesson.</p>
             <div class="ledger-meta">2026-12-10</div>
           </div>
           <div class="ledger-row">
             <h3><a href="blog/kind-and-docker-in-docker-on-a-shared-engine/">kind and docker-in-docker on a shared engine</a></h3>
-            <p>Stock kind v0.32 and docker:dind against OrbStack, Docker Desktop, and Colima, plus <code>micropod kind</code> (12.7 s Ready, 0.83 s image load).</p>
+            <p>Stock kind v0.32 and docker:dind against OrbStack, Docker Desktop, and Colima, plus <code>micropod kind</code> (12.7–13.2 s Ready, 0.58 s image load).</p>
             <div class="ledger-meta">2026-12-03</div>
           </div>
           <div class="ledger-row">
@@ -555,18 +565,8 @@ $ micropod mcp serve --stdio
             <div class="ledger-meta">2026-11-30</div>
           </div>
           <div class="ledger-row">
-            <h3><a href="blog/virtiofs-and-testcontainers-vs-orbstack/">Virtio-FS, Testcontainers, and networking vs OrbStack</a></h3>
-            <p>POSIX host-edit visibility, 863 ms Postgres startup, 11.4 GiB/s published TCP, and measured regressions.</p>
-            <div class="ledger-meta">2026-11-29</div>
-          </div>
-          <div class="ledger-row">
-            <h3><a href="blog/crash-safe-shared-caches-15-ecosystems/">Crash-safe caches across 15 ecosystems</a></h3>
-            <p>Persistent <code>caches.ext4</code>, POSIX default ACLs, and volatile CoW pull-request isolation.</p>
-            <div class="ledger-meta">2026-11-28</div>
-          </div>
-          <div class="ledger-row">
-            <h3><a href="blog/">All 9 Micropod engineering posts</a></h3>
-            <p>Archive including <a class="ledger-link" href="blog/micropod-vs-docker-measured/">Micropod vs Docker</a>, <a class="ledger-link" href="blog/micropod-optimizations/">Optimizations</a>, and <a class="ledger-link" href="blog/micropod-k8s-microvm/">Kubernetes micro-VMs</a>.</p>
+            <h3><a href="blog/">All 11 Micropod engineering posts</a></h3>
+            <p>Archive including <a class="ledger-link" href="blog/virtiofs-and-testcontainers-vs-orbstack/">Virtio-FS &amp; Testcontainers</a>, <a class="ledger-link" href="blog/crash-safe-shared-caches-15-ecosystems/">15-ecosystem caches</a>, and <a class="ledger-link" href="blog/micropod-vs-docker-measured/">Micropod vs Docker</a>.</p>
             <div class="ledger-meta"><a class="ledger-link" href="blog/">Read archive</a></div>
           </div>
         </div>
