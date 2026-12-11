@@ -1536,6 +1536,10 @@ struct FsCore {
     /// Guest uid/gid of the request being handled (from `fuse_in_header`).
     caller: (u32, u32),
     epoch: Instant,
+    /// Tests only: the share's clock held at this reading, moved only by the
+    /// test (`None`: the real clock, past `epoch`).
+    #[cfg(test)]
+    held_ms: Option<u64>,
     adopt_window_ms: u64,
 }
 
@@ -1938,6 +1942,8 @@ impl FsCore {
             metrics,
             caller: (0, 0),
             epoch: Instant::now(),
+            #[cfg(test)]
+            held_ms: None,
             adopt_window_ms: OWNER_ADOPT_WINDOW.as_millis() as u64,
         })
     }
@@ -3106,6 +3112,10 @@ impl FsCore {
     }
 
     fn clock_ms(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(ms) = self.held_ms {
+            return ms;
+        }
         self.epoch.elapsed().as_millis() as u64
     }
 
@@ -6150,6 +6160,13 @@ mod tests {
     use std::ffi::OsStr;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+    /// How long a test waits for a worker thread's answer or a host change
+    /// notification (kqueue, FSEvents through fseventsd): a failure bound,
+    /// not a budget. Each wait ends at the answer; a loaded CI Mac can delay
+    /// either by seconds. A request that blocks blocks for good, so this
+    /// still tells one apart.
+    const WORKER_BOUND: Duration = Duration::from_secs(30);
+
     fn request_bytes(opcode: u32, nodeid: u64, body: &[u8]) -> Vec<u8> {
         let mut req = vec![0; 40];
         let size = (req.len() + body.len()) as u32;
@@ -6391,7 +6408,7 @@ mod tests {
             dev.mmio_write(0x050, 4, q);
         };
         let completion = |q: u64, seq| {
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + WORKER_BOUND;
             while mem.read_u16_acquire(q * 1024 + 130) != Some(seq) {
                 assert!(Instant::now() < deadline, "queue {q} stalled at {seq}");
                 std::thread::yield_now();
@@ -6775,7 +6792,7 @@ mod tests {
         let mut consumed = 0u16;
         let mut posted = queue_size;
         let mut wait_for_notification = |expected: &str, matches: &dyn Fn(&[u8]) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + WORKER_BOUND;
             loop {
                 let written = mem.read_u16_acquire(used + 2).unwrap();
                 let previous_posted = posted;
@@ -8375,6 +8392,9 @@ mod tests {
         let (base, share, _) = scratch("adopt");
         fs::write(share.join("f"), b"x").unwrap();
         let mut fsys = writable(&share);
+        // Within the adoption window for good, however slow the steps: only
+        // `adopt_window_ms = 0` below ends it.
+        hold_clock(&fsys);
         let f = entry_id(&request_as(&mut fsys, FUSE_LOOKUP, ROOT, b"f\0", (0, 0))).unwrap();
         // Nobody else has used it: root sees root.
         assert_eq!(getattr_as(&mut fsys, f, (0, 0)).0, (0, 0));
@@ -8400,6 +8420,9 @@ mod tests {
             fs::write(share.join(name), b"x").unwrap();
         }
         let mut fsys = writable(&share);
+        // Within the adoption window for good, however slow the steps: only
+        // `adopt_window_ms = 0` below ends it.
+        hold_clock(&fsys);
         let u = lookup_in(&mut fsys, ROOT, b"u").unwrap();
         let g = lookup_in(&mut fsys, ROOT, b"g").unwrap();
         let adopted = lookup_in(&mut fsys, ROOT, b"adopted").unwrap();
@@ -8984,7 +9007,18 @@ mod tests {
     /// Let `ms` milliseconds pass for the share's clock.
     fn age(fsys: &VirtioFs, ms: u64) {
         let mut core = core(fsys);
-        core.epoch = core.epoch.checked_sub(Duration::from_millis(ms)).unwrap();
+        match core.held_ms {
+            Some(held) => core.held_ms = Some(held + ms),
+            None => core.epoch = core.epoch.checked_sub(Duration::from_millis(ms)).unwrap(),
+        }
+    }
+
+    /// Stop the share's clock where it is: from here only `age` moves it,
+    /// so what a test checks within a validity window does not depend on
+    /// how long the host's file operations between its steps took.
+    fn hold_clock(fsys: &VirtioFs) {
+        let mut core = core(fsys);
+        core.held_ms = Some(core.clock_ms());
     }
 
     #[test]
@@ -9000,6 +9034,7 @@ mod tests {
         replace(b"v1-initial\n");
         let metrics = Arc::new(FsMetrics::default());
         let mut ro = VirtioFs::new("mp-config", share.clone(), true, metrics.clone()).unwrap();
+        hold_clock(&ro);
 
         // No opens, but pages follow attribute changes (no FUSE_EXPLICIT_INVAL_DATA).
         let reply = request(&mut ro, FUSE_INIT, ROOT, &init_body(FUSE_AUTO_INVAL_DATA));
@@ -9299,7 +9334,7 @@ mod tests {
             core.handle_fuse_into(&req);
             let _ = tx.send(core.resp_buf.clone());
         });
-        rx.recv_timeout(Duration::from_secs(5))
+        rx.recv_timeout(WORKER_BOUND)
             .unwrap_or_else(|_| panic!("opcode {opcode} blocked the worker"))
     }
 

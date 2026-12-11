@@ -255,7 +255,8 @@ mod tests {
         let ctrl = GuestControl::new();
         let handler = ctrl.vsock_handler();
         let (host_end, guest_end) = UnixStream::pair().unwrap();
-        let _ = guest_end.set_read_timeout(Some(Duration::from_secs(2)));
+        // A failure bound: each read returns as soon as its line is in.
+        let _ = guest_end.set_read_timeout(Some(Duration::from_secs(30)));
         let t = thread::spawn(move || handler(host_end));
 
         let mut reader = BufReader::new(guest_end);
@@ -271,11 +272,10 @@ mod tests {
         reader.read_line(&mut line).unwrap();
         assert_eq!(line, "SHUTDOWN_BUDGET 9000\n");
 
-        // Wait briefly for handler to register active stream
-        for _ in 0..50 {
-            if ctrl.is_connected() {
-                break;
-            }
+        // The handler registers its stream after writing the budget line;
+        // wait for that, however long a loaded machine takes to run it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !ctrl.is_connected() && std::time::Instant::now() < deadline {
             thread::sleep(Duration::from_millis(2));
         }
         assert!(ctrl.is_connected());
@@ -303,7 +303,8 @@ mod tests {
 
         let handler = ctrl.vsock_handler();
         let (host_end, guest_end) = UnixStream::pair().unwrap();
-        let _ = guest_end.set_read_timeout(Some(Duration::from_secs(2)));
+        // A failure bound: each read returns as soon as its line is in.
+        let _ = guest_end.set_read_timeout(Some(Duration::from_secs(30)));
         let t = thread::spawn(move || handler(host_end));
 
         let mut reader = BufReader::new(guest_end);

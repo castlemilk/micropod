@@ -2796,13 +2796,15 @@ mod vcpu_lifecycle_tests {
         let peer = barrier.clone();
         let (send, result) = mpsc::channel();
         let waiter = thread::spawn(move || send.send(peer.wait()).unwrap());
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // Failure bounds: each wait ends at the peer's step, however late a
+        // loaded machine schedules its thread.
+        let deadline = Instant::now() + Duration::from_secs(30);
         while *barrier.remaining.lock().unwrap() == Some(4) {
             assert!(Instant::now() < deadline, "peer did not enter the barrier");
             thread::yield_now();
         }
         barrier.cancel();
-        assert!(!result.recv_timeout(Duration::from_secs(1)).unwrap());
+        assert!(!result.recv_timeout(Duration::from_secs(30)).unwrap());
         waiter.join().unwrap();
         assert!(!barrier.wait());
     }

@@ -2833,6 +2833,11 @@ mod tests {
     }
 
     /// A connection `ln` accepted within `wait`, and what it read.
+    /// How long a check that a connection DOES arrive waits: a failure
+    /// bound, ended by the accept. Checks that none arrives pass their own
+    /// short wait.
+    const ARRIVES_WITHIN: Duration = Duration::from_secs(30);
+
     fn accepted(ln: &std::net::TcpListener, wait: Duration) -> Option<Vec<u8>> {
         let deadline = Instant::now() + wait;
         loop {
@@ -2888,7 +2893,7 @@ mod tests {
 
         tx.send(&syn(gateway, 40003, allowed_port));
         assert!(
-            accepted(&allowed, Duration::from_secs(2)).is_some(),
+            accepted(&allowed, ARRIVES_WITHIN).is_some(),
             "the allowlisted host port"
         );
         assert_eq!(tx.refused(), (1, 1, 0));
@@ -3034,7 +3039,7 @@ mod tests {
         let (svc, svc_port) = listener();
         let mut tx = Tx::new(NetConfig::primary_egress().with_host_reach_allowed(true));
         tx.send(&syn(local, 40021, svc_port));
-        assert!(accepted(&svc, Duration::from_secs(2)).is_some());
+        assert!(accepted(&svc, ARRIVES_WITHIN).is_some());
         assert_eq!(tx.refused(), (0, 0, 0));
     }
 
@@ -3058,11 +3063,70 @@ mod tests {
         assert!(accepted(&ln, Duration::from_millis(200)).is_none());
     }
 
+    /// The host check's lookups cost a small fraction of a route probe
+    /// measured beside them in the same process: the snapshot lookup every
+    /// connection pays and a kept route verdict are memory reads, while a
+    /// probe is a new socket's connect(2) and getsockname(2). A load that
+    /// slows one slows the other, so the ratio holds where an absolute
+    /// budget did not (a probe took 202 µs against 200 µs on a loaded CI
+    /// Mac); each cost is the cheapest of five interleaved rounds, and the
+    /// ratios seen are over 100. The absolute costs are
+    /// `egress_host_check_costs_well_under_a_microsecond_per_lookup`, run
+    /// on request.
+    #[test]
+    fn egress_host_check_lookups_cost_a_fraction_of_a_route_probe() {
+        let host = HostAddrs::new(true);
+        let cfg = NetConfig::primary_egress();
+        let dns = Ipv4Addr::new(1, 1, 1, 1);
+        let (n, probes) = (20_000u32, 500u32);
+        let (mut lookup, mut probe, mut kept) = (Duration::MAX, Duration::MAX, Duration::MAX);
+        for _ in 0..5 {
+            let t = Instant::now();
+            let mut remote = 0u32;
+            for i in 0..n {
+                let ip = Ipv4Addr::from(0x0808_0000u32 | (i & 0xffff));
+                if let Ok(EgressTarget::Remote(_)) =
+                    resolve_egress_tcp_target(&cfg, ip, 443, dns, &host)
+                {
+                    remote += 1;
+                }
+            }
+            lookup = lookup.min(t.elapsed() / n);
+            assert_eq!(remote, n);
+            let t = Instant::now();
+            for i in 0..probes {
+                host.forget_routes();
+                let ip = Ipv4Addr::from(0xc000_0200u32 | (i & 0xff));
+                std::hint::black_box(host.route_refusal(ip, 443));
+            }
+            probe = probe.min(t.elapsed() / probes);
+            // Every destination's verdict kept before the kept round.
+            for i in 0..=0xffu32 {
+                host.route_refusal(Ipv4Addr::from(0xc000_0200u32 | i), 443);
+            }
+            let t = Instant::now();
+            for i in 0..n {
+                let ip = Ipv4Addr::from(0xc000_0200u32 | (i & 0xff));
+                std::hint::black_box(host.route_refusal(ip, 443));
+            }
+            kept = kept.min(t.elapsed() / n);
+        }
+        eprintln!(
+            "host check, cheapest of five rounds: {lookup:?} per snapshot lookup, {kept:?} per kept route \
+             verdict, {probe:?} per route probe"
+        );
+        assert!(lookup * 10 < probe, "lookup {lookup:?}, probe {probe:?}");
+        assert!(kept * 10 < probe, "kept verdict {kept:?}, probe {probe:?}");
+    }
+
     /// What the check costs a new connection: the snapshot lookup, the
     /// socket check's one getsockname(2), and a TCP connection's route probe
-    /// (a connect(2) and a getsockname(2) on the probe socket). Printed;
-    /// asserted only loosely.
+    /// (a connect(2) and a getsockname(2) on the probe socket). Printed and
+    /// held to loose absolute budgets, which only a quiet Mac can be held
+    /// to, so it is not run by default:
+    /// `cargo test -p vmm-net --release egress_host_check_costs -- --ignored --nocapture`.
     #[test]
+    #[ignore]
     fn egress_host_check_costs_well_under_a_microsecond_per_lookup() {
         let host = HostAddrs::new(true);
         let cfg = NetConfig::primary_egress();
