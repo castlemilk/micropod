@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "source": "b14c6a9618a84b8b41c3e10f4d1de1c6607cb6d3",
+  "targetVersion": "0.22.3",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-11",
+  "host": "a 64 GB Apple silicon Mac (Micropod engine only, Cuttlefish rig)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.22.3 CHANNEL=qualification: release-manifest.json Ed25519 signature valid, the qualification feed item matches the signed manifest (signature and length), feed served 200.",
+    "upgradePassed": "cuttle micropod upgrade --channel qualification --version 0.22.3 --yes from 0.22.1 with six containers in the engine, five of them running (restart policies always, unless-stopped, on-failure:3, two with none) and one stopped by hand (unless-stopped): downloaded and verified, installed, running and verified in 1m16s. At its start the engine logged one line for each container that ran when the machine stopped and started the three with a policy again itself; the upgrade reported them as already running and started none. The two with no policy read Exited (255); the one stopped by hand stayed stopped.",
+    "smokePassed": "on 0.22.3. New in 0.22.3, restart by policy across a graceful machine stop: micropod machine restart, four times, with the same containers running. Each time the always, unless-stopped and on-failure:3 containers ran again within seconds of the engine answering, the container with no policy read Exited (255), the container stopped by hand stayed stopped, and the engine logged its decision for each; RestartCount stayed 0. On 0.22.1 the same stop left a container with a policy down when the engine had seen its exit during the stop. The 0.16.0 suite (28 checks): 27 passed and 1 reported a failure that is the check's own expectation (it looks for the text 'No such' where the client prints 'no such object'), as on earlier releases. The 0.18.0 additions: 17 passed, 0 failed. The 0.19.0 published-port checks (8, all passed): 60,000 connections churned through one published port at 5,870/s with 0 failures. The 0.20.0 checks (11, all passed): 12 containers created and run during a 13 s pull, the slowest 1.2 s. The 0.21.0 Compose env_file checks (6, all passed). The 0.22.0 checks (15, all passed): a linux/amd64 tag rebuilt three times and an amd64 tag moved, with no engine exit; micropod compose up and down on this engine-only Mac.",
+    "rollbackPassed": "micropod update hvf rollback --previous --force: the 0.22.1 payload booted, passed the health probes and activated (switchover 485 ms); a container ran on it. Returning with the same command brought the engine back to 0.22.3 (switchover 3,601 ms); a container ran."
+  },
+  "notCovered": [
+    "a second rig: the upgrade was applied on one Mac only",
+    "a machine that stops without warning (a crash or a kill): the stops here were graceful; an abrupt stop is covered by unit tests and by the earlier release's recovery of records still marked running",
+    "a container in restart backoff when the machine stops, and containers created through a container's own Docker socket: unit tests only",
+    "the attempt trace propagation added in 0.22.2: not exercised here beyond the suites running on it",
+    "the test changes in this release have no effect on the payload"
+  ]
+}
