@@ -70,14 +70,17 @@ export const JOB_INPUTS = {
 };
 
 // The jobs behind each output and the runner label they run on.
+// `envMatch` identifies jobs on the same runner label that emit the identical
+// ci-environment schema (on a rig, only vmm-rust appends its Rust toolchain).
+const nonRustMacJob = (name) => name !== "vmm-rust";
 export const GROUPS = {
-    swift: { label: "macos-26", job: (name) => /^build-test \(part [0-9]+\)$/.test(name) },
+    swift: { label: "macos-26", job: (name) => /^build-test \(part [0-9]+\)$/.test(name), envMatch: nonRustMacJob },
     lint: { label: "ubuntu-latest", job: (name) => name === "lint" },
     sdk: { label: "ubuntu-latest", job: (name) => name === "generated-sdk" },
     vmm: { label: "macos-26", job: (name) => name === "vmm-rust" },
     guest: { label: "ubuntu-24.04-arm", job: (name) => name === "guest-go" },
-    dockercli: { label: "macos-26", job: (name) => name === "docker-cli" },
-    macos: { label: "macos-26", job: (name) => name === "macos-scripts" },
+    dockercli: { label: "macos-26", job: (name) => name === "docker-cli", envMatch: nonRustMacJob },
+    macos: { label: "macos-26", job: (name) => name === "macos-scripts", envMatch: nonRustMacJob },
     other: { label: "ubuntu-latest", job: (name) => name === "cache-eval-fast" },
 };
 export const MAX_EVIDENCE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -153,7 +156,9 @@ export function evidenceFor(name, runs, io, memo) {
         if (since[name]) return { skip: false, why: `its inputs changed since run ${run.id} (${run.sha.slice(0, 9)})` };
         const images = [...new Set(jobs.map((job) => memo(`image ${job.id}`, () => io.environment(job.id)) || ""))];
         const label = io.runsOn ? io.runsOn(group.label, name) : group.label;
-        const now = memo(`now ${label} ${name}`, () => io.currentEnvironment(label, group.job));
+        const envMatch = group.envMatch ?? group.job;
+        const now = memo(`now ${label} ${name === "vmm" ? "vmm" : group.label === "macos-26" ? "mac" : name}`,
+            () => io.currentEnvironment(label, envMatch));
         if (images.length !== 1 || !images[0] || !now || images[0] !== now) {
             const ran = images.map((image) => image || "an unknown image").join(" and ");
             return { skip: false, why: `run ${run.id} ran it on ${ran}, and ${label} now gives ${now || "an unknown image"}` };
@@ -236,7 +241,7 @@ export function githubIO(call = gh) {
     const environment = once((job) => call(["api", `repos/${repo}/check-runs/${job}/annotations`,
         "--jq", "[.[] | select(.title == \"ci-environment\") | .message][0] // \"\""]).trim());
     const recentRuns = once(() => JSON.parse(call(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`,
-        "-f", "per_page=6", "--jq", "[.workflow_runs[] | .id]"])));
+        "-f", "status=completed", "-f", `per_page=${MAX_EVIDENCE_RUNS}`, "--jq", "[.workflow_runs[] | .id]"])));
     return {
         event: process.env.GITHUB_EVENT_NAME,
         full: process.env.CI_FULL === "true",
@@ -249,19 +254,22 @@ export function githubIO(call = gh) {
         environment,
         runsOn: (label, group) => runsOn(label, group),
         // This job runs on ubuntu-latest; for another label, the newest image
-        // a ci.yml job of the group (ofGroup(name)) reported there, from the
-        // latest runs on any branch: the jobs on one label can report
-        // different environments (on a rig, vmm-rust adds its Rust toolchain).
+        // a matching ci.yml job reported there, walking completed runs newest
+        // first and stopping as soon as one yields a ci-environment notice.
         currentEnvironment: (label, ofGroup = () => true) => {
             if (label === "ubuntu-latest") return environmentOfThisRunner();
             const recent = recentRuns().filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
-            const candidates = recent.flatMap(jobs)
-                .filter((job) => job.labels?.includes(label) && ofGroup(job.name) && job.status === "completed"
-                    && job.conclusion !== "skipped" && job.startedAt)
-                .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-            for (const job of candidates.slice(0, 6)) {
-                const image = environment(job.id);
-                if (image) return image;
+            let checked = 0;
+            for (const run of recent) {
+                const candidates = jobs(run)
+                    .filter((job) => job.labels?.includes(label) && ofGroup(job.name) && job.status === "completed"
+                        && job.conclusion !== "skipped" && job.startedAt)
+                    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+                for (const job of candidates) {
+                    const image = environment(job.id);
+                    if (image) return image;
+                    if (++checked >= 6) return "";
+                }
             }
             return "";
         },

@@ -71,7 +71,12 @@ test("each job runs when its inputs change and only then", () => {
         "README.md": ["lint"],
         "proto/micropod/v1/api.proto": ["swift", "sdk", "lint"],
         "Sources/MicropodCore/Generated/api.pb.swift": ["swift", "sdk", "lint"],
-        "sdk/go/client.go": ["swift", "sdk", "lint"],
+        "sdk/go/client.go": ["sdk", "lint"],
+        "sdk/ts/src/index.ts": ["sdk", "lint"],
+        "bench/run.sh": ["lint"],
+        "Casks/micropod.rb": ["lint"],
+        "AGENTS.md": ["lint"],
+        "CLAUDE.md": ["lint"],
         "Package.resolved": ["swift", "lint", "macos"],
         "scripts/package_app.sh": ["swift", "lint", "macos"],
         "scripts/verify_release_payload.sh": ["swift", "lint", "macos"],
@@ -181,6 +186,44 @@ test("GitHub is asked each question once, however many outputs need its answer",
         io.currentEnvironment("micropod-ci-swift");
     }
     assert.deepEqual([...new Set(calls)].length, calls.length, `repeated: ${calls.join("; ")}`);
+});
+
+test("currentEnvironment walks completed runs lazily and past 6 skipped runs", () => {
+    const jobCalls = [];
+    const call = (args) => {
+        const endpoint = args.find((a) => a.startsWith("repos/")) || "";
+        if (endpoint.includes("/workflows/ci.yml/runs")) {
+            assert.ok(args.includes("per_page=30"), args.join(" "));
+            assert.ok(args.includes("status=completed"), args.join(" "));
+            return JSON.stringify([210, 209, 208, 207, 206, 205, 204, 203]);
+        }
+        if (endpoint.includes("/jobs")) {
+            const id = Number(endpoint.match(/runs\/(\d+)\/jobs/)[1]);
+            jobCalls.push(id);
+            if (id === 210) {
+                return JSON.stringify([
+                    { id: 1001, name: "docker-cli", conclusion: "success", status: "completed", labels: ["micropod-ci"], startedAt: "2026-12-12T10:00:00Z" },
+                    { id: 1002, name: "vmm-rust", conclusion: "skipped", status: "completed", labels: ["micropod-ci"], startedAt: "2026-12-12T10:00:00Z" },
+                ]);
+            }
+            if (id === 203) {
+                return JSON.stringify([
+                    { id: 2001, name: "vmm-rust", conclusion: "success", status: "completed", labels: ["micropod-ci"], startedAt: "2026-12-10T10:00:00Z" },
+                ]);
+            }
+            return JSON.stringify([
+                { id: 3000 + id, name: "vmm-rust", conclusion: "skipped", status: "completed", labels: ["micropod-ci"], startedAt: "2026-12-11T10:00:00Z" },
+            ]);
+        }
+        if (endpoint.includes("/check-runs/1001/annotations")) return "rig-macos25F80-xcode17F42\n";
+        if (endpoint.includes("/check-runs/2001/annotations")) return "rig-macos25F80-xcode17F42-rustc1.99.1-cargo1.99.1\n";
+        return "";
+    };
+    const fake = githubIO(call);
+    assert.equal(fake.currentEnvironment("micropod-ci", (name) => name !== "vmm-rust"), "rig-macos25F80-xcode17F42");
+    assert.deepEqual(jobCalls, [210], "stops on the first run with a matching job instead of fetching all runs");
+    assert.equal(fake.currentEnvironment("micropod-ci", (name) => name === "vmm-rust"), "rig-macos25F80-xcode17F42-rustc1.99.1-cargo1.99.1");
+    assert.deepEqual(jobCalls, [210, 209, 208, 207, 206, 205, 204, 203], "walks past 6 skipped runs to find vmm-rust's image");
 });
 
 test("a skip needs a run of that job no older than 7 days", () => {
@@ -306,7 +349,8 @@ function files(dir, keep) {
 }
 
 test("Swift code names no file under SWIFT_UNREAD except SWIFT_READS", () => {
-    const literal = /"(?:\.\.\/)*((?:docs|landing|blog|web|vmm|guest)\/[^"\\]*|README\.md)"/g;
+    const escaped = SWIFT_UNREAD.map((p) => (p.endsWith("/") ? `${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^"\\\\]*` : p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const literal = new RegExp(`"(?:\\.\\.\\/)*(${escaped.join("|")})"`, "g");
     const unread = [];
     for (const path of [...files("Sources", (p) => p.endsWith(".swift")), ...files("Tests", (p) => p.endsWith(".swift")), "Package.swift"]) {
         for (const [, named] of readFileSync(join(ROOT, path), "utf8").matchAll(literal)) {

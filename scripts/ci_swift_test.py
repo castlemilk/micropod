@@ -69,16 +69,39 @@ def select(classes: dict, only: list, skip: list) -> list:
     return sorted(picked, key=lambda name: (-classes[name], name))
 
 
-def batch(order: list, classes: dict, max_classes: int = 8, max_tests: int = 16, solo_above: int = 6) -> list:
+# Known long-running suites that always run solo and first (longest-processing-time-first)
+# so they never hide behind smaller classes or get packed into a multi-class batch.
+SOLO_CLASSES = frozenset({
+    "MicropodIntegrationTests.MicropodAPITests",
+    "MicropodCoreTests.StorageLocationTests",
+    "MicropodCoreTests.RigUpgradeEngineTests",
+    "MicropodCoreTests.ImagePullFailureTests",
+    "MicropodAPITests.HTTP2LimitsTests",
+    "MicropodAPITests.ControlPlaneServiceTests",
+    "MicropodRuntimeTests.HVFMachineRoutingTests",
+})
+
+
+def batch(
+    order: list,
+    classes: dict,
+    max_classes: int = 12,
+    max_tests: int = 48,
+    solo_above: int = 18,
+    solo_classes=SOLO_CLASSES,
+) -> list:
     """Group small XCTest classes (<= solo_above tests) from the same module
-    into comma-separated xctest invocations to cut repeated 230 MB bundle loads.
-    Larger classes stay isolated and run first so they never block behind others."""
+    into comma-separated xctest invocations to cut repeated 220 MB bundle loads.
+    Pinned slow classes and larger classes stay isolated and run first."""
     if max_classes <= 1:
         return [[name] for name in order]
+    pinned = []
     solo = []
     by_module = {}
     for name in order:
-        if classes[name] > solo_above:
+        if name in solo_classes:
+            pinned.append([name])
+        elif classes[name] > solo_above:
             solo.append([name])
         else:
             module = name.split(".")[0]
@@ -96,7 +119,7 @@ def batch(order: list, classes: dict, max_classes: int = 8, max_tests: int = 16,
         if group:
             batched.append(group)
     batched.sort(key=lambda items: (-sum(classes[n] for n in items), items[0]))
-    return solo + batched
+    return pinned + solo + batched
 
 
 def swift_testing_filter(only: list, skip: list) -> list:
@@ -342,9 +365,9 @@ def main(argv) -> int:
     parser.add_argument("--skip", default="", help="'|'-separated test targets not to run")
     parser.add_argument("--build-dir", default=".build")
     parser.add_argument("--timeout", type=float, default=900, help="seconds one class or batch may take")
-    parser.add_argument("--batch-max-classes", type=int, default=8,
-                        help="max small classes (<=6 tests) per xctest process (1 disables batching)")
-    parser.add_argument("--batch-max-tests", type=int, default=16,
+    parser.add_argument("--batch-max-classes", type=int, default=12,
+                        help="max small classes (<=18 tests) per xctest process (1 disables batching)")
+    parser.add_argument("--batch-max-tests", type=int, default=48,
                         help="max combined tests per small-class xctest batch")
     parser.add_argument("--junit-xml", default="", help="write JUnit XML test report to this path")
     parser.add_argument("--summary-json", default="", help="write structured JSON summary to this path")
@@ -455,8 +478,9 @@ def run_all(args, only: list, skip: list, bundle: str, binary: str, xctest: str,
             sys.stdout.flush()
 
     started = time.monotonic()
+    work = ([SWIFT_TESTING] if listed_swift_testing > 0 else []) + list(batches)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        list(pool.map(run, [*batches, SWIFT_TESTING]))
+        list(pool.map(run, work))
     wall_seconds = time.monotonic() - started
     process_seconds = sum(took.values())
     slowest = sorted(took.items(), key=lambda item: -item[1])[:10]
