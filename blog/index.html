@@ -974,6 +974,15 @@
       
       <div class="article-body">
 <div class="post-list">
+        <a class="post-card" href="./hvf-everyday-docker-and-wave2-engine/">
+          <div class="post-card-thumb"><img src="./assets/thumb-vs-docker.jpg" alt="" /></div>
+          <div>
+            <p class="post-date">2026-12-12</p>
+            <h2>Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths</h2>
+            <p>Our September 2026 Docker comparison measured Micropod’s old per-container Apple-VM shim (529 ms start, 6.5 to 9 s for 10x concurrent lifecycles). After shipping our native Rust HVF engine and two telemetry-driven guest-runner optimization waves in v0.23.2 and v0.23.3, everyday Docker operations now beat Docker Desktop across every phase, create in 2.0 ms, start in 28 to 54 ms, exec in 4.6 ms, logs in 0.58 ms, rm in 2.3 ms, and 10x concurrent lifecycles in 635.5 ms, while cutting /system/df 13.4x and volume df 217x.</p>
+            <div class="post-tags"><span class="tag">benchmarks</span><span class="tag">docker</span><span class="tag">hvf</span><span class="tag">performance</span><span class="tag">go</span></div>
+          </div>
+        </a>
         <a class="post-card" href="./why-micropod-on-mac/">
           <div class="post-card-thumb"><img src="./assets/why-micropod-on-mac-hero.webp" alt="" /></div>
           <div>

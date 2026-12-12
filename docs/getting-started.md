@@ -37,7 +37,7 @@ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/
 > **PATH note:** Ensure `~/.local/bin` is on your `PATH` (in `~/.zshrc` and `~/.zprofile` for SSH):
 > `export PATH="$HOME/.local/bin:$PATH"`
 >
-> **Version pinning or uninstall:** append `--version 0.22.0` or `--uninstall` to `install.sh` (`bash -s -- --uninstall`).
+> **Version pinning or uninstall:** append `--version 0.23.0` or `--uninstall` to `install.sh` (`bash -s -- --uninstall`).
 
 ---
 

@@ -1,0 +1,1031 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths: Micropod</title>
+  <meta name="description" content="Live M5 Max measurements across Micropod v0.23.0 to v0.23.3: everyday alpine:3.20 Docker lifecycle, ext4 journal group commit, off-lock record saves, parallel /system/df upperdir walks, iptables-restore batching, and 7 lock-free sync.Map hot paths." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/blog/hvf-everyday-docker-and-wave2-engine/" />
+  <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
+  <link rel="icon" type="image/png" href="../../icon.png" />
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths: Micropod" />
+  <meta property="og:description" content="Live M5 Max measurements across Micropod v0.23.0 to v0.23.3: everyday alpine:3.20 Docker lifecycle, ext4 journal group commit, off-lock record saves, parallel /system/df upperdir walks, iptables-restore batching, and 7 lock-free sync.Map hot paths." />
+  <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/thumb-vs-docker.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../site.css" />
+  <style>
+    /* Blog long-form & figures built on Cobalt tokens */
+    .article {
+      max-width: 50rem;
+      margin: 0 auto;
+      padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+    }
+    .article-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      margin-bottom: var(--space-md);
+    }
+    .article h1 {
+      font-size: var(--text-display-s);
+      line-height: 1.08;
+    }
+    .standfirst {
+      margin-top: var(--space-md);
+      font-size: var(--text-lead);
+      line-height: 1.55;
+      color: var(--color-ink-2);
+    }
+    .tag {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-accent-deep);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-accent-wash);
+      border-radius: var(--radius-input);
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .article-body {
+      margin-top: var(--space-xl);
+    }
+    .article-body h2 {
+      font-size: var(--text-xl);
+      margin-top: var(--space-2xl);
+      margin-bottom: var(--space-sm);
+    }
+    .article-body h3 {
+      font-size: var(--text-lg);
+      margin-top: var(--space-xl);
+      margin-bottom: var(--space-xs);
+    }
+    .article-body p {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      color: var(--color-ink);
+      margin-top: var(--space-md);
+    }
+    .article-body p:first-child { margin-top: 0; }
+    .article-body ul, .article-body ol {
+      margin-top: var(--space-md);
+      padding-left: var(--space-lg);
+    }
+    .article-body li {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      margin-top: var(--space-2xs);
+      color: var(--color-ink);
+    }
+    .article-body code {
+      font-family: var(--font-outlier);
+      font-size: 0.875em;
+      color: var(--color-ink);
+      background: var(--color-paper-2);
+      border: var(--rule-hair) solid var(--color-rule);
+      padding: 0 var(--space-2xs);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+    .article-body pre {
+      margin-top: var(--space-md);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-graphite-rule);
+      background: var(--color-graphite);
+      overflow-x: auto;
+    }
+    .article-body pre code {
+      display: block;
+      padding: var(--space-md);
+      font-size: var(--text-xs);
+      line-height: 1.65;
+      color: var(--color-graphite-ink);
+      background: none;
+      border: none;
+    }
+    .article-body blockquote {
+      margin-top: var(--space-md);
+      padding: var(--space-sm) var(--space-md);
+      border-left: 2px solid var(--color-accent);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+    }
+    .article-body hr {
+      margin: var(--space-xl) 0;
+      border: none;
+      border-top: var(--rule-hair) solid var(--color-rule);
+    }
+
+    /* Figures (blog-components.jsx) */
+    .fig {
+      margin: var(--space-lg) 0 0;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-card);
+      background: var(--color-paper);
+      overflow: hidden;
+    }
+    .fig-title {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-md);
+      flex-wrap: wrap;
+    }
+    .dt-scroll { overflow-x: auto; }
+    .dt table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .dt th {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      color: var(--color-muted);
+      border-bottom: var(--rule-hair) solid var(--color-rule-2);
+    }
+    .dt td {
+      padding: var(--space-xs) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .dt td:first-child { white-space: normal; font-weight: 500; min-width: 8rem; }
+    .dt tbody tr:hover td { background: var(--color-accent-wash); }
+    .dt tbody tr:last-child td { border-bottom: none; }
+    .dt tfoot td {
+      border-top: var(--rule-hair) solid var(--color-rule-2);
+      border-bottom: none;
+      font-weight: 600;
+      background: var(--color-paper-2);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+    }
+
+    .pc-legend { display: inline-flex; gap: var(--space-md); font-weight: 500; }
+    .pc-key { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--color-ink-2); }
+    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .pc-swatch.pc-s0 { background: var(--color-accent); }
+    .pc-swatch.pc-s1 { background: var(--color-series-2); }
+    .pc-rows { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .pc-row {
+      display: grid;
+      grid-template-columns: 9rem minmax(0, 1fr) 5.5rem 3.5rem;
+      align-items: center;
+      gap: var(--space-sm);
+      border-radius: 4px;
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .pc-row:hover { background: var(--color-accent-wash); }
+    .pc-label { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
+    .pc-bars { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 2px; overflow: hidden; }
+    .pc-bar { height: 100%; min-width: 3px; }
+    .pc-bar.pc-s0 { background: var(--color-accent); }
+    .pc-bar.pc-s1 { background: var(--color-series-2); }
+    .pc-vals { display: flex; flex-direction: column; gap: var(--space-2xs); }
+    .pc-val {
+      display: block;
+      height: 10px;
+      line-height: 10px;
+      text-align: right;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pc-val.pc-win { color: var(--color-ink); font-weight: 600; }
+    .pc-ratio {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 40rem) {
+      .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
+    }
+
+    /* Bklit-inspired SVG chart components (.bc-*) */
+    .bc {
+      overflow: visible;
+    }
+    .bc-head {
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm) var(--space-md);
+      flex-wrap: wrap;
+    }
+    .bc-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bc-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.3;
+    }
+    .bc-subtitle {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.35;
+    }
+    .bc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .bc-legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+    }
+    .bc-legend-btn:hover,
+    .bc-legend-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .bc-legend-btn--dim {
+      opacity: 0.42;
+    }
+    .bc-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-stage {
+      position: relative;
+      padding: var(--space-sm) var(--space-sm) var(--space-xs);
+      background: var(--color-paper);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+    }
+    .bc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .bc-grid-line {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+    }
+    .bc-axis-line {
+      stroke: var(--color-rule-2);
+      stroke-width: 1;
+    }
+    .bc-row-sep {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      opacity: 0.65;
+    }
+    .bc-tick {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-unit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-cat-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-commit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-h-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-sub-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-val-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-val-lbl--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-h-val {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-h-val--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-track {
+      fill: var(--color-paper-3);
+      opacity: 0.72;
+    }
+    .bc-dumbbell-track {
+      stroke: var(--color-rule);
+      stroke-width: 1.5;
+      stroke-dasharray: 2 3;
+    }
+    .bc-hover-band {
+      fill: var(--color-accent-wash);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .bc-group {
+      cursor: pointer;
+      outline: none;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc[data-has-active="true"] .bc-group:not([data-active="true"]) {
+      opacity: var(--bc-faded, 0.28);
+    }
+    .bc-group[data-active="true"] .bc-hover-band,
+    .bc-group:focus-visible .bc-hover-band {
+      opacity: 0.78;
+    }
+    .bc-series-dim {
+      opacity: 0.16 !important;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc-pill {
+      stroke-width: 1;
+    }
+    .bc-pill--win {
+      fill: var(--color-accent-wash);
+      stroke: var(--color-accent-2);
+    }
+    .bc-pill--warn {
+      fill: oklch(95% 0.04 27);
+      stroke: oklch(78% 0.11 27);
+    }
+    .bc-pill--neutral {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule-2);
+    }
+    .bc-pill--muted {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule);
+    }
+    .bc-pill-txt {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-pill-txt--win { fill: var(--color-accent-deep); }
+    .bc-pill-txt--warn { fill: var(--color-error); }
+    .bc-pill-txt--neutral { fill: var(--color-ink-2); }
+    .bc-pill-txt--muted { fill: var(--color-muted); }
+
+    .bc-ref-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-crosshair {
+      stroke: var(--color-accent);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .bc-pt-dot, .bc-pt-halo {
+      transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .bc-group[data-active="true"] .bc-pt-dot {
+      transform: scale(1.25);
+    }
+    .bc-group[data-active="true"] .bc-pt-halo {
+      transform: scale(1.35);
+      opacity: 0.28;
+    }
+
+    /* Concentric Radial Ring Cards (MetricRings) */
+    .bc-ring-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-xs);
+      padding: var(--space-xs);
+    }
+    @media (max-width: 44rem) {
+      .bc-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bc-ring-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: var(--space-sm) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-input);
+      background: var(--color-paper);
+      transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+    .bc-ring-card[data-active="true"],
+    .bc-ring-card:focus-visible {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .bc-ring-svg {
+      width: 118px;
+      height: 118px;
+      display: block;
+    }
+    .bc-ring-val {
+      font-family: var(--font-display);
+      font-size: 21px;
+      font-weight: 600;
+      fill: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-sub {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-ring-title {
+      margin-top: 6px;
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.25;
+    }
+    .bc-ring-nums {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-before { color: var(--color-muted); }
+    .bc-ring-arrow { color: var(--color-rule-2); }
+    .bc-ring-after { color: var(--color-ink); font-weight: 600; }
+
+    /* Floating Bklit-style graphite tooltip */
+    .bc-tooltip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      min-width: 196px;
+      max-width: 290px;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+      border: 1px solid var(--color-graphite-rule);
+      box-shadow: 0 10px 28px -6px oklch(15% 0.03 262 / 0.36);
+      font-size: 12px;
+      line-height: 1.4;
+      transition: transform 90ms var(--ease-out);
+    }
+    .bc-tip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .bc-tip-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      color: var(--color-graphite-ink);
+    }
+    .bc-tip-badge {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-tip-badge--win {
+      background: oklch(52% 0.19 258 / 0.28);
+      color: oklch(86% 0.09 252);
+    }
+    .bc-tip-badge--warn {
+      background: oklch(54% 0.19 27 / 0.32);
+      color: oklch(88% 0.09 27);
+    }
+    .bc-tip-badge--neutral,
+    .bc-tip-badge--muted {
+      background: oklch(100% 0 0 / 0.09);
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-sub {
+      margin-top: 2px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-rows {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-graphite-rule);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bc-tip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bc-tip-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-graphite-muted);
+      font-size: 11.5px;
+    }
+    .bc-tip-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-tip-val {
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-graphite-ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .bc-tip-row--win .bc-tip-val {
+      font-weight: 600;
+      color: #fff;
+    }
+    .bc-tip-meta {
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-footer {
+      padding: var(--space-xs) var(--space-md);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+
+    /* Interactive FlameChart (.fc-*) built on Cobalt tokens */
+    .fc-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .fc-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+    .fc-tab:hover {
+      border-color: var(--color-accent-2);
+      color: var(--color-ink);
+    }
+    .fc-tab.is-active {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-weight: 600;
+    }
+    .fc-tab-badge {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-tab-badge--win {
+      background: oklch(92% 0.05 158);
+      color: oklch(34% 0.12 160);
+    }
+    .fc-tab-badge--warn {
+      background: oklch(94% 0.045 27);
+      color: oklch(46% 0.17 27);
+    }
+    .fc-tab-badge--neutral {
+      background: var(--color-paper-2);
+      color: var(--color-muted);
+    }
+    .fc-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-toolbar-left,
+    .fc-toolbar-right {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .fc-search {
+      width: 15.5rem;
+      max-width: 100%;
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      outline: none;
+    }
+    .fc-search:focus {
+      border-color: var(--color-accent);
+      background: var(--color-paper);
+    }
+    .fc-btn {
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .fc-btn:hover,
+    .fc-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .fc-match-pill {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-meta-readout {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      color: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-stage {
+      padding: 10px var(--space-sm) 8px;
+    }
+    .fc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      user-select: none;
+    }
+    .fc-frame {
+      cursor: pointer;
+      transition: opacity 110ms var(--ease-out);
+    }
+    .fc-frame rect {
+      transition: filter 110ms var(--ease-out);
+    }
+    .fc-frame:hover rect {
+      filter: brightness(1.1);
+    }
+    .fc-frame.is-dim {
+      opacity: 0.22;
+    }
+    .fc-frame.is-match rect {
+      stroke: var(--color-ink);
+      stroke-width: 1.5;
+    }
+    .fc-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: #fff;
+      pointer-events: none;
+      font-weight: 500;
+    }
+    .fc-legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 6px var(--space-md) 8px;
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .fc-cat-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-ink-2);
+    }
+    .fc-cat-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+    }
+    .fc-hint {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-muted);
+    }
+
+    /* Subtle calm entrance motion (respects reduced-motion) */
+    .bc--will-enter .bc-anim-v {
+      transform: scaleY(0);
+    }
+    .bc--entered .bc-anim-v {
+      transform: scaleY(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-anim-h {
+      transform: scaleX(0);
+    }
+    .bc--entered .bc-anim-h {
+      transform: scaleX(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-circ);
+    }
+    .bc--entered .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-off);
+      transition: stroke-dashoffset 520ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bc--will-enter .bc-anim-v,
+      .bc--will-enter .bc-anim-h { transform: none; }
+      .bc--will-enter .bc-ring-arc { stroke-dashoffset: var(--bc-ring-off); }
+    }
+
+    .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+    .sg-item {
+      padding: var(--space-md);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+      border-right: var(--rule-hair) solid var(--color-rule);
+    }
+    .sg-item:last-child { border-right: none; }
+    .sg-value {
+      font-family: var(--font-display);
+      font-size: var(--text-xl);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .sg-label { font-size: var(--text-xs); color: var(--color-muted); }
+
+    .flow-lanes { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .flow-lane { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+    .flow-seg { display: inline-flex; align-items: center; gap: var(--space-xs); }
+    .flow-node {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-ink-2);
+      padding: var(--space-2xs) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: 4px;
+      background: var(--color-paper-2);
+      white-space: nowrap;
+    }
+    .flow-node.accent {
+      color: var(--color-accent-deep);
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .flow-arrow { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); }
+
+    .callout {
+      margin: var(--space-lg) 0 0;
+      padding: var(--space-md);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-left: 2px solid var(--color-accent);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+    }
+    .callout-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+    }
+    .callout-body p { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+    .callout-warn { border-left-color: var(--color-warn); }
+    .callout-warn .callout-title { color: var(--color-warn); }
+
+    .post-hero {
+      margin-top: var(--space-lg);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule);
+      overflow: hidden;
+      line-height: 0;
+    }
+    .post-hero img { width: 100%; height: auto; display: block; }
+
+    .post-list { margin-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
+    .post-card {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: var(--space-lg);
+      align-items: start;
+      padding: var(--space-lg) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      color: var(--color-ink);
+      text-decoration: none;
+    }
+    .post-card--no-thumb { grid-template-columns: minmax(0, 1fr); }
+    .post-card:hover h2 { color: var(--color-accent); }
+    .post-card-thumb {
+      border-radius: var(--radius-input);
+      overflow: hidden;
+      border: var(--rule-hair) solid var(--color-rule);
+      line-height: 0;
+    }
+    .post-card-thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+    .post-card h2 { font-size: var(--text-title); margin-top: 0; }
+    .post-card p { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); line-height: 1.6; }
+    .post-date { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-muted); margin-bottom: var(--space-2xs); }
+    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+    @media (max-width: 40rem) {
+      .post-card { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../../#features">Features</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a class="nav-optional" href="../../api/">API</a>
+        <a href="../../blog/" aria-current="page">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="article">
+      <div class="article-meta">
+        <span>2026-12-12</span>
+        <span>8 min read</span>
+        <span class="tag">benchmarks</span><span class="tag">docker</span><span class="tag">hvf</span><span class="tag">performance</span><span class="tag">go</span>
+      </div>
+      <h1>Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths</h1>
+      <p class="standfirst">Our September 2026 Docker comparison measured Micropod's old per-container Apple-VM shim (529 ms start, 6.5 to 9 s for 10x concurrent lifecycles). After shipping our native Rust HVF engine and two telemetry-driven guest-runner optimization waves in v0.23.2 and v0.23.3, everyday Docker operations now beat Docker Desktop across every phase — create in 2.0 ms, start in 28 to 54 ms, exec in 4.6 ms, logs in 0.58 ms, rm in 2.3 ms, and 10x concurrent lifecycles in 635.5 ms — while cutting /system/df 13.4x and volume df 217x.</p>
+      <div class="post-hero"><img src="../assets/thumb-vs-docker.jpg" alt="Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths" /></div>
+      <div class="article-body">
+<h2>Why we re-measured everyday Docker operations</h2>
+<p>In September 2026 we published <a href="/micropod/blog/micropod-vs-docker-measured/">Micropod vs Docker Desktop, measured on the same Mac</a>. At the time, Micropod sat as a Docker API shim in front of Apple&#x27;s per-container micro-VM CLI: API reads were fast, but every container <code>start</code> booted a fresh micro-VM (<code>529 ms</code>), every <code>exec</code> or <code>rm</code> spawned a CLI subprocess (<code>73 ms</code> / <code>70 ms</code>), and <code>10x</code> concurrent lifecycles took <code>6.5 to 9.0 s</code>.</p>
+<p>Today Micropod&#x27;s default engine is the <strong>shared Rust HVF machine</strong> (<code>micropod-vmm</code> on Apple Silicon <code>Hypervisor.framework</code>, Linux <code>7.3.5-micropod-cc</code> with 16 KiB pages, <code>containerd 2.2</code>, BuildKit, and our Go guest engine <code>guest/runner</code>). Running live multi-tenant CI fleets on Gamma (18-core Apple M5 Max, 128 GiB RAM, macOS 26.5.1) gave us production <code>/micropod/metrics</code> traces across hundreds of real CI jobs — and showed us exactly where milliseconds were still going.</p>
+<p>We fixed those hot paths across two release waves (<code>v0.23.2</code> <code>8848c4d44</code> and <code>v0.23.3</code> <code>92071dbcc</code>), then re-ran the full everyday Docker API, <code>/system/df</code>, mutation, lifecycle, and 10x concurrency suite directly against <code>~/.micropod/hvf/run/docker.sock</code>. Every raw sample is published in <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.json">docs/benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.json</a>.</p>
+<figure class="fig sg"><figcaption class="fig-title">Micropod HVF v0.23.3 on live Gamma (load 36.8, 16 vCPU)</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">2.0 ms</span><span class="sg-label">container create (22x vs Desktop)</span></div><div class="sg-item"><span class="sg-value">4.6 ms</span><span class="sg-label">exec start (4.3x vs Desktop)</span></div><div class="sg-item"><span class="sg-value">635.5 ms</span><span class="sg-label">10x concurrent lifecycles (4.1x)</span></div><div class="sg-item"><span class="sg-value">0.80 ms</span><span class="sg-label">volume df (217x vs v0.23.2)</span></div></div></figure>
+<h2>Everyday Docker lifecycle: every phase faster</h2>
+<p>All <code>v0.23.3</code> timings below were captured on Gamma while live workloads were running (<code>load1 = 36.79</code>, 5 to 6 active containers, 39 images, 60+ volumes), with <code>alpine:3.20</code> pre-pulled and <code>n=10</code> sequential samples (<code>n=30</code> for API endpoints).</p>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Everyday alpine:3.20 Docker lifecycle — p50 (ms), per-phase scale</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>Micropod HVF v0.23.3</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>Docker Desktop (Sep 2026 ref)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="2" aria-pressed="false"><span class="bc-swatch" style="background:oklch(54% 0.13 160)"></span><span>Legacy Apple-VM shim (Sep 2026)</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 411" role="img" aria-label="Everyday alpine:3.20 Docker lifecycle — p50 (ms), per-phase scale"><defs><linearGradient id="bc-bar-12rnj6s-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-12rnj6s-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient><linearGradient id="bc-bar-12rnj6s-g2" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(49% 0.13 162)"></stop><stop offset="100%" stop-color="oklch(62% 0.13 158)"></stop></linearGradient></defs><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;22.4x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;2.02 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Docker Desktop (Sep 2026 ref)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;45.2 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Legacy Apple-VM shim (Sep 2026)&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;39.2 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.08090024330900243"><rect x="6" y="16" width="728" height="51" rx="6" class="bc-hover-band"></rect><line x1="14" y1="69" x2="726" y2="69" class="bc-row-sep"></line><text x="14" y="45.5" class="bc-h-lbl"><tspan x="14" dy="0">create</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="24" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,24 L198.98230088495575,24 Q202.98230088495575,24 202.98230088495575,28 L202.98230088495575,29 Q202.98230088495575,33 198.98230088495575,33 L186,33 Z" fill="url(#bc-bar-12rnj6s-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 28.5px;--bc-delay:0ms"></path><text x="652" y="31" text-anchor="end" class="bc-h-val bc-h-val--win">2.02 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="37" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,37 L562,37 Q566,37 566,41 L566,42 Q566,46 562,46 L186,46 Z" fill="url(#bc-bar-12rnj6s-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 41.5px;--bc-delay:20ms"></path><text x="652" y="44" text-anchor="end" class="bc-h-val">45.2 ms</text></g><g class="bc-bar-item" data-series="2"><rect x="186" y="50" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,50 L511.5575221238938,50 Q515.5575221238938,50 515.5575221238938,54 L515.5575221238938,55 Q515.5575221238938,59 511.5575221238938,59 L186,59 Z" fill="url(#bc-bar-12rnj6s-g2)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 54.5px;--bc-delay:40ms"></path><text x="652" y="57" text-anchor="end" class="bc-h-val">39.2 ms</text></g><g class="bc-delta-tag"><rect x="662" y="31.5" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="45" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">22.4x</text></g><rect x="6" y="14" width="728" height="55" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;start (t=2 / t=0)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;2.47x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;28.1 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Docker Desktop (Sep 2026 ref)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;69.6 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Legacy Apple-VM shim (Sep 2026)&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;529 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.21472019464720193"><rect x="6" y="71" width="728" height="51" rx="6" class="bc-hover-band"></rect><line x1="14" y1="124" x2="726" y2="124" class="bc-row-sep"></line><text x="14" y="100.5" class="bc-h-lbl"><tspan x="14" dy="0">start (t=2 / t=0)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="79" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,79 L202.2211720226843,79 Q206.2211720226843,79 206.2211720226843,83 L206.2211720226843,84 Q206.2211720226843,88 202.2211720226843,88 L186,88 Z" fill="url(#bc-bar-12rnj6s-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 83.5px;--bc-delay:35ms"></path><text x="652" y="86" text-anchor="end" class="bc-h-val bc-h-val--win">28.1 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="92" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,92 L231.9962192816635,92 Q235.9962192816635,92 235.9962192816635,96 L235.9962192816635,97 Q235.9962192816635,101 231.9962192816635,101 L186,101 Z" fill="url(#bc-bar-12rnj6s-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 96.5px;--bc-delay:55ms"></path><text x="652" y="99" text-anchor="end" class="bc-h-val">69.6 ms</text></g><g class="bc-bar-item" data-series="2"><rect x="186" y="105" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,105 L562,105 Q566,105 566,109 L566,110 Q566,114 562,114 L186,114 Z" fill="url(#bc-bar-12rnj6s-g2)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 109.5px;--bc-delay:75ms"></path><text x="652" y="112" text-anchor="end" class="bc-h-val">529 ms</text></g><g class="bc-delta-tag"><rect x="662" y="86.5" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="100" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.47x</text></g><rect x="6" y="69" width="728" height="55" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;exec create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;5.1x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;0.49 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Docker Desktop (Sep 2026 ref)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;2.5 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Legacy Apple-VM shim (Sep 2026)&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;0.9 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.34854014598540145"><rect x="6" y="126" width="728" height="51" rx="6" class="bc-hover-band"></rect><line x1="14" y1="179" x2="726" y2="179" class="bc-row-sep"></line><text x="14" y="155.5" class="bc-h-lbl"><tspan x="14" dy="0">exec create</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="134" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,134 L256.48,134 Q260.48,134 260.48,138 L260.48,139 Q260.48,143 256.48,143 L186,143 Z" fill="url(#bc-bar-12rnj6s-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 138.5px;--bc-delay:70ms"></path><text x="652" y="141" text-anchor="end" class="bc-h-val bc-h-val--win">0.49 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="147" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,147 L562,147 Q566,147 566,151 L566,152 Q566,156 562,156 L186,156 Z" fill="url(#bc-bar-12rnj6s-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 151.5px;--bc-delay:90ms"></path><text x="652" y="154" text-anchor="end" class="bc-h-val">2.5 ms</text></g><g class="bc-bar-item" data-series="2"><rect x="186" y="160" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,160 L318.79999999999995,160 Q322.79999999999995,160 322.79999999999995,164 L322.79999999999995,165 Q322.79999999999995,169 318.79999999999995,169 L186,169 Z" fill="url(#bc-bar-12rnj6s-g2)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 164.5px;--bc-delay:110ms"></path><text x="652" y="167" text-anchor="end" class="bc-h-val">0.9 ms</text></g><g class="bc-delta-tag"><rect x="662" y="141.5" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="155" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">5.1x</text></g><rect x="6" y="124" width="728" height="55" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;exec start&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;4.29x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;4.57 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Docker Desktop (Sep 2026 ref)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;19.6 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Legacy Apple-VM shim (Sep 2026)&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;73.1 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.48236009732360097"><rect x="6" y="181" width="728" height="51" rx="6" class="bc-hover-band"></rect><line x1="14" y1="234" x2="726" y2="234" class="bc-row-sep"></line><text x="14" y="210.5" class="bc-h-lbl"><tspan x="14" dy="0">exec start</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="189" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,189 L205.75649794801643,189 Q209.75649794801643,189 209.75649794801643,193 L209.75649794801643,194 Q209.75649794801643,198 205.75649794801643,198 L186,198 Z" fill="url(#bc-bar-12rnj6s-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 193.5px;--bc-delay:105ms"></path><text x="652" y="196" text-anchor="end" class="bc-h-val bc-h-val--win">4.57 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="202" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,202 L283.88782489740083,202 Q287.88782489740083,202 287.88782489740083,206 L287.88782489740083,207 Q287.88782489740083,211 283.88782489740083,211 L186,211 Z" fill="url(#bc-bar-12rnj6s-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 206.5px;--bc-delay:125ms"></path><text x="652" y="209" text-anchor="end" class="bc-h-val">19.6 ms</text></g><g class="bc-bar-item" data-series="2"><rect x="186" y="215" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,215 L562,215 Q566,215 566,219 L566,220 Q566,224 562,224 L186,224 Z" fill="url(#bc-bar-12rnj6s-g2)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 219.5px;--bc-delay:145ms"></path><text x="652" y="222" text-anchor="end" class="bc-h-val">73.1 ms</text></g><g class="bc-delta-tag"><rect x="662" y="196.5" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="210" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">4.29x</text></g><rect x="6" y="179" width="728" height="55" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="4" data-tooltip="{&quot;title&quot;:&quot;logs&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;7.93x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;0.58 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Docker Desktop (Sep 2026 ref)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;4.6 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Legacy Apple-VM shim (Sep 2026)&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;28.3 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.6161800486618005"><rect x="6" y="236" width="728" height="51" rx="6" class="bc-hover-band"></rect><line x1="14" y1="289" x2="726" y2="289" class="bc-row-sep"></line><text x="14" y="265.5" class="bc-h-lbl"><tspan x="14" dy="0">logs</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="244" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,244 L189.78798586572438,244 Q193.78798586572438,244 193.78798586572438,248 L193.78798586572438,249 Q193.78798586572438,253 189.78798586572438,253 L186,253 Z" fill="url(#bc-bar-12rnj6s-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 248.5px;--bc-delay:140ms"></path><text x="652" y="251" text-anchor="end" class="bc-h-val bc-h-val--win">0.58 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="257" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,257 L243.7667844522968,257 Q247.7667844522968,257 247.7667844522968,261 L247.7667844522968,262 Q247.7667844522968,266 243.7667844522968,266 L186,266 Z" fill="url(#bc-bar-12rnj6s-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 261.5px;--bc-delay:160ms"></path><text x="652" y="264" text-anchor="end" class="bc-h-val">4.6 ms</text></g><g class="bc-bar-item" data-series="2"><rect x="186" y="270" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,270 L562,270 Q566,270 566,274 L566,275 Q566,279 562,279 L186,279 Z" fill="url(#bc-bar-12rnj6s-g2)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 274.5px;--bc-delay:180ms"></path><text x="652" y="277" text-anchor="end" class="bc-h-val">28.3 ms</text></g><g class="bc-delta-tag"><rect x="662" y="251.5" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="265" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">7.93x</text></g><rect x="6" y="234" width="728" height="55" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="5" data-tooltip="{&quot;title&quot;:&quot;rm&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;11.7x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;2.29 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Docker Desktop (Sep 2026 ref)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;26.8 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Legacy Apple-VM shim (Sep 2026)&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;69.5 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.75"><rect x="6" y="291" width="728" height="51" rx="6" class="bc-hover-band"></rect><line x1="14" y1="344" x2="726" y2="344" class="bc-row-sep"></line><text x="14" y="320.5" class="bc-h-lbl"><tspan x="14" dy="0">rm</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="299" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,299 L194.5208633093525,299 Q198.5208633093525,299 198.5208633093525,303 L198.5208633093525,304 Q198.5208633093525,308 194.5208633093525,308 L186,308 Z" fill="url(#bc-bar-12rnj6s-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 303.5px;--bc-delay:175ms"></path><text x="652" y="306" text-anchor="end" class="bc-h-val bc-h-val--win">2.29 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="312" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,312 L328.53237410071944,312 Q332.53237410071944,312 332.53237410071944,316 L332.53237410071944,317 Q332.53237410071944,321 328.53237410071944,321 L186,321 Z" fill="url(#bc-bar-12rnj6s-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 316.5px;--bc-delay:195ms"></path><text x="652" y="319" text-anchor="end" class="bc-h-val">26.8 ms</text></g><g class="bc-bar-item" data-series="2"><rect x="186" y="325" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,325 L562,325 Q566,325 566,329 L566,330 Q566,334 562,334 L186,334 Z" fill="url(#bc-bar-12rnj6s-g2)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 329.5px;--bc-delay:215ms"></path><text x="652" y="332" text-anchor="end" class="bc-h-val">69.5 ms</text></g><g class="bc-delta-tag"><rect x="662" y="306.5" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="320" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">11.7x</text></g><rect x="6" y="289" width="728" height="55" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="6" data-tooltip="{&quot;title&quot;:&quot;10x concurrent wall&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;4.12x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod HVF v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;635.5 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Docker Desktop (Sep 2026 ref)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;2,620 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Legacy Apple-VM shim (Sep 2026)&quot;,&quot;color&quot;:&quot;oklch(54% 0.13 160)&quot;,&quot;value&quot;:&quot;7,750 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.8838199513381995"><rect x="6" y="346" width="728" height="51" rx="6" class="bc-hover-band"></rect><text x="14" y="375.5" class="bc-h-lbl"><tspan x="14" dy="0">10x concurrent wall</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="354" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,354 L213.16,354 Q217.16,354 217.16,358 L217.16,359 Q217.16,363 213.16,363 L186,363 Z" fill="url(#bc-bar-12rnj6s-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 358.5px;--bc-delay:210ms"></path><text x="652" y="361" text-anchor="end" class="bc-h-val bc-h-val--win">635.5 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="367" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,367 L310.4645161290323,367 Q314.4645161290323,367 314.4645161290323,371 L314.4645161290323,372 Q314.4645161290323,376 310.4645161290323,376 L186,376 Z" fill="url(#bc-bar-12rnj6s-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 371.5px;--bc-delay:230ms"></path><text x="652" y="374" text-anchor="end" class="bc-h-val">2,620 ms</text></g><g class="bc-bar-item" data-series="2"><rect x="186" y="380" width="380" height="9" rx="4" class="bc-track"></rect><path d="M186,380 L562,380 Q566,380 566,384 L566,385 Q566,389 562,389 L186,389 Z" fill="url(#bc-bar-12rnj6s-g2)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 384.5px;--bc-delay:250ms"></path><text x="652" y="387" text-anchor="end" class="bc-h-val">7,750 ms</text></g><g class="bc-delta-tag"><rect x="662" y="361.5" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="375" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">4.12x</text></g><rect x="6" y="344" width="728" height="55" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
+<figure class="fig dt"><figcaption class="fig-title">Everyday alpine:3.20 lifecycle breakdown (p50 ms, n=10)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Phase</th><th style="text-align:right">HVF v0.23.3 (clean SIGTERM)</th><th style="text-align:right">HVF v0.23.3 (sleep t=0)</th><th style="text-align:right">Docker Desktop (Sep 2026)</th><th style="text-align:right">Legacy shim (Sep 2026)</th></tr></thead><tbody><tr><td style="text-align:left">create</td><td style="text-align:right">2.18 ms</td><td style="text-align:right">2.02 ms (min 1.39)</td><td style="text-align:right">45.2 ms</td><td style="text-align:right">39.2 ms</td></tr><tr><td style="text-align:left">start</td><td style="text-align:right">53.59 ms (min 26.11)</td><td style="text-align:right">53.73 ms (t=2 run: 28.15)</td><td style="text-align:right">69.6 ms</td><td style="text-align:right">529.0 ms</td></tr><tr><td style="text-align:left">exec create</td><td style="text-align:right">0.49 ms</td><td style="text-align:right">0.49 ms</td><td style="text-align:right">2.5 ms</td><td style="text-align:right">0.9 ms</td></tr><tr><td style="text-align:left">exec start</td><td style="text-align:right">4.57 ms</td><td style="text-align:right">4.94 ms (min 4.07)</td><td style="text-align:right">19.6 ms</td><td style="text-align:right">73.1 ms</td></tr><tr><td style="text-align:left">logs</td><td style="text-align:right">0.59 ms</td><td style="text-align:right">0.58 ms</td><td style="text-align:right">4.6 ms</td><td style="text-align:right">28.3 ms</td></tr><tr><td style="text-align:left">stop</td><td style="text-align:right">64.56 ms (trap TERM)</td><td style="text-align:right">64.47 ms (sleep t=2: 2,229)</td><td style="text-align:right">2,083 ms (sleep t=2)</td><td style="text-align:right">72.2 ms (atomic)</td></tr><tr><td style="text-align:left">rm</td><td style="text-align:right">2.29 ms</td><td style="text-align:right">2.29 ms (min 1.84)</td><td style="text-align:right">26.8 ms</td><td style="text-align:right">69.5 ms</td></tr><tr><td style="text-align:left">FULL roundtrip</td><td style="text-align:right">131.35 ms (min 77.06)</td><td style="text-align:right">134.37 ms (min 99.35)</td><td style="text-align:right">2,252 ms (sleep t=2)</td><td style="text-align:right">838 ms</td></tr><tr><td style="text-align:left">10x concurrent wall</td><td style="text-align:right">—</td><td style="text-align:right">635.5 ms (63.6 ms/op)</td><td style="text-align:right">2,620 ms</td><td style="text-align:right">6,500 to 9,000 ms</td></tr></tbody></table></div></figure>
+<p>Notice the honest POSIX detail on <code>stop</code>: unlike the old September 2026 shim (which bypassed SIGTERM with an atomic stop), Micropod&#x27;s HVF engine honors Docker&#x27;s exact SIGTERM grace period. Stopping a <code>sleep 60</code> PID 1 with <code>stop?t=2</code> therefore waits the full 2 seconds (<code>2,228.8 ms</code>, matching Docker Desktop&#x27;s <code>2,083 ms</code>). Stopping a container that traps SIGTERM cleanly (<code>sh -c &quot;trap &#x27;exit 0&#x27; TERM; sleep 60 &amp; wait&quot;</code>) or passing <code>t=0</code> completes in <strong><code>64.5 ms</code></strong>, putting the entire 7-step roundtrip at <strong><code>131.35 ms</code></strong> (fastest sample <strong><code>77.06 ms</code></strong>).</p>
+<h2>Live CI telemetry: Wave 1 (<code>v0.23.0</code> to <code>v0.23.2</code>)</h2>
+<p>Before touching Wave 2, we captured 14.1 hours of live Cuttlefish CI telemetry on <code>v0.23.0</code> (<code>917</code> containers) and compared it against <code>v0.23.2</code> (<code>122</code> containers in 18 minutes):</p>
+<figure class="fig dt"><figcaption class="fig-title">Production CI engine routes on Gamma (GET /micropod/metrics)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Route / counter</th><th style="text-align:right">v0.23.0 (14.1 h, 917 ctrs)</th><th style="text-align:right">v0.23.2 (0.30 h, 122 ctrs)</th><th style="text-align:left">Delta</th></tr></thead><tbody><tr><td style="text-align:left">GET /containers/json avg / max</td><td style="text-align:right">13.21 ms / 998.91 ms</td><td style="text-align:right">0.12 ms / 3.03 ms</td><td style="text-align:left">110x faster avg, 330x lower max</td></tr><tr><td style="text-align:left">GET /info avg / max</td><td style="text-align:right">1.13 ms / 23.56 ms</td><td style="text-align:right">0.24 ms / 4.33 ms</td><td style="text-align:left">4.7x faster avg</td></tr><tr><td style="text-align:left">POST /containers/create avg / max</td><td style="text-align:right">25.88 ms / 1,133.64 ms</td><td style="text-align:right">11.17 ms / 68.49 ms</td><td style="text-align:left">2.3x faster avg, 16.5x lower max</td></tr><tr><td style="text-align:left">POST /volumes/create avg / max</td><td style="text-align:right">36.86 ms / 1,554.37 ms</td><td style="text-align:right">11.77 ms / 38.37 ms</td><td style="text-align:left">3.1x faster avg, 40x lower max</td></tr><tr><td style="text-align:left">DELETE /volumes/{id} avg / max</td><td style="text-align:right">162.73 ms / 7,261.38 ms</td><td style="text-align:right">5.67 ms / 32.94 ms</td><td style="text-align:left">28.7x faster avg, 220x lower max</td></tr><tr><td style="text-align:left">Prepared pod reuse</td><td style="text-align:right">0 / 917 (0%)</td><td style="text-align:right">89 / 122 (73%)</td><td style="text-align:left">Pre-warmed CRI sandboxes</td></tr><tr><td style="text-align:left">Built-in depproxy</td><td style="text-align:right">0 MB</td><td style="text-align:right">1,272 reqs, 325 npm hits, 335.3 MB saved</td><td style="text-align:left">In first 18 minutes</td></tr></tbody></table></div></figure>
+<h2>Wave 2 + lock-free <code>sync.Map</code> (<code>v0.23.2</code> to <code>v0.23.3</code>)</h2>
+<p>Profiling live <code>v0.23.2</code> revealed the next layer of bottlenecks:</p>
+<ol>
+<li><strong><code>GET /system/df?type=container</code> took <code>1,621 ms</code> and <code>?type=volume</code> took <code>174 ms</code>.</strong> Containerd&#x27;s <code>overlayfs.Usage()</code> runs a single-threaded sorted <code>filepath.Walk</code> across every active container&#x27;s writable <code>upperdir</code>, and volume sizing re-walked 55+ idle (<code>RefCount == 0</code>) cache volumes on every call. In <code>v0.23.3</code>, we resolve <code>upperdir=</code> via containerd <code>Mounts()</code> and walk active writable layers with an 8-worker unsorted parallel walker concurrently with image sizing, while caching immutable volume metadata and idle volume disk usage validated by <code>(modGen, dev, ino, mtim)</code>.</li>
+<li><strong>Concurrent directory <code>fsync</code> storms and global <code>s.mu</code> record saves.</strong> Every container create, start intent, rootfs bind, exit, volume create, and network create performed independent directory <code>fsync</code>s, and several lifecycle paths persisted records while holding global <code>s.mu</code>. We added per-device ext4 journal group commit (<code>deviceJournalSyncer</code>, coalescing concurrent fsyncs per <code>st.Dev</code> via generation barriers), deduplicated multi-directory syncs, and moved every live container record write off <code>s.mu</code> behind per-container <code>c.saveMu</code> (strict <code>lifecycle -&gt; c.saveMu -&gt; s.mu</code> lock order, also serializing container directory retirement). During the 23-second <code>v0.23.3</code> benchmark alone, <code>deviceJournalSyncer</code> coalesced <strong><code>58</code></strong> journal commits.</li>
+<li><strong>Network firewall spawns.</strong> Setting up or tearing down a user-defined bridge network spawned ~8 sequential <code>iptables</code> subprocesses. Batching <code>*filter</code> + <code>*nat</code> rules through a single <code>iptables-restore -w 5 --noflush</code> invocation cut <code>POST /networks/create</code> <strong>8.2x</strong> (<code>38.12 ms</code> to <strong><code>4.62 ms</code></strong>).</li>
+<li><strong>Seven hot-path mutexes replaced with lock-free <code>sync.Map</code> + <code>atomic.Pointer</code>.</strong> Even with caching in place, <code>apiMetrics.recordHTTP</code> was acquiring a global <code>sync.Mutex</code> on every single Docker API HTTP request just to increment route counters. Moving <code>apiMetrics.routes</code>, <code>volCache</code>, <code>imageMissCache</code>, <code>immutableLayerSizeCache</code>, <code>dockerImageConfigCache</code>, <code>dockerImageHealthCache</code> (<code>fastByID</code>), and <code>infoImages</code> to <code>sync.Map</code> and <code>atomic.Pointer</code> removed every mutex from the healthy HTTP read path.</li>
+</ol>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">v0.23.2 vs v0.23.3 — /system/df, API reads &amp; mutations (p50 ms, per-row scale)</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>Micropod v0.23.3</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>Micropod v0.23.2</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 410" role="img" aria-label="v0.23.2 vs v0.23.3 — /system/df, API reads &amp; mutations (p50 ms, per-row scale)"><defs><linearGradient id="bc-bar-zhy39q-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-zhy39q-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;df?type=volume&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;218x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;0.8 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Micropod v0.23.2&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;174.1 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.07512195121951219"><rect x="6" y="16" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="62" x2="726" y2="62" class="bc-row-sep"></line><text x="14" y="42" class="bc-h-lbl"><tspan x="14" dy="0">df?type=volume</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="24" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,24 L186,24 Q190,24 190,28 L190,32 Q190,36 186,36 L186,36 Z" fill="url(#bc-bar-zhy39q-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 30px;--bc-delay:0ms"></path><text x="652" y="34" text-anchor="end" class="bc-h-val bc-h-val--win">0.8 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="40" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,40 L562,40 Q566,40 566,44 L566,48 Q566,52 562,52 L186,52 Z" fill="url(#bc-bar-zhy39q-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 46px;--bc-delay:20ms"></path><text x="652" y="50" text-anchor="end" class="bc-h-val">174.1 ms</text></g><g class="bc-delta-tag"><rect x="662" y="28" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="41.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">218x</text></g><rect x="6" y="14" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;df (warm full)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;13.4x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;139.9 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Micropod v0.23.2&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1,873.8 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.19219512195121952"><rect x="6" y="64" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="110" x2="726" y2="110" class="bc-row-sep"></line><text x="14" y="90" class="bc-h-lbl"><tspan x="14" dy="0">df (warm full)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="72" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,72 L210.37994193493296,72 Q214.37994193493296,72 214.37994193493296,76 L214.37994193493296,80 Q214.37994193493296,84 210.37994193493296,84 L186,84 Z" fill="url(#bc-bar-zhy39q-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 78px;--bc-delay:35ms"></path><text x="652" y="82" text-anchor="end" class="bc-h-val bc-h-val--win">139.9 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="88" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,88 L562,88 Q566,88 566,92 L566,96 Q566,100 562,100 L186,100 Z" fill="url(#bc-bar-zhy39q-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 94px;--bc-delay:55ms"></path><text x="652" y="98" text-anchor="end" class="bc-h-val">1,873.8 ms</text></g><g class="bc-delta-tag"><rect x="662" y="76" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="89.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">13.4x</text></g><rect x="6" y="62" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;df?type=container&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;13.3x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;122 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Micropod v0.23.2&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1,621.2 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.3092682926829268"><rect x="6" y="112" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="158" x2="726" y2="158" class="bc-row-sep"></line><text x="14" y="138" class="bc-h-lbl"><tspan x="14" dy="0">df?type=container</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="120" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,120 L210.60330991432218,120 Q214.60330991432218,120 214.60330991432218,124 L214.60330991432218,128 Q214.60330991432218,132 210.60330991432218,132 L186,132 Z" fill="url(#bc-bar-zhy39q-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 126px;--bc-delay:70ms"></path><text x="652" y="130" text-anchor="end" class="bc-h-val bc-h-val--win">122 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="136" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,136 L562,136 Q566,136 566,140 L566,144 Q566,148 562,148 L186,148 Z" fill="url(#bc-bar-zhy39q-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 142px;--bc-delay:90ms"></path><text x="652" y="146" text-anchor="end" class="bc-h-val">1,621.2 ms</text></g><g class="bc-delta-tag"><rect x="662" y="124" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="137.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">13.3x</text></g><rect x="6" y="110" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;network create&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;8.25x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;4.62 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Micropod v0.23.2&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;38.1 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.4263414634146342"><rect x="6" y="160" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="206" x2="726" y2="206" class="bc-row-sep"></line><text x="14" y="186" class="bc-h-lbl"><tspan x="14" dy="0">network create</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="168" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,168 L228.0545645330535,168 Q232.0545645330535,168 232.0545645330535,172 L232.0545645330535,176 Q232.0545645330535,180 228.0545645330535,180 L186,180 Z" fill="url(#bc-bar-zhy39q-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 174px;--bc-delay:105ms"></path><text x="652" y="178" text-anchor="end" class="bc-h-val bc-h-val--win">4.62 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="184" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,184 L562,184 Q566,184 566,188 L566,192 Q566,196 562,196 L186,196 Z" fill="url(#bc-bar-zhy39q-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 190px;--bc-delay:125ms"></path><text x="652" y="194" text-anchor="end" class="bc-h-val">38.1 ms</text></g><g class="bc-delta-tag"><rect x="662" y="172" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="185.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">8.25x</text></g><rect x="6" y="158" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="4" data-tooltip="{&quot;title&quot;:&quot;GET /info&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;7.61x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;0.28 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Micropod v0.23.2&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;2.13 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.5434146341463415"><rect x="6" y="208" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="254" x2="726" y2="254" class="bc-row-sep"></line><text x="14" y="234" class="bc-h-lbl"><tspan x="14" dy="0">GET /info</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="216" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,216 L231.9530516431925,216 Q235.9530516431925,216 235.9530516431925,220 L235.9530516431925,224 Q235.9530516431925,228 231.9530516431925,228 L186,228 Z" fill="url(#bc-bar-zhy39q-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 222px;--bc-delay:140ms"></path><text x="652" y="226" text-anchor="end" class="bc-h-val bc-h-val--win">0.28 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="232" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,232 L562,232 Q566,232 566,236 L566,240 Q566,244 562,244 L186,244 Z" fill="url(#bc-bar-zhy39q-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 238px;--bc-delay:160ms"></path><text x="652" y="242" text-anchor="end" class="bc-h-val">2.13 ms</text></g><g class="bc-delta-tag"><rect x="662" y="220" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="233.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">7.61x</text></g><rect x="6" y="206" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="5" data-tooltip="{&quot;title&quot;:&quot;volume delete&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;6.28x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;3.25 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Micropod v0.23.2&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;20.4 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.6604878048780488"><rect x="6" y="256" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="302" x2="726" y2="302" class="bc-row-sep"></line><text x="14" y="282" class="bc-h-lbl"><tspan x="14" dy="0">volume delete</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="264" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,264 L242.47992164544564,264 Q246.47992164544564,264 246.47992164544564,268 L246.47992164544564,272 Q246.47992164544564,276 242.47992164544564,276 L186,276 Z" fill="url(#bc-bar-zhy39q-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 270px;--bc-delay:175ms"></path><text x="652" y="274" text-anchor="end" class="bc-h-val bc-h-val--win">3.25 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="280" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,280 L562,280 Q566,280 566,284 L566,288 Q566,292 562,292 L186,292 Z" fill="url(#bc-bar-zhy39q-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 286px;--bc-delay:195ms"></path><text x="652" y="290" text-anchor="end" class="bc-h-val">20.4 ms</text></g><g class="bc-delta-tag"><rect x="662" y="268" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="281.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">6.28x</text></g><rect x="6" y="254" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="6" data-tooltip="{&quot;title&quot;:&quot;10x vol create+rm&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;2.76x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;19.2 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Micropod v0.23.2&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;53 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.7775609756097561"><rect x="6" y="304" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="350" x2="726" y2="350" class="bc-row-sep"></line><text x="14" y="330" class="bc-h-lbl"><tspan x="14" dy="0">10x vol create+rm</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="312" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,312 L319.66037735849056,312 Q323.66037735849056,312 323.66037735849056,316 L323.66037735849056,320 Q323.66037735849056,324 319.66037735849056,324 L186,324 Z" fill="url(#bc-bar-zhy39q-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 318px;--bc-delay:210ms"></path><text x="652" y="322" text-anchor="end" class="bc-h-val bc-h-val--win">19.2 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="328" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,328 L562,328 Q566,328 566,332 L566,336 Q566,340 562,340 L186,340 Z" fill="url(#bc-bar-zhy39q-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 334px;--bc-delay:230ms"></path><text x="652" y="338" text-anchor="end" class="bc-h-val">53 ms</text></g><g class="bc-delta-tag"><rect x="662" y="316" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="329.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.76x</text></g><rect x="6" y="302" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="7" data-tooltip="{&quot;title&quot;:&quot;10x ctr create+rm&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;2.77x&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Micropod v0.23.3&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;30.2 ms&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Micropod v0.23.2&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;83.7 ms&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.8946341463414634"><rect x="6" y="352" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="378" class="bc-h-lbl"><tspan x="14" dy="0">10x ctr create+rm</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="360" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,360 L319.10872162485066,360 Q323.10872162485066,360 323.10872162485066,364 L323.10872162485066,368 Q323.10872162485066,372 319.10872162485066,372 L186,372 Z" fill="url(#bc-bar-zhy39q-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 366px;--bc-delay:245ms"></path><text x="652" y="370" text-anchor="end" class="bc-h-val bc-h-val--win">30.2 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="376" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,376 L562,376 Q566,376 566,380 L566,384 Q566,388 562,388 L186,388 Z" fill="url(#bc-bar-zhy39q-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 382px;--bc-delay:265ms"></path><text x="652" y="386" text-anchor="end" class="bc-h-val">83.7 ms</text></g><g class="bc-delta-tag"><rect x="662" y="364" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="377.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.77x</text></g><rect x="6" y="350" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
+<h2>Honest caveats</h2>
+<ul>
+<li><strong>Live rig load differences:</strong> Both <code>v0.23.2</code> (<code>load1 = 80.94</code>, 13 active CI containers) and <code>v0.23.3</code> (<code>load1 = 36.79</code>, 5 to 6 active containers) ran on Gamma&#x27;s live production CI rig. Algorithmic wins (<code>df_volume</code> 217x, <code>df_container</code> 13.3x, <code>network_create</code> 8.2x, <code>58</code> coalesced journal commits) hold regardless of load, while raw <code>start</code> latency reflects both Wave 2 and lower background contention.</li>
+<li><strong>Cold first <code>/system/df</code>:</strong> The first <code>GET /system/df</code> after boot measured <code>695.85 ms</code> while warming the idle volume cache; subsequent calls averaged <code>139.94 ms</code>.</li>
+<li><strong>Network create tail:</strong> One of 10 <code>POST /networks/create</code> samples hit <code>123.60 ms</code> (<code>p50 = 4.62 ms</code>, <code>min = 3.53 ms</code>) under concurrent CI disk/xtables contention.</li>
+<li><strong>Reference baselines:</strong> The September 2026 Docker Desktop and legacy Apple-VM shim columns come from <code>docs/performance.md</code> on an earlier M-series Mac and are provided for architectural context rather than same-day paired A/B runs.</li>
+</ul>
+      </div>
+    </article>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../../">Home</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a href="../../api/">API Reference</a>
+        <a href="../../blog/">Blog</a>
+        <a href="../../llms.txt">llms.txt</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>macOS 26+ on Apple Silicon.</span>
+      </div>
+    </div>
+  </footer>
+  <script defer src="../../blog/charts.js"></script>
+</body>
+</html>
