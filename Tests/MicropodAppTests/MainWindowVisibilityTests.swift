@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+import os
 
 @testable import MicropodApp
 
@@ -47,23 +48,23 @@ final class MainWindowVisibilityTests: XCTestCase {
 
     func testApplicationHideAndUnhideWithNotificationsCoalesced() async {
         let center = NotificationCenter()
-        var hidden = false
+        let hidden = OSAllocatedUnfairLock(initialState: false)
         var reports: [Bool] = []
         let coordinator = MainWindowVisibilityObserver.Coordinator(
-            center: center, isApplicationHidden: { hidden },
+            center: center, isApplicationHidden: { hidden.withLock { $0 } },
             onVisibilityChange: { _, visible in reports.append(visible) })
         defer { coordinator.stop() }
         let window = makeWindow()
         coordinator.attach(to: window)
         await flushMainQueue()
 
-        hidden = true
+        hidden.withLock { $0 = true }
         center.post(name: NSApplication.didHideNotification, object: nil)
         center.post(name: NSApplication.didChangeOcclusionStateNotification, object: nil)
         await flushMainQueue()
         XCTAssertEqual(reports, [true, false])
 
-        hidden = false
+        hidden.withLock { $0 = false }
         center.post(name: NSApplication.didUnhideNotification, object: nil)
         await flushMainQueue()
         XCTAssertEqual(reports, [true, false, true])

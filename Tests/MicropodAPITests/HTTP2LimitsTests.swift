@@ -200,44 +200,43 @@ final class HTTP2LimitsTests: HTTP2TestCase {
 
     func testRequestAndConnectionDeadlines() async throws {
         var policy = Self.policy
-        policy.requestIdle = .milliseconds(300)
-        policy.keepAliveIdle = .milliseconds(400)
+        policy.requestIdle = .milliseconds(250)
+        policy.keepAliveIdle = .milliseconds(300)
         var limits = HTTP2Limits(policy: policy)
-        limits.firstStreamDeadline = .milliseconds(400)
-        limits.writeStall = .milliseconds(400)
+        limits.firstStreamDeadline = .milliseconds(300)
+        limits.writeStall = .milliseconds(300)
         let fixture = H2Fixture()
         let served = try await serve(fixture, policy: policy, limits: limits)
-        try await offPool {
-            // Each request goes in its preface's write: with 400 ms first-stream
-            // and idle deadlines, a client held between two writes would find
-            // its connection closed before its first stream.
-
-            // Silence mid-request: RST_STREAM(CANCEL).
+        // Run the 4 independent deadline scenarios concurrently on separate connections.
+        async let quietReset: [(stream: UInt32, code: UInt32)] = offPool {
             let quiet = try Self.raw(served) { $0.headersFrame(stream: 1, Self.post, endStream: false) }
-            let reset = quiet.drain { type, _ in type == 0x3 }.resets
-            XCTAssertEqual(reset.first?.stream, 1)
-            XCTAssertEqual(reset.first?.code, 0x8, "CANCEL")
-
-            // A connection that never opens a stream is closed.
+            return quiet.drain { type, _ in type == 0x3 }.resets
+        }
+        async let idleResult: (closed: Bool, elapsed: TimeInterval) = offPool {
             let started = Date()
             let idle = try Self.raw(served)
-            XCTAssertTrue(idle.drain().closed, "no stream: closed")
-            XCTAssertGreaterThan(Date().timeIntervalSince(started), 0.3)
-
-            // Idle after a request: GOAWAY(NO_ERROR), then the close.
+            return (idle.drain().closed, Date().timeIntervalSince(started))
+        }
+        async let goAwayResult: (goAway: UInt32?, closed: Bool) = offPool {
             let done = try Self.raw(served) { $0.headersFrame(stream: 1, H2Raw.request("/health")) }
             let goAway = done.drain()
-            XCTAssertEqual(goAway.goAway, 0x0)
-            XCTAssertTrue(goAway.closed)
-
-            // A response the client's window never lets out: reset at the write-stall deadline.
+            return (goAway.goAway, goAway.closed)
+        }
+        async let stallReset: [(stream: UInt32, code: UInt32)] = offPool {
             let stalled = try Self.raw(served, settings: [(0x4, 0)]) {
                 $0.headersFrame(stream: 1, Self.post, endStream: false)
                     + H2Raw.frame(type: 0x0, flags: 0x1, stream: 1, Data(repeating: 0x61, count: 1000))
             }
-            let stall = stalled.drain { type, stream in type == 0x3 && stream == 1 }.resets
-            XCTAssertEqual(stall.first?.code, 0x8, "CANCEL at the write-stall deadline")
+            return stalled.drain { type, stream in type == 0x3 && stream == 1 }.resets
         }
+        let (reset, idle, goAway, stall) = try await (quietReset, idleResult, goAwayResult, stallReset)
+        XCTAssertEqual(reset.first?.stream, 1)
+        XCTAssertEqual(reset.first?.code, 0x8, "CANCEL")
+        XCTAssertTrue(idle.closed, "no stream: closed")
+        XCTAssertGreaterThan(idle.elapsed, 0.2)
+        XCTAssertEqual(goAway.goAway, 0x0)
+        XCTAssertTrue(goAway.closed)
+        XCTAssertEqual(stall.first?.code, 0x8, "CANCEL at the write-stall deadline")
     }
 
     /// A head refused before any handler (here a scheme that is not http),
@@ -246,26 +245,29 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     /// reaches its idle GOAWAY instead of holding its place for good.
     func testARefusedHeadThatNeverEndsIsClosed() async throws {
         var policy = Self.policy
-        policy.keepAliveIdle = .milliseconds(400)
+        policy.keepAliveIdle = .milliseconds(300)
         let served = try await serve(H2Fixture(), policy: policy)
-        try await offPool {
-            // The head goes in the preface's write: with a 400 ms idle bound,
-            // a client held between two writes would find the connection idle.
-            let fields = [(":method", "GET"), (":scheme", "https"), (":path", "/health")]
-            let raw = try Self.raw(served) { $0.headersFrame(stream: 1, fields, endStream: false) }
-            let answer = raw.drain()
-            XCTAssertEqual(answer.types.filter { $0 == 0x1 || $0 == 0x0 }, [0x1, 0x0], "the 400 and its body")
-            XCTAssertEqual(answer.resets.first?.stream, 1)
-            XCTAssertEqual(answer.resets.first?.code, 0x0, "NO_ERROR")
-            XCTAssertEqual(answer.goAway, 0x0, "idle: GOAWAY(NO_ERROR)")
-            XCTAssertTrue(answer.closed)
-
-            // A refused head that did end its stream needs no reset.
+        let fields = [(":method", "GET"), (":scheme", "https"), (":path", "/health")]
+        async let unendedTask:
+            (types: [UInt8], resets: [(stream: UInt32, code: UInt32)], goAway: UInt32?, closed: Bool) =
+                offPool {
+                    let raw = try Self.raw(served) { $0.headersFrame(stream: 1, fields, endStream: false) }
+                    let answer = raw.drain()
+                    return (answer.types, answer.resets, answer.goAway, answer.closed)
+                }
+        async let endedTask: (resets: [(stream: UInt32, code: UInt32)], goAway: UInt32?) = offPool {
             let ended = try Self.raw(served) { $0.headersFrame(stream: 1, fields) }
             let whole = ended.drain()
-            XCTAssertTrue(whole.resets.isEmpty)
-            XCTAssertEqual(whole.goAway, 0x0)
+            return (whole.resets, whole.goAway)
         }
+        let (answer, whole) = try await (unendedTask, endedTask)
+        XCTAssertEqual(answer.types.filter { $0 == 0x1 || $0 == 0x0 }, [0x1, 0x0], "the 400 and its body")
+        XCTAssertEqual(answer.resets.first?.stream, 1)
+        XCTAssertEqual(answer.resets.first?.code, 0x0, "NO_ERROR")
+        XCTAssertEqual(answer.goAway, 0x0, "idle: GOAWAY(NO_ERROR)")
+        XCTAssertTrue(answer.closed)
+        XCTAssertTrue(whole.resets.isEmpty)
+        XCTAssertEqual(whole.goAway, 0x0)
         try await eventually { served.server.http2?.connections(.owner) == 0 }
         XCTAssertEqual(served.server.http2?.connections(.owner), 0, "neither connection kept its place")
     }
@@ -410,10 +412,10 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     /// is still working on the same connection holds it open as before.
     func testAHealthWatchDoesNotHoldItsConnectionOpen() async throws {
         var policy = Self.policy
-        policy.keepAliveIdle = .seconds(1)
+        policy.keepAliveIdle = .milliseconds(400)
         var limits = HTTP2Limits(policy: policy)
         limits.maxConnections = 2
-        limits.goAwayGrace = .milliseconds(200)
+        limits.goAwayGrace = .milliseconds(150)
         let fixture = H2Fixture()
         let served = try await serve(fixture, policy: policy, limits: limits)
         let watch =
@@ -450,7 +452,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             try raw.headers(stream: 1, watch, endStream: false)
             try raw.data(stream: 1, GRPCWire.message(Data()), endStream: true)
             try raw.headers(stream: 3, H2Raw.request("/block"))
-            let drained = raw.drain(timeout: 2)
+            let drained = raw.drain(timeout: 0.85)
             return (drained.goAway, drained.closed)
         }
         XCTAssertNil(held.goAway, "a stream still working holds the connection")
@@ -656,10 +658,10 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     /// `closeDrain` all the same, and holds its places until then.
     func testAClientThatStoppedReadingIsCutOffAfterTheCloseDrain() async throws {
         var policy = Self.policy
-        policy.keepAliveIdle = .milliseconds(500)
+        policy.keepAliveIdle = .milliseconds(250)
         var limits = HTTP2Limits(policy: policy)
-        limits.goAwayGrace = .milliseconds(150)
-        limits.closeDrain = .seconds(1)
+        limits.goAwayGrace = .milliseconds(100)
+        limits.closeDrain = .milliseconds(400)
         let served = try await serve(H2Fixture(), policy: policy, limits: limits)
         let http2 = try XCTUnwrap(served.server.http2)
 
@@ -718,8 +720,8 @@ final class HTTP2LimitsTests: HTTP2TestCase {
     /// places and descriptors come back.
     func testAClientThatStopsReadingMidResponseIsCutOffAtTheConnectionWriteStall() async throws {
         var limits = HTTP2Limits(policy: Self.policy)
-        limits.writeStall = .milliseconds(150)
-        limits.connectionWriteStall = .seconds(1)
+        limits.writeStall = .milliseconds(100)
+        limits.connectionWriteStall = .milliseconds(450)
         let fixture = H2Fixture()
         let served = try await serve(fixture, limits: limits)
         let http2 = try XCTUnwrap(served.server.http2)
@@ -741,7 +743,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
         try await eventually { http2.openConnections == 1 && fixture.count > asked && fixture.inFlight == 0 }
         XCTAssertEqual(http2.openConnections, 1)
         // Past the stream's own deadline the connection is still there.
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(180))
         XCTAssertEqual(http2.openConnections, 1, "the stream's write stall does not end the connection")
         XCTAssertEqual(http2.connections(.owner), 1)
         XCTAssertEqual(served.server.keptConnections, 1)
@@ -756,7 +758,7 @@ final class HTTP2LimitsTests: HTTP2TestCase {
             while Date() < deadline {
                 let sent = ping.withUnsafeBytes { send(raw.wire.fd, $0.baseAddress, $0.count, MSG_DONTWAIT) }
                 if sent < 0, errno == EPIPE || errno == ECONNRESET { return true }
-                usleep(100_000)
+                usleep(25_000)
             }
             return false
         }

@@ -343,16 +343,18 @@ public struct DockerClient: Sendable {
                 .replacingOccurrences(
                     of: "Content-Type: application/json\r\n", with: "Content-Type: \(contentType)\r\n")
             try socket.write(Data(text.utf8))
-            var buffer = [UInt8](repeating: 0, count: 1 << 20)
+            let chunkSize = min(1 << 20, max(1, length))
+            let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: chunkSize, alignment: 64)
+            defer { buffer.deallocate() }
             var sent = 0
             while sent < length {
-                let n = Darwin.read(fd, &buffer, min(buffer.count, length - sent))
+                let n = Darwin.read(fd, buffer.baseAddress!, min(chunkSize, length - sent))
                 if n < 0, errno == EINTR { continue }
                 guard n > 0 else {
                     throw MicropodError.message(
                         "internal: docker: \(source.path) ended after \(sent) of \(length) bytes")
                 }
-                try socket.write(Data(buffer[0..<n]))
+                try socket.write(Data(bytesNoCopy: buffer.baseAddress!, count: n, deallocator: .none))
                 sent += n
             }
             var reader = HTTPReader(socket: socket)
@@ -645,17 +647,25 @@ final class Socket: @unchecked Sendable {
             }
         }
         if let timeout {
-            var tv = timeval(tv_sec: Int(timeout.components.seconds), tv_usec: 0)
+            var tv = Self.timevalValue(timeout)
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         }
         return Socket(fd: fd)
     }
 
+    private static func timevalValue(_ timeout: Duration?) -> timeval {
+        guard let timeout else { return timeval(tv_sec: 0, tv_usec: 0) }
+        let c = timeout.components
+        let secs = max(0, Int(c.seconds))
+        let usecs = max(0, Int32(c.attoseconds / 1_000_000_000_000))
+        if secs == 0, usecs == 0, timeout > .zero {
+            return timeval(tv_sec: 0, tv_usec: 1)
+        }
+        return timeval(tv_sec: secs, tv_usec: usecs)
+    }
+
     func setTimeout(_ timeout: Duration?) {
-        var tv = timeval(
-            tv_sec: timeout.map { Int($0.components.seconds) } ?? 0,
-            tv_usec: 0
-        )
+        var tv = Self.timevalValue(timeout)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     }
 

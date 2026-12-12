@@ -102,7 +102,7 @@ enum K8sCommands {
             print("  ▸ booting")
             try await vm.boot()
             print("  ▸ VM up — direct exec bench (10x)")
-            let (times, sample) = try await vm.benchExec(["sh", "-c", "true"], iterations: 10)
+            let (times, _) = try await vm.benchExec(["sh", "-c", "true"], iterations: 10)
             print("  ▸ exec ms: \(times.map { String(format: "%.1f", $0) }.joined(separator: " "))")
             print("  ▸ persistent-agent exec bench (10x, no stdio)")
             let atimes = try await vm.benchAgentExec(iterations: 10)

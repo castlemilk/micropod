@@ -1,5 +1,6 @@
 import Foundation
 import MicropodCore
+import os
 
 /// A Docker Engine (Docker Desktop, OrbStack, colima, a remote dockerd) as a
 /// micropod runtime. Container ids are Docker container names.
@@ -105,12 +106,31 @@ public struct DockerEngine: RuntimeEngine, ContainerServing, LogStreaming, Stats
         return await answer(id) == .holds
     }
 
+    private static let ownershipProbeTimeoutLock = OSAllocatedUnfairLock<Duration>(initialState: .seconds(3))
+
+    static var ownershipProbeTimeout: Duration {
+        ownershipProbeTimeoutLock.withLock { $0 }
+    }
+
+    static func withOwnershipProbeTimeoutForTesting<T>(
+        _ timeout: Duration, _ body: () async throws -> T
+    ) async rethrows -> T {
+        let previous = ownershipProbeTimeoutLock.withLock { current -> Duration in
+            let old = current
+            current = timeout
+            return old
+        }
+        defer { ownershipProbeTimeoutLock.withLock { $0 = previous } }
+        return try await body()
+    }
+
     /// What the engine itself says of `id`: `holds` for 200, `doesNotHold`
     /// for 404, `unknown` when it gave no answer (no socket, a timeout, a
     /// transport error, any other status).
     func answer(_ id: String) async -> ContainerOwnership {
         guard let client, client.reachable,
-            let response = try? await client.request("GET", "/containers/\(Self.escape(id))/json", timeout: .seconds(3))
+            let response = try? await client.request(
+                "GET", "/containers/\(Self.escape(id))/json", timeout: Self.ownershipProbeTimeout)
         else { return .unknown }
         switch response.status {
         case 200: return .holds

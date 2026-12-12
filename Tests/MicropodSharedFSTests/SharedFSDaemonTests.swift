@@ -11,7 +11,7 @@ final class SharedFSDaemonTests: XCTestCase {
             try FileManager.default.removeItem(at: cache)
         }
         var daemon: SharedFSDaemon? = try SharedFSDaemon(cacheRoot: cache)
-        weak var released = daemon
+        weak let released = daemon
         _ = try await daemon?.mount(src: source, readonly: false)
         daemon = nil
         // A failure bound: returns as soon as the daemon is released.

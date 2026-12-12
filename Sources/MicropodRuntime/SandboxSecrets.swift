@@ -76,7 +76,9 @@ public final class SecretSource: @unchecked Sendable {
     }
 
     /// The current value, minting or refreshing it as needed.
-    public func value(clock: ContinuousClock = ContinuousClock()) async throws -> String {
+    public func value(clock: ContinuousClock = ContinuousClock(), now overrideNow: ContinuousClock.Instant? = nil)
+        async throws -> String
+    {
         guard case .command(let argv, let directory, let ttl) = kind else {
             let current = lock.withLock { supplied }
             guard let current else { throw MicropodError.message("secret has no value") }
@@ -85,7 +87,7 @@ public final class SecretSource: @unchecked Sendable {
             }
             return current.value
         }
-        let now = clock.now
+        let now = overrideNow ?? clock.now
         let plan: Plan = lock.withLock {
             if let cached, now < cached.refreshAt { return .serve(cached.value) }
             let valid = cached.flatMap { c in c.expiresAt.map { now < $0 } ?? true ? c.value : nil }

@@ -285,7 +285,13 @@ enum HVFSpawn {
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, output, 1)
         posix_spawn_file_actions_adddup2(&actions, output, 2)
-        if newSession { posix_spawn_file_actions_addchdir_np(&actions, "/") }
+        if newSession {
+            if #available(macOS 26, *) {
+                posix_spawn_file_actions_addchdir(&actions, "/")
+            } else {
+                posix_spawn_file_actions_addchdir_np(&actions, "/")
+            }
+        }
 
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)

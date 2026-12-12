@@ -266,8 +266,15 @@ final class H2Raw: @unchecked Sendable {
         var resets: [(UInt32, UInt32)] = []
         let deadline = Date().addingTimeInterval(timeout)
         var buffer = Data()
+        var endedByDeadline = false
         while Date() < deadline {
-            guard let chunk = try? wire.read(1, timeout: max(0.01, deadline.timeIntervalSinceNow)) else {
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 {
+                endedByDeadline = true
+                break
+            }
+            guard let chunk = try? wire.read(1, timeout: max(0.01, remaining)) else {
+                endedByDeadline = Date() >= deadline
                 break
             }
             buffer.append(chunk)
@@ -298,7 +305,7 @@ final class H2Raw: @unchecked Sendable {
                 if let until, until(type, stream) { return (types, goAway, false, resets) }
             }
         }
-        let closed = (try? wire.readToEOF(timeout: 0.5)) != nil
+        let closed = endedByDeadline ? false : ((try? wire.readToEOF(timeout: 0.5)) != nil)
         return (types, goAway, closed, resets)
     }
 }

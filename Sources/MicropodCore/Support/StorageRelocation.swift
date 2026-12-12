@@ -260,6 +260,9 @@ extension StorageLocation {
         return type == S_IFDIR || type == S_IFREG || type == S_IFLNK
     }
 
+    private static let zeroChunkSize = 256 << 10
+    private static let zeroBuf = Data(count: zeroChunkSize)
+
     /// Computes the SHA-256 of `path` using `SEEK_DATA`/`SEEK_HOLE` so sparse
     /// disk images (e.g. 100 GiB `caches.ext4` with 2 GiB allocated) stream
     /// zero buffers in memory across APFS holes instead of reading gigabytes of
@@ -279,10 +282,11 @@ extension StorageLocation {
         if fileSize == 0 {
             return Data(hash.finalize())
         }
-        let chunkSize = 4 << 20
-        var buf = [UInt8](repeating: 0, count: chunkSize)
-        let zeroChunkSize = 256 << 10
-        let zeroBuf = [UInt8](repeating: 0, count: zeroChunkSize)
+        let chunkSize = Int(min(Int64(4 << 20), max(1, fileSize)))
+        let buf = UnsafeMutableRawBufferPointer.allocate(byteCount: chunkSize, alignment: 64)
+        defer { buf.deallocate() }
+        let zeroChunkSize = Self.zeroChunkSize
+        let zeroBuf = Self.zeroBuf
         var offset: off_t = 0
         while offset < fileSize {
             let dataStart = lseek(fd, offset, SEEK_DATA)
@@ -305,13 +309,13 @@ extension StorageLocation {
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                 }
                 while offset < fileSize {
-                    let n = buf.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress!, chunkSize) }
+                    let n = Darwin.read(fd, buf.baseAddress!, chunkSize)
                     if n < 0 {
                         if errno == EINTR { continue }
                         throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                     }
                     if n == 0 { break }
-                    buf.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
+                    hash.update(bufferPointer: UnsafeRawBufferPointer(start: buf.baseAddress!, count: n))
                     meter.add(n)
                     offset += off_t(n)
                 }
@@ -334,13 +338,13 @@ extension StorageLocation {
             }
             while offset < dataEnd {
                 let want = Int(min(dataEnd - offset, off_t(chunkSize)))
-                let n = buf.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress!, want) }
+                let n = Darwin.read(fd, buf.baseAddress!, want)
                 if n < 0 {
                     if errno == EINTR { continue }
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                 }
                 if n == 0 { break }
-                buf.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
+                hash.update(bufferPointer: UnsafeRawBufferPointer(start: buf.baseAddress!, count: n))
                 meter.add(n)
                 offset += off_t(n)
             }

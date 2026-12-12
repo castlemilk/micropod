@@ -1,9 +1,24 @@
 import Darwin
 import Foundation
+import os
 
 /// Atomic replacement plus file and directory fsync. This is used for action
 /// intent, not just preferences: failure must stop the action before it begins.
 public enum RuntimeDurableFile {
+    private static let fsyncDisabledDepth = OSAllocatedUnfairLock(initialState: 0)
+
+    /// True only while a test's exhaustive checkpoint loop opts out of real
+    /// `fsync(2)` syscalls via `withFsyncDisabledForTesting`. Always false in
+    /// production code.
+    static var skipFsync: Bool {
+        fsyncDisabledDepth.withLock { $0 > 0 }
+    }
+
+    static func withFsyncDisabledForTesting<T>(_ body: () async throws -> T) async rethrows -> T {
+        fsyncDisabledDepth.withLock { $0 += 1 }
+        defer { fsyncDisabledDepth.withLock { $0 -= 1 } }
+        return try await body()
+    }
     public static func read(_ url: URL, maximumBytes: Int, ownerUID: uid_t = getuid()) throws -> Data {
         // O_NONBLOCK: opening a FIFO planted in place of a file must not
         // wedge the caller; anything but a regular file is refused at fstat.
@@ -46,7 +61,7 @@ public enum RuntimeDurableFile {
                 offset += count
             }
         }
-        guard fsync(fd) == 0, rename(temporary.path, url.path) == 0 else { throw failure() }
+        guard skipFsync || fsync(fd) == 0, rename(temporary.path, url.path) == 0 else { throw failure() }
         try syncDirectory(directory)
     }
 
@@ -56,6 +71,7 @@ public enum RuntimeDurableFile {
     }
 
     public static func syncDirectory(_ url: URL) throws {
+        if skipFsync { return }
         let fd = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw failure() }
         defer { close(fd) }

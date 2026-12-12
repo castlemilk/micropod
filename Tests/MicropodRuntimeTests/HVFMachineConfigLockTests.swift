@@ -22,7 +22,7 @@ func savedBesideAConcurrentChange(
         do { try await write() } catch { failure.set(error) }
         done.signal()
     }
-    Thread.sleep(forTimeInterval: 0.5)
+    Thread.sleep(forTimeInterval: 0.1)
     theirs.allowHostPorts = Array(Set(theirs.allowHostPorts + [9999])).sorted()
     try theirs.save(to: layout.config)
     lock.release()
