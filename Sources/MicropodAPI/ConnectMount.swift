@@ -1139,6 +1139,22 @@ extension APIHandlers {
             throw ConnectDecodeError(
                 code: .invalidArgument, message: "cap_add/cap_drop: at most 64 entries each")
         }
+        if req.networks.count > 16 {
+            throw ConnectDecodeError(
+                code: .invalidArgument, message: "networks: at most 16 entries")
+        }
+        for network in req.networks {
+            guard VolumeClone.isSafeComponent(network) else {
+                throw ConnectDecodeError(
+                    code: .invalidArgument,
+                    message: "networks: '\(network)' must match \(VolumeClone.componentGrammar)")
+            }
+        }
+        if req.networks.contains("none"), req.networks.count > 1 {
+            throw ConnectDecodeError(
+                code: .invalidArgument,
+                message: "networks: 'none' cannot be combined with other networks")
+        }
         if req.hasCpus && req.cpus <= 0 {
             throw ConnectDecodeError(
                 code: .invalidArgument, message: "cpus: must be greater than 0")
@@ -1479,6 +1495,7 @@ extension APIHandlers {
             labels: proto.labels.map { LabelSpec(key: $0.key, value: $0.value) },
             useInit: proto.init_p,
             user: proto.hasUser ? proto.user : nil,
+            networks: proto.networks,
             platform: proto.hasPlatform ? proto.platform : nil,
             workdir: proto.hasWorkdir ? proto.workdir : nil,
             entrypoint: proto.hasEntrypoint ? proto.entrypoint : nil,

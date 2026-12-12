@@ -1232,6 +1232,16 @@ final class APIHandlers: Sendable {
         }
         let capAdd: [String]
         let capDrop: [String]
+        let networks = try stringList("networks")
+        if networks.count > 16 {
+            throw BadRequest(message: "networks: at most 16 entries")
+        }
+        if let invalid = networks.first(where: { !VolumeClone.isSafeComponent($0) }) {
+            throw BadRequest(message: "networks: '\(invalid)' must match \(VolumeClone.componentGrammar)")
+        }
+        if networks.contains("none"), networks.count > 1 {
+            throw BadRequest(message: "networks: 'none' cannot be combined with other networks")
+        }
         let privileged = try flag("privileged")
         let rosetta = try flag("rosetta")
         do {
@@ -1257,6 +1267,7 @@ final class APIHandlers: Sendable {
             rosetta: rosetta,
             capAdd: capAdd,
             capDrop: capDrop,
+            networks: networks,
             arguments: (payload["arguments"] as? [String]) ?? [],
             privileged: privileged,
             runtime: try runtimeName(payload["runtime"]))

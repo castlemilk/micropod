@@ -679,7 +679,7 @@ func TestPingAdvertisesFeatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(res.Msg.GetFeatures(), ","); got != "cap_add,cap_drop,rosetta,privileged,runtime" {
+	if got := strings.Join(res.Msg.GetFeatures(), ","); got != "cap_add,cap_drop,rosetta,privileged,runtime,networks" {
 		t.Fatalf("features = %q", got)
 	}
 	if got := res.Msg.GetDefaultRuntime(); got != "apple" {
@@ -1055,4 +1055,30 @@ func TestListVolumesReportsAllocatedBytes(t *testing.T) {
 	if v.GetAllocatedBytes() > v.GetSizeBytes() {
 		t.Fatalf("allocated %d exceeds provisioned %d", v.GetAllocatedBytes(), v.GetSizeBytes())
 	}
+}
+
+func TestRunContainerForwardsNetworksAndRejectsNoneWithOthers(t *testing.T) {
+	c := newTestServer(t)
+	ctx := context.Background()
+
+	id := c.run(t, ctx, &micropodv1.RunContainerRequest{
+		Image:    "alpine:3.20",
+		Networks: []string{"cf-ci-untrusted"},
+	})
+	if id == "" {
+		t.Fatal("expected container id")
+	}
+	calls, err := os.ReadFile(filepath.Join(c.stateDir, "calls.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls), "--network cf-ci-untrusted") {
+		t.Fatalf("expected --network cf-ci-untrusted in calls.log, got:\n%s", string(calls))
+	}
+
+	_, err = c.containers.RunContainer(ctx, connect.NewRequest(&micropodv1.RunContainerRequest{
+		Image:    "alpine:3.20",
+		Networks: []string{"none", "cf-ci-untrusted"},
+	}))
+	requireCode(t, err, connect.CodeInvalidArgument)
 }

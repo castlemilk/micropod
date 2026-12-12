@@ -483,6 +483,17 @@ public nonisolated struct Micropod_V1_RunContainerRequest: @unchecked Sendable {
   /// Clears the value of `initImage`. Subsequent reads from it will return its default value.
   public mutating func clearInitImage() {_uniqueStorage()._initImage = nil}
 
+  /// Named networks to attach the container to (`container run --network`),
+  /// e.g. `["cf-ci-untrusted"]` or `["none"]`. Unset keeps the runtime's
+  /// default network. Named networks must already exist (create them via
+  /// `NetworkService.CreateNetwork`, optionally with a fixed subnet). `"none"`
+  /// cannot be combined with other networks. Servers that honour it list
+  /// `"networks"` in `PingResponse.features`.
+  public var networks: [String] {
+    get {_storage._networks}
+    set {_uniqueStorage()._networks = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1161,7 +1172,7 @@ nonisolated extension Micropod_V1_ListContainersResponse: SwiftProtobuf.Message,
 
 nonisolated extension Micropod_V1_RunContainerRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RunContainerRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}image\0\u{1}name\0\u{1}detach\0\u{1}cpus\0\u{1}memory\0\u{1}env\0\u{1}ports\0\u{1}volumes\0\u{1}labels\0\u{1}init\0\u{1}arguments\0\u{1}entrypoint\0\u{1}platform\0\u{1}workdir\0\u{1}user\0\u{3}no_pull\0\u{3}cap_add\0\u{3}cap_drop\0\u{1}rosetta\0\u{1}privileged\0\u{1}runtime\0\u{1}sandbox\0\u{3}init_image\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}image\0\u{1}name\0\u{1}detach\0\u{1}cpus\0\u{1}memory\0\u{1}env\0\u{1}ports\0\u{1}volumes\0\u{1}labels\0\u{1}init\0\u{1}arguments\0\u{1}entrypoint\0\u{1}platform\0\u{1}workdir\0\u{1}user\0\u{3}no_pull\0\u{3}cap_add\0\u{3}cap_drop\0\u{1}rosetta\0\u{1}privileged\0\u{1}runtime\0\u{1}sandbox\0\u{3}init_image\0\u{1}networks\0")
 
   fileprivate class _StorageClass {
     var _image: String = String()
@@ -1187,6 +1198,7 @@ nonisolated extension Micropod_V1_RunContainerRequest: SwiftProtobuf.Message, Sw
     var _runtime: String? = nil
     var _sandbox: Micropod_V1_SandboxOptions? = nil
     var _initImage: String? = nil
+    var _networks: [String] = []
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1220,6 +1232,7 @@ nonisolated extension Micropod_V1_RunContainerRequest: SwiftProtobuf.Message, Sw
       _runtime = source._runtime
       _sandbox = source._sandbox
       _initImage = source._initImage
+      _networks = source._networks
     }
   }
 
@@ -1261,6 +1274,7 @@ nonisolated extension Micropod_V1_RunContainerRequest: SwiftProtobuf.Message, Sw
         case 21: try { try decoder.decodeSingularStringField(value: &_storage._runtime) }()
         case 22: try { try decoder.decodeSingularMessageField(value: &_storage._sandbox) }()
         case 23: try { try decoder.decodeSingularStringField(value: &_storage._initImage) }()
+        case 24: try { try decoder.decodeRepeatedStringField(value: &_storage._networks) }()
         default: break
         }
       }
@@ -1342,6 +1356,9 @@ nonisolated extension Micropod_V1_RunContainerRequest: SwiftProtobuf.Message, Sw
       try { if let v = _storage._initImage {
         try visitor.visitSingularStringField(value: v, fieldNumber: 23)
       } }()
+      if !_storage._networks.isEmpty {
+        try visitor.visitRepeatedStringField(value: _storage._networks, fieldNumber: 24)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1374,6 +1391,7 @@ nonisolated extension Micropod_V1_RunContainerRequest: SwiftProtobuf.Message, Sw
         if _storage._runtime != rhs_storage._runtime {return false}
         if _storage._sandbox != rhs_storage._sandbox {return false}
         if _storage._initImage != rhs_storage._initImage {return false}
+        if _storage._networks != rhs_storage._networks {return false}
         return true
       }
       if !storagesAreEqual {return false}
