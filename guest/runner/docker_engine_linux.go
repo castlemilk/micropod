@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -291,15 +292,10 @@ type dockerEngine struct {
 		securityOptions []string
 	}
 	// infoImages memoizes CRI ListImages count for GET /info (invalidated on
-	// every imageLock transfer/drop and after infoImageCountTTL).
-	infoImages struct {
-		mu    sync.Mutex
-		valid bool
-		count int
-		gen   uint64
-		at    time.Time
-	}
-	workspace string
+	// every imageLock transfer/drop and after infoImageCountTTL) with a lock-free
+	// atomic snapshot pointer.
+	infoImages atomic.Pointer[infoImagesSnapshot]
+	workspace  string
 	// machineDir guards the machine's own directory inside the workspace
 	// (docker_private_linux.go); nil when it is outside or unknown.
 	machineDir *privateRoot
@@ -3238,19 +3234,21 @@ func (s *dockerEngine) loadInfoStatic() {
 	})
 }
 
+type infoImagesSnapshot struct {
+	count int
+	gen   uint64
+	at    time.Time
+}
+
 func (s *dockerEngine) cachedImageCount() int {
 	if s.node.images == nil {
 		return 0
 	}
 	gen := s.imageLock.generation()
 	now := time.Now()
-	s.infoImages.mu.Lock()
-	if s.infoImages.valid && s.infoImages.gen == gen && now.Sub(s.infoImages.at) < infoImageCountTTL {
-		n := s.infoImages.count
-		s.infoImages.mu.Unlock()
-		return n
+	if snap := s.infoImages.Load(); snap != nil && snap.gen == gen && now.Sub(snap.at) < infoImageCountTTL {
+		return snap.count
 	}
-	s.infoImages.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	listed, err := s.node.images.ListImages(ctx, &cri.ListImagesRequest{})
@@ -3259,12 +3257,7 @@ func (s *dockerEngine) cachedImageCount() int {
 		return 0
 	}
 	n := len(listed.GetImages())
-	s.infoImages.mu.Lock()
-	s.infoImages.valid = true
-	s.infoImages.count = n
-	s.infoImages.gen = gen
-	s.infoImages.at = time.Now()
-	s.infoImages.mu.Unlock()
+	s.infoImages.Store(&infoImagesSnapshot{count: n, gen: gen, at: time.Now()})
 	return n
 }
 

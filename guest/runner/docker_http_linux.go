@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -927,41 +928,53 @@ type imageMissEntry struct {
 	at  time.Time
 }
 
+type imageMissTable struct {
+	gen     uint64
+	count   atomic.Int32
+	entries sync.Map // imageMissKey -> *imageMissEntry
+}
+
 // imageMissCache memoizes short-lived GET /images/{id}/json 404 misses (such as
 // `docker inspect <container-or-network>` probing /images before /networks and
 // /volumes), invalidated immediately whenever imageLock.generation() advances.
+// Reads and writes use atomic table swaps + sync.Map with no mutex.
 type imageMissCache struct {
-	mu      sync.Mutex
-	gen     uint64
-	entries map[imageMissKey]imageMissEntry
+	table atomic.Pointer[imageMissTable]
 }
 
 func (c *imageMissCache) get(gen uint64, key imageMissKey, now time.Time) (string, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.gen != gen || c.entries == nil {
+	t := c.table.Load()
+	if t == nil || t.gen != gen {
 		return "", false
 	}
-	e, ok := c.entries[key]
+	raw, ok := t.entries.Load(key)
 	if !ok {
 		return "", false
 	}
+	e := raw.(*imageMissEntry)
 	if now.Sub(e.at) >= imageMissCacheTTL {
-		delete(c.entries, key)
+		t.entries.CompareAndDelete(key, raw)
 		return "", false
 	}
 	return e.msg, true
 }
 
 func (c *imageMissCache) put(gen uint64, key imageMissKey, msg string, now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.gen != gen || c.entries == nil {
-		c.gen = gen
-		c.entries = map[imageMissKey]imageMissEntry{}
+	var t *imageMissTable
+	for {
+		cur := c.table.Load()
+		if cur != nil && cur.gen == gen && cur.count.Load() < maxImageMissCache {
+			t = cur
+			break
+		}
+		next := &imageMissTable{gen: gen}
+		if c.table.CompareAndSwap(cur, next) {
+			t = next
+			break
+		}
 	}
-	if len(c.entries) >= maxImageMissCache {
-		clear(c.entries)
+	entry := &imageMissEntry{msg: msg, at: now}
+	if _, existed := t.entries.Swap(key, entry); !existed {
+		t.count.Add(1)
 	}
-	c.entries[key] = imageMissEntry{msg: msg, at: now}
 }

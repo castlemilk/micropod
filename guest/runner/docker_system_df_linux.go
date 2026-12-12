@@ -215,43 +215,55 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 
 const maxImmutableLayerSizeCache = 4096
 
+type layerSizeTable struct {
+	dropGen uint64
+	count   atomic.Int32
+	sizes   sync.Map // string -> int64
+}
+
 // immutableLayerSizeCache memoizes positive containerd snapshot Usage() sizes
 // for immutable content-addressed image layer chainIDs ("sha256:...") across
 // GET /containers/json?size=1 and GET /system/df calls. Invalidated whenever
-// imageLock completes a drop.
+// imageLock completes a drop. Uses atomic table swaps + sync.Map with no mutex.
 type immutableLayerSizeCache struct {
-	mu      sync.Mutex
-	dropGen uint64
-	sizes   map[string]int64
+	table atomic.Pointer[layerSizeTable]
 }
 
 func (c *immutableLayerSizeCache) get(dropGen uint64, key string) (int64, bool) {
 	if c == nil || !strings.HasPrefix(key, "sha256:") {
 		return 0, false
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.dropGen != dropGen || c.sizes == nil {
+	t := c.table.Load()
+	if t == nil || t.dropGen != dropGen {
 		return 0, false
 	}
-	n, ok := c.sizes[key]
-	return n, ok
+	v, ok := t.sizes.Load(key)
+	if !ok {
+		return 0, false
+	}
+	return v.(int64), true
 }
 
 func (c *immutableLayerSizeCache) put(dropGen uint64, key string, size int64) {
 	if c == nil || size <= 0 || !strings.HasPrefix(key, "sha256:") {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.dropGen != dropGen || c.sizes == nil {
-		c.dropGen = dropGen
-		c.sizes = map[string]int64{}
+	var t *layerSizeTable
+	for {
+		cur := c.table.Load()
+		if cur != nil && cur.dropGen == dropGen && cur.count.Load() < maxImmutableLayerSizeCache {
+			t = cur
+			break
+		}
+		next := &layerSizeTable{dropGen: dropGen}
+		if c.table.CompareAndSwap(cur, next) {
+			t = next
+			break
+		}
 	}
-	if len(c.sizes) >= maxImmutableLayerSizeCache {
-		clear(c.sizes)
+	if _, existed := t.sizes.Swap(key, size); !existed {
+		t.count.Add(1)
 	}
-	c.sizes[key] = size
 }
 
 // layerUsage measures layer snapshots and content blobs, each once per
