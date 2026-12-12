@@ -1,4 +1,37 @@
+import Darwin
 import Foundation
+
+/// Narrow injectable seam for per-file APFS cloning and bounded metadata-preserving
+/// fallback copying, allowing deterministic tests to verify zero fallback I/O on
+/// clone success and exact fallback behavior on forced clone failure.
+public struct SharedFileCopyDriver: Sendable {
+    public let cloneFile: @Sendable (URL, URL) -> Bool
+    public let fallbackCopy: @Sendable (URL, URL) throws -> Void
+
+    public init(
+        cloneFile: @escaping @Sendable (URL, URL) -> Bool,
+        fallbackCopy: @escaping @Sendable (URL, URL) throws -> Void
+    ) {
+        self.cloneFile = cloneFile
+        self.fallbackCopy = fallbackCopy
+    }
+
+    public static let system = SharedFileCopyDriver(
+        cloneFile: { src, dst in
+            var ok = false
+            src.withUnsafeFileSystemRepresentation { srcPath in
+                dst.withUnsafeFileSystemRepresentation { dstPath in
+                    guard let srcPath, let dstPath else { return }
+                    ok = clonefile(srcPath, dstPath, 0) == 0
+                }
+            }
+            return ok
+        },
+        fallbackCopy: { src, dst in
+            try boundedMetadataPreservingCopy(from: src, to: dst)
+        }
+    )
+}
 
 /// A single per-container clone of a shared source tree, built on APFS
 /// `clonefile` for cheap CoW copies of regular files. The container
@@ -22,13 +55,25 @@ public final class SharedView: @unchecked Sendable {
     /// entire tree), falling back to per-file clonefile. Respects
     /// `.dockerignore` / `.syncignore` in the source root.
     public static func build(source: URL, root: URL) throws {
+        try build(source: source, root: root, driver: .system)
+    }
+
+    public static func build(source: URL, root: URL, driver: SharedFileCopyDriver) throws {
         let ignores = loadIgnorePatterns(from: source)
         // Fast path: whole-directory clone (APFS, same volume) — O(1).
         if tryCloneDirectory(from: source, to: root, ignores: ignores) {
             return
         }
-        try FileManager.default.createDirectory(
-            at: root, withIntermediateDirectories: true)
+        let parent = root.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staging = parent.appendingPathComponent(".sharedview-staging-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        var promoted = false
+        defer {
+            if !promoted {
+                try? FileManager.default.removeItem(at: staging)
+            }
+        }
         guard
             let enumerator = FileManager.default.enumerator(
                 at: source,
@@ -44,14 +89,19 @@ public final class SharedView: @unchecked Sendable {
             ])
             let relative = relativePath(from: source, to: url)
             if isIgnored(relative, patterns: ignores) { continue }
-            let target = root.appendingPathComponent(relative)
+            let target = staging.appendingPathComponent(relative)
             if values.isDirectory == true {
                 try FileManager.default.createDirectory(
                     at: target, withIntermediateDirectories: true)
             } else if values.isRegularFile == true {
-                try cloneOrCopy(from: url, to: target)
+                try cloneOrCopy(from: url, to: target, driver: driver)
             }
         }
+        if FileManager.default.fileExists(atPath: root.path) {
+            try FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.moveItem(at: staging, to: root)
+        promoted = true
     }
 
     private static func tryCloneDirectory(from src: URL, to dst: URL, ignores: [String]) -> Bool {
@@ -121,14 +171,12 @@ public final class SharedView: @unchecked Sendable {
             let relative = relativePath(from: root, to: url)
             let target = source.appendingPathComponent(relative)
             if !FileManager.default.fileExists(atPath: target.path) {
-                try cloneOrCopy(from: url, to: target)
+                try cloneOrCopy(from: url, to: target, driver: .system)
                 changed.append(target)
                 continue
             }
-            let srcData = try Data(contentsOf: target)
-            let viewData = try Data(contentsOf: url)
-            if srcData != viewData {
-                try viewData.write(to: target, options: .atomic)
+            if try !filesEqual(url, target) {
+                try cloneOrCopy(from: url, to: target, driver: .system)
                 changed.append(target)
             }
         }
@@ -151,8 +199,8 @@ public final class SharedView: @unchecked Sendable {
                 options: .skipsHiddenFiles)
         else { return 0 }
         for case let url as URL in enumerator {
-            if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                total += UInt64(size ?? 0)
+            if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                total += UInt64(size)
             }
         }
         return total
@@ -183,21 +231,169 @@ func relativePath(from root: URL, to file: URL) -> String {
     return file.lastPathComponent
 }
 
-private func cloneOrCopy(from src: URL, to dst: URL) throws {
-    try FileManager.default.createDirectory(
-        at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-    // Prefer clonefile (APFS CoW) when available — free for the file on
-    // the same APFS volume.
-    src.withUnsafeFileSystemRepresentation { srcPath in
-        dst.withUnsafeFileSystemRepresentation { dstPath in
-            guard let srcPath, let dstPath else { return }
-            let result = clonefile(srcPath, dstPath, 0)
-            if result == 0 { return }
+func cloneOrCopy(from src: URL, to dst: URL, driver: SharedFileCopyDriver = .system) throws {
+    let parent = dst.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+    // Prefer clonefile (APFS CoW) when available — O(1), preserves permissions,
+    // timestamps, and extended attributes without reading file bytes.
+    if !FileManager.default.fileExists(atPath: dst.path) {
+        if driver.cloneFile(src, dst) {
+            return
+        }
+    } else {
+        // When replacing an existing file, stage the clone beside dst so an
+        // error never leaves dst missing or partially overwritten.
+        let staged = parent.appendingPathComponent(".\(dst.lastPathComponent).clone-\(UUID().uuidString)")
+        if driver.cloneFile(src, staged) {
+            if rename(staged.path, dst.path) == 0 {
+                return
+            }
+            let err = errno
+            try? FileManager.default.removeItem(at: staged)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err))
+        }
+        try? FileManager.default.removeItem(at: staged)
+    }
+    // Actual clone failure (e.g. cross-volume or non-APFS): bounded copy
+    // preserving POSIX mode, timestamps, and xattrs, promoted atomically.
+    try driver.fallbackCopy(src, dst)
+}
+
+/// Bounded streaming file copy into a sibling temporary file with atomic
+/// rename, preserving POSIX permissions, modification/access timestamps, and
+/// extended attributes without loading the entire file into memory.
+func boundedMetadataPreservingCopy(from src: URL, to dst: URL) throws {
+    let parent = dst.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+    let srcFD = Darwin.open(src.path, O_RDONLY | O_CLOEXEC)
+    guard srcFD >= 0 else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    defer { Darwin.close(srcFD) }
+    var st = stat()
+    guard fstat(srcFD, &st) == 0 else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    let staged = parent.appendingPathComponent(".\(dst.lastPathComponent).copy-\(UUID().uuidString)")
+    let mode = st.st_mode & 0o7777
+    let dstFD = Darwin.open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode | 0o600)
+    guard dstFD >= 0 else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    var promoted = false
+    defer {
+        Darwin.close(dstFD)
+        if !promoted {
+            _ = unlink(staged.path)
         }
     }
-    // Fallback: copy contents.
-    let data = try Data(contentsOf: src)
-    try data.write(to: dst, options: .atomic)
+
+    let chunkSize = min(256 << 10, max(1, Int(st.st_size)))
+    let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: chunkSize, alignment: 64)
+    defer { buffer.deallocate() }
+    while true {
+        let n = Darwin.read(srcFD, buffer.baseAddress!, chunkSize)
+        if n < 0 {
+            if errno == EINTR { continue }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        if n == 0 { break }
+        var written = 0
+        while written < n {
+            let w = Darwin.write(dstFD, buffer.baseAddress!.advanced(by: written), n - written)
+            if w < 0 {
+                if errno == EINTR { continue }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            written += w
+        }
+    }
+
+    copyExtendedAttributes(from: srcFD, to: dstFD)
+    _ = fchmod(dstFD, mode)
+    let times = [st.st_atimespec, st.st_mtimespec]
+    _ = times.withUnsafeBufferPointer { futimens(dstFD, $0.baseAddress) }
+
+    guard rename(staged.path, dst.path) == 0 else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    promoted = true
+}
+
+private func copyExtendedAttributes(from srcFD: Int32, to dstFD: Int32) {
+    let listSize = flistxattr(srcFD, nil, 0, 0)
+    guard listSize > 0 else { return }
+    var nameBuf = [CChar](repeating: 0, count: listSize)
+    let actual = flistxattr(srcFD, &nameBuf, listSize, 0)
+    guard actual > 0 else { return }
+    var index = 0
+    while index < actual {
+        let end = nameBuf[index..<actual].firstIndex(of: 0) ?? actual
+        if end > index {
+            let attrName = String(decoding: nameBuf[index..<end].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            let valSize = fgetxattr(srcFD, attrName, nil, 0, 0, 0)
+            if valSize >= 0 {
+                var valBuf = [UInt8](repeating: 0, count: valSize)
+                let readSize = valBuf.withUnsafeMutableBytes { ptr in
+                    fgetxattr(srcFD, attrName, ptr.baseAddress, valSize, 0, 0)
+                }
+                if readSize >= 0 {
+                    _ = valBuf.withUnsafeBytes { ptr in
+                        fsetxattr(dstFD, attrName, ptr.baseAddress, readSize, 0, 0)
+                    }
+                }
+            }
+        }
+        index = end + 1
+    }
+}
+
+private func filesEqual(_ a: URL, _ b: URL) throws -> Bool {
+    let fdA = Darwin.open(a.path, O_RDONLY | O_CLOEXEC)
+    guard fdA >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    defer { Darwin.close(fdA) }
+    let fdB = Darwin.open(b.path, O_RDONLY | O_CLOEXEC)
+    guard fdB >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    defer { Darwin.close(fdB) }
+    var stA = stat()
+    var stB = stat()
+    guard fstat(fdA, &stA) == 0, fstat(fdB, &stB) == 0 else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    if stA.st_size != stB.st_size { return false }
+    if stA.st_size == 0 { return true }
+    let chunkSize = min(256 << 10, Int(stA.st_size))
+    let bufA = UnsafeMutableRawBufferPointer.allocate(byteCount: chunkSize, alignment: 64)
+    let bufB = UnsafeMutableRawBufferPointer.allocate(byteCount: chunkSize, alignment: 64)
+    defer {
+        bufA.deallocate()
+        bufB.deallocate()
+    }
+    var remaining = stA.st_size
+    while remaining > 0 {
+        let want = Int(min(remaining, off_t(chunkSize)))
+        let nA = readFull(fd: fdA, dst: bufA.baseAddress!, count: want)
+        let nB = readFull(fd: fdB, dst: bufB.baseAddress!, count: want)
+        if nA != nB { return false }
+        if nA == 0 { break }
+        if memcmp(bufA.baseAddress!, bufB.baseAddress!, nA) != 0 { return false }
+        remaining -= off_t(nA)
+    }
+    return true
+}
+
+private func readFull(fd: Int32, dst: UnsafeMutableRawPointer, count: Int) -> Int {
+    var total = 0
+    while total < count {
+        let n = Darwin.read(fd, dst.advanced(by: total), count - total)
+        if n < 0 {
+            if errno == EINTR { continue }
+            return -1
+        }
+        if n == 0 { break }
+        total += n
+    }
+    return total
 }
 
 /// `clonefile(2)` is a libc syscall on macOS. The Swift import is missing,

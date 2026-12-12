@@ -143,4 +143,70 @@ final class TranscodeTests: XCTestCase {
             XCTAssertThrowsError(try store.materialise(hashes, into: target))
         }
     }
+
+    func testSubstitutedValidCompressedChunkFailsChecksumVerification() throws {
+        let dir = tempDir("substitute")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try ChunkStore(root: dir, blockSize: 64 * 1024, transcodeEnabled: true)
+        let blockA = Data(repeating: UInt8(ascii: "A"), count: 16 * 1024)
+        let blockB = Data(repeating: UInt8(ascii: "B"), count: 16 * 1024)
+        let hashA = try store.ingest(blockA)[0]
+        let hashB = try store.ingest(blockB)[0]
+        // Overwrite chunk A on disk with chunk B's valid compressed frame.
+        let validFrameB = try Data(contentsOf: store.chunkPath(hashB))
+        try validFrameB.write(to: store.chunkPath(hashA))
+
+        let target = dir.appendingPathComponent("out.bin")
+        XCTAssertThrowsError(try store.materialise([hashA], into: target))
+    }
+
+    func testOversizedAndTruncatedFramesFailWithoutUnboundedAllocation() throws {
+        // 8-byte frame declaring 2 GiB (0x7FFF_FFFF) must be rejected immediately.
+        var huge = Data("MCZ1".utf8)
+        var size = UInt32(0x7FFF_FFFF).bigEndian
+        withUnsafeBytes(of: &size) { huge.append(contentsOf: $0) }
+        huge.append(Data([0x00, 0x01]))
+        XCTAssertThrowsError(try ChunkStore.transcodeDecode(huge))
+
+        // Truncated MCZ1 frame with valid declared size.
+        var truncated = Data("MCZ1".utf8)
+        var okSize = UInt32(4096).bigEndian
+        withUnsafeBytes(of: &okSize) { truncated.append(contentsOf: $0) }
+        XCTAssertThrowsError(try ChunkStore.transcodeDecode(truncated))
+
+        // Truncated MCZ0 escape frame.
+        var truncatedRaw = Data("MCZ0".utf8)
+        var rawSize = UInt32(16).bigEndian
+        withUnsafeBytes(of: &rawSize) { truncatedRaw.append(contentsOf: $0) }
+        truncatedRaw.append(Data("short".utf8))
+        XCTAssertThrowsError(try ChunkStore.transcodeDecode(truncatedRaw))
+    }
+
+    func testRawPayloadsStartingWithFrameMagicRoundTripAcrossRestarts() throws {
+        let dir = tempDir("mcz1-literal")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let payloads: [Data] = [
+            Data("MCZ1".utf8),  // 4 bytes (< 8-byte threshold)
+            Data("MCZ1xyz".utf8),  // 7 bytes (< 8-byte threshold)
+            Data("MCZ1".utf8) + Data([0x7F, 0xFF, 0xFF, 0xFF, 0x01, 0x02, 0x03]),  // >= 8 bytes incompressible
+            Data("MCZ1".utf8) + randomBytes(8192, seed: 0xDEAD_BEEF),  // >= 4 KiB incompressible starting with MCZ1
+            Data("MCZ0".utf8) + randomBytes(8192, seed: 0xCAFE_BABE),  // >= 4 KiB incompressible starting with MCZ0
+            // Compressible payload starting with MCZ1
+            Data("MCZ1".utf8) + Data(repeating: UInt8(ascii: "Z"), count: 16 * 1024),
+        ]
+        for (idx, payload) in payloads.enumerated() {
+            let sub = dir.appendingPathComponent("case-\(idx)")
+            let store1 = try ChunkStore(root: sub, blockSize: 64 * 1024, transcodeEnabled: true)
+            let hashes = try store1.ingest(payload)
+            let target1 = sub.appendingPathComponent("out1.bin")
+            XCTAssertTrue(try store1.materialise(hashes, into: target1))
+            XCTAssertEqual(try Data(contentsOf: target1), payload, "case \(idx) immediate round-trip failed")
+
+            // Survive restart + index rebuild.
+            let store2 = try ChunkStore(root: sub, blockSize: 64 * 1024, transcodeEnabled: true)
+            let target2 = sub.appendingPathComponent("out2.bin")
+            XCTAssertTrue(try store2.materialise(hashes, into: target2))
+            XCTAssertEqual(try Data(contentsOf: target2), payload, "case \(idx) post-restart round-trip failed")
+        }
+    }
 }
