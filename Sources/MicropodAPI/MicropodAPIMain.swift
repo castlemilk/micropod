@@ -105,7 +105,7 @@ struct MicropodAPI {
 
         let server = HTTPServer(
             port: port, policy: .init(environment: ProcessInfo.processInfo.environment, fileLimit: fileLimit),
-            isolatedRuntime: isolated, handler: api.handle)
+            isolatedRuntime: isolated, cancellable: api.cancelsWithItsClient, handler: api.handle)
         do {
             if let identity {
                 let gateway = IsolatedRuntimeGateway(identity: identity)
@@ -255,15 +255,23 @@ final class HTTPServer: @unchecked Sendable {
     /// HTTP/2 with prior knowledge on the listeners that keep connections
     /// (the owner's socket, loopback TCP); nil when `MICROPOD_API_HTTP2=0`.
     let http2: HTTP2Engine?
+    /// Whether a request's handler runs as its own task, cancelled when the
+    /// client hangs up (on closing connections) or its `Connect-Timeout-Ms`
+    /// passes (``UnaryCancellation``). Only unary calls this process answers
+    /// itself qualify: a relayed or bridged request reads the connection
+    /// after the handler returns, and a hangup watch would take its bytes.
+    let cancellable: @Sendable (HTTPRequest) -> Bool
 
     init(
         port: UInt16, policy: ConnectionPolicy = .live,
         isolatedRuntime: Bool = getenv("MICROPOD_ISOLATED_RUNTIME").map { String(cString: $0) } == "1",
         runtimeAdmission: RuntimeAdmission = .shared,
         http2: HTTP2Limits? = nil, http2Enabled: Bool = HTTP2Limits.enabled(),
+        cancellable: @escaping @Sendable (HTTPRequest) -> Bool = UnaryCancellation.applies,
         handler: @escaping (HTTPRequest) async -> HTTPResponse
     ) {
         self.port = port
+        self.cancellable = cancellable
         self.handler = handler
         self.policy = policy
         self.isolatedRuntime = isolatedRuntime
@@ -860,7 +868,13 @@ final class HTTPServer: @unchecked Sendable {
             guardRejection: { [self] request, admission in guardRejection(request, admission: admission) },
             admissionClaim: { [self] request in try admissionClaim(request) },
             handler: { [self] request in
-                await RequestOrigin.$ownerSocket.withValue(admission == .ownerOnly) { await handler(request) }
+                let ownerSocket = admission == .ownerOnly
+                if cancellable(request), UnaryCancellation.deadline(of: request) != nil {
+                    return await UnaryCancellation.runWithDeadline(request) {
+                        await RequestOrigin.$ownerSocket.withValue(ownerSocket) { await self.handler(request) }
+                    }
+                }
+                return await RequestOrigin.$ownerSocket.withValue(ownerSocket) { await handler(request) }
             },
             relay: { request in await IsolatedRuntimeProxy.forwardParsed(request) })
     }
@@ -896,8 +910,33 @@ final class HTTPServer: @unchecked Sendable {
                     completion: .contentProcessed { _ in connection.cancel() })
                 return
             }
-            let response = await RequestOrigin.$ownerSocket.withValue(peer.admission == .ownerOnly) {
-                await handler(request)
+            let ownerSocket = peer.admission == .ownerOnly
+            let keepAlive = peer.keepAlive && persistence == .persistent
+            let answer: UnaryCancellation.Answer?
+            if cancellable(request), !keepAlive || UnaryCancellation.deadline(of: request) != nil {
+                answer = await UnaryCancellation.run(
+                    request, on: connection, server: self, ownerSocket: ownerSocket, watchHangup: !keepAlive)
+            } else {
+                answer = nil
+            }
+            let response: HTTPResponse
+            if let answer {
+                response = answer.response
+            } else {
+                response = await RequestOrigin.$ownerSocket.withValue(ownerSocket) {
+                    await handler(request)
+                }
+            }
+            if let answer, answer.early {
+                // Answered at the deadline; the cancelled handler may still
+                // be finishing, and its admission claim lasts until it has.
+                connection.send(
+                    content: Self.serialize(response, extraHeaders: cors, closing: true),
+                    completion: .contentProcessed { _ in connection.cancel() })
+                await answer.finished.value
+                try? claim?.completed()
+                withExtendedLifetime(claim) {}
+                return
             }
             switch response {
             case .relay(let forward):
