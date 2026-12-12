@@ -838,8 +838,9 @@ test("macos-scripts runs MACOS_TESTS and the shell syntax check, under /bin/bash
 });
 
 test("every script test that runs a shell script the Macs run is a macos-scripts test", () => {
-    // release_workflow_parity.sh runs in release.yml's publish-qualified job, on ubuntu-latest.
-    const linuxOnly = ["scripts/release_publication.test.mjs"];
+    // release_workflow_parity.sh runs in release.yml's publish-qualified job, on ubuntu-latest;
+    // gen-sdk.sh runs in generated-sdk and release.yml on ubuntu-latest (and check_shell_syntax.sh still checks it under /bin/bash 3.2).
+    const linuxOnly = ["scripts/gen-sdk.test.mjs", "scripts/release_publication.test.mjs"];
     const spawnsShell = /\b(?:spawnSync|spawn|execFileSync|execFile|execSync|exec)\(\s*["'`](?:\/bin\/|\/usr\/bin\/env )?(?:ba|z|da)?sh\b/;
     const runsScript = (path, text) => jsNames(path, text).runs.some((name) => isShell(name, readFileSync(join(ROOT, name), "utf8")));
     const shellTests = files("scripts", (path) => path.endsWith(".test.mjs")).filter((path) => {
