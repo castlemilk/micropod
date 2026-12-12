@@ -120,6 +120,18 @@ func TestDockerRegistryLogin(t *testing.T) {
 		}
 	})
 
+	t.Run("unreachable registry says why, without the error text", func(t *testing.T) {
+		reg := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		endpoint, _ := registryLoginEndpoint(reg.URL)
+		transport := reg.Client().Transport
+		reg.Close() // its 127.0.0.1 port now refuses, as a registry on the Mac's loopback does from the engine
+		_, err := verifyRegistryLogin(t.Context(), transport, endpoint, &dockerRegistryAuth{Username: "ci", Password: "synthetic secret"})
+		api, ok := err.(apiError)
+		if !ok || api.code != 502 || api.message != "registry login failed: the registry refused the connection: "+loopbackRegistryReason {
+			t.Fatalf("unreachable loopback registry: %#v", err)
+		}
+	})
+
 	t.Run("malformed stock API request", func(t *testing.T) {
 		s := new(dockerEngine)
 		for _, body := range []string{"null", `{"auth":"invalid","serveraddress":"localhost"}`, `{"serveraddress":"http://localhost"}`} {

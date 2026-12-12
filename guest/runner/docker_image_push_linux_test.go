@@ -412,6 +412,9 @@ func TestDockerImagePushRedactsStreamError(t *testing.T) {
 		{"typed", status.Error(codes.PermissionDenied, "authorization response with synthetic secret"), "registry denied image push"},
 		{"upstream unknown 401", status.Error(codes.Unknown, "unexpected status from HEAD request to https://fixture.registry:8443/path: 401 Unauthorized\nunauthorized: synthetic secret"), "registry denied image push"},
 		{"unrelated unknown", status.Error(codes.Unknown, "upload error: synthetic secret: 401 Unauthorized"), "image push failed"},
+		{"refused", status.Error(codes.Unknown, `failed to do request: Head "https://fixture.registry:8443/v2/team/image/blobs/sha256:synthetic secret": dial tcp 10.0.0.9:8443: connect: connection refused`), "image push failed: the registry refused the connection"},
+		{"unavailable, unroutable", status.Error(codes.Unavailable, "synthetic secret: dial tcp 10.0.0.9:8443: connect: no route to host"), "image push failed: the engine has no route to the registry"},
+		{"unavailable otherwise", status.Error(codes.Unavailable, "synthetic secret"), "the runtime or registry was unavailable during image push"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine, _ := pushTestEngine(t, func(_ context.Context, _ *transfer.ImageStore, _ *transfer.OCIRegistry, _, auth pushTestStream) error {
