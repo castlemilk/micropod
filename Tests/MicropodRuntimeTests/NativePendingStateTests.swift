@@ -72,4 +72,14 @@ final class NativePendingStateTests: XCTestCase {
         }
         XCTAssertEqual(outcome, .init(exited: true, known: true, exitCode: 7, state: "starting"))
     }
+
+    func testInspectWithStartedDateDoesNotCoerceBackToCreated() async throws {
+        let body =
+            #"[{"id":"job","status":{"state":"stopped","startedDate":"2026-12-12T00:00:00Z"},"configuration":{"id":"job"}}]"#
+        let data = try await NativePendingState.normalizeInspect(Data(body.utf8)) { _, raw, hasStartedDate in
+            NativePendingState.state(raw, starting: false, unstarted: !hasStartedDate)
+        }
+        let rows = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        XCTAssertEqual((rows.first?["status"] as? [String: Any])?["state"] as? String, "stopped")
+    }
 }

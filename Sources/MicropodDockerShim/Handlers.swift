@@ -112,6 +112,8 @@ final class Router: @unchecked Sendable {
     private let systemConcrete: SystemService
     private let logs: any LogStreaming
     private let stats: any StatsSampling
+    private let exitCodes: ExitCodeRegistry?
+    private let api: APIServerClient?
     private let sharedFS: (any SharedFSClient)?
     /// Opt-in k8s engine — `?k8s=1` on /images/load or /build injects the
     /// image into the cluster's containerd after the host-side op.
@@ -158,6 +160,8 @@ final class Router: @unchecked Sendable {
         self.systemConcrete = SystemService(client: client)
         self.logs = runtime?.logs ?? LogStreamer(client: client)
         self.stats = runtime?.stats ?? StatsSampler(client: client)
+        self.exitCodes = runtime?.exitCodes
+        self.api = runtime?.api
         self.k8s = K8sService(client: client)
         self.buildCache = buildCacheOverride ?? BuildContextCache.standard()
         self.readCache = readCacheOverride ?? ReadThroughCache()
@@ -1156,6 +1160,15 @@ final class Router: @unchecked Sendable {
             prefetchedContainers: listedContainers,
             prefetchedImages: listedImages,
             prefetchedVolumes: listedVolumes)
+        var dfContainers: [DockerContainerSummary] = []
+        dfContainers.reserveCapacity(report.containers.count)
+        for usage in report.containers {
+            let exitCode = await resolvedExitCode(
+                for: usage.container.id, rawExitCode: usage.container.exitCode)
+            var summary = DockerMapper.summary(usage.container, create: nil, exitCode: exitCode)
+            summary.SizeRw = 0
+            dfContainers.append(summary)
+        }
         let df = DockerSystemDF(
             LayersSize: 0,
             Images: report.images.map { usage in
@@ -1163,11 +1176,7 @@ final class Router: @unchecked Sendable {
                 summary.Containers = usage.usedByContainerIDs.count
                 return summary
             },
-            Containers: report.containers.map { usage in
-                var summary = DockerMapper.summary(usage.container, create: nil)
-                summary.SizeRw = 0
-                return summary
-            },
+            Containers: dfContainers,
             Volumes: report.volumes.map { usage in
                 var resource = Self.volumeResource(usage.volume)
                 resource.UsageData = DockerVolume.UsageData(
@@ -1268,8 +1277,11 @@ final class Router: @unchecked Sendable {
             await readCache.storeList(fresh)
             list = fresh
         }
-        var summaries = list.map {
-            DockerMapper.summary($0, create: nil)
+        var summaries: [DockerContainerSummary] = []
+        summaries.reserveCapacity(list.count)
+        for container in list {
+            let exitCode = await resolvedExitCode(for: container.id, rawExitCode: container.exitCode)
+            summaries.append(DockerMapper.summary(container, create: nil, exitCode: exitCode))
         }
         summaries = try summaries.enumerated().filter { index, summary in
             let raw = list[index]
@@ -1708,6 +1720,28 @@ final class Router: @unchecked Sendable {
             log: status.log.map { ($0.startedAt, $0.exitCode, $0.output) })
     }
 
+    private func resolvedExitCode(for id: String, rawExitCode: String = "") async -> Int? {
+        if let parsed = Int(rawExitCode) { return parsed }
+        if let exitCodes {
+            let snapshot = await exitCodes.snapshot(for: id)
+            if await NativeContainerService.acceptsExitCode(id),
+                await exitCodes.snapshot(for: id) == snapshot,
+                let code = snapshot.entry?.exitCode
+            {
+                return Int(code)
+            }
+        }
+        return await state.exitCode(for: id)
+    }
+
+    private func inspectResponse(for container: Micropod_V1_Container) async -> ShimResponse {
+        let create = await state.createRequest(for: container.id)
+        let health = await healthView(for: container.id)
+        let exitCode = await resolvedExitCode(for: container.id, rawExitCode: container.exitCode)
+        return Self.encode(
+            DockerMapper.inspect(container, create: create, health: health, exitCode: exitCode))
+    }
+
     private func containerInspect(_ id: String) async throws -> ShimResponse {
         // Fast path: single-container inspect (flat cost) + persisted create
         // body instead of enumerating every container via list. The per-id
@@ -1715,17 +1749,13 @@ final class Router: @unchecked Sendable {
         // microseconds — inspect is the most-polled route after list.
         if let target = await passThroughID(id) {
             if let cached = await readCache.cachedInspect(id: target) {
-                let create = await state.createRequest(for: cached.id)
-                let health = await healthView(for: cached.id)
-                return Self.encode(DockerMapper.inspect(cached, create: create, health: health))
+                return await inspectResponse(for: cached)
             }
             if let raw = try? await containers.inspect(target),
                 let container = DockerMapper.container(fromRawInspect: raw)
             {
                 await readCache.storeInspect(container)
-                let create = await state.createRequest(for: container.id)
-                let health = await healthView(for: container.id)
-                return Self.encode(DockerMapper.inspect(container, create: create, health: health))
+                return await inspectResponse(for: container)
             }
         }
         // Warm path: resolve against the cached list (no CLI when warm).
@@ -1734,14 +1764,10 @@ final class Router: @unchecked Sendable {
         if let cached = await readCache.cachedList(),
             let container = try? Self.resolve(id, in: cached)
         {
-            let create = await state.createRequest(for: container.id)
-            let health = await healthView(for: container.id)
-            return Self.encode(DockerMapper.inspect(container, create: create, health: health))
+            return await inspectResponse(for: container)
         }
         let container = try await resolveContainer(id)
-        let create = await state.createRequest(for: container.id)
-        let health = await healthView(for: container.id)
-        return Self.encode(DockerMapper.inspect(container, create: create, health: health))
+        return await inspectResponse(for: container)
     }
 
     private enum ContainerLifecycle { case start, restart, kill }
@@ -2053,7 +2079,7 @@ final class Router: @unchecked Sendable {
         let mark = await state.refusalMark()
         let first = await inspectOutcome(target)
         if case .failure(let error) = first, Self.isNotFound(error),
-            await state.exitCode(for: target) == nil
+            await resolvedExitCode(for: target) == nil
         {
             throw ShimError.notFound("No such container: \(id)")
         }
@@ -2118,10 +2144,15 @@ final class Router: @unchecked Sendable {
                     // latter is an exit to report. See `hasEverStarted`.
                     let neverRan =
                         stateName != "running" && !DockerMapper.hasEverStarted(rawInspect: raw)
-                    // An attached run reports the exit code moments after the
-                    // container reaches "stopped"; returning now would report 0
-                    // for a failed container.
-                    let awaitingExitCode = AttachRegistry.shared.isRunning(containerID: target)
+                    // An attached run or native ExitCodeRegistry waiter reports
+                    // the real exit code moments after the container reaches
+                    // "stopped"; returning now would report 0 for a failed
+                    // container.
+                    let awaitingAttach = AttachRegistry.shared.isRunning(containerID: target)
+                    let registrySnapshot = await exitCodes?.snapshot(for: target)
+                    let registryTracked = await exitCodes?.isTracked(id: target) ?? false
+                    let awaitingRegistry = registrySnapshot?.entry == nil && registryTracked
+                    let awaitingExitCode = awaitingAttach || awaitingRegistry
                     let pending = ["created", "starting", "creating"].contains(stateName)
                     // Refused and never run: no exit is coming.
                     if stateName != "starting", neverRan,
@@ -2130,12 +2161,27 @@ final class Router: @unchecked Sendable {
                         return Self.refusedWait(target, refusal)
                     }
                     if !pending && stateName != "running" && !neverRan && !awaitingExitCode {
-                        // The runtime omits exit codes for stopped containers;
-                        // assume a clean exit unless an event captured one.
-                        let parsed = Int(container.exitCode)
-                        let remembered = await state.exitCode(for: target)
-                        return Self.encodeBody(
-                            WaitResult(StatusCode: parsed ?? remembered ?? 0, Error: nil))
+                        // Prefer the runtime's field, then ExitCodeRegistry,
+                        // then ShimState's remembered code, before falling back
+                        // to 0 when no backend surface reported one.
+                        let code =
+                            await resolvedExitCode(
+                                for: target, rawExitCode: container.exitCode) ?? 0
+                        if let registryCode = registrySnapshot?.entry?.exitCode {
+                            await state.noteExit(id: target, code: Int(registryCode))
+                            await readCache.invalidateContainers()
+                        }
+                        return Self.encodeBody(WaitResult(StatusCode: code, Error: nil))
+                    }
+                    // When the native registry is actively waiting on this
+                    // container, park on it so exit wakes immediately instead
+                    // of waiting out the full poll interval.
+                    if let exitCodes, awaitingRegistry {
+                        _ = await exitCodes.await(id: target, timeout: config.waitPollInterval)
+                        if Task.isCancelled { return nil }
+                        outcome = await inspectOutcome(target)
+                        if Task.isCancelled { return nil }
+                        continue
                     }
                 }
             case .failure(let error):
@@ -2144,7 +2190,7 @@ final class Router: @unchecked Sendable {
                     // that IS the awaited outcome; otherwise report the last
                     // exit code we captured rather than hanging on a container
                     // that no longer exists.
-                    let remembered = await state.exitCode(for: target)
+                    let remembered = await resolvedExitCode(for: target)
                     if remembered == nil,
                         let refusal = await state.startRefusal(for: target, after: refusalsAfter)
                     {
@@ -2495,6 +2541,8 @@ final class Router: @unchecked Sendable {
         let baseline = try? DockerMapper.startedDate(rawInspect: await containers.inspect(id))
         let containers = self.containers
         let state = self.state
+        let api = self.api
+        let readCache = self.readCache
         // Marked before launch so the events loop never sees the window
         // between /start and the container actually running as an exit.
         await state.markAttachRunning(id: id)
@@ -2502,6 +2550,8 @@ final class Router: @unchecked Sendable {
             cliPath: cliPath, containerID: id, tty: tty, state: state,
             onExit: { _ in
                 await state.clearAttachRunning(id: id)
+                await api?.invalidateContainerReads()
+                await readCache.invalidateContainers()
                 guard let create = await state.createRequest(for: id),
                     create.HostConfig?.AutoRemove == true
                 else { return }
@@ -2522,6 +2572,7 @@ final class Router: @unchecked Sendable {
         }.value
         switch settlement {
         case .started:
+            await readCache.invalidateContainers()
             session.admit()
         case .refused(let error):
             session.refuse()
@@ -2550,6 +2601,14 @@ final class Router: @unchecked Sendable {
         let deadline = clock.now.advanced(by: config.startSettleTimeout)
         while true {
             let exit = session.exitCode
+            if exit != nil {
+                // `container start --attach` ran out-of-band from the native
+                // XPC client, so APIServerClient's `.polling` cache can still
+                // hold the pre-start snapshot taken for `baseline`. Drop it so
+                // a fast-exiting container (`sh -c 'exit 3'`) is never judged
+                // against a stale pre-start read and misreported as a refusal.
+                await api?.invalidateContainerReads()
+            }
             switch await inspectOutcome(id) {
             case .success(let raw):
                 if Self.hasRun(raw, since: baseline) { return .started }

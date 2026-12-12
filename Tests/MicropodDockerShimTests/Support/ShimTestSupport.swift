@@ -61,10 +61,12 @@ enum ShimTestSupport {
 
     /// `containers` replaces the mock-CLI container service (the runtime
     /// backend's seat, as `ShimBootstrap` fills it) so a test can script
-    /// exactly what the runtime answers; `configure` adjusts the shim config.
+    /// exactly what the runtime answers; `exitCodes` injects the native
+    /// backend's exit-code registry; `configure` adjusts the shim config.
     static func makeMockShim(
         extraEnv: [String: String],
         containers: (any ContainerServing)? = nil,
+        exitCodes: ExitCodeRegistry? = nil,
         configure: (inout ShimConfig) -> Void = { _ in },
         file: StaticString = #filePath, line: UInt = #line
     ) throws -> MockShim {
@@ -100,15 +102,17 @@ enum ShimTestSupport {
 
         let client = ContainerCLIClient(executableURL: wrapper)
         let containerService: any ContainerServing = containers ?? ContainerService(client: client)
-        let runtime = containers.map { scripted in
-            RuntimeServices(
-                kind: .native, containers: scripted, logs: LogStreamer(client: client),
+        let runtime: RuntimeServices? =
+            (containers != nil || exitCodes != nil)
+            ? RuntimeServices(
+                kind: .native, containers: containerService, logs: LogStreamer(client: client),
                 stats: StatsSampler(client: client), volumes: VolumeService(client: client),
-                api: nil, health: nil, exitCodes: nil)
-        }
+                api: nil, health: nil, exitCodes: exitCodes)
+            : nil
         let state = ShimState()
         let readCache = ReadThroughCache()
-        let events = EventsHub(containers: containerService, interval: 0.1, readCache: readCache)
+        let events = EventsHub(
+            containers: containerService, interval: 0.1, readCache: readCache, exitCodes: exitCodes)
         var config = ShimConfig(
             bridgeHost: "192.168.64.1", tcpPort: 45455, defaultVolumeSize: "64g")
         // Builds stage their contexts here, never under the real home.

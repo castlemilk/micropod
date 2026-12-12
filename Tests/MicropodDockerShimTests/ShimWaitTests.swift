@@ -43,7 +43,16 @@ final class ShimWaitTests: XCTestCase {
             }
         }
 
-        func list() async throws -> [Micropod_V1_Container] { [] }
+        func list() async throws -> [Micropod_V1_Container] {
+            let step = script[min(max(inspectCalls - 1, 0), script.count - 1)]
+            guard case .state(let state) = step else { return [] }
+            var container = Micropod_V1_Container()
+            container.id = self.id
+            container.state = state
+            container.image = "alpine:3.20"
+            container.createdAt = "2026-09-26T00:00:00Z"
+            return [container]
+        }
         func create(_ request: ContainerRunRequest) async throws -> String { throw MicropodError.message("unused") }
         func run(_ request: ContainerRunRequest) async throws -> String { throw MicropodError.message("unused") }
         func exec(_ request: ContainerExecRequest) async throws -> String { throw MicropodError.message("unused") }
@@ -69,10 +78,12 @@ final class ShimWaitTests: XCTestCase {
     private func runtimeID() -> String { UUID().uuidString.lowercased() }
 
     private func shim(
-        _ containers: ScriptedInspect, configure: (inout ShimConfig) -> Void = { _ in }
+        _ containers: ScriptedInspect,
+        exitCodes: ExitCodeRegistry? = nil,
+        configure: (inout ShimConfig) -> Void = { _ in }
     ) throws -> ShimTestSupport.MockShim {
         let shim = try ShimTestSupport.makeMockShim(
-            extraEnv: [:], containers: containers, configure: configure)
+            extraEnv: [:], containers: containers, exitCodes: exitCodes, configure: configure)
         stateDirs.append(shim.stateDir)
         return shim
     }
@@ -269,5 +280,65 @@ final class ShimWaitTests: XCTestCase {
 
         let response = try shim.raw().request("POST", "/containers/\(id)/wait")
         XCTAssertEqual(response.status, 404, String(decoding: response.body, as: UTF8.self))
+    }
+
+    // MARK: - ExitCodeRegistry propagation (#66)
+
+    func testWaitInspectAndListReportNonZeroExitCodeFromRegistry() async throws {
+        let id = runtimeID()
+        let exits = ExitCodeRegistry()
+        await exits.track(id: id) { 3 }
+        _ = await exits.await(id: id, timeout: .seconds(5))
+        let containers = ScriptedInspect(id: id, [.state("stopped")])
+        let shim = try shim(containers, exitCodes: exits) { $0.waitPollInterval = .milliseconds(5) }
+
+        let waitResponse = try shim.raw().request("POST", "/containers/\(id)/wait")
+        let waitJSON = try waitBody(waitResponse)
+        XCTAssertEqual(waitJSON["StatusCode"] as? Int, 3, "\(waitJSON)")
+        XCTAssertNil(waitJSON["Error"])
+
+        let inspectResponse = try shim.raw().request("GET", "/containers/\(id)/json")
+        XCTAssertEqual(inspectResponse.status, 200)
+        let inspectJSON = try JSONSerialization.jsonObject(with: inspectResponse.body) as? [String: Any]
+        let state = inspectJSON?["State"] as? [String: Any]
+        XCTAssertEqual(state?["ExitCode"] as? Int, 3, "\(String(describing: inspectJSON))")
+
+        let listResponse = try shim.raw().request("GET", "/containers/json?all=1")
+        XCTAssertEqual(listResponse.status, 200)
+        let listJSON = try JSONSerialization.jsonObject(with: listResponse.body) as? [[String: Any]]
+        let status = listJSON?.first?["Status"] as? String ?? ""
+        XCTAssertTrue(status.contains("Exited (3)"), "expected Exited (3), got \(status)")
+    }
+
+    func testWaitHoldsStoppedSnapshotUntilRegistryDeliversNonZeroExitCode() async throws {
+        let id = runtimeID()
+        let exits = ExitCodeRegistry()
+        await exits.track(id: id) {
+            try? await Task.sleep(for: .milliseconds(40))
+            return 42
+        }
+        // Snapshot already reads "stopped" before the XPC containerWait reply lands.
+        let containers = ScriptedInspect(id: id, [.state("stopped")])
+        let shim = try shim(containers, exitCodes: exits) { $0.waitPollInterval = .milliseconds(200) }
+
+        let response = try shim.raw().request("POST", "/containers/\(id)/wait")
+        let body = try waitBody(response)
+        XCTAssertEqual(body["StatusCode"] as? Int, 42, "\(body)")
+        XCTAssertNil(body["Error"])
+    }
+
+    func testWaitReturnsRegistryExitCodeWhenContainerVanished() async throws {
+        let id = runtimeID()
+        let exits = ExitCodeRegistry()
+        await exits.track(id: id) { 7 }
+        _ = await exits.await(id: id, timeout: .seconds(5))
+        let containers = ScriptedInspect(
+            id: id, [.state("running"), .fail(NativeContainerService.containerNotFound(id))])
+        let shim = try shim(containers, exitCodes: exits) { $0.waitPollInterval = .milliseconds(5) }
+
+        let response = try shim.raw().request("POST", "/containers/\(id)/wait")
+        let body = try waitBody(response)
+        XCTAssertEqual(body["StatusCode"] as? Int, 7, "\(body)")
+        XCTAssertNil(body["Error"])
     }
 }

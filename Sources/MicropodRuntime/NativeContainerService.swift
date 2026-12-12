@@ -67,7 +67,9 @@ public struct NativeContainerService: ContainerServing {
             var result: [Micropod_V1_Container] = []
             for entry in entries {
                 var container = ModelMapper.container(from: entry)
-                container.state = await visibleState(container.state, id: entry.id)
+                let hasStartedDate = entry.status.startedDate.map { !$0.isEmpty } ?? false
+                container.state = await visibleState(
+                    container.state, id: entry.id, hasStartedDate: hasStartedDate)
                 result.append(container)
             }
             if await ContainerLifecycleClaims.shared.revision() == revision { return result }
@@ -83,8 +85,8 @@ public struct NativeContainerService: ContainerServing {
             let raw = try await api.get(id: id, policy: .polling)
             let data: Data?
             if let raw {
-                data = try await NativePendingState.normalizeInspect(raw) { id, state in
-                    await visibleState(state, id: id)
+                data = try await NativePendingState.normalizeInspect(raw) { id, state, hasStartedDate in
+                    await visibleState(state, id: id, hasStartedDate: hasStartedDate)
                 }
             } else {
                 data = nil
@@ -96,10 +98,13 @@ public struct NativeContainerService: ContainerServing {
         throw MicropodError.message("unavailable: container lifecycle changed during inspect; retry observation")
     }
 
-    private func visibleState(_ state: String, id: String) async -> String {
+    private func visibleState(_ state: String, id: String, hasStartedDate: Bool = false) async -> String {
         await NativeLifecycleOperations.shared.reconcileKnownExit(id)
+        if hasStartedDate {
+            await UnstartedCreates.shared.remove(id)
+        }
         let kind = await ContainerLifecycleClaims.shared.kind(of: id)
-        let unstarted = await UnstartedCreates.shared.contains(id)
+        let unstarted = hasStartedDate ? false : await UnstartedCreates.shared.contains(id)
         return NativePendingState.state(
             state, starting: kind == .starting, creating: kind == .creating, unstarted: unstarted)
     }

@@ -45,6 +45,13 @@ public final class APIServerClient: Sendable {
     /// unregistered). It never recovers: the backend must be resolved again.
     public var isInvalidated: Bool { xpc.isInvalidated }
 
+    /// Drops cached container-list/inspect reads after an out-of-band mutation
+    /// (for example `container start --attach` spawned by the Docker shim,
+    /// which writes to the apiserver outside this XPC client).
+    public func invalidateContainerReads() async {
+        await containerReads.invalidate()
+    }
+
     // MARK: - Health
 
     /// `ping` — also our version/capability handshake.
