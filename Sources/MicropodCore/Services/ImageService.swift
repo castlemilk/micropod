@@ -274,9 +274,12 @@ public struct ImageService: ImageServing {
                     }
                 }
             }
+            // Poll at most every 5 s (production 90 s timeout stays 5 s), but
+            // scale down when tests inject a short stall timeout.
+            let pollNanos = UInt64(min(5.0, max(0.05, stallTimeout / 4.0)) * 1_000_000_000)
             let watchdog = Task {
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    try? await Task.sleep(nanoseconds: pollNanos)
                     if Task.isCancelled { return }
                     if progress.stalled(stallTimeout) {
                         task.cancel()

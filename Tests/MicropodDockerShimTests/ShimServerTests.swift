@@ -12,7 +12,9 @@ final class ShimServerTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        shim?.stop()
         try? FileManager.default.removeItem(at: shim.stateDir)
+        shim = nil
     }
 
     // MARK: Basics
@@ -698,8 +700,8 @@ final class ShimServerTests: XCTestCase {
         XCTAssertEqual(try client.request("POST", "/containers/\(id)/start").status, 204)
         XCTAssertEqual(try client.request("POST", "/containers/\(id)/stop?t=1").status, 204)
 
-        // Give the supervisor ample opportunity to (wrongly) restart.
-        Thread.sleep(forTimeInterval: 3)
+        // EventsHub polls every 100 ms: 400 ms gives several poll cycles to (wrongly) restart.
+        Thread.sleep(forTimeInterval: 0.4)
         let inspect = try client.request("GET", "/containers/\(id)/json")
         let object = try JSONSerialization.jsonObject(with: inspect.body) as! [String: Any]
         let state = object["State"] as! [String: Any]

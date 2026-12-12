@@ -93,44 +93,23 @@ final class DockerCommandInstallTests: XCTestCase {
         XCTAssertEqual(target(localBin.appendingPathComponent("docker")), binary.path, "on PATH by default now")
     }
 
-    /// End to end, with the real binary: Micropod's docker command, built
-    /// from dockercli/, serves run, build and compose (--micropod-serves),
-    /// so `install` links `docker` and `docker-compose` into ~/.local/bin
-    /// without being asked. (Skipped where no Go toolchain or no dockercli
-    /// source is at hand.)
-    func testTheRealBinaryIsLinkedOnPathByDefault() throws {
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("dockercli")
-        guard FileManager.default.fileExists(atPath: source.appendingPathComponent("go.mod").path) else {
-            throw XCTSkip("no dockercli source at \(source.path)")
-        }
-        let path = (ProcessInfo.processInfo.environment["PATH"] ?? "") + ":/usr/local/go/bin:/opt/homebrew/bin"
-        guard
-            let go = path.split(separator: ":").map({ URL(fileURLWithPath: String($0)).appendingPathComponent("go") })
-                .first(where: { FileManager.default.isExecutableFile(atPath: $0.path) })
-        else {
-            throw XCTSkip("no Go toolchain on PATH")
-        }
-        try FileManager.default.removeItem(at: binary)  // setUp's stand-in
-        let build = Process()
-        build.executableURL = go
-        build.arguments = ["build", "-trimpath", "-o", binary.path, "."]
-        build.currentDirectoryURL = source
-        var env = ProcessInfo.processInfo.environment
-        env["CGO_ENABLED"] = "0"
-        // Go's own caches are the user's, shared (a test may run with a
-        // temporary HOME, which must not fill with Go's module cache).
-        if let entry = getpwuid(getuid()), let dir = entry.pointee.pw_dir {
-            env["HOME"] = String(cString: dir)
-        }
-        build.environment = env
-        let errors = Pipe()
-        build.standardError = errors
-        try build.run()
-        build.waitUntilExit()
-        XCTAssertEqual(
-            build.terminationStatus, 0,
-            String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+    /// A build that advertises all defaultLinkCapabilities (--micropod-serves)
+    /// links `docker` and `docker-compose` into ~/.local/bin without being
+    /// asked. (The Go binary's own --micropod-serves output is tested in the
+    /// dockercli Go suite.)
+    func testACapableBinaryIsLinkedOnPathByDefault() throws {
+        let capsJSON =
+            "[" + DockerCommandInstall.defaultLinkCapabilities.sorted().map { "\"\($0)\"" }.joined(separator: ",")
+            + "]"
+        try script(
+            """
+            #!/bin/sh
+            case "$1" in
+            --version) echo 'Docker version 27.5.1+micropod.test, build abc1234' ;;
+            --micropod-serves) echo '\(capsJSON)' ;;
+            esac
+
+            """, at: binary)
 
         let serves = command().serves(binary)
         for name in DockerCommandInstall.defaultLinkCapabilities {

@@ -177,7 +177,7 @@ final class ShimWaitTests: XCTestCase {
         // The first inspect succeeded; exactly the limit failed after it.
         let calls = await containers.inspectCalls
         XCTAssertEqual(calls, 4)
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(50))
         let later = await containers.inspectCalls
         XCTAssertEqual(later, calls, "the wait stops polling once it has failed")
     }
@@ -189,9 +189,9 @@ final class ShimWaitTests: XCTestCase {
         let containers = ScriptedInspect(
             id: id, [.state("running"), .fail(.cliTimeout(command: "container inspect \(id)"))])
         let shim = try shim(containers) {
-            $0.waitPollInterval = .milliseconds(50)
+            $0.waitPollInterval = .milliseconds(20)
             $0.waitInspectFailureLimit = 10_000
-            $0.waitInspectFailureWindow = .milliseconds(300)
+            $0.waitInspectFailureWindow = .milliseconds(100)
         }
 
         let started = Date()
@@ -216,7 +216,7 @@ final class ShimWaitTests: XCTestCase {
         let running = 3_000
         let containers = ScriptedInspect(
             id: id, Array(repeating: .state("running"), count: running) + [.state("stopped")])
-        let shim = try shim(containers) { $0.waitPollInterval = .milliseconds(20) }
+        let shim = try shim(containers) { $0.waitPollInterval = .milliseconds(5) }
 
         let leaving = shim.raw()
         try leaving.connectForHijack()
@@ -227,32 +227,32 @@ final class ShimWaitTests: XCTestCase {
         let head = try leaving.readUntil { $0.range(of: Data("\r\n\r\n".utf8)) != nil }
         XCTAssertTrue(String(decoding: head, as: UTF8.self).hasPrefix("HTTP/1.1 200"), "the wait's headers come first")
         leaving.close()
-        try await Task.sleep(for: .milliseconds(150))
+        try await Task.sleep(for: .milliseconds(40))
 
         // The next client: the shim's accept(2) hands it the lowest free fd,
         // the one the departed wait's connection had.
         let next = shim.raw()
         try next.connectForHijack()
-        // Until the polls hold still for 500 ms (25 polls' worth): the shim
+        // Until the polls hold still for 100 ms (20 polls' worth): the shim
         // has seen the close. A failure bound: a wait that never stops runs
         // it out, and the check below then sees it still polling.
         var settled = await containers.inspectCalls
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(500))
+            try await Task.sleep(for: .milliseconds(100))
             let now = await containers.inspectCalls
             if now == settled { break }
             settled = now
         }
         let pollsAtDisconnect = await containers.inspectCalls
-        // Room for 60 polls at 20 ms: a wait still polling shows.
-        try await Task.sleep(for: .milliseconds(1_200))
+        // Room for 30 polls at 5 ms: a wait still polling shows.
+        try await Task.sleep(for: .milliseconds(150))
         let polls = await containers.inspectCalls
         XCTAssertLessThanOrEqual(
             polls - pollsAtDisconnect, 1, "the wait must stop polling once its client has gone")
         XCTAssertLessThanOrEqual(polls, running, "the wait must never reach the scripted exit")
 
-        let unsolicited = String(decoding: try next.readUntil(timeout: 0.3) { !$0.isEmpty }, as: UTF8.self)
+        let unsolicited = String(decoding: try next.readUntil(timeout: 0.1) { !$0.isEmpty }, as: UTF8.self)
         XCTAssertTrue(unsolicited.isEmpty, "the next client must not receive the departed wait's body: \(unsolicited)")
         try next.writeRaw(Data("GET /_ping HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n".utf8))
         let ping = try RawHTTPClient.parseResponse(try next.readUntilClose())

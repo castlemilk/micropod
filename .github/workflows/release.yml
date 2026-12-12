@@ -269,15 +269,27 @@ jobs:
         # The hosted macOS runner took 20 minutes for v0.20.0 and reached 25 for
         # v0.21.0, with the package finished and verified as the bound fired.
         timeout-minutes: 45
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          NOTARY_API_KEY_BASE64: ${{ secrets.NOTARY_API_KEY_BASE64 }}
+          SPARKLE_ED25519_KEY: ${{ secrets.SPARKLE_ED25519_KEY }}
         run: |
-          # package_app.sh fails unless the app and tarball carry the HVF runtime.
-          bash scripts/package_app.sh "${VERSION#v}"
+          # Signed releases pack the final signed tarball once after signing;
+          # skip the redundant pre-signing tarball compression there.
+          verify_targets=(dist/Micropod.app)
+          if [ -n "$APPLE_SIGNING_IDENTITY" ] && [ -n "$MACOS_CERTIFICATE" ] && [ -n "$NOTARY_API_KEY_BASE64" ] && [ -n "$SPARKLE_ED25519_KEY" ]; then
+            MICROPOD_SKIP_TARBALL=1 bash scripts/package_app.sh "${VERSION#v}"
+          else
+            bash scripts/package_app.sh "${VERSION#v}"
+            verify_targets+=("dist/Micropod.${VERSION#v}.tgz")
+          fi
           # A release without the helper would silently fall back to the
           # images' shells, and one without the CLI couldn't update it: fail.
           test -s dist/Micropod.app/Contents/Resources/micropod-guest
           test -x dist/Micropod.app/Contents/MacOS/micropod-cli
           test -x dist/Micropod.app/Contents/MacOS/MicropodMCP
-          bash scripts/verify_release_payload.sh --source "$GITHUB_SHA" dist/Micropod.app "dist/Micropod.${VERSION#v}.tgz"
+          bash scripts/verify_release_payload.sh --source "$GITHUB_SHA" "${verify_targets[@]}"
 
       # Download and verify the pinned Sparkle release tools once per job so
       # manifest signing, runtime-components signing, and appcast signing share

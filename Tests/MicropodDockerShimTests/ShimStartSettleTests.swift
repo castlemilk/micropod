@@ -23,7 +23,9 @@ final class ShimStartSettleTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        shim?.stop()
         try? FileManager.default.removeItem(at: shim.stateDir)
+        shim = nil
     }
 
     /// The RW multi-attach guard's refusal as the CLI prints it.

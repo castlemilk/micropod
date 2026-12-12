@@ -305,9 +305,10 @@ jobs:
   # the last build saw, which is the incremental build ci_source_mtimes.py
   # recreates on a restored cache, so it does not run. The script deletes
   # .build when its toolchain or untracked inputs (TOOLCHAIN, INPUTS) differ
-  # from this job's, for a full dispatch (the release gate builds from
-  # scratch) and for a re-run with debug logging. A rig's cores run more
-  # test classes at once.
+  # from this job's, or for a re-run with debug logging. A full dispatch runs
+  # every job while keeping the rig's warm incremental .build (release.yml
+  # always builds the shipping binary from scratch on macos-26). A rig's cores
+  # run test classes concurrently, capped to stay gentle on a shared CI rig.
   build-test-part:
     name: build-test (part ${{ matrix.part }})
     needs: changes
@@ -340,7 +341,7 @@ jobs:
       - name: Rig checkout and build directory
         if: runner.environment == 'self-hosted'
         env:
-          CLEAN_BUILD: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || runner.debug == '1' }}
+          CLEAN_BUILD: ${{ runner.debug == '1' }}
         run: bash scripts/ci_rig_workspace.sh swift
       # In the shorter part, so it costs no wall time.
       - name: Swift format check
@@ -403,7 +404,7 @@ jobs:
           # 104-byte Unix socket limit), here as anywhere: the rig user's home
           # holds the rig's own Micropod and other runners' state.
           if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-            jobs1=6 jobs2=8
+            jobs1=4 jobs2=6
           else
             jobs1=3 jobs2=4
           fi
@@ -457,7 +458,7 @@ jobs:
           [ "$PARTS" = success ] || { echo "::error::build-test parts ended '$PARTS'"; exit 1; }
 
   # On a rig, vmm/target persists like build-test's .build (cargo rebuilds on
-  # its own when the toolchain changes); a full dispatch deletes it.
+  # its own when the toolchain changes); a debug re-run deletes it.
   vmm-rust:
     needs: changes
     if: needs.changes.outputs.vmm != 'false'
@@ -482,7 +483,7 @@ jobs:
       - name: Rig checkout and build directory
         if: runner.environment == 'self-hosted'
         env:
-          CLEAN_BUILD: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || runner.debug == '1' }}
+          CLEAN_BUILD: ${{ runner.debug == '1' }}
         run: bash scripts/ci_rig_workspace.sh vmm
       - name: Check and test Rust VMM
         run: |
@@ -525,16 +526,19 @@ jobs:
           # MICROPOD_REQUIRE_OVERLAY: the tests that need a real overlayfs
           # with the guest's features (metacopy, index) and the right to drop
           # the dentry cache fail here rather than skip.
-          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 go test ./...
+          # Skip the three real-overlayfs/FITRIM tests here; the next step runs
+          # them once verbosely so they do not pay mkfs.ext4 + loop-mount twice.
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 \
+            go test -skip '^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$' ./...
       # Live trim under real overlayfs views (the EIO a metadata-only
       # copy-up without its data gives, and the guards that prevent it),
-      # again verbosely, so the log shows each case ran and what it read.
+      # verbosely, so the log shows each case ran and what it read.
       - name: Live trim on a real overlay
         run: |
           set -euo pipefail
           cd guest/runner
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 \
-            go test -count=1 -v -run 'TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem' .
+            go test -count=1 -v -run '^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$' .
 
   # Micropod's docker command (dockercli/, a Go module of its own, shipped in
   # the app as micropod-docker): gofmt, vet, its tests (the no-Docker-

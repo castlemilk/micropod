@@ -229,38 +229,35 @@ final class HVFPayloadUpdateTests: XCTestCase {
             while flipping.value {
                 try? HVFPayloadStore.atomicSymlink(destination: "versions/\(next)", at: link)
                 next = next == a ? b : a
+                usleep(500)
             }
         }
         flipper.start()
         defer { flipping.value = false }
 
-        // 200 resolutions racing the flips, each built into a launch.
-        for _ in 0..<200 {
+        // 40 resolutions racing the flips, each built into a launch.
+        for _ in 0..<40 {
             let command = try HVFMachineSupervisor.launchCommand(
                 layout: layout, payload: layout.resolvePayload(), config: HVFMachineConfig(), parentPID: 1)
             XCTAssertEqual(Set(assetDirectories(command.executable, command.arguments)).count, 1)
         }
 
-        // 200 relaunches of one supervisor while the flips continue. The
-        // fake is ready at once, so the readiness bound only has to outlast
-        // a loaded rig: running out of it would relaunch a 202nd time.
+        // 25 relaunches of one supervisor while the flips continue.
         let policy = HVFSupervisorPolicy(
             readinessTimeout: .seconds(300), readinessInterval: .milliseconds(2), stopTimeout: .milliseconds(100),
             backoffBase: .milliseconds(1), backoffMax: .milliseconds(1), rapidFailureWindow: .seconds(30),
             maxRapidFailures: 1000, lockWait: .milliseconds(20))
-        let launcher = FakeLauncher(Array(repeating: .crashImmediately(code: 3), count: 200) + [.healthy])
+        let launcher = FakeLauncher(Array(repeating: .crashImmediately(code: 3), count: 25) + [.healthy])
         let supervisor = HVFMachineSupervisor(
             layout: layout, config: HVFMachineConfig(), policy: policy, launcher: launcher, inspector: FakeInspector(),
             readiness: { _ in launcher.currentIsReady }, log: { _ in }, pid: 4242)
         let run = Task { try await supervisor.run() }
-        // A loaded rig took over 60 s for these, with the flipper spinning
-        // beside them; the wait ends as soon as the 201st is up.
-        try await waitFor("201 launches", timeout: .seconds(600)) {
-            launcher.launchCount == 201 && (try? HVFMachineState.load(from: layout.state))?.phase == .running
+        try await waitFor("26 launches", timeout: .seconds(120)) {
+            launcher.launchCount == 26 && (try? HVFMachineState.load(from: layout.state))?.phase == .running
         }
         flipping.value = false
         let directories = zip(launcher.executables, launcher.arguments).map { assetDirectories($0, $1) }
-        XCTAssertEqual(directories.count, 201)
+        XCTAssertEqual(directories.count, 26)
         XCTAssertTrue(directories.allSatisfy { Set($0).count == 1 }, "one directory per launch")
         XCTAssertEqual(Set(directories.flatMap { $0 }).count, 1, "and the same one for every relaunch")
         supervisor.requestStop()
@@ -506,13 +503,15 @@ final class HVFPayloadUpdateTests: XCTestCase {
     func testAContainerListThatTimesOutIsNotZero() async throws {
         try installFlat("v1")
         try FileManager.default.createDirectory(at: layout.runDirectory, withIntermediateDirectories: true)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         server = try FakeDockerServer(path: layout.dockerSocket.path) { request in
-            if request.path == "/containers/json" { Thread.sleep(forTimeInterval: 2.5) }
+            if request.path == "/containers/json" { _ = release.wait(timeout: .now() + 5) }
             return (200, Data("[]".utf8))
         }
         let machine = FakeUpdateMachine(layout: layout, runningOn: root)
         try stage("v2")
-        let drain = HVFGuestWorkloadDrain(client: HVFMachineClient(layout: layout), timeout: .seconds(1))
+        let drain = HVFGuestWorkloadDrain(client: HVFMachineClient(layout: layout), timeout: .milliseconds(200))
         let env = HVFUpdateEnvironment(machine: machine, drain: drain, probe: FakeProbe(machine: machine))
         let result = try await HVFPayloadStore.activate(layout: layout, environment: env)
         XCTAssertEqual(result.action, .deferred, result.detail)

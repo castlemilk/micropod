@@ -166,7 +166,7 @@ final class EventsHubReconcileTests: XCTestCase {
         let stopped = container(id, state: "stopped")
         // subscribe consumes [0], boot snapshot consumes [1], polls see [2+].
         let serving = ScriptedContainers([[], [], [stopped], [stopped], [stopped], [stopped]])
-        let hub = EventsHub(containers: serving, interval: 0.05)
+        let hub = EventsHub(containers: serving, interval: 0.01)
         let state = ShimState()
         await state.remember(id: id, name: id, request: body())
         await state.markStarted(id: id)
@@ -178,17 +178,15 @@ final class EventsHubReconcileTests: XCTestCase {
 
         // Let polls run while vetoed (create emitted, die deferred), at
         // least one of them a sighting of the stopped container (list [2]).
-        try? await Task.sleep(for: .seconds(0.4))
         await awaitLists(serving, 4)
         // Attach clears: the very next polls must produce the die. Two
         // whole polls after it, however slowly load lets them run.
         await state.clearAttachRunning(id: id)
         let cleared = await serving.calls
-        try? await Task.sleep(for: .seconds(0.4))
         await awaitLists(serving, cleared + 3)
         loop.cancel()
 
-        let events = await collect(stream, seconds: 0.1)
+        let events = await collect(stream, seconds: 0.03)
         let actions = events.map(\.Action)
         XCTAssertEqual(
             actions.filter { $0 == "create" }.count, 1,
@@ -219,7 +217,7 @@ final class EventsHubReconcileTests: XCTestCase {
     func testDetachedStartInFlightIsNotAnExit() async throws {
         let id = "rm62-probe"
         let serving = LiveContainers(container(id, state: "stopped"))
-        let hub = EventsHub(containers: serving, interval: 0.05)
+        let hub = EventsHub(containers: serving, interval: 0.01)
         let state = ShimState()
         var request = body()
         request.HostConfig = DockerHostConfig(AutoRemove: true)
@@ -233,15 +231,15 @@ final class EventsHubReconcileTests: XCTestCase {
         // every poll in this window sees "stopped".
         await state.markStarted(id: id)
         await state.beginStart(id: id)
-        try? await Task.sleep(for: .seconds(0.25))
+        try? await Task.sleep(for: .milliseconds(60))
         // The runtime start returns: the container is running from here on.
         await serving.set(container(id, state: "running"))
         await state.noteStartSettled(id: id)
         await state.endStart(id: id)
-        try? await Task.sleep(for: .seconds(0.3))
+        try? await Task.sleep(for: .milliseconds(60))
         loop.cancel()
 
-        let actions = await collect(stream, seconds: 0.1).map(\.Action)
+        let actions = await collect(stream, seconds: 0.03).map(\.Action)
         let deleted = await serving.deleted
         XCTAssertFalse(actions.contains("die"), "a start in flight is not an exit, got \(actions)")
         XCTAssertTrue(deleted.isEmpty, "AutoRemove must not reap a container mid-start, deleted \(deleted)")
@@ -254,7 +252,7 @@ final class EventsHubReconcileTests: XCTestCase {
     func testSnapshotOlderThanTheStartIsNotAnExit() async throws {
         let id = "rm62-race"
         let serving = LiveContainers(container(id, state: "stopped"))
-        let hub = EventsHub(containers: serving, interval: 0.05)
+        let hub = EventsHub(containers: serving, interval: 0.01)
         let state = ShimState()
         var request = body()
         request.HostConfig = DockerHostConfig(AutoRemove: true)
@@ -263,22 +261,22 @@ final class EventsHubReconcileTests: XCTestCase {
         let (_, stream) = await hub.subscribe(filters: [:], state: state)
         let loop = Task { await hub.start(state: state) }
         defer { loop.cancel() }
-        try? await Task.sleep(for: .seconds(0.15))
+        try? await Task.sleep(for: .milliseconds(40))
 
         await state.markStarted(id: id)
         await state.beginStart(id: id)
         // The next list() captures "stopped" now but doesn't return yet.
         await serving.holdNextList()
-        try? await Task.sleep(for: .seconds(0.15))
+        try? await Task.sleep(for: .milliseconds(40))
         // Start settles while that stale snapshot is still in flight.
         await serving.set(container(id, state: "running"))
         await state.noteStartSettled(id: id)
         await state.endStart(id: id)
         await serving.releaseHeldList()
-        try? await Task.sleep(for: .seconds(0.3))
+        try? await Task.sleep(for: .milliseconds(60))
         loop.cancel()
 
-        let actions = await collect(stream, seconds: 0.1).map(\.Action)
+        let actions = await collect(stream, seconds: 0.03).map(\.Action)
         let deleted = await serving.deleted
         XCTAssertFalse(actions.contains("die"), "a stale snapshot is not an exit, got \(actions)")
         XCTAssertTrue(deleted.isEmpty, "AutoRemove must not reap on a stale snapshot, deleted \(deleted)")
@@ -288,7 +286,7 @@ final class EventsHubReconcileTests: XCTestCase {
         let id = "between-polls-1"
         let stopped = container(id, state: "stopped")
         let serving = ScriptedContainers([[], [], [stopped]])
-        let hub = EventsHub(containers: serving, interval: 0.05)
+        let hub = EventsHub(containers: serving, interval: 0.01)
         let state = ShimState()
         await state.remember(id: id, name: id, request: body())
 
@@ -298,18 +296,16 @@ final class EventsHubReconcileTests: XCTestCase {
 
         // Polls absorb the never-started "stopped" container: no die yet.
         // At least one of them sees it (list [2]).
-        try? await Task.sleep(for: .seconds(0.3))
         await awaitLists(serving, 4)
         // A detached /start the runtime accepted; the container ran and
         // exited before any poll caught it running. Two whole polls after it.
         await state.markStarted(id: id)
         await state.noteStartSettled(id: id)
         let started = await serving.calls
-        try? await Task.sleep(for: .seconds(0.5))
         await awaitLists(serving, started + 3)
         loop.cancel()
 
-        let actions = await collect(stream, seconds: 0.1).map(\.Action)
+        let actions = await collect(stream, seconds: 0.03).map(\.Action)
         XCTAssertEqual(actions.filter { $0 == "die" }.count, 1, "exactly one die, got \(actions)")
     }
 
@@ -320,7 +316,7 @@ final class EventsHubReconcileTests: XCTestCase {
         let stopped = container(id, state: "stopped")
         // subscribe consumes [0], boot snapshot [1], polls see [2+].
         let serving = ScriptedContainers([[], [], [stopped], [stopped]])
-        let hub = EventsHub(containers: serving, interval: 0.05)
+        let hub = EventsHub(containers: serving, interval: 0.01)
         let state = ShimState()
         // Remembered (shim-created) but never started, no attach.
         await state.remember(id: id, name: id, request: body())
@@ -329,11 +325,10 @@ final class EventsHubReconcileTests: XCTestCase {
         let loop = Task { await hub.start(state: state) }
         defer { loop.cancel() }
         // Polls see the stopped container (list [2]) and settle it.
-        try? await Task.sleep(for: .seconds(0.5))
         await awaitLists(serving, 4)
         loop.cancel()
 
-        let events = await collect(stream, seconds: 0.1)
+        let events = await collect(stream, seconds: 0.03)
         let actions = events.map(\.Action)
         XCTAssertEqual(actions.filter { $0 == "create" }.count, 1)
         XCTAssertTrue(
@@ -351,7 +346,7 @@ final class EventsHubReconcileTests: XCTestCase {
         // subscribe sees [0]=created, boot snapshot [1]=created, polls see
         // stopped from [2] on (running phase missed entirely).
         let serving = ScriptedContainers([[created], [created], [stopped], [stopped], [stopped]])
-        let hub = EventsHub(containers: serving, interval: 0.05)
+        let hub = EventsHub(containers: serving, interval: 0.01)
         let state = ShimState()
         await state.remember(id: id, name: id, request: body())
 
@@ -363,11 +358,10 @@ final class EventsHubReconcileTests: XCTestCase {
         let loop = Task { await hub.start(state: state) }
         defer { loop.cancel() }
         // Polls see the stopped container (list [2]) after the start.
-        try? await Task.sleep(for: .seconds(0.6))
         await awaitLists(serving, 4)
         loop.cancel()
 
-        let events = await collect(stream, seconds: 0.1)
+        let events = await collect(stream, seconds: 0.03)
         let actions = events.map(\.Action)
         XCTAssertEqual(actions.filter { $0 == "die" }.count, 1, "got \(actions)")
         // And no create: it was pre-existing at subscribe time.

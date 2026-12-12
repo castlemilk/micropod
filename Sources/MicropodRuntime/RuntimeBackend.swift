@@ -234,6 +234,7 @@ public actor RuntimeHolder {
     private let resolve: @Sendable () async -> RuntimeServices
     private let managedSelectionPresent: @Sendable () -> Bool
     private let minInterval: Duration
+    private let now: @Sendable () -> ContinuousClock.Instant
     /// Start of the most recent resolution attempt.
     private var lastAttempt: ContinuousClock.Instant
     private var inFlight: Task<RuntimeServices, Never>?
@@ -242,13 +243,15 @@ public actor RuntimeHolder {
         initial: RuntimeServices,
         resolve: @escaping @Sendable () async -> RuntimeServices,
         minInterval: Duration = .seconds(10),
-        managedSelectionPresent: @escaping @Sendable () -> Bool = { ContainerCLIClient().usesIsolatedTransport }
+        managedSelectionPresent: @escaping @Sendable () -> Bool = { ContainerCLIClient().usesIsolatedTransport },
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.services = initial
         self.resolve = resolve
         self.managedSelectionPresent = managedSelectionPresent
         self.minInterval = minInterval
-        self.lastAttempt = .now
+        self.now = now
+        self.lastAttempt = now()
     }
 
     public var current: RuntimeServices { services }
@@ -263,9 +266,9 @@ public actor RuntimeHolder {
             return services
         }
         guard isReplaceable(services) else { return services }
-        let now = ContinuousClock.now
-        guard force || now - lastAttempt >= minInterval else { return services }
-        lastAttempt = now
+        let current = now()
+        guard force || current - lastAttempt >= minInterval else { return services }
+        lastAttempt = current
         let resolve = self.resolve
         let attempt = Task { await resolve() }
         inFlight = attempt

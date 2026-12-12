@@ -14,6 +14,14 @@ final class ShimHeadMethodTests: XCTestCase {
         shim = try ShimTestSupport.makeMockShim()
     }
 
+    override func tearDown() async throws {
+        shim?.stop()
+        if let dir = shim?.stateDir {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        shim = nil
+    }
+
     func testHeadPingSendsHeadersWithoutBody() throws {
         let response = try shim.raw().request("HEAD", "/_ping")
         XCTAssertEqual(response.status, 200)

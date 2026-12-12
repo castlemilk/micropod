@@ -360,19 +360,25 @@ chmod +x "$DIST/micropod"
 # `micropod sandbox` drives Virtualization.framework in-process.
 codesign --force --sign - --entitlements signing/micropod-cli.entitlements "$DIST/micropod"
 
-echo "==> Staging deduplicated tarball (Micropod.app + bin/ symlinks)"
 rm -rf "$DIST/bin"
 mkdir -p "$DIST/bin"
 ln -sfn "../$APP_NAME.app/Contents/MacOS/micropod-cli" "$DIST/bin/micropod"
 ln -sfn "../$APP_NAME.app/Contents/MacOS/MicropodMCP" "$DIST/bin/micropod-mcp"
-tar -czf "$DIST/Micropod.$VERSION.tgz" -C "$DIST" "$APP_NAME.app" bin/micropod bin/micropod-mcp
+verify_targets=("$APP_BUNDLE")
+if [[ "${MICROPOD_SKIP_TARBALL:-0}" == 1 ]]; then
+    echo "==> Skipping pre-signing tarball (MICROPOD_SKIP_TARBALL=1)"
+else
+    echo "==> Staging deduplicated tarball (Micropod.app + bin/ symlinks)"
+    tar -czf "$DIST/Micropod.$VERSION.tgz" -C "$DIST" "$APP_NAME.app" bin/micropod bin/micropod-mcp
+    verify_targets+=("$DIST/Micropod.$VERSION.tgz")
+fi
 
 # Nothing above fails when a piece of the HVF runtime could not be built or
 # found: this does, naming each one. MICROPOD_PACKAGE_WITHOUT_HVF=1 makes a
 # local development package without it, which make_dmg.sh then refuses.
 if [[ "${MICROPOD_PACKAGE_WITHOUT_HVF:-0}" == 1 ]]; then
     echo "!! MICROPOD_PACKAGE_WITHOUT_HVF=1: $APP_BUNDLE is a development package, not a release (no HVF runtime check)"
-elif ! bash scripts/verify_release_payload.sh "$APP_BUNDLE" "$DIST/Micropod.$VERSION.tgz"; then
+elif ! bash scripts/verify_release_payload.sh "${verify_targets[@]}"; then
     echo "!! The package lacks the HVF runtime. Point MICROPOD_HVF_DISTRIBUTION at a qualified payload (README), or build vmm/ with cargo, go, the aarch64-unknown-linux-musl target and MICROPOD_HVF_KERNEL. MICROPOD_PACKAGE_WITHOUT_HVF=1 packages a local development build without it." >&2
     exit 1
 fi

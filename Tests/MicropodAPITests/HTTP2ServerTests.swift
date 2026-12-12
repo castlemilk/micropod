@@ -101,11 +101,28 @@ final class H2Fixture: @unchecked Sendable {
             return .data(200, "application/octet-stream", request.body)
         case "/big":
             let count = Int(request.string("bytes")) ?? 0
-            return .data(200, "application/octet-stream", Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 31) }))
+            return .data(200, "application/octet-stream", Self.patternBytes(count: count))
         default:
             return .json(404, ["error": "not found"])
         }
     }
+
+    /// Bit-identical to `Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 31) })`
+    /// without running millions of unoptimized Debug Swift iterations.
+    static func patternBytes(count: Int) -> Data {
+        guard count > 0 else { return Data() }
+        var out = Data(capacity: count)
+        let block = Self.patternBlock
+        var remaining = count
+        while remaining >= block.count {
+            out.append(block)
+            remaining -= block.count
+        }
+        if remaining > 0 { out.append(block.prefix(remaining)) }
+        return out
+    }
+
+    private static let patternBlock = Data((0..<4096).map { UInt8(truncatingIfNeeded: $0 &* 31) })
 
     /// A Connect server stream: `lines` LogChunks then EndStream; id
     /// `fail` ends with not_found, `follow` never ends.

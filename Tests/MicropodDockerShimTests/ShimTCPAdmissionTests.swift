@@ -17,7 +17,11 @@ final class ShimTCPAdmissionTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        try? FileManager.default.removeItem(at: shim.stateDir)
+        shim?.stop()
+        if let dir = shim?.stateDir {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        shim = nil
     }
 
     // MARK: - Host / Origin over TCP

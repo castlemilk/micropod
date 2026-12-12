@@ -230,7 +230,7 @@ cmd_start() {
     # The run holds no state: let concurrent CLI calls (inspect, list) in.
     release_mock_lock
     printf 'mock attached output from %s\n' "$id"
-    sleep 0.3
+    [ "${MICROPOD_MOCK_NO_SLEEP:-0}" = "1" ] || sleep 0.3
     acquire_mock_lock
     set_container_state "$id" stopped
     exit "$(cat "$STATE_DIR/attach-exit-code" 2>/dev/null || echo 0)"
@@ -589,7 +589,7 @@ cmd_logs() {
         # MICROPOD_MOCK_FOLLOW_LINES=0: the backlog is the whole stream (a
         # container that exited before the follow began).
         [ "${MICROPOD_MOCK_FOLLOW_LINES:-1}" = "0" ] && return 0
-        sleep 0.2
+        [ "${MICROPOD_MOCK_NO_SLEEP:-0}" = "1" ] || sleep 0.2
         printf 'mock log line after-follow %d\n' "$n"
     fi
 }
@@ -729,7 +729,7 @@ cmd_image_pull() {
     printf '# Pulling from %s\n' "$(jesc "$reference")"
     printf '[1/3] Resolving\n'
     printf '[2/3] Downloading\n'
-    sleep 0.1
+    [ "${MICROPOD_MOCK_NO_SLEEP:-0}" = "1" ] || sleep 0.1
     printf '[3/3] Pull complete\n'
     printf 'Digest: sha256:mock-pull\n'
     local digest id
@@ -751,7 +751,7 @@ cmd_image_push() {
     done
     printf '# Pushing %s\n' "$(jesc "$reference")"
     printf '[1/2] Preparing\n'
-    sleep 0.1
+    [ "${MICROPOD_MOCK_NO_SLEEP:-0}" = "1" ] || sleep 0.1
     printf '[2/2] Pushed\n'
 }
 
@@ -871,7 +871,7 @@ cmd_build() {
     [ -d "$context" ] || { echo "Error: build context does not exist: $context" >&2; exit 1; }
     printf '#1 DOCKERFILE %s\n' "$(jesc "${file:-Dockerfile}")"
     printf '[1/2] Resolving deps\n'
-    sleep 0.1
+    [ "${MICROPOD_MOCK_NO_SLEEP:-0}" = "1" ] || sleep 0.1
     printf '[2/2] EXPORTING\n'
     printf 'naming to %s\n' "$(jesc "$tag")"
     local digest

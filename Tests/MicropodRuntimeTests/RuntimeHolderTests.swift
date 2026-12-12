@@ -12,11 +12,14 @@ import XCTest
 /// tests can tell which instance is current.
 final class RuntimeHolderTests: XCTestCase {
 
-    /// Long enough that two back-to-back refreshes on a busy rig still fall
-    /// inside one interval.
+    private final class ManualClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current = ContinuousClock.now
+        func now() -> ContinuousClock.Instant { lock.withLock { current } }
+        func advance(by duration: Duration) { lock.withLock { current = current.advanced(by: duration) } }
+    }
+
     private static let interval: Duration = .seconds(2)
-    /// Comfortably past `interval` — `Task.sleep` and the holder share the
-    /// continuous clock, so this is always "after the interval".
     private static let pastInterval: Duration = .milliseconds(2100)
 
     func testRefreshWithinTheIntervalIsANoOp() async throws {
@@ -32,11 +35,13 @@ final class RuntimeHolderTests: XCTestCase {
     }
 
     func testSwapsToNativeAfterTheIntervalThenNeverReResolves() async throws {
+        let clock = ManualClock()
         let resolver = ScriptedResolver([.cli, .cli, .native])
         let holder = RuntimeHolder(
-            initial: Self.services(.cli, tag: "initial"), resolve: resolver.resolve, minInterval: Self.interval)
+            initial: Self.services(.cli, tag: "initial"), resolve: resolver.resolve, minInterval: Self.interval,
+            now: clock.now)
 
-        try await Task.sleep(for: Self.pastInterval)
+        clock.advance(by: Self.pastInterval)
         var refreshed = await holder.refreshIfNeeded()
         XCTAssertEqual(refreshed.kind, .cli)
         XCTAssertEqual(
@@ -49,13 +54,13 @@ final class RuntimeHolderTests: XCTestCase {
         calls = await resolver.calls
         XCTAssertEqual(calls, 1, "every attempt restarts the interval")
 
-        try await Task.sleep(for: Self.pastInterval)
+        clock.advance(by: Self.pastInterval)
         refreshed = await holder.refreshIfNeeded()
         XCTAssertEqual(refreshed.kind, .cli)
         calls = await resolver.calls
         XCTAssertEqual(calls, 2)
 
-        try await Task.sleep(for: Self.pastInterval)
+        clock.advance(by: Self.pastInterval)
         refreshed = await holder.refreshIfNeeded()
         XCTAssertEqual(refreshed.kind, .native)
         XCTAssertEqual(refreshed.health?.apiServerVersion, "native-3")
@@ -63,7 +68,7 @@ final class RuntimeHolderTests: XCTestCase {
         XCTAssertEqual(current.kind, .native, "the swap is visible to every later reader")
         XCTAssertEqual(current.health?.apiServerVersion, "native-3")
 
-        try await Task.sleep(for: Self.pastInterval)
+        clock.advance(by: Self.pastInterval)
         refreshed = await holder.refreshIfNeeded()
         XCTAssertEqual(refreshed.health?.apiServerVersion, "native-3")
         refreshed = await holder.refreshIfNeeded(force: true)
@@ -84,7 +89,7 @@ final class RuntimeHolderTests: XCTestCase {
     }
 
     func testConcurrentRefreshesShareOneResolution() async throws {
-        let resolver = ScriptedResolver([.native], delay: .milliseconds(200))
+        let resolver = ScriptedResolver([.native], delay: .milliseconds(30))
         let holder = RuntimeHolder(
             initial: Self.services(.cli, tag: "initial"), resolve: resolver.resolve, minInterval: .seconds(60))
 

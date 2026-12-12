@@ -50,10 +50,13 @@ left untracked, before scripts/ci_rig_workspace.sh cleans anything. So:
   <runner>/_gh) start empty. Keeping the tool cache would need a check that
   nothing in it changed, and setup-node keeps no record of what it
   unpacked to check against: only downloading it again would tell;
-- a full run (a workflow_dispatch with full, the release gate) or a re-run
-  with debug logging gets an empty workspace: a fresh clone, no builds.
-  Once per run attempt: build-test's second part on the same runner keeps
-  what its first part checked out and built.
+- a re-run with debug logging gets an empty workspace: a fresh clone, no
+  builds. Once per workflow run: build-test's second part or a failed-job
+  rerun on the same runner keeps what an earlier job of that run checked out
+  and built. A workflow_dispatch with full=true runs every job while keeping
+  the incremental .build and vmm/target caches (ci_rig_workspace.sh still
+  invalidates .build on any TOOLCHAIN or INPUTS change, and release.yml builds
+  the shipping binary from scratch on macos-26).
 
 What goes is moved aside at once and deleted in the background (sweep).
 
@@ -115,12 +118,8 @@ def decide(repository: str, env: dict, payload) -> tuple:
 
 
 def full_run(env: dict, payload) -> bool:
-    """ci.yml's CLEAN_BUILD: a workflow_dispatch with full, or a re-run with debug logging."""
-    if env.get("RUNNER_DEBUG") == "1":
-        return True
-    inputs = payload.get("inputs") if isinstance(payload, dict) else None
-    return (env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and isinstance(inputs, dict)
-            and inputs.get("full") in (True, "true"))
+    """ci.yml's CLEAN_BUILD: a re-run with debug logging empties the workspace."""
+    return env.get("RUNNER_DEBUG") == "1"
 
 
 def git_config(repository: str) -> str:
@@ -248,18 +247,17 @@ def prepare(runner_dir: str, repository: str, env: dict, payload, wait: bool = F
             remove(path)
     lines = []
     stamp = os.path.join(root, FRESH_STAMP)
-    attempt = (f"run {env['GITHUB_RUN_ID']} attempt {env.get('GITHUB_RUN_ATTEMPT') or '1'}"
-               if env.get("GITHUB_RUN_ID") else "")
+    run_key = f"run {env['GITHUB_RUN_ID']}" if env.get("GITHUB_RUN_ID") else ""
     if full_run(env, payload):
-        if attempt and read(stamp) == attempt:
-            lines.append(f"workspace: the fresh clone an earlier job of this {attempt} made")
+        if run_key and read(stamp) == run_key:
+            lines.append(f"workspace: the fresh clone an earlier job of this {run_key} made")
         else:
             discard(root)
             os.makedirs(workspace, exist_ok=True)
-            if attempt:
+            if run_key:
                 with open(stamp, "w", encoding="utf-8") as handle:
-                    handle.write(attempt + "\n")
-            lines.append("workspace: emptied for a full run (a fresh clone, no builds)")
+                    handle.write(run_key + "\n")
+            lines.append("workspace: emptied for a debug run (a fresh clone, no builds)")
     else:
         remove(stamp)
     os.makedirs(workspace, exist_ok=True)
