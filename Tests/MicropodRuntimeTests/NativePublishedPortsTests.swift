@@ -18,7 +18,7 @@ final class NativePublishedPortsTests: XCTestCase {
     }
 
     // The peer speaks first, then waits for a TCP half-close before replying.
-    private final class ReplyAfterFIN: ChannelInboundHandler {
+    private final class ReplyAfterFIN: ChannelInboundHandler, @unchecked Sendable {
         typealias InboundIn = ByteBuffer
         typealias OutboundOut = ByteBuffer
         var body = ByteBuffer()
@@ -47,7 +47,7 @@ final class NativePublishedPortsTests: XCTestCase {
             .bind(host: "127.0.0.1", port: 0).wait()
     }
 
-    private final class Echo: ChannelInboundHandler {
+    private final class Echo: ChannelInboundHandler, @unchecked Sendable {
         typealias InboundIn = ByteBuffer
         typealias OutboundOut = ByteBuffer
 
@@ -201,7 +201,7 @@ final class NativePublishedPortsTests: XCTestCase {
         XCTAssertThrowsError(try relay.bind(host: 0, guest: target))
     }
 
-    private final class CloseOnRequest: ChannelInboundHandler {
+    private final class CloseOnRequest: ChannelInboundHandler, @unchecked Sendable {
         typealias InboundIn = ByteBuffer
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -320,7 +320,7 @@ final class NativePublishedPortsTests: XCTestCase {
         }
     }
 
-    private final class CloseOnAccept: ChannelInboundHandler {
+    private final class CloseOnAccept: ChannelInboundHandler, @unchecked Sendable {
         typealias InboundIn = ByteBuffer
 
         func channelActive(context: ChannelHandlerContext) { context.close(promise: nil) }

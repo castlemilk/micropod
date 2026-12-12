@@ -71,7 +71,7 @@ final class ShimServerTests: XCTestCase {
     func testFullLifecycle() throws {
         let id = try createContainer("life-1")
 
-        var client = shim.raw()
+        let client = shim.raw()
         XCTAssertEqual(try client.request("POST", "/containers/\(id)/start").status, 204)
 
         // Inspect shows running + stored config merged in.

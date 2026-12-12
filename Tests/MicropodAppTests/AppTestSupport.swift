@@ -36,6 +36,7 @@ enum AppTestCLI {
         let contents = """
             #!/bin/bash
             export MICROPOD_MOCK_STATE_DIR="\(directory.path)"
+            export MICROPOD_MOCK_NO_SLEEP=1
             printf '%s\n' "$*" >> "\(traceURL.path)"
             \(execFailure)\(listDelay)"\(script.path)" "$@"
             result=$?

@@ -187,7 +187,7 @@ private func networkDict(_ network: Micropod_V1_ComposeNetwork) -> [String: Any]
 
 /// Parse + orchestration for docker-compose.yml files on the `container`
 /// runtime (which has no native compose support).
-public struct ComposeService: @preconcurrency ComposeServing {
+public struct ComposeService: ComposeServing {
     private let client: ContainerCLIClient
 
     public init(client: ContainerCLIClient) {

@@ -648,12 +648,11 @@ public final class ChunkStore: @unchecked Sendable {
 
     /// Best-effort free-space report in bytes (sparse, not exact).
     public func diskBytes() -> UInt64 {
-        var total: UInt64 = 0
         let resourceValues = try? FileManager.default.attributesOfItem(atPath: root.path)
         if let attrs = resourceValues, let size = attrs[.systemSize] as? UInt64 {
             return size
         }
-        return total
+        return 0
     }
 }
 

@@ -62,8 +62,7 @@ final class SandboxSDKTests: XCTestCase {
 
         let cached = try await source.value()
         XCTAssertEqual(cached, "token-1", "cached until the ttl")
-        try await Task.sleep(for: .milliseconds(3200))
-        let stale = try await source.value()
+        let stale = try await source.value(now: ContinuousClock.now + .seconds(4))
         XCTAssertEqual(stale, "token-1", "a due value still serves while the refresh runs")
         try await waitUntil { mint.runs == 2 }
         // The script exiting (runs == 2) precedes the source storing its
@@ -84,8 +83,7 @@ final class SandboxSDKTests: XCTestCase {
         let source = SecretSource(command: [mint.path], directory: nil, ttl: .seconds(1), log: { _ in })
         _ = try await source.value()
         mint.fail = true
-        try await Task.sleep(for: .milliseconds(1200))
-        let kept = try await source.value()
+        let kept = try await source.value(now: ContinuousClock.now + .seconds(2))
         XCTAssertEqual(kept, "token-1", "no expiry: the last value keeps serving")
         try await waitUntil { mint.runs == 2 }
         _ = try await source.value()

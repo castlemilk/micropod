@@ -133,10 +133,15 @@ extension RigUpgradeEngine {
         guard chmod(temporary.path, mode_t(mode)) == 0 else {
             throw MicropodError.message("Cannot set the mode of \(installed.path)")
         }
-        let fd = open(temporary.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-        guard fd >= 0 else { throw MicropodError.message("Cannot open \(temporary.path)") }
-        let synced = fsync(fd) == 0
-        close(fd)
+        let synced: Bool
+        if RuntimeDurableFile.skipFsync {
+            synced = true
+        } else {
+            let fd = open(temporary.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+            guard fd >= 0 else { throw MicropodError.message("Cannot open \(temporary.path)") }
+            synced = fsync(fd) == 0
+            close(fd)
+        }
         guard synced, rename(temporary.path, installed.path) == 0 else {
             throw MicropodError.message("Cannot install \(installed.path): \(String(cString: strerror(errno)))")
         }

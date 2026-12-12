@@ -29,33 +29,36 @@ final class RigUpgradeEngineTests: XCTestCase {
     }
 
     func testCrashAtEveryCheckpointResumesToCompletion() async throws {
-        let dry = try RigFixture()
-        try await dry.engine.prepare(dry.staged, options: dry.options)
-        try dry.assertUpgraded(try await dry.engine.run())
-        var checkpoints: [String] = []
-        for name in dry.crash.seen.get() where name != "prepared" && !checkpoints.contains(name) {
-            checkpoints.append(name)
-        }
-        XCTAssertGreaterThan(checkpoints.count, 20, "\(checkpoints)")
-        print("rig upgrade crash points (\(checkpoints.count)): \(checkpoints.joined(separator: ", "))")
-        for phase in ["draining", "stopping", "swapping", "starting", "verifying", "completing", "completed"] {
-            XCTAssertTrue(checkpoints.contains(phase), "no checkpoint after \(phase)")
-        }
-        for name in checkpoints {
-            let fixture = try RigFixture()
-            try await fixture.engine.prepare(fixture.staged, options: fixture.options)
-            fixture.crash.target.update { $0 = name }
-            do {
-                _ = try await fixture.engine.run()
-                if name != "completed" { XCTFail("\(name): the engine did not stop") }
-            } catch let interruption as RigUpgradeInterruption {
-                XCTAssertEqual(interruption.checkpoint, name)
+        try await RuntimeDurableFile.withFsyncDisabledForTesting {
+            let dry = try RigFixture()
+            try await dry.engine.prepare(dry.staged, options: dry.options)
+            try dry.assertUpgraded(try await dry.engine.run())
+            var checkpoints: [String] = []
+            for name in dry.crash.seen.get() where name != "prepared" && !checkpoints.contains(name) {
+                checkpoints.append(name)
             }
-            XCTAssertFalse(RigUpgradeStore(layout: fixture.layout).engineIsRunning, "\(name): lock outlived the crash")
-            let resumed = try await fixture.engine.run()
-            try fixture.assertUpgraded(resumed)
-            XCTAssertEqual(
-                fixture.drain.releases.get().count, 1, "\(name): drain released \(fixture.drain.releases.get())")
+            XCTAssertGreaterThan(checkpoints.count, 20, "\(checkpoints)")
+            print("rig upgrade crash points (\(checkpoints.count)): \(checkpoints.joined(separator: ", "))")
+            for phase in ["draining", "stopping", "swapping", "starting", "verifying", "completing", "completed"] {
+                XCTAssertTrue(checkpoints.contains(phase), "no checkpoint after \(phase)")
+            }
+            for name in checkpoints {
+                let fixture = try RigFixture()
+                try await fixture.engine.prepare(fixture.staged, options: fixture.options)
+                fixture.crash.target.update { $0 = name }
+                do {
+                    _ = try await fixture.engine.run()
+                    if name != "completed" { XCTFail("\(name): the engine did not stop") }
+                } catch let interruption as RigUpgradeInterruption {
+                    XCTAssertEqual(interruption.checkpoint, name)
+                }
+                XCTAssertFalse(
+                    RigUpgradeStore(layout: fixture.layout).engineIsRunning, "\(name): lock outlived the crash")
+                let resumed = try await fixture.engine.run()
+                try fixture.assertUpgraded(resumed)
+                XCTAssertEqual(
+                    fixture.drain.releases.get().count, 1, "\(name): drain released \(fixture.drain.releases.get())")
+            }
         }
     }
 
@@ -77,24 +80,26 @@ final class RigUpgradeEngineTests: XCTestCase {
     }
 
     func testCrashDuringRollbackResumesToTheRestoredRelease() async throws {
-        let dry = try RigFixture()
-        dry.health.failVersions.update { $0 = ["0.14.1"] }
-        try await dry.engine.prepare(dry.staged, options: dry.options)
-        dry.assertRestored(try await dry.engine.run())
-        var checkpoints: [String] = []
-        for name in dry.crash.seen.get() where name.hasPrefix("rollingBack") || name == "rolledBack" {
-            if !checkpoints.contains(name) { checkpoints.append(name) }
-        }
-        XCTAssertTrue(checkpoints.contains("rollingBack:swapped-back"), "\(checkpoints)")
-        XCTAssertTrue(checkpoints.contains("rollingBack:restored:MicropodAPI"), "\(checkpoints)")
-        for name in checkpoints {
-            let fixture = try RigFixture()
-            fixture.health.failVersions.update { $0 = ["0.14.1"] }
-            try await fixture.engine.prepare(fixture.staged, options: fixture.options)
-            fixture.crash.target.update { $0 = name }
-            _ = try? await fixture.engine.run()
-            XCTAssertEqual(try fixture.journal().phase, name == "rolledBack" ? .rolledBack : .rollingBack, name)
-            fixture.assertRestored(try await fixture.engine.run())
+        try await RuntimeDurableFile.withFsyncDisabledForTesting {
+            let dry = try RigFixture()
+            dry.health.failVersions.update { $0 = ["0.14.1"] }
+            try await dry.engine.prepare(dry.staged, options: dry.options)
+            dry.assertRestored(try await dry.engine.run())
+            var checkpoints: [String] = []
+            for name in dry.crash.seen.get() where name.hasPrefix("rollingBack") || name == "rolledBack" {
+                if !checkpoints.contains(name) { checkpoints.append(name) }
+            }
+            XCTAssertTrue(checkpoints.contains("rollingBack:swapped-back"), "\(checkpoints)")
+            XCTAssertTrue(checkpoints.contains("rollingBack:restored:MicropodAPI"), "\(checkpoints)")
+            for name in checkpoints {
+                let fixture = try RigFixture()
+                fixture.health.failVersions.update { $0 = ["0.14.1"] }
+                try await fixture.engine.prepare(fixture.staged, options: fixture.options)
+                fixture.crash.target.update { $0 = name }
+                _ = try? await fixture.engine.run()
+                XCTAssertEqual(try fixture.journal().phase, name == "rolledBack" ? .rolledBack : .rollingBack, name)
+                fixture.assertRestored(try await fixture.engine.run())
+            }
         }
     }
 

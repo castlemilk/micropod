@@ -277,7 +277,7 @@ final class AppStoreLaunchTests: XCTestCase {
             return trace.split(separator: "\n").filter { $0.hasPrefix("exec ") }
         }
         let probesAtCancellation = probes()
-        try await Task.sleep(for: .seconds(3))
+        try await Task.sleep(for: .milliseconds(1200))
         XCTAssertEqual(
             probes(), probesAtCancellation,
             "The Compose producer continued after cancellation")

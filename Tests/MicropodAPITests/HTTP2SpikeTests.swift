@@ -43,7 +43,7 @@ final class HTTP2SpikeTests: XCTestCase {
     }
 }
 
-private final class SpikeEcho: ChannelInboundHandler {
+private final class SpikeEcho: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTP2Frame.FramePayload
     typealias OutboundOut = HTTP2Frame.FramePayload
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {}

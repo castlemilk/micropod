@@ -144,26 +144,28 @@ final class RigUpgradeRegressionTests: XCTestCase {
     }
 
     func testRebootAtEveryCheckpointResumesToCompletion() async throws {
-        let dry = try RigFixture()
-        try await dry.engine.prepare(dry.staged, options: dry.options)
-        try dry.assertUpgraded(try await dry.engine.run())
-        var checkpoints: [String] = []
-        // After `completed` nothing is the engine's to restart.
-        for name in dry.crash.seen.get() where !["prepared", "completed"].contains(name) && !checkpoints.contains(name)
-        {
-            checkpoints.append(name)
-        }
-        for name in checkpoints {
-            let fixture = try RigFixture()
-            try await fixture.engine.prepare(fixture.staged, options: fixture.options)
-            fixture.crash.target.update { $0 = name }
-            _ = try? await fixture.engine.run()
-            fixture.reboot()
-            let resumed = try await fixture.engine.run()
-            try fixture.assertUpgraded(resumed)
-            // launchd runs the definitions on disk, not ones from before the reboot.
-            for (label, job) in fixture.launch.loaded.get() {
-                XCTAssertEqual(job.program, RigUpgradeEngine.programPath(job.plist), "\(name): \(label) is stale")
+        try await RuntimeDurableFile.withFsyncDisabledForTesting {
+            let dry = try RigFixture()
+            try await dry.engine.prepare(dry.staged, options: dry.options)
+            try dry.assertUpgraded(try await dry.engine.run())
+            var checkpoints: [String] = []
+            // After `completed` nothing is the engine's to restart.
+            for name in dry.crash.seen.get()
+            where !["prepared", "completed"].contains(name) && !checkpoints.contains(name) {
+                checkpoints.append(name)
+            }
+            for name in checkpoints {
+                let fixture = try RigFixture()
+                try await fixture.engine.prepare(fixture.staged, options: fixture.options)
+                fixture.crash.target.update { $0 = name }
+                _ = try? await fixture.engine.run()
+                fixture.reboot()
+                let resumed = try await fixture.engine.run()
+                try fixture.assertUpgraded(resumed)
+                // launchd runs the definitions on disk, not ones from before the reboot.
+                for (label, job) in fixture.launch.loaded.get() {
+                    XCTAssertEqual(job.program, RigUpgradeEngine.programPath(job.plist), "\(name): \(label) is stale")
+                }
             }
         }
     }

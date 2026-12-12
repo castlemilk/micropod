@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Security
 
 // Registry logins kept for Micropod's docker command (micropod-docker):
@@ -90,12 +91,14 @@ struct KeychainRegistryCredentials: RegistryCredentialBackend {
     }
 
     private func query(_ server: String?) -> [String: Any] {
+        let context = LAContext()
+        context.interactionNotAllowed = true
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             // Never a prompt (a headless rig would hang on one): a query that
             // would need one fails, and is the 503 that says so.
-            kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail,
+            kSecUseAuthenticationContext as String: context,
         ]
         if let server { query[kSecAttrAccount as String] = server }
         return query

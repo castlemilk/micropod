@@ -189,7 +189,8 @@ final class ShimWellKnownIntegrationTests: XCTestCase {
             .appendingPathComponent("micropod-shim-int-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let wrapper = dir.appendingPathComponent("mock-container")
-        let contents = "#!/bin/bash\nexport MICROPOD_MOCK_STATE_DIR=\"\(dir.path)\"\nexec \"\(script.path)\" \"$@\"\n"
+        let contents =
+            "#!/bin/bash\nexport MICROPOD_MOCK_STATE_DIR=\"\(dir.path)\"\nexport MICROPOD_MOCK_NO_SLEEP=1\nexec \"\(script.path)\" \"$@\"\n"
         try Data(contents.utf8).write(to: wrapper)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
         let client = ContainerCLIClient(executableURL: wrapper)

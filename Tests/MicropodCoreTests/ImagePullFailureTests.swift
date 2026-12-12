@@ -308,7 +308,7 @@ final class ImagePullFailureTests: XCTestCase {
         let fixture = try makeFixture("", failures: 100, stall: true)
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         // Leaves a loaded machine time to start the fixture and record its call.
-        let deadline = Int64(Date().timeIntervalSince1970 * 1000) + 10_000
+        let deadline = Int64(Date().timeIntervalSince1970 * 1000) + 1_500
         let budget = try ImagePullBudget.api(headers: budgetHeaders(attempt: 1, deadline: deadline))
         let started = Date()
         do {

@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import MicropodCore
 import SwiftProtobuf
 
 /// The local Micropod API daemon — owner of the engines, sandbox VMs and the

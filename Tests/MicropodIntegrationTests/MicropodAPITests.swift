@@ -113,18 +113,11 @@ final class MicropodAPITests: XCTestCase {
     /// tests a quarter of a second; the bound (60 s, for a loaded machine)
     /// only ends the wait for a server that never comes up.
     private func awaitHealth(port: UInt16) async throws -> Health {
-        let healthConfiguration = URLSessionConfiguration.ephemeral
-        healthConfiguration.timeoutIntervalForRequest = 0.5
-        healthConfiguration.timeoutIntervalForResource = 0.5
-        let healthSession = URLSession(configuration: healthConfiguration)
-        defer { healthSession.invalidateAndCancel() }
-
-        let request = URLRequest(url: baseURL.appendingPathComponent("health"), timeoutInterval: 0.5)
+        let probe = "GET /health HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n"
         let deadline = ContinuousClock.now + .seconds(60)
         while ContinuousClock.now < deadline {
-            if let (data, response) = try? await healthSession.data(for: request),
-                (response as? HTTPURLResponse)?.statusCode == 200,
-                String(data: data, encoding: .utf8)?.contains("ok") == true
+            if let reply = try? RawHTTP.exchange(port: port, request: probe, timeoutSeconds: 1),
+                reply.contains("200"), reply.contains("ok")
             {
                 // Whoever listens on the port answered. When that is not
                 // this server (or our server already exited), another process
@@ -142,7 +135,7 @@ final class MicropodAPITests: XCTestCase {
                         "MicropodAPI exited during readiness (phase=health-poll, port=\(port)): status=\(server.terminationStatus), reason=\(server.terminationReason)\(suffix)"
                 )
             }
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(5))
         }
         return .silent
     }
@@ -2476,7 +2469,7 @@ extension Process {
         terminate()
         let deadline = ContinuousClock.now + grace
         while isRunning, kill(processIdentifier, 0) == 0, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
+            try? await Task.sleep(for: .milliseconds(5))
         }
         if isRunning, kill(processIdentifier, 0) == 0 { kill(processIdentifier, SIGKILL) }
     }
@@ -2485,20 +2478,22 @@ extension Process {
 /// Minimal blocking HTTP/1.1 exchange over a POSIX socket, for tests that
 /// need the raw status line (reason phrase) URLSession does not expose.
 enum RawHTTP {
-    static func exchange(port: UInt16, request: String) throws -> String {
-        String(decoding: try exchange(port: port, bytes: Data(request.utf8)), as: UTF8.self)
+    static func exchange(port: UInt16, request: String, timeoutSeconds: Int = 60) throws -> String {
+        String(
+            decoding: try exchange(port: port, bytes: Data(request.utf8), timeoutSeconds: timeoutSeconds), as: UTF8.self
+        )
     }
 
     /// Sends `bytes` (split into `pieces` separate writes, a few ms apart,
     /// so the server sees partial reads) and returns everything received
     /// until the server closes.
-    static func exchange(port: UInt16, bytes: Data, pieces: Int = 1) throws -> Data {
+    static func exchange(port: UInt16, bytes: Data, pieces: Int = 1, timeoutSeconds: Int = 60) throws -> Data {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         defer { close(fd) }
 
         // A failure bound: every exchange here ends at the server's close.
-        var timeout = timeval(tv_sec: 60, tv_usec: 0)
+        var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
         var addr = sockaddr_in()
