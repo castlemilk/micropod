@@ -2267,6 +2267,9 @@ func (s *dockerEngine) failedStart(c *dockerContainer, err error) error {
 	if refused && (api.code == 304 || api.code == 404) {
 		return err
 	}
+	// A concurrent archive save may write the record without s.mu.
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c.removed || c.busy() || c.Phase == "removing" {
@@ -2440,9 +2443,13 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	abandon := func(err error) error {
 		s.mu.Unlock()
 		caches.release()
+		// Keep the claim until the rollback save can run after any archive save.
+		// Take saveMu before s.mu, as on the successful start-intent path.
+		c.saveMu.Lock()
 		s.mu.Lock()
 		err = unclaim(err)
 		s.mu.Unlock()
+		c.saveMu.Unlock()
 		return err
 	}
 	caches.env = withoutProxies(caches.env, proxyDown)
