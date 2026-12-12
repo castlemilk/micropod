@@ -488,15 +488,50 @@ public struct K8sService: Sendable {
                 exists: false, running: false, address: nil, nodeReady: false, kubeconfigPath: kubeconfigURL.path)
         }
         let address = try await containerIPv4(name)
-        let ready =
-            (try? await kubectl(name, ["get", "nodes", "--no-headers"]))?
-            .contains("Ready") == true
+        let ready: Bool
+        if address != nil,
+            let out = try? await kubectl(name, ["get", "nodes", "-o", "json"])
+        {
+            ready = Self.nodesAreReady(fromJSON: out)
+        } else {
+            ready = false
+        }
         return K8sStatus(
             exists: true, running: address != nil, address: address,
             nodeReady: ready, kubeconfigPath: kubeconfigURL.path)
     }
 
     // MARK: - Internals (pure-ish, unit-tested)
+
+    private struct NodeListPayload: Decodable {
+        struct Node: Decodable {
+            struct Status: Decodable {
+                struct Condition: Decodable {
+                    let type: String?
+                    let status: String?
+                }
+                let conditions: [Condition]?
+            }
+            let status: Status?
+        }
+        let items: [Node]?
+    }
+
+    /// Parses `kubectl get nodes -o json` output and returns true iff the
+    /// cluster reports at least one node and every node reports `Ready=True`
+    /// in `status.conditions`. Fails closed on zero nodes, missing/False/Unknown
+    /// conditions, plain text such as `NotReady`, or malformed JSON.
+    static func nodesAreReady(fromJSON output: String) -> Bool {
+        guard let data = output.data(using: .utf8),
+            let list = try? JSONDecoder().decode(NodeListPayload.self, from: data),
+            let items = list.items, !items.isEmpty
+        else { return false }
+        return items.allSatisfy { node in
+            guard let conditions = node.status?.conditions else { return false }
+            let readyConditions = conditions.filter { $0.type == "Ready" }
+            return !readyConditions.isEmpty && readyConditions.allSatisfy { $0.status == "True" }
+        }
+    }
 
     /// Host dir mounted at /etc/rancher/k3s in the guest (registries.yaml,
     /// and k3s.yaml lands here readable without exec).
