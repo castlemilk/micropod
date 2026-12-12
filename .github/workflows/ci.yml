@@ -225,7 +225,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.macos != 'false'
     runs-on: ${{ fromJSON(needs.changes.outputs.macos_runner) }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Runner image
         run: |
@@ -314,7 +314,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.swift != 'false'
     runs-on: ${{ fromJSON(needs.changes.outputs.swift_runner) }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -373,9 +373,11 @@ jobs:
             # runner's git configuration (scripts/ci_rig_runner.sh: not the
             # rig user's ~/.gitconfig) for SwiftPM's git.
             user="${USER:-$(id -un)}"
+            # Cap compiler jobs on a shared rig so SwiftPM does not starve
+            # concurrent Cuttlefish workloads or the runner's GitHub heartbeat.
             env -i HOME="$HOME" PATH="$PATH" USER="$user" LOGNAME="${LOGNAME:-$user}" TMPDIR="${TMPDIR:-/tmp}" \
               GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:?the rig runner sets it}" GIT_CONFIG_NOSYSTEM=1 \
-              swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+              swift build --build-tests -j 6 2>&1 | tee "$RUNNER_TEMP/build.log"
           else
             swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
           fi
@@ -597,6 +599,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
+          cache: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc

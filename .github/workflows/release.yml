@@ -218,6 +218,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
+          cache: false
 
       # The release builds from a clean .build. A restored build cache could
       # leave an older commit's product in .build/release, which
