@@ -1229,7 +1229,9 @@ extension ScopedRuntimeHostControllerTests {
         let offered = await rig.driver.reusedCandidates
         XCTAssertEqual(offered.last?.first, serving, "Staging restarts onto the serving build first")
 
-        try await eventually { entries(rig.root, "apple/versions").count <= 1 }
+        try await eventually {
+            entries(rig.root, "apple/versions").count <= 1 && entries(rig.root, "apple/staging").isEmpty
+        }
         XCTAssertEqual(entries(rig.root, "apple/versions"), [serving.directoryName])
         XCTAssertEqual(entries(rig.root, "apple/staging"), [])
         XCTAssertEqual(

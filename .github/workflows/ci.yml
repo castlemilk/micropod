@@ -405,11 +405,10 @@ jobs:
           # its own from ci_swift_test.py (a short /private/tmp path, for the
           # 104-byte Unix socket limit), here as anywhere: the rig user's home
           # holds the rig's own Micropod and other runners' state.
-          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-            jobs1=4 jobs2=6
-          else
-            jobs1=3 jobs2=4
-          fi
+          # Keep concurrency gentle (3/4): fits 3-core hosted runners and avoids
+          # starving latency-sensitive tests when a shared self-hosted rig runs
+          # under heavy concurrent workload or background LaunchAgent QoS.
+          jobs1=3 jobs2=4
           case "$PART" in
             1) python3 scripts/ci_swift_test.py --jobs "$jobs1" --only "$PART_1" ;;
             2) python3 scripts/ci_swift_test.py --jobs "$jobs2" --skip "$PART_1" ;;
