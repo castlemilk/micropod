@@ -400,9 +400,7 @@ func TestDockerImageListReportsConfigCreated(t *testing.T) {
 	delete(runtime.catalog.rows, gone)
 	delete(runtime.catalog.rows, "ci:alpha")
 	read("")
-	engine.imageConfigs.mu.Lock()
-	_, kept := engine.imageConfigs.configs[gone]
-	engine.imageConfigs.mu.Unlock()
+	_, kept := engine.imageConfigs.configs.Load(gone)
 	if kept {
 		t.Fatal("a removed image's config is still remembered")
 	}

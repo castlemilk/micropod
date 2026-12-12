@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -57,27 +58,49 @@ const (
 	maxVolCacheSize  = 2048
 )
 
-// volCache memoizes immutable volume metadata (CreatedAt, Labels, createdBy)
-// and idle (RefCount == 0) volume disk usage across GET /volumes and
-// GET /system/df calls. Both maps reset automatically if volumeStore or
-// cacheRoot changes (tests).
-var volCache struct {
-	mu        sync.RWMutex
-	storeRoot string
-	cacheDir  string
-	meta      map[string]volMetaEntry
-	usage     map[string]volUsageEntry
-	modGen    map[string]uint64
+// volCacheGeneration holds lock-free sync.Maps for a given (volumeStore,
+// cacheRoot) pair so GET /volumes, GET /volumes/{id}, GET /system/df, and
+// volume write invalidations never contend on a shared mutex.
+type volCacheGeneration struct {
+	storeRoot  string
+	cacheDir   string
+	metaCount  atomic.Int32
+	usageCount atomic.Int32
+	meta       sync.Map // string -> *volMetaEntry
+	usage      sync.Map // string -> *volUsageEntry
+	modGen     sync.Map // string -> *atomic.Uint64
 }
 
-func volCacheResetLocked() {
-	if volCache.storeRoot != volumeStore || volCache.cacheDir != cacheRoot {
-		volCache.storeRoot = volumeStore
-		volCache.cacheDir = cacheRoot
-		volCache.meta = map[string]volMetaEntry{}
-		volCache.usage = map[string]volUsageEntry{}
-		volCache.modGen = map[string]uint64{}
+var volCacheGen atomic.Pointer[volCacheGeneration]
+
+func volCacheCurrent() *volCacheGeneration {
+	store, cache := volumeStore, cacheRoot
+	for {
+		cur := volCacheGen.Load()
+		if cur != nil && cur.storeRoot == store && cur.cacheDir == cache {
+			return cur
+		}
+		next := &volCacheGeneration{storeRoot: store, cacheDir: cache}
+		if volCacheGen.CompareAndSwap(cur, next) {
+			return next
+		}
 	}
+}
+
+func (g *volCacheGeneration) bumpModGen(name string) uint64 {
+	if v, ok := g.modGen.Load(name); ok {
+		return v.(*atomic.Uint64).Add(1)
+	}
+	counter := &atomic.Uint64{}
+	actual, _ := g.modGen.LoadOrStore(name, counter)
+	return actual.(*atomic.Uint64).Add(1)
+}
+
+func (g *volCacheGeneration) loadModGen(name string) uint64 {
+	if v, ok := g.modGen.Load(name); ok {
+		return v.(*atomic.Uint64).Load()
+	}
+	return 0
 }
 
 func cloneVolumeInfo(v volumeInfo) volumeInfo {
@@ -88,12 +111,10 @@ func cloneVolumeInfo(v volumeInfo) volumeInfo {
 }
 
 func noteVolumeChanged(name string) {
-	volCache.mu.Lock()
-	volCacheResetLocked()
-	delete(volCache.meta, name)
-	delete(volCache.usage, name)
-	volCache.modGen[name]++
-	volCache.mu.Unlock()
+	g := volCacheCurrent()
+	g.meta.Delete(name)
+	g.usage.Delete(name)
+	g.bumpModGen(name)
 }
 
 func forgetVolume(name string) {
@@ -104,49 +125,44 @@ func noteVolumeWritten(name string) {
 	if name == "" {
 		return
 	}
-	volCache.mu.Lock()
-	volCacheResetLocked()
-	delete(volCache.usage, name)
-	volCache.modGen[name]++
-	volCache.mu.Unlock()
+	g := volCacheCurrent()
+	g.usage.Delete(name)
+	g.bumpModGen(name)
 }
 
 func noteVolumesWritten(names []string) {
 	if len(names) == 0 {
 		return
 	}
-	volCache.mu.Lock()
-	volCacheResetLocked()
+	g := volCacheCurrent()
 	for _, name := range names {
 		if name == "" {
 			continue
 		}
-		delete(volCache.usage, name)
-		volCache.modGen[name]++
+		g.usage.Delete(name)
+		g.bumpModGen(name)
 	}
-	volCache.mu.Unlock()
 }
 
 func volumeModGen(name string) uint64 {
-	volCache.mu.RLock()
-	if volCache.storeRoot != volumeStore || volCache.cacheDir != cacheRoot {
-		volCache.mu.RUnlock()
+	cur := volCacheGen.Load()
+	if cur == nil || cur.storeRoot != volumeStore || cur.cacheDir != cacheRoot {
 		return 0
 	}
-	gen := volCache.modGen[name]
-	volCache.mu.RUnlock()
-	return gen
+	return cur.loadModGen(name)
 }
 
 func lookupCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, now time.Time) (int64, bool) {
-	volCache.mu.RLock()
-	if volCache.storeRoot != volumeStore || volCache.cacheDir != cacheRoot || volCache.usage == nil {
-		volCache.mu.RUnlock()
+	cur := volCacheGen.Load()
+	if cur == nil || cur.storeRoot != volumeStore || cur.cacheDir != cacheRoot {
 		return 0, false
 	}
-	e, ok := volCache.usage[name]
-	volCache.mu.RUnlock()
-	if !ok || e.modGen != gen || e.dev != st.Dev || e.ino != st.Ino ||
+	raw, ok := cur.usage.Load(name)
+	if !ok {
+		return 0, false
+	}
+	e := raw.(*volUsageEntry)
+	if e.modGen != gen || e.dev != st.Dev || e.ino != st.Ino ||
 		e.mtimSec != st.Mtim.Sec || e.mtimNsec != st.Mtim.Nsec ||
 		now.Sub(e.measuredAt) >= volUsageCacheTTL {
 		return 0, false
@@ -155,20 +171,24 @@ func lookupCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, now time.T
 }
 
 func storeCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, size int64, now time.Time) {
-	volCache.mu.Lock()
-	volCacheResetLocked()
-	if volCache.modGen[name] != gen {
-		volCache.mu.Unlock()
+	g := volCacheCurrent()
+	if g.loadModGen(name) != gen {
 		return
 	}
-	if len(volCache.usage) >= maxVolCacheSize {
-		clear(volCache.usage)
+	if g.usageCount.Load() >= maxVolCacheSize {
+		g.usage.Clear()
+		g.usageCount.Store(0)
 	}
-	volCache.usage[name] = volUsageEntry{
+	entry := &volUsageEntry{
 		bytes: size, modGen: gen, dev: st.Dev, ino: st.Ino,
 		mtimSec: st.Mtim.Sec, mtimNsec: st.Mtim.Nsec, measuredAt: now,
 	}
-	volCache.mu.Unlock()
+	if _, existed := g.usage.Swap(name, entry); !existed {
+		g.usageCount.Add(1)
+	}
+	if g.loadModGen(name) != gen {
+		g.usage.Delete(name)
+	}
 }
 
 // inspectVolumeDirEntry reads volume metadata for a directory entry already
@@ -176,15 +196,15 @@ func storeCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, size int64,
 // volume has immutable metadata so GET /volumes and GET /system/df avoid
 // per-volume open/read/unmarshal syscalls.
 func inspectVolumeDirEntry(name string) (volumeInfo, error) {
-	volCache.mu.RLock()
-	if volCache.storeRoot == volumeStore && volCache.cacheDir == cacheRoot && volCache.meta != nil {
-		if e, ok := volCache.meta[name]; ok && e.hasMeta {
-			v := cloneVolumeInfo(e.info)
-			volCache.mu.RUnlock()
-			return v, nil
+	cur := volCacheGen.Load()
+	if cur != nil && cur.storeRoot == volumeStore && cur.cacheDir == cacheRoot {
+		if raw, ok := cur.meta.Load(name); ok {
+			e := raw.(*volMetaEntry)
+			if e.hasMeta {
+				return cloneVolumeInfo(e.info), nil
+			}
 		}
 	}
-	volCache.mu.RUnlock()
 	return inspectVolume(name)
 }
 
@@ -201,15 +221,15 @@ func inspectVolume(name string) (volumeInfo, error) {
 	haveIno := false
 	if st, ok := i.Sys().(*syscall.Stat_t); ok {
 		dev, ino, haveIno = uint64(st.Dev), st.Ino, true
-		volCache.mu.RLock()
-		if volCache.storeRoot == volumeStore && volCache.cacheDir == cacheRoot && volCache.meta != nil {
-			if e, ok := volCache.meta[name]; ok && e.hasMeta && e.dev == dev && e.ino == ino {
-				cached := cloneVolumeInfo(e.info)
-				volCache.mu.RUnlock()
-				return cached, nil
+		cur := volCacheGen.Load()
+		if cur != nil && cur.storeRoot == volumeStore && cur.cacheDir == cacheRoot {
+			if raw, ok := cur.meta.Load(name); ok {
+				e := raw.(*volMetaEntry)
+				if e.hasMeta && e.dev == dev && e.ino == ino {
+					return cloneVolumeInfo(e.info), nil
+				}
 			}
 		}
-		volCache.mu.RUnlock()
 	}
 	if path, shared := sharedCachePath(name); shared {
 		v.Mountpoint = path
@@ -230,13 +250,15 @@ func inspectVolume(name string) (volumeInfo, error) {
 	v.Labels = metadata.Labels
 	v.createdBy = metadata.CreatedBy
 	if haveIno {
-		volCache.mu.Lock()
-		volCacheResetLocked()
-		if len(volCache.meta) >= maxVolCacheSize {
-			clear(volCache.meta)
+		g := volCacheCurrent()
+		if g.metaCount.Load() >= maxVolCacheSize {
+			g.meta.Clear()
+			g.metaCount.Store(0)
 		}
-		volCache.meta[name] = volMetaEntry{info: cloneVolumeInfo(v), hasMeta: true, dev: dev, ino: ino}
-		volCache.mu.Unlock()
+		entry := &volMetaEntry{info: cloneVolumeInfo(v), hasMeta: true, dev: dev, ino: ino}
+		if _, existed := g.meta.Swap(name, entry); !existed {
+			g.metaCount.Add(1)
+		}
 	}
 	return v, nil
 }

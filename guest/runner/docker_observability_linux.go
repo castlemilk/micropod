@@ -39,6 +39,22 @@ type routeStats struct {
 	MaxDurationUS   int64  `json:"max_duration_usec"`
 }
 
+type atomicRouteStats struct {
+	count           atomic.Uint64
+	errors          atomic.Uint64
+	durationUSTotal atomic.Int64
+	maxDurationUS   atomic.Int64
+}
+
+func (r *atomicRouteStats) snapshot() routeStats {
+	return routeStats{
+		Count:           r.count.Load(),
+		Errors:          r.errors.Load(),
+		DurationUSTotal: r.durationUSTotal.Load(),
+		MaxDurationUS:   r.maxDurationUS.Load(),
+	}
+}
+
 type guestTraceSpan struct {
 	TraceID, ParentID string
 	Kind              int
@@ -61,10 +77,11 @@ type apiMetrics struct {
 	durationUSTotal   atomic.Int64
 	maxDurationUS     atomic.Int64
 	spanSeq           atomic.Uint64
+	routeCount        atomic.Int32
+	routes            sync.Map // string ("METHOD /route") -> *atomicRouteStats
 	traceID           string
 
 	mu     sync.Mutex
-	routes map[string]*routeStats
 	issues []apiIssue
 	spans  []guestTraceSpan
 }
@@ -85,15 +102,27 @@ type reaperMetrics struct {
 }
 
 func (m *apiMetrics) ensureInitLocked() {
-	if m.routes == nil {
-		m.routes = make(map[string]*routeStats, 32)
-	}
 	if m.traceID == "" {
 		now := uint64(time.Now().UnixNano())
 		hi := (now ^ 0x9e3779b97f4a7c15) | 1
 		lo := ((now << 17) | (now >> 47)) ^ 0xbf58476d1ce4e5b9 | 1
 		m.traceID = fmt.Sprintf("%016x%016x", hi, lo)
 	}
+}
+
+func (m *apiMetrics) routeEntry(routeKey string) *atomicRouteStats {
+	if v, ok := m.routes.Load(routeKey); ok {
+		return v.(*atomicRouteStats)
+	}
+	if m.routeCount.Load() >= maxTrackedRoutes {
+		return nil
+	}
+	entry := &atomicRouteStats{}
+	actual, loaded := m.routes.LoadOrStore(routeKey, entry)
+	if !loaded {
+		m.routeCount.Add(1)
+	}
+	return actual.(*atomicRouteStats)
 }
 
 func updateAtomicMax(target *atomic.Int64, val int64) {
@@ -342,83 +371,76 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 		}
 	}
 
-	routeKey := method + " " + route
-	m.mu.Lock()
-	m.ensureInitLocked()
 	if source == "docker_api" {
-		rs := m.routes[routeKey]
-		if rs == nil && len(m.routes) < maxTrackedRoutes {
-			rs = &routeStats{}
-			m.routes[routeKey] = rs
-		}
-		if rs != nil {
-			rs.Count++
+		if rs := m.routeEntry(method + " " + route); rs != nil {
+			rs.count.Add(1)
 			if isErr {
-				rs.Errors++
+				rs.errors.Add(1)
 			}
 			if !streaming {
-				rs.DurationUSTotal += us
-				if us > rs.MaxDurationUS {
-					rs.MaxDurationUS = us
-				}
+				rs.durationUSTotal.Add(us)
+				updateAtomicMax(&rs.maxDurationUS, us)
 			}
 		}
 	}
 
 	// Record non-routine issues (skip routine GET 404 existence probes like Ryuk cleanup polling).
 	recordIssue := (isErr && !routineProbe404) || isSlow || (source == "ryuk_reaper" && isErr)
-	if recordIssue {
-		kind := "slow"
-		switch {
-		case source == "ryuk_reaper" && isErr:
-			kind = "reaper_error"
-		case status == http.StatusConflict:
-			kind = "conflict"
-		case status == http.StatusNotImplemented:
-			kind = "unsupported"
-		case isErr:
-			kind = "error"
-		}
-		msg := sanitizeMessage(errMsg)
-		issue := apiIssue{
-			TSUnixNS:   start.UnixNano(),
-			Kind:       kind,
-			Source:     source,
-			Method:     method,
-			Route:      route,
-			Status:     status,
-			DurationMS: float64(us) / 1000.0,
-			Message:    msg,
-		}
-		if len(m.issues) >= maxRecentIssues {
-			copy(m.issues, m.issues[1:])
-			m.issues[len(m.issues)-1] = issue
-		} else {
-			m.issues = append(m.issues, issue)
-		}
-
-		seq := m.spanSeq.Add(1)
-		spanID := fmt.Sprintf("%016x", (seq*0x9e3779b97f4a7c15)|1)
-		attrs := map[string]string{
-			"http.method":      method,
-			"http.route":       route,
-			"http.status_code": strconv.Itoa(status),
-			"micropod.source":  source,
-			"micropod.kind":    kind,
-		}
-		if msg != "" {
-			attrs["error.message"] = msg
-		}
-		span := guestTraceSpan{
-			SpanID:      spanID,
-			Name:        source + "." + method + " " + route,
-			StartUnixNS: start.UnixNano(),
-			EndUnixNS:   start.Add(dur).UnixNano(),
-			StatusOK:    !isErr,
-			Attrs:       attrs,
-		}
-		m.appendSpanLocked(span)
+	if !recordIssue {
+		return
 	}
+	m.mu.Lock()
+	m.ensureInitLocked()
+	kind := "slow"
+	switch {
+	case source == "ryuk_reaper" && isErr:
+		kind = "reaper_error"
+	case status == http.StatusConflict:
+		kind = "conflict"
+	case status == http.StatusNotImplemented:
+		kind = "unsupported"
+	case isErr:
+		kind = "error"
+	}
+	msg := sanitizeMessage(errMsg)
+	issue := apiIssue{
+		TSUnixNS:   start.UnixNano(),
+		Kind:       kind,
+		Source:     source,
+		Method:     method,
+		Route:      route,
+		Status:     status,
+		DurationMS: float64(us) / 1000.0,
+		Message:    msg,
+	}
+	if len(m.issues) >= maxRecentIssues {
+		copy(m.issues, m.issues[1:])
+		m.issues[len(m.issues)-1] = issue
+	} else {
+		m.issues = append(m.issues, issue)
+	}
+
+	seq := m.spanSeq.Add(1)
+	spanID := fmt.Sprintf("%016x", (seq*0x9e3779b97f4a7c15)|1)
+	attrs := map[string]string{
+		"http.method":      method,
+		"http.route":       route,
+		"http.status_code": strconv.Itoa(status),
+		"micropod.source":  source,
+		"micropod.kind":    kind,
+	}
+	if msg != "" {
+		attrs["error.message"] = msg
+	}
+	span := guestTraceSpan{
+		SpanID:      spanID,
+		Name:        source + "." + method + " " + route,
+		StartUnixNS: start.UnixNano(),
+		EndUnixNS:   start.Add(dur).UnixNano(),
+		StatusOK:    !isErr,
+		Attrs:       attrs,
+	}
+	m.appendSpanLocked(span)
 	m.mu.Unlock()
 }
 
@@ -448,11 +470,12 @@ func (m *apiMetrics) appendSpanLocked(span guestTraceSpan) {
 }
 
 func (m *apiMetrics) snapshot() (map[string]any, []apiIssue) {
+	routesCopy := make(map[string]routeStats, int(m.routeCount.Load()))
+	m.routes.Range(func(k, v any) bool {
+		routesCopy[k.(string)] = v.(*atomicRouteStats).snapshot()
+		return true
+	})
 	m.mu.Lock()
-	routesCopy := make(map[string]routeStats, len(m.routes))
-	for k, v := range m.routes {
-		routesCopy[k] = *v
-	}
 	issuesCopy := make([]apiIssue, len(m.issues))
 	copy(issuesCopy, m.issues)
 	m.mu.Unlock()

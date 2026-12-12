@@ -80,20 +80,25 @@ type dockerImageHealthLookup struct {
 }
 
 type dockerImageHealthCache struct {
-	mu      sync.Mutex
-	byID    map[string]dockerImageHealth
-	pending map[string]*dockerImageHealthLookup
-	order   [dockerHealthImageEntries]string
-	next    int
+	fastByID sync.Map // string -> dockerImageHealth (lock-free steady-state read path)
+	mu       sync.Mutex
+	byID     map[string]dockerImageHealth
+	pending  map[string]*dockerImageHealthLookup
+	order    [dockerHealthImageEntries]string
+	next     int
 }
 
 // ImageStatus decodes into the OCI image config, which omits Healthcheck and Shell.
 // Read those fields from the selected config digest, independent of the current tag.
 func (s *dockerEngine) imageHealth(ctx context.Context, id string) (dockerImageHealth, error) {
 	cache := &s.healthImages
+	if raw, ok := cache.fastByID.Load(id); ok {
+		return raw.(dockerImageHealth), nil
+	}
 	for {
 		cache.mu.Lock()
 		if image, found := cache.byID[id]; found {
+			cache.fastByID.Store(id, image)
 			cache.mu.Unlock()
 			return image, nil
 		}
@@ -122,10 +127,14 @@ func (s *dockerEngine) imageHealth(ctx context.Context, id string) (dockerImageH
 			if cache.byID == nil {
 				cache.byID = make(map[string]dockerImageHealth)
 			}
-			delete(cache.byID, cache.order[cache.next])
+			if evicted := cache.order[cache.next]; evicted != "" && evicted != id {
+				delete(cache.byID, evicted)
+				cache.fastByID.Delete(evicted)
+			}
 			cache.order[cache.next] = id
 			cache.next = (cache.next + 1) % len(cache.order)
 			cache.byID[id] = image
+			cache.fastByID.Store(id, image)
 		}
 		pending.image, pending.err, pending.abandoned = image, err, ctx.Err() != nil
 		delete(cache.pending, id)

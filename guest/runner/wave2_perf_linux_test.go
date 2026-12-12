@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -579,9 +581,7 @@ func TestVolumeMetaAndIdleUsageCaches(t *testing.T) {
 	if alphaSize1 < 32<<10 {
 		t.Fatalf("alpha size = %d, want >= 32 KiB", alphaSize1)
 	}
-	volCache.mu.RLock()
-	_, cached := volCache.usage["alpha"]
-	volCache.mu.RUnlock()
+	_, cached := volCacheCurrent().usage.Load("alpha")
 	if !cached {
 		t.Fatal("expected idle volume alpha to be stored in volCache.usage")
 	}
@@ -789,5 +789,72 @@ func TestSeedRelayAndPrecheckFallbackToLocalDepproxy(t *testing.T) {
 	relay2.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/go/example.com/b/@v/v1.0.0.mod", nil))
 	if rec2.Code != http.StatusNotFound || !relay2.noCacheOnly.Load() {
 		t.Fatalf("non-cache-only primary: code=%d noCacheOnly=%v, want 404 and true", rec2.Code, relay2.noCacheOnly.Load())
+	}
+}
+
+// Exercises the lock-free sync.Map / atomic.Pointer hot paths concurrently
+// (apiMetrics.recordHTTP, imageMissCache, immutableLayerSizeCache,
+// dockerImageConfigCache, and volCache).
+func TestLockFreeSyncMapHotPaths(t *testing.T) {
+	oldVolStore, oldCacheRoot := volumeStore, cacheRoot
+	volumeStore, cacheRoot = t.TempDir(), t.TempDir()
+	t.Cleanup(func() { volumeStore, cacheRoot = oldVolStore, oldCacheRoot })
+
+	var metrics apiMetrics
+	var misses imageMissCache
+	var layers immutableLayerSizeCache
+	var configs dockerImageConfigCache
+
+	const workers = 16
+	const iters = 100
+	var wg sync.WaitGroup
+	now := time.Now()
+	st := unix.Stat_t{Dev: 1, Ino: 42}
+	for w := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range iters {
+				metrics.recordHTTP("docker_api", http.MethodGet, "/v1.47/containers/json", http.StatusOK, now, 250*time.Microsecond, "")
+				key := imageMissKey{raw: fmt.Sprintf("missing-%d", i%8)}
+				misses.put(1, key, "No such image", now)
+				if _, ok := misses.get(1, key, now); !ok {
+					t.Errorf("worker %d iter %d: imageMissCache miss", id, i)
+				}
+				layerKey := fmt.Sprintf("sha256:%064x", i%16)
+				layers.put(1, layerKey, int64(4096+i))
+				if sz, ok := layers.get(1, layerKey); !ok || sz <= 0 {
+					t.Errorf("worker %d iter %d: immutableLayerSizeCache miss (%d, %v)", id, i, sz, ok)
+				}
+				imgID := fmt.Sprintf("sha256:%064x", (id+i)%8)
+				configs.store(imgID, dockerImageConfig{created: now.Unix()})
+				if _, ok := configs.configs.Load(imgID); !ok {
+					t.Errorf("worker %d iter %d: dockerImageConfigCache miss", id, i)
+				}
+				volName := fmt.Sprintf("vol-%d", i%4)
+				gen := volumeModGen(volName)
+				storeCachedVolumeUsage(volName, gen, st, 1024, now)
+				_, _ = lookupCachedVolumeUsage(volName, gen, st, now)
+				if i%10 == 0 {
+					noteVolumeWritten(volName)
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	summary, _ := metrics.snapshot()
+	routes := summary["routes"].(map[string]routeStats)
+	if got := routes["GET /containers/json"].Count; got != workers*iters {
+		t.Fatalf("GET /containers/json count = %d, want %d", got, workers*iters)
+	}
+	// Verify apiMetrics.recordHTTP did not touch m.mu on healthy 200 requests.
+	metrics.mu.Lock()
+	metrics.recordHTTP("docker_api", http.MethodGet, "/v1.47/containers/json", http.StatusOK, now, 100*time.Microsecond, "")
+	metrics.mu.Unlock()
+	summary2, _ := metrics.snapshot()
+	routes2 := summary2["routes"].(map[string]routeStats)
+	if got := routes2["GET /containers/json"].Count; got != workers*iters+1 {
+		t.Fatalf("healthy recordHTTP count = %d, want %d", got, workers*iters+1)
 	}
 }

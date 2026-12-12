@@ -288,21 +288,16 @@ func (c dockerImageConfig) setPlatform(row map[string]any) {
 	}
 }
 
-// dockerImageConfigCache keeps dockerImageConfig per image ID, so a listing
-// reads only the configs of images it has not seen before (one verbose CRI
-// status each) and the steady state costs no runtime call per image.
+// dockerImageConfigCache keeps dockerImageConfig per image ID in a lock-free
+// sync.Map, so a listing reads only the configs of images it has not seen
+// before (one verbose CRI status each) and the steady state costs no runtime
+// call or mutex acquisition per image.
 type dockerImageConfigCache struct {
-	mu      sync.Mutex
-	configs map[string]dockerImageConfig
+	configs sync.Map // string -> dockerImageConfig
 }
 
 func (c *dockerImageConfigCache) store(id string, config dockerImageConfig) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.configs == nil {
-		c.configs = make(map[string]dockerImageConfig)
-	}
-	c.configs[id] = config
+	c.configs.Store(id, config)
 }
 
 // dockerImageConfigs returns the config facts of every image in ids, reading
@@ -313,24 +308,24 @@ func (s *dockerEngine) dockerImageConfigs(ctx context.Context, ids []string) map
 	out := make(map[string]dockerImageConfig, len(ids))
 	listed := make(map[string]bool, len(ids))
 	var missing []string
-	s.imageConfigs.mu.Lock()
 	for _, id := range ids {
 		if listed[id] {
 			continue
 		}
 		listed[id] = true
-		if config, ok := s.imageConfigs.configs[id]; ok {
-			out[id] = config
+		if raw, ok := s.imageConfigs.configs.Load(id); ok {
+			out[id] = raw.(dockerImageConfig)
 		} else {
 			missing = append(missing, id)
 		}
 	}
-	for id := range s.imageConfigs.configs {
+	s.imageConfigs.configs.Range(func(k, _ any) bool {
+		id := k.(string)
 		if !listed[id] {
-			delete(s.imageConfigs.configs, id)
+			s.imageConfigs.configs.Delete(id)
 		}
-	}
-	s.imageConfigs.mu.Unlock()
+		return true
+	})
 	for _, id := range missing {
 		if config, ok := s.readDockerImageConfig(ctx, id); ok {
 			out[id] = config
@@ -343,11 +338,8 @@ func (s *dockerEngine) dockerImageConfigs(ctx context.Context, ids []string) map
 // false when its config cannot be read. It forgets nothing (unlike
 // dockerImageConfigs, it is not given a whole listing).
 func (s *dockerEngine) imageConfigFor(ctx context.Context, id string) (dockerImageConfig, bool) {
-	s.imageConfigs.mu.Lock()
-	config, ok := s.imageConfigs.configs[id]
-	s.imageConfigs.mu.Unlock()
-	if ok {
-		return config, true
+	if raw, ok := s.imageConfigs.configs.Load(id); ok {
+		return raw.(dockerImageConfig), true
 	}
 	return s.readDockerImageConfig(ctx, id)
 }
