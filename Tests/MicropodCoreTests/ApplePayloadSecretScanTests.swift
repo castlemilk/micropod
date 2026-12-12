@@ -3,10 +3,17 @@ import XCTest
 
 final class ApplePayloadSecretScanTests: XCTestCase {
     func testHistoricalChecksumExceptionStillRejectsNewCredentialsAtSameLocation() throws {
+        let requireScanner = ProcessInfo.processInfo.environment["MICROPOD_REQUIRE_GITLEAKS"] == "1"
         let executable = (ProcessInfo.processInfo.environment["PATH"] ?? "")
             .split(separator: ":").map { URL(fileURLWithPath: String($0)).appendingPathComponent("gitleaks").path }
             .first { FileManager.default.isExecutableFile(atPath: $0) }
-        guard let executable else { throw XCTSkip("Real secret scanner is not installed") }
+        guard let executable else {
+            if requireScanner {
+                XCTFail("MICROPOD_REQUIRE_GITLEAKS=1 but gitleaks was not found on PATH")
+                return
+            }
+            throw XCTSkip("Real secret scanner is not installed")
+        }
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         let ignore = repo.appendingPathComponent(".gitleaksignore").path
@@ -19,6 +26,9 @@ final class ApplePayloadSecretScanTests: XCTestCase {
                         "git", "--log-opts=" + original + "^.." + original,
                         "--gitleaks-ignore-path", ignore, "--redact", "--no-banner",
                     ], in: repo), 0)
+        } else if requireScanner {
+            XCTFail("MICROPOD_REQUIRE_GITLEAKS=1 but historical commit \(original) is missing from git history")
+            return
         }
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)

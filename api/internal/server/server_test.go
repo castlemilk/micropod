@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -925,6 +926,9 @@ func (c *clients) volumeByName(t *testing.T, ctx context.Context, name string) *
 }
 
 func TestCloneVolume(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("volume clones require macOS clonefile(2)")
+	}
 	c := newTestServer(t)
 	ctx := context.Background()
 
@@ -1023,6 +1027,9 @@ func TestCloneVolumeSourceInUseIsFailedPrecondition(t *testing.T) {
 	}
 
 	// A stopped writer no longer blocks the clone.
+	if runtime.GOOS != "darwin" {
+		return
+	}
 	c.stop(t, ctx, writer)
 	if _, err := c.volumes.CloneVolume(ctx, connect.NewRequest(&micropodv1.CloneVolumeRequest{Source: "golden", Name: "job-1"})); err != nil {
 		t.Fatalf("clone after the writer stopped: %v", err)

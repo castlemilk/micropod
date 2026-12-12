@@ -542,8 +542,9 @@ jobs:
       # Authenticated: the action resolves buf's download via the GitHub API,
       # and anonymous calls from shared runner IPs hit the 60/h limit (the
       # v0.10.1 sdk job failed here before doing anything).
-      - uses: bufbuild/buf-setup-action@v1
+      - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
         with:
+          version: v1.50.0
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: actions/setup-node@v4

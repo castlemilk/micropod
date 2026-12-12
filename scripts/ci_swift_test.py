@@ -44,13 +44,16 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 EXECUTED = re.compile(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?")
 RAN = re.compile(r"Test run with (\d+) tests?")
 TEST_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\.\S")
 SWIFT_TESTING = "Swift Testing"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+XML_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 NO_TESTS = 69  # EX_UNAVAILABLE: swiftpm-testing-helper's filter matched no test
+MAX_FAILURE_LOG_BYTES = 256 * 1024
 
 
 def chosen(name: str, only: list, skip: list) -> bool:
@@ -261,6 +264,77 @@ def list_swift_testing(helpers: str, binary: str, env: dict) -> list:
     return swift_testing_ids(result.stdout)
 
 
+def sanitize_xml_text(text: str) -> str:
+    """Strip ANSI escapes and XML 1.0 illegal control bytes."""
+    return XML_ILLEGAL.sub("", ANSI.sub("", text))
+
+
+def tail_bytes(text: str, max_bytes: int = MAX_FAILURE_LOG_BYTES) -> str:
+    """Return the trailing slice of text bounded to max_bytes UTF-8 bytes."""
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= max_bytes:
+        return text
+    clipped = encoded[-max_bytes:].decode("utf-8", errors="ignore")
+    return f"[truncated to last {max_bytes} bytes]\n{clipped}"
+
+
+def write_junit_xml(path: str, records: list, failure_outputs: dict) -> None:
+    """Emit a JUnit XML report reconciling suite counts, timings, and failures."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    root = ET.Element("testsuites", {
+        "tests": str(sum(r["ran"] for r in records)),
+        "failures": str(sum(r["failures"] for r in records)),
+        "skipped": str(sum(r["skipped"] for r in records)),
+        "time": f"{sum(r['duration_seconds'] for r in records):.3f}",
+    })
+    for record in sorted(records, key=lambda r: r["label"]):
+        suite_attrs = {
+            "name": sanitize_xml_text(record["label"]),
+            "tests": str(record["ran"]),
+            "failures": str(record["failures"]),
+            "skipped": str(record["skipped"]),
+            "time": f"{record['duration_seconds']:.3f}",
+        }
+        suite = ET.SubElement(root, "testsuite", suite_attrs)
+        case = ET.SubElement(suite, "testcase", {
+            "classname": sanitize_xml_text(record["label"]),
+            "name": sanitize_xml_text(record["label"]),
+            "time": f"{record['duration_seconds']:.3f}",
+        })
+        if not record["passed"]:
+            failure = ET.SubElement(case, "failure", {
+                "message": sanitize_xml_text(record["why"] or "failed"),
+            })
+            output = failure_outputs.get(record["label"], "")
+            if output:
+                failure.text = sanitize_xml_text(tail_bytes(output, max_bytes=64 * 1024))
+    tree = ET.ElementTree(root)
+    ET.indent(tree, space="  ")
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+
+def write_summary_json(path: str, summary: dict) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(summary, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+
+
+def write_failure_logs(directory: str, failure_outputs: dict, max_bytes: int = MAX_FAILURE_LOG_BYTES) -> list:
+    """Persist bounded failure tails for failed suites, returning written file paths."""
+    if not failure_outputs:
+        return []
+    os.makedirs(directory, exist_ok=True)
+    written = []
+    for index, (label, output) in enumerate(sorted(failure_outputs.items()), start=1):
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", label).strip("._") or f"suite-{index}"
+        file_path = os.path.join(directory, f"{safe[:120]}.log")
+        with open(file_path, "w", encoding="utf-8") as handle:
+            handle.write(tail_bytes(ANSI.sub("", output), max_bytes=max_bytes))
+        written.append(file_path)
+    return written
+
+
 def main(argv) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
@@ -272,6 +346,9 @@ def main(argv) -> int:
                         help="max small classes (<=6 tests) per xctest process (1 disables batching)")
     parser.add_argument("--batch-max-tests", type=int, default=16,
                         help="max combined tests per small-class xctest batch")
+    parser.add_argument("--junit-xml", default="", help="write JUnit XML test report to this path")
+    parser.add_argument("--summary-json", default="", help="write structured JSON summary to this path")
+    parser.add_argument("--failure-logs-dir", default="", help="write bounded failure logs to this directory")
     parser.add_argument("--real-home", action="store_true",
                         help="keep the user's home (opt-in live tests that read this Mac's own state)")
     args = parser.parse_args(argv)
@@ -324,6 +401,7 @@ def run_all(args, only: list, skip: list, bundle: str, binary: str, xctest: str,
 
     lock = threading.Lock()
     failed, took, ran, skipped = [], {}, {}, [0]
+    records, failure_outputs = [], {}
 
     def run(item) -> None:
         if item == SWIFT_TESTING:
@@ -345,32 +423,75 @@ def run_all(args, only: list, skip: list, bundle: str, binary: str, xctest: str,
             homes.done(home)
         if item == SWIFT_TESTING:
             passed, count, why = judge_swift_testing(code, output, expected)
+            suite_skipped, suite_failures = 0, (0 if passed else 1)
         else:
             passed, count, why = judge_xctest(code, output, expected)
+            counts = executed(output) or (0, 0, 0)
+            suite_skipped = counts[1]
+            suite_failures = counts[2] if passed else max(1, counts[2])
+        elapsed = time.monotonic() - started
         with lock:
-            took[label] = time.monotonic() - started
+            took[label] = elapsed
             ran[label] = count
             if item != SWIFT_TESTING:
-                skipped[0] += (executed(output) or (0, 0, 0))[1]
+                skipped[0] += suite_skipped
+            records.append({
+                "label": label,
+                "classes": [SWIFT_TESTING] if item == SWIFT_TESTING else list(item),
+                "listed": expected,
+                "ran": count,
+                "skipped": suite_skipped,
+                "failures": suite_failures,
+                "passed": passed,
+                "duration_seconds": round(elapsed, 3),
+                "why": why,
+            })
             if passed:
                 print(f"{label} passed in {took[label]:.1f} s ({count} tests)")
             else:
                 failed.append(label)
+                failure_outputs[label] = output
                 print(f"{output.rstrip()}\n::error::{label} failed after {took[label]:.1f} s: {why}")
             sys.stdout.flush()
 
     started = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         list(pool.map(run, [*batches, SWIFT_TESTING]))
+    wall_seconds = time.monotonic() - started
+    process_seconds = sum(took.values())
     slowest = sorted(took.items(), key=lambda item: -item[1])[:10]
     ran_xctest = sum(count for item, count in ran.items() if item != SWIFT_TESTING)
     ran_swift_testing = ran.get(SWIFT_TESTING, 0)
-    print(f"{len(order)} classes in {len(batches)} processes, {args.jobs} at a time: {time.monotonic() - started:.1f} s, "
-          f"{sum(took.values()):.1f} s in processes")
+    print(f"{len(order)} classes in {len(batches)} processes, {args.jobs} at a time: {wall_seconds:.1f} s, "
+          f"{process_seconds:.1f} s in processes")
     print(f"XCTest: {listed_xctest} listed, {ran_xctest} ran ({skipped[0]} skipped); "
           f"Swift Testing: {listed_swift_testing} listed, {ran_swift_testing} ran")
     print("slowest: " + ", ".join(f"{name} {seconds:.1f} s" for name, seconds in slowest))
-    if (ran_xctest, ran_swift_testing) != (listed_xctest, listed_swift_testing):
+    mismatch = (ran_xctest, ran_swift_testing) != (listed_xctest, listed_swift_testing)
+    if args.junit_xml:
+        write_junit_xml(args.junit_xml, records, failure_outputs)
+    if args.failure_logs_dir:
+        write_failure_logs(args.failure_logs_dir, failure_outputs)
+    if args.summary_json:
+        write_summary_json(args.summary_json, {
+            "only": only,
+            "skip": skip,
+            "jobs": args.jobs,
+            "classes": len(order),
+            "processes": len(batches),
+            "wall_seconds": round(wall_seconds, 3),
+            "process_seconds": round(process_seconds, 3),
+            "listed_xctest": listed_xctest,
+            "ran_xctest": ran_xctest,
+            "skipped_xctest": skipped[0],
+            "listed_swift_testing": listed_swift_testing,
+            "ran_swift_testing": ran_swift_testing,
+            "count_mismatch": mismatch,
+            "failed": sorted(failed),
+            "passed": (not mismatch) and (not failed),
+            "suites": sorted(records, key=lambda r: -r["duration_seconds"]),
+        })
+    if mismatch:
         print("::error::the tests that ran are not the tests listed")
         return 1
     if failed:
