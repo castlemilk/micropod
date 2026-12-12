@@ -29,15 +29,9 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { CONTROL, SWIFT_READS, SWIFT_UNREAD, within } from "./ci_inputs.mjs";
 
-// Changes here run everything: they decide what runs.
-export const CONTROL = [".github/", "scripts/ci_changes.mjs", "scripts/ci_record_check.mjs"];
-
-// Paths no Swift build or test reads, except the SWIFT_READS beneath them.
-// scripts/ci_changes.test.mjs fails if Sources/, Tests/ or Package.swift
-// name a file under these that SWIFT_READS does not cover.
-export const SWIFT_UNREAD = ["docs/", "landing/", "blog/", "web/", "vmm/", "guest/", "dockercli/", "README.md"];
-export const SWIFT_READS = ["docs/contracts/", "guest/runner/testdata/"];
+export { CONTROL, SWIFT_READS, SWIFT_UNREAD, within };
 
 // The tests macos-scripts runs under macOS's /bin/bash 3.2: each runs a
 // shell script the Macs run. scripts/ci_changes.test.mjs fails if ci.yml
@@ -91,8 +85,6 @@ export const MAX_EVIDENCE_RUNS = 30;
 
 export const RECORD = /^docs\/qualified-releases\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.json$/;
 export const OUTPUTS = ["swift", "vmm", "guest", "dockercli", "sdk", "lint", "macos", "other"];
-
-export const within = (path, prefixes) => prefixes.some((p) => (p.endsWith("/") ? path.startsWith(p) : path === p));
 
 // `git diff --name-status -z --no-renames` output: status NUL path NUL ...
 export function parseNameStatus(text) {

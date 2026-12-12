@@ -48,7 +48,7 @@ elif command -v node >/dev/null 2>&1 && [ -f scripts/swift_targets.mjs ] && [ -f
             REASON) reason="$value" ;;
         esac
     done <<EOF
-$(printf '%s\n' "$changed" | node scripts/swift_targets.mjs --package Package.swift)
+$(printf '%s\n' "$changed" | node scripts/swift_targets.mjs --cli --package Package.swift)
 EOF
 fi
 

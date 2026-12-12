@@ -13,10 +13,9 @@
 //     fixture edges) to every affected .testTarget.
 //
 // CLI usage (reads newline-separated changed paths on stdin):
-//   node scripts/swift_targets.mjs --package Package.swift
+//   node scripts/swift_targets.mjs --cli --package Package.swift
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
-import { CONTROL, SWIFT_READS, SWIFT_UNREAD, within } from "./ci_changes.mjs";
+import { CONTROL, SWIFT_READS, SWIFT_UNREAD, within } from "./ci_inputs.mjs";
 
 // Integration tests spawn built binaries from .build/debug/ without declaring
 // SwiftPM compile-time dependencies on those executable targets.
@@ -231,7 +230,7 @@ export function selectSwiftTests(changedPaths, packageSource) {
     };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv.includes("--cli")) {
     const pkgIndex = process.argv.indexOf("--package");
     const pkgPath = pkgIndex >= 0 ? process.argv[pkgIndex + 1] : "Package.swift";
     const packageSource = readFileSync(pkgPath, "utf8");
