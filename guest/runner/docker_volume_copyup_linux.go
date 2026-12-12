@@ -142,6 +142,9 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 		begin := time.Now()
 		files, bytes, cerr := copyImagePathFD(rootFD, f.target, volumePath(f.volume))
 		vlock.(*sync.Mutex).Unlock()
+		if files > 0 {
+			noteVolumeWritten(f.volume)
+		}
 		if cerr != nil {
 			return fmt.Errorf("volume copy-up of the image's %s: %w", f.target, cerr)
 		}

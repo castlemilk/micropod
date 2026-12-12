@@ -93,23 +93,28 @@ var (
 )
 
 type seedRelay struct {
-	base        string
-	client      *http.Client
-	ln          net.Listener
-	srv         *http.Server
-	mu          sync.Mutex
-	served      map[string]bool
-	bytes       atomic.Int64
-	limit       int64
-	misses      atomic.Int64
-	noCacheOnly atomic.Bool
-	over        atomic.Bool
+	base         string
+	fallbackBase string
+	client       *http.Client
+	ln           net.Listener
+	srv          *http.Server
+	mu           sync.Mutex
+	served       map[string]bool
+	bytes        atomic.Int64
+	limit        int64
+	misses       atomic.Int64
+	noCacheOnly  atomic.Bool
+	over         atomic.Bool
 }
 
 // startSeedRelay listens inside the network namespace ns and serves the
 // relay until close; base is the proxy's cache-only GOPROXY base
 // (cacheOnlyGoBase).
 func startSeedRelay(ns *os.File, base string, limit int64) (*seedRelay, error) {
+	return startSeedRelayWithFallback(ns, base, "", limit)
+}
+
+func startSeedRelayWithFallback(ns *os.File, base, fallbackBase string, limit int64) (*seedRelay, error) {
 	var lf *os.File
 	err := inDockerNetworkNamespace(ns, func() error {
 		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
@@ -138,7 +143,7 @@ func startSeedRelay(ns *os.File, base string, limit int64) (*seedRelay, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := newSeedRelay(base, limit)
+	r := newSeedRelayWithFallback(base, fallbackBase, limit)
 	r.ln = ln
 	r.srv = &http.Server{Handler: r, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	go r.srv.Serve(ln)
@@ -146,7 +151,16 @@ func startSeedRelay(ns *os.File, base string, limit int64) (*seedRelay, error) {
 }
 
 func newSeedRelay(base string, limit int64) *seedRelay {
-	return &seedRelay{base: strings.TrimSuffix(base, "/"), limit: limit, served: map[string]bool{},
+	return newSeedRelayWithFallback(base, "", limit)
+}
+
+func newSeedRelayWithFallback(base, fallbackBase string, limit int64) *seedRelay {
+	base = strings.TrimSuffix(base, "/")
+	fallbackBase = strings.TrimSuffix(fallbackBase, "/")
+	if fallbackBase == base {
+		fallbackBase = ""
+	}
+	return &seedRelay{base: base, fallbackBase: fallbackBase, limit: limit, served: map[string]bool{},
 		client: &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
@@ -249,13 +263,27 @@ func (r *seedRelay) forward(w http.ResponseWriter, ctx context.Context, rest str
 	if resp.StatusCode != http.StatusOK {
 		// A module the store does not hold is a 404 that says so; any other
 		// answer to a module request is not the cache-only mode's.
-		if module && !(resp.StatusCode == http.StatusNotFound && servesCacheOnlyGo(resp.Header)) {
+		cacheOnlyMiss := resp.StatusCode == http.StatusNotFound && servesCacheOnlyGo(resp.Header)
+		if module && !cacheOnlyMiss {
 			r.noCacheOnly.Store(true)
+		} else if module && cacheOnlyMiss && r.fallbackBase != "" {
+			if fbReq, fbErr := http.NewRequestWithContext(ctx, http.MethodGet, r.fallbackBase+"/"+rest, nil); fbErr == nil {
+				if fbResp, fbErr := r.client.Do(fbReq); fbErr == nil {
+					if fbResp.StatusCode == http.StatusOK {
+						resp.Body.Close()
+						resp = fbResp
+						goto serveOK
+					}
+					_, _ = io.Copy(io.Discard, io.LimitReader(fbResp.Body, 1<<16))
+					fbResp.Body.Close()
+				}
+			}
 		}
 		r.misses.Add(1)
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+serveOK:
 	if served != "" {
 		r.mu.Lock()
 		r.served[served] = true
@@ -307,6 +335,15 @@ func probeCacheOnly(ctx context.Context, base string) bool {
 // fetched through the proxy) would stop the seed's module graph from loading,
 // and the packages that need it are dropped by the seed's select step anyway.
 func precheckRequires(ctx context.Context, base string, requires []modRequire) ([]modRequire, error) {
+	return precheckRequiresWithFallback(ctx, base, "", requires)
+}
+
+func precheckRequiresWithFallback(ctx context.Context, base, fallbackBase string, requires []modRequire) ([]modRequire, error) {
+	base = strings.TrimSuffix(base, "/")
+	fallbackBase = strings.TrimSuffix(fallbackBase, "/")
+	if fallbackBase == base {
+		fallbackBase = ""
+	}
 	type res struct {
 		i  int
 		ok bool
@@ -315,6 +352,19 @@ func precheckRequires(ctx context.Context, base string, requires []modRequire) (
 	sem := make(chan struct{}, 8)
 	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var transport atomic.Int64
+	check := func(b, modPath string) (ok bool, transportErr bool) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, b+"/"+modPath, nil)
+		if err != nil {
+			return false, false
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return false, true
+		}
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<20))
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK, false
+	}
 	for i, r := range requires {
 		go func(i int, r modRequire) {
 			sem <- struct{}{}
@@ -325,20 +375,15 @@ func precheckRequires(ctx context.Context, base string, requires []modRequire) (
 				out <- res{i, false}
 				return
 			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/"+ep+"/@v/"+ev+".mod", nil)
-			if err != nil {
-				out <- res{i, false}
-				return
+			rel := ep + "/@v/" + ev + ".mod"
+			ok, terr := check(base, rel)
+			if !ok && !terr && fallbackBase != "" {
+				ok, _ = check(fallbackBase, rel)
 			}
-			resp, err := client.Do(req)
-			if err != nil {
+			if terr {
 				transport.Add(1)
-				out <- res{i, false}
-				return
 			}
-			io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<20))
-			resp.Body.Close()
-			out <- res{i, resp.StatusCode == http.StatusOK}
+			out <- res{i, ok}
 		}(i, r)
 	}
 	keep := make([]bool, len(requires))

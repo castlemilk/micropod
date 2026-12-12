@@ -414,7 +414,8 @@ func (m *dockerMetrics) snapshot() map[string]any {
 		// The container records' saves: durable ones (a journal commit each)
 		// and ones that need only be whole (records_sync_linux.go).
 		"record_commits": recordCommits.Load(), "record_writes": recordWrites.Load(),
-		"image_syncs": imageSyncs.Load(), "image_sync_usec_total": imageSyncUS.Load(),
+		"journal_commits_coalesced": journalCommitsCoalesced.Load(),
+		"image_syncs":               imageSyncs.Load(), "image_sync_usec_total": imageSyncUS.Load(),
 		"image_sync_fs_usec_total": imageSyncFSUS.Load()}
 	for k, v := range m.cache.snapshot() {
 		out[k] = v

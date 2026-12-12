@@ -94,6 +94,9 @@ func (s *dockerEngine) serveArchive(w http.ResponseWriter, r *http.Request, c *d
 		return err
 	}
 	defer closeView()
+	if r.Method == http.MethodPut && view.volumeName != "" {
+		defer noteVolumeWritten(view.volumeName)
+	}
 	return serveArchiveView(w, r, view, requestPath, preserveOwner)
 }
 
@@ -218,6 +221,7 @@ func archiveMountAt(mounts []dockerMount, absolute string) dockerMount {
 type dockerArchiveView struct {
 	root       *os.File
 	mount      string
+	volumeName string
 	configured []dockerMount
 	lifetime   context.Context
 	running    bool
@@ -303,6 +307,9 @@ func (s *dockerEngine) pinArchive(ctx context.Context, c *dockerContainer, absol
 	s.mu.Unlock()
 
 	view := dockerArchiveView{mount: mount.Target, configured: mounts}
+	if mount.Type == "volume" {
+		view.volumeName = mount.Source
+	}
 	switch phase {
 	case "running":
 		if live == nil {
@@ -563,12 +570,17 @@ func archiveImageParent(raw string) (string, error) {
 }
 
 func (s *dockerEngine) saveArchiveRootFS(c *dockerContainer, root dockerRootFS) error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	previous := c.RootFS
 	c.RootFS = &root
-	if err := c.save(); err != nil {
+	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+	s.mu.Unlock()
+	if err := snap.saveIn(dir); err != nil {
+		s.mu.Lock()
 		c.RootFS = previous
+		s.mu.Unlock()
 		return err
 	}
 	return nil

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -18,14 +19,18 @@ import (
 	"strings"
 	"sync"
 
+	contentapi "github.com/containerd/containerd/api/services/content/v1"
 	images "github.com/containerd/containerd/api/services/images/v1"
+	snapshots "github.com/containerd/containerd/api/services/snapshots/v1"
 	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
+	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -744,8 +749,21 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	// unavailable" for any builder image the machine had not pulled itself.
 	// The config-ID record names the image's content, so it gives no other
 	// family a tag (an image ID resolves for every family, as before).
-	if err := s.node.platformPull.pullPlatform(ctx, source, name, native, auth, nil); err != nil {
-		return registryPullError(familiar, err)
+	// Fast path: when another family (or a retention lease) already holds every
+	// content blob and committed layer snapshot locally, create/update the
+	// scoped image record directly without invoking containerd's transfer
+	// service. If every blob and snapshot also predates imageSync.DurableBefore,
+	// recovery already keeps this image across a crash, so we skip syncfs too.
+	reused, allDurable, reuseErr := s.node.tryReuseLocalFamilyImage(ctx, name, root, manifest, imageSync.DurableBefore())
+	if reuseErr != nil {
+		return reuseErr
+	}
+	if reused {
+		log.Printf("reused local image %s as %s (durable=%t)", source, name, allDurable)
+	} else {
+		if err := s.node.platformPull.pullPlatform(ctx, source, name, native, auth, nil); err != nil {
+			return registryPullError(familiar, err)
+		}
 	}
 	// CRI labels the record once the config-ID record is there.
 	if err := s.node.awaitEmulatedImage(ctx, name); err != nil {
@@ -765,12 +783,146 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 	// The unpacked files are on the disk before the pull answers
 	// (image_durability_linux.go). imageSync.Sync only flushes the OS
 	// filesystem and updates image-sync, so it must not hold the image lock
-	// across a multi-second syncfs and keep drops waiting for it.
-	if err := imageSync.Sync(); err != nil {
-		return err
+	// across a multi-second syncfs and keep drops waiting for it. When every
+	// blob and snapshot was already durable before the last sync, the newly
+	// written boltdb image record alone needs no OS-disk syncfs.
+	if !reused || !allDurable {
+		if err := imageSync.Sync(); err != nil {
+			return err
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "Downloaded " + familiar})
 	return nil
+}
+
+// tryReuseLocalFamilyImage checks whether root, manifest, config, every layer
+// blob and every committed layer snapshot already exist in containerd. When
+// they do, it writes (or updates) the family's image record directly without
+// CRI's managed label so CRI indexes it, and reports whether every blob and
+// snapshot was already committed strictly before durableBefore.
+func (n node) tryReuseLocalFamilyImage(ctx context.Context, name string, root, manifest ocispec.Descriptor, durableBefore int64) (reused, allDurable bool, err error) {
+	if n.content == nil || n.snapshots == nil || n.imageStore == nil || n.images == nil {
+		return false, false, nil
+	}
+	storeCtx := imageMetadataContext(ctx)
+	checkBlob := func(desc ocispec.Descriptor) (durable, ok bool) {
+		if desc.Digest == "" {
+			return false, false
+		}
+		info, ierr := n.content.Info(storeCtx, &contentapi.InfoRequest{Digest: desc.Digest.String()})
+		if ierr != nil || info.GetInfo() == nil {
+			return false, false
+		}
+		if desc.Size > 0 && info.GetInfo().GetSize() != desc.Size {
+			return false, false
+		}
+		created := info.GetInfo().GetCreatedAt()
+		return durableBefore > 0 && created != nil && created.AsTime().UnixNano() < durableBefore, true
+	}
+	durable, ok := checkBlob(root)
+	if !ok {
+		return false, false, nil
+	}
+	allDurable = durable
+	if manifest.Digest != root.Digest {
+		d, ok := checkBlob(manifest)
+		if !ok {
+			return false, false, nil
+		}
+		allDurable = allDurable && d
+	}
+	manifestDesc := &types.Descriptor{MediaType: manifest.MediaType, Digest: manifest.Digest.String(), Size: manifest.Size}
+	rawManifest, rerr := n.readVerifiedImageBlob(storeCtx, manifestDesc, "image manifest")
+	if rerr != nil {
+		return false, false, nil
+	}
+	var parsedManifest ocispec.Manifest
+	if json.Unmarshal(rawManifest, &parsedManifest) != nil || parsedManifest.Config.Digest == "" {
+		return false, false, nil
+	}
+	if d, ok := checkBlob(parsedManifest.Config); !ok {
+		return false, false, nil
+	} else {
+		allDurable = allDurable && d
+	}
+	for _, layer := range parsedManifest.Layers {
+		if d, ok := checkBlob(layer); !ok {
+			return false, false, nil
+		} else {
+			allDurable = allDurable && d
+		}
+	}
+	configDesc := &types.Descriptor{
+		MediaType: parsedManifest.Config.MediaType,
+		Digest:    parsedManifest.Config.Digest.String(),
+		Size:      parsedManifest.Config.Size,
+	}
+	rawConfig, rerr := n.readVerifiedImageBlob(storeCtx, configDesc, "image config")
+	if rerr != nil {
+		return false, false, nil
+	}
+	var cfg ocispec.Image
+	if json.Unmarshal(rawConfig, &cfg) != nil {
+		return false, false, nil
+	}
+	snapCtx := dockerRootFSContext(ctx)
+	for _, chain := range identity.ChainIDs(slices.Clone(cfg.RootFS.DiffIDs)) {
+		st, serr := n.snapshots.Stat(snapCtx, &snapshots.StatSnapshotRequest{
+			Snapshotter: dockerRootFSSnapshotter,
+			Key:         chain.String(),
+		})
+		if serr != nil || st.GetInfo() == nil || st.GetInfo().GetKind() != snapshots.Kind_COMMITTED {
+			return false, false, nil
+		}
+		created := st.GetInfo().GetCreatedAt()
+		allDurable = allDurable && durableBefore > 0 && created != nil && created.AsTime().UnixNano() < durableBefore
+	}
+	target := &types.Descriptor{MediaType: root.MediaType, Digest: root.Digest.String(), Size: root.Size}
+	existing, gerr := n.imageStore.Get(storeCtx, &images.GetImageRequest{Name: name})
+	if gerr == nil {
+		img := existing.GetImage()
+		t := img.GetTarget()
+		if t.GetDigest() == target.Digest && t.GetMediaType() == target.MediaType && t.GetSize() == target.Size &&
+			img.GetLabels()[criManagedImage] == "managed" {
+			if lookup, lerr := n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: name}}); lerr == nil && lookup.GetImage().GetId() != "" {
+				return true, allDurable, nil
+			}
+		}
+		// Replace target and clear labels so CRI re-indexes and writes the config-ID record.
+		if _, uerr := n.imageStore.Update(storeCtx, &images.UpdateImageRequest{
+			Image:      &images.Image{Name: name, Target: target, Labels: nil},
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"target", "labels"}},
+		}); uerr != nil {
+			if ctx.Err() != nil {
+				return false, false, ctx.Err()
+			}
+			return false, false, nil
+		}
+		return true, allDurable, nil
+	}
+	if status.Code(gerr) != codes.NotFound {
+		if ctx.Err() != nil {
+			return false, false, ctx.Err()
+		}
+		return false, false, nil
+	}
+	if _, cerr := n.imageStore.Create(storeCtx, &images.CreateImageRequest{
+		Image: &images.Image{Name: name, Target: target},
+	}); cerr != nil {
+		if status.Code(cerr) == codes.AlreadyExists {
+			if _, uerr := n.imageStore.Update(storeCtx, &images.UpdateImageRequest{
+				Image:      &images.Image{Name: name, Target: target, Labels: nil},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"target", "labels"}},
+			}); uerr == nil {
+				return true, allDurable, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return false, false, ctx.Err()
+		}
+		return false, false, nil
+	}
+	return true, allDurable, nil
 }
 
 // storedFirst is fetch that reads a blob from the content store when it is

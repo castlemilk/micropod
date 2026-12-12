@@ -247,6 +247,7 @@ func (s *dockerEngine) classicBuild(w http.ResponseWriter, r *http.Request) erro
 		out.fail(status.Convert(err).Message())
 		return nil
 	}
+	s.imageLock.noteChange()
 	out.finish(res.GetExporterResponse(), plan.tags)
 	return nil
 }

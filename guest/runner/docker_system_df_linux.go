@@ -23,6 +23,7 @@ import (
 	"github.com/containerd/platforms"
 	control "github.com/moby/buildkit/api/services/control"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -138,6 +139,7 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 
 	var (
 		wg          sync.WaitGroup
+		imgDone     chan struct{}
 		imgErr      error
 		buildErr    error
 		imagesOut   []dockerDiskUsageImage
@@ -147,7 +149,9 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 		buildOut    []dockerBuildCacheRecord
 	)
 	if want["image"] || want["container"] {
+		imgDone = make(chan struct{})
 		wg.Go(func() {
+			defer close(imgDone)
 			imgs, total, err := s.imageDiskUsage(ctx, viewer, layers)
 			if err != nil {
 				imgErr = err
@@ -164,9 +168,11 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 					layersTotal += s.node.retainedLayersSize(ctx, layers)
 				}
 			}
-			if want["container"] {
-				ctrsOut = s.containerDiskUsage(ctx, viewer, layers)
-			}
+		})
+	}
+	if want["container"] {
+		wg.Go(func() {
+			ctrsOut = s.containerDiskUsage(ctx, viewer, layers, imgDone)
 		})
 	}
 	if want["volume"] {
@@ -650,6 +656,7 @@ func sizeImages(ctx context.Context, images []diskImage, layers *layerUsage) (in
 		}
 		total += max(size, 0)
 	}
+	layers.mu.Lock()
 	for i := range images {
 		image := &images[i]
 		var size, shared, unpacked int64
@@ -670,6 +677,7 @@ func sizeImages(ctx context.Context, images []diskImage, layers *layerUsage) (in
 		image.row.Size, image.row.SharedSize = size, shared
 		layers.unpacked[image.row.ID] = unpacked
 	}
+	layers.mu.Unlock()
 	return total, nil
 }
 
@@ -685,11 +693,43 @@ func distinct(values []string) []string {
 	return out
 }
 
+// containerWritableLayerSize measures an active container writable layer.
+// On real containerd overlayfs, containerd's Usage RPC walks the upperdir
+// single-threaded via filepath.Walk; resolving upperdir via Mounts and walking
+// it with our parallel unsorted treeDiskBytesWorkers is an order of magnitude
+// faster on large container upperdirs, falling back cleanly to layers.snapshot
+// whenever Mounts is unavailable or does not expose an overlay upperdir.
+func (s *dockerEngine) containerWritableLayerSize(ctx context.Context, layers *layerUsage, key string, dirWorkers int) int64 {
+	if key == "" {
+		return 0
+	}
+	if client, ok := s.node.snapshots.(archiveSnapshotMountClient); ok {
+		res, err := client.Mounts(dockerRootFSContext(ctx), &snapshotsMountsRequest{Snapshotter: dockerRootFSSnapshotter, Key: key})
+		if err == nil {
+			for _, m := range res.GetMounts() {
+				for _, opt := range m.GetOptions() {
+					if upper, found := strings.CutPrefix(opt, "upperdir="); found && upper != "" {
+						if st, serr := os.Stat(upper); serr == nil && st.IsDir() {
+							return treeDiskBytesWorkers(upper, dirWorkers)
+						}
+					}
+				}
+			}
+		} else if status.Code(err) == codes.NotFound {
+			return 0
+		}
+	}
+	n, _ := layers.snapshot(ctx, key)
+	return n
+}
+
 // containerDiskUsage lists the containers viewer sees with their writable
 // layer: the retained rootfs snapshot of a container that keeps one, else
 // the runtime's own snapshot while it runs (an --rm or read-only container),
-// else nothing.
-func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, layers *layerUsage) []dockerDiskUsageContainer {
+// else nothing. When imgDone is non-nil, writable layer sizing runs in
+// parallel with imageDiskUsage and waits on imgDone before reading
+// layers.unpacked.
+func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, layers *layerUsage, imgDone <-chan struct{}) []dockerDiskUsageContainer {
 	type pending struct {
 		row          dockerDiskUsageContainer
 		layer, image string
@@ -704,23 +744,39 @@ func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, la
 		rows = append(rows, pending{row: dockerDiskUsageContainer{dockerContainerListRow: row}, image: c.ImageID, layer: c.writableLayer()})
 	}
 	s.mu.Unlock()
-	if len(rows) > 1 {
-		keys := make([]string, 0, len(rows))
-		for _, p := range rows {
-			if p.layer != "" {
-				keys = append(keys, p.layer)
+	rwSizes := make([]int64, len(rows))
+	if len(rows) == 1 {
+		rwSizes[0] = s.containerWritableLayerSize(ctx, layers, rows[0].layer, dfConcurrency)
+	} else if len(rows) > 1 {
+		workers := min(len(rows), 4)
+		dirWorkers := max(dfConcurrency/workers, 2)
+		jobs := make(chan int, len(rows))
+		for i := range rows {
+			if rows[i].layer != "" {
+				jobs <- i
 			}
 		}
-		// Best-effort parallel prefetch: a layer that vanished returns 0 below.
-		_ = layers.prefetchSnapshots(ctx, keys)
+		close(jobs)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for i := range jobs {
+					rwSizes[i] = s.containerWritableLayerSize(ctx, layers, rows[i].layer, dirWorkers)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	if imgDone != nil {
+		<-imgDone
 	}
 	out := make([]dockerDiskUsageContainer, 0, len(rows))
-	for _, p := range rows {
-		if p.layer != "" {
-			// A layer that went away since the listing measures 0.
-			p.row.SizeRw, _ = layers.snapshot(ctx, p.layer)
-		}
-		p.row.SizeRootFs = p.row.SizeRw + layers.unpacked[p.image]
+	for i, p := range rows {
+		p.row.SizeRw = rwSizes[i]
+		layers.mu.Lock()
+		unpacked := layers.unpacked[p.image]
+		layers.mu.Unlock()
+		p.row.SizeRootFs = p.row.SizeRw + unpacked
 		out = append(out, p.row)
 	}
 	slices.SortFunc(out, func(a, b dockerDiskUsageContainer) int {
@@ -773,7 +829,7 @@ func (s *dockerEngine) containerListSizes(ctx context.Context, rows []dockerCont
 	}
 	for i := range rows {
 		if k := layer[rows[i].ID]; k != "" {
-			rows[i].SizeRw, _ = layers.snapshot(ctx, k)
+			rows[i].SizeRw = s.containerWritableLayerSize(ctx, layers, k, dfConcurrency)
 		}
 		rows[i].SizeRootFs = rows[i].SizeRw + unpacked[rows[i].ImageID]
 	}
@@ -781,35 +837,84 @@ func (s *dockerEngine) containerListSizes(ctx context.Context, rows []dockerCont
 
 // volumeDiskUsage lists the volumes viewer sees with the disk their files
 // take and how many of the containers viewer sees use each, counted as a
-// removal finds a volume in use (volumeRefsLocked).
+// removal finds a volume in use (volumeRefsLocked). Metadata reads run off
+// s.mu via volCache, and idle (RefCount == 0) non-shared-cache volumes reuse
+// their cached tree size until mutated or expired.
 func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 	entries, _ := os.ReadDir(filepath.Join(volumeStore, "volumes"))
-	s.mu.Lock()
-	var rows []dockerDiskUsageVolume
-	refs := s.volumeRefsLocked(viewer)
+	candidates := make([]volumeInfo, 0, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		v, err := inspectVolume(e.Name())
-		if err != nil || !s.seesVolumeLocked(viewer, v) {
+		v, err := inspectVolumeDirEntry(e.Name())
+		if err != nil {
 			continue
 		}
-		rows = append(rows, dockerDiskUsageVolume{volumeInfo: v, UsageData: dockerVolumeUsage{RefCount: int64(refs[v.Name])}})
+		candidates = append(candidates, v)
+	}
+	type volWork struct {
+		row      dockerDiskUsageVolume
+		idle     bool
+		modGen   uint64
+		statOK   bool
+		rootStat unix.Stat_t
+	}
+	s.mu.Lock()
+	refs := s.volumeRefsLocked(viewer)
+	allRefs := refs
+	if viewer != "" {
+		allRefs = s.volumeRefsLocked("")
+	}
+	work := make([]volWork, 0, len(candidates))
+	for _, v := range candidates {
+		if !s.seesVolumeLocked(viewer, v) {
+			continue
+		}
+		_, shared := sharedCachePath(v.Name)
+		work = append(work, volWork{
+			row:  dockerDiskUsageVolume{volumeInfo: v, UsageData: dockerVolumeUsage{RefCount: int64(refs[v.Name])}},
+			idle: allRefs[v.Name] == 0 && !shared,
+		})
 	}
 	s.mu.Unlock()
-	out := make([]dockerDiskUsageVolume, len(rows))
-	if len(rows) <= 1 {
-		for i, row := range rows {
-			row.UsageData.Size = treeDiskBytes(row.Mountpoint)
-			out[i] = row
+	now := time.Now()
+	out := make([]dockerDiskUsageVolume, len(work))
+	var uncached []int
+	for i := range work {
+		w := &work[i]
+		if w.idle {
+			w.modGen = volumeModGen(w.row.Name)
+			if unix.Lstat(w.row.Mountpoint, &w.rootStat) == nil {
+				w.statOK = true
+				if cached, ok := lookupCachedVolumeUsage(w.row.Name, w.modGen, w.rootStat, now); ok {
+					w.row.UsageData.Size = cached
+					out[i] = w.row
+					continue
+				}
+			}
+		}
+		uncached = append(uncached, i)
+	}
+	measure := func(i, dirWorkers int) {
+		w := work[i]
+		size := treeDiskBytesWorkers(w.row.Mountpoint, dirWorkers)
+		w.row.UsageData.Size = size
+		out[i] = w.row
+		if w.idle && w.statOK {
+			storeCachedVolumeUsage(w.row.Name, w.modGen, w.rootStat, size, now)
+		}
+	}
+	if len(uncached) <= 1 {
+		for _, i := range uncached {
+			measure(i, dfConcurrency)
 		}
 		return out
 	}
-	volWorkers := min(len(rows), 4)
+	volWorkers := min(len(uncached), 4)
 	dirWorkers := max(dfConcurrency/volWorkers, 2)
-	jobs := make(chan int, len(rows))
-	for i := range rows {
+	jobs := make(chan int, len(uncached))
+	for _, i := range uncached {
 		jobs <- i
 	}
 	close(jobs)
@@ -817,9 +922,7 @@ func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 	for range volWorkers {
 		wg.Go(func() {
 			for i := range jobs {
-				row := rows[i]
-				row.UsageData.Size = treeDiskBytesWorkers(row.Mountpoint, dirWorkers)
-				out[i] = row
+				measure(i, dirWorkers)
 			}
 		})
 	}

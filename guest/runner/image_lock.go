@@ -156,6 +156,7 @@ type imageLock struct {
 
 func (l *imageLock) generation() uint64     { return l.gen.Load() }
 func (l *imageLock) dropGeneration() uint64 { return l.dropGen.Load() }
+func (l *imageLock) noteChange()            { l.gen.Add(1) }
 
 // imageLockKindStats counts one kind's acquisitions.
 type imageLockKindStats struct {

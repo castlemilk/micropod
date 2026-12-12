@@ -61,24 +61,105 @@ func rule(ctx context.Context, table, chain string, add bool, args ...string) er
 	return nil
 }
 
-// Isolation and masquerading belong to the network. Joining a service needs no
-// firewall subprocess and no per-container NAT rule.
-func (n *workerNetwork) firewall(ctx context.Context, add bool) error {
+type firewallRule struct {
+	table string
+	chain string
+	args  []string
+}
+
+var runIPTablesRestore = func(ctx context.Context, script string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "iptables-restore", "-w", "5", "--noflush")
+	cmd.Stdin = strings.NewReader(script)
+	return cmd.CombinedOutput()
+}
+
+var runIPTablesRule = rule
+
+func (n *workerNetwork) firewallRules() []firewallRule {
 	link := n.gatewayLink()
 	drop := "DROP"
 	if kernelPublishedPorts() {
 		drop = "MP-PUB-GATE"
 	}
-	if err := rule(ctx, "filter", "FORWARD", add, "!", "-i", link, "-o", link, "-m", "conntrack", "--ctstate", "NEW,INVALID", "-j", drop); err != nil {
-		return err
+	rules := []firewallRule{
+		{table: "filter", chain: "FORWARD", args: []string{"!", "-i", link, "-o", link, "-m", "conntrack", "--ctstate", "NEW,INVALID", "-j", drop}},
 	}
 	if n.Internal {
-		return rule(ctx, "filter", "FORWARD", add, "-i", link, "!", "-o", link, "-j", drop)
+		return append(rules, firewallRule{table: "filter", chain: "FORWARD", args: []string{"-i", link, "!", "-o", link, "-j", drop}})
 	}
-	if err := rule(ctx, "filter", "FORWARD", add, "-i", link, "-o", "mpci0", "-j", "DROP"); err != nil {
-		return err
+	return append(rules,
+		firewallRule{table: "filter", chain: "FORWARD", args: []string{"-i", link, "-o", "mpci0", "-j", "DROP"}},
+		firewallRule{table: "nat", chain: "POSTROUTING", args: []string{"-s", n.Subnet.String(), "-o", workerUplink(), "-j", "MASQUERADE"}},
+	)
+}
+
+func formatIPTablesRestore(rules []firewallRule, add bool) (string, bool) {
+	op := "-D"
+	if add {
+		op = "-I"
 	}
-	return rule(ctx, "nat", "POSTROUTING", add, "-s", n.Subnet.String(), "-o", workerUplink(), "-j", "MASQUERADE")
+	var tables []string
+	byTable := map[string][]firewallRule{}
+	for _, r := range rules {
+		if r.table == "" || r.chain == "" || strings.ContainsAny(r.table+r.chain, " \t\r\n'\"\\") {
+			return "", false
+		}
+		for _, a := range r.args {
+			if a == "" || strings.ContainsAny(a, " \t\r\n'\"\\") {
+				return "", false
+			}
+		}
+		if _, seen := byTable[r.table]; !seen {
+			tables = append(tables, r.table)
+		}
+		byTable[r.table] = append(byTable[r.table], r)
+	}
+	var b strings.Builder
+	for _, table := range tables {
+		b.WriteString("*")
+		b.WriteString(table)
+		b.WriteByte('\n')
+		for _, r := range byTable[table] {
+			b.WriteString(op)
+			b.WriteByte(' ')
+			b.WriteString(r.chain)
+			for _, a := range r.args {
+				b.WriteByte(' ')
+				b.WriteString(a)
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteString("COMMIT\n")
+	}
+	return b.String(), b.Len() > 0
+}
+
+// Isolation and masquerading belong to the network. Joining a service needs no
+// firewall subprocess and no per-container NAT rule.
+func (n *workerNetwork) firewall(ctx context.Context, add bool) error {
+	return n.firewallBatch(ctx, add, !add)
+}
+
+// firewallBatch installs or removes the network's rules. When batch is true
+// (always for teardown, and for brand-new networks whose link was just
+// created), all rules across filter and nat are applied in a single
+// iptables-restore --noflush invocation, falling back cleanly to individual
+// iptables calls on error (e.g. partial teardown or recovery).
+func (n *workerNetwork) firewallBatch(ctx context.Context, add, batch bool) error {
+	rules := n.firewallRules()
+	if batch {
+		if script, ok := formatIPTablesRestore(rules, add); ok {
+			if _, err := runIPTablesRestore(ctx, script); err == nil {
+				return nil
+			}
+		}
+	}
+	for _, r := range rules {
+		if err := runIPTablesRule(ctx, r.table, r.chain, add, r.args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (n *workerNetwork) endpoint(attrs netlink.LinkAttrs) netlink.Link {
@@ -109,39 +190,41 @@ func workerLinkAlias(l netlink.Link) (string, error) {
 
 // On service recovery reuse only interfaces tagged with this durable network ID.
 // An empty bridge is a private lower device on kernels built without CONFIG_DUMMY.
-func (n *workerNetwork) ensureLink(request netlink.Link) (netlink.Link, error) {
+func (n *workerNetwork) ensureLink(request netlink.Link) (netlink.Link, bool, error) {
+	created := false
 	l, err := netlink.LinkByName(request.Attrs().Name)
 	if err == nil {
 		if !n.ownsLink(l) || l.Type() != request.Type() {
-			return nil, errors.New("network link name is already in use")
+			return nil, false, errors.New("network link name is already in use")
 		}
 	} else {
 		if !errors.As(err, new(netlink.LinkNotFoundError)) {
-			return nil, err
+			return nil, false, err
 		}
 		request.Attrs().Alias = n.ID
 		if err = netlink.LinkAdd(request); err != nil {
-			return nil, fmt.Errorf("create %s link: %w", request.Type(), err)
+			return nil, false, fmt.Errorf("create %s link: %w", request.Type(), err)
 		}
 		l = request
+		created = true
 		if e := netlink.LinkSetAlias(request, n.ID); e != nil {
 			_ = netlink.LinkDel(request)
-			return nil, fmt.Errorf("set network ownership: %w", e)
+			return nil, false, fmt.Errorf("set network ownership: %w", e)
 		}
 		actual, e := netlink.LinkByName(request.Attrs().Name)
 		if e != nil || !n.ownsLink(actual) {
 			_ = netlink.LinkDel(request)
 			if e != nil {
-				return nil, e
+				return nil, false, e
 			}
-			return nil, errors.New("kernel did not retain the network ownership tag")
+			return nil, false, errors.New("kernel did not retain the network ownership tag")
 		}
 	}
-	return l, netlink.LinkSetUp(l)
+	return l, created, netlink.LinkSetUp(l)
 }
 
 func (n *workerNetwork) setup(ctx context.Context) error {
-	link, err := n.ensureLink(&netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: n.linkName(), MTU: n.MTU}})
+	link, fresh, err := n.ensureLink(&netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: n.linkName(), MTU: n.MTU}})
 	if err != nil {
 		return err
 	}
@@ -152,10 +235,12 @@ func (n *workerNetwork) setup(ctx context.Context) error {
 		}
 	}()
 	if n.Driver != "bridge" {
-		link, err = n.ensureLink(n.endpoint(netlink.LinkAttrs{Name: n.gatewayLink(), ParentIndex: link.Attrs().Index, MTU: n.MTU}))
+		var gwFresh bool
+		link, gwFresh, err = n.ensureLink(n.endpoint(netlink.LinkAttrs{Name: n.gatewayLink(), ParentIndex: link.Attrs().Index, MTU: n.MTU}))
 		if err != nil {
 			return err
 		}
+		fresh = fresh && gwFresh
 	}
 	address, err := netlink.ParseAddr(fmt.Sprintf("%s/%d", n.gateway(), n.Subnet.Bits()))
 	if err != nil {
@@ -164,7 +249,7 @@ func (n *workerNetwork) setup(ctx context.Context) error {
 	if err = netlink.AddrReplace(link, address); err != nil {
 		return err
 	}
-	if err = n.firewall(ctx, true); err != nil {
+	if err = n.firewallBatch(ctx, true, fresh); err != nil {
 		return err
 	}
 	ok = true
