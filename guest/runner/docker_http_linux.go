@@ -739,13 +739,29 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 	case path == "json" && r.Method == "GET":
 		return s.listDockerImages(w, r, imgMap)
 	case strings.HasSuffix(path, "/json") && r.Method == "GET":
-		release, err := s.useImages(r.Context(), "inspect "+strings.TrimSuffix(path, "/json"))
+		rawRef := strings.TrimSuffix(path, "/json")
+		release, err := s.useImages(r.Context(), "inspect "+rawRef)
 		if err != nil {
 			return err
 		}
 		defer release()
-		ref, sc, err := s.resolveImageRef(r.Context(), strings.TrimSuffix(path, "/json"))
+		scHint := s.imageScopeOf(r.Context())
+		// Family-scoped hex ID lookups depend on which containers currently hold
+		// an image (familyHeldImages), so skip negative caching for those.
+		cacheMiss := !scHint.family() || !possibleImageID.MatchString(rawRef)
+		missKey := imageMissKey{scopeKey: scHint.key, viewer: viewerOf(r.Context()), own: scHint.own, raw: rawRef}
+		genBefore := s.imageLock.generation()
+		if cacheMiss {
+			if msg, ok := s.imageMisses.get(genBefore, missKey, time.Now()); ok {
+				return fail(http.StatusNotFound, msg)
+			}
+		}
+		ref, sc, err := s.resolveImageRef(r.Context(), rawRef)
 		if err != nil {
+			var api apiError
+			if cacheMiss && errors.As(err, &api) && api.code == http.StatusNotFound && s.imageLock.generation() == genBefore {
+				s.imageMisses.put(genBefore, missKey, api.message, time.Now())
+			}
 			return err
 		}
 		i, err := s.node.dockerImageStatus(r.Context(), ref, true)
@@ -753,6 +769,9 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 			return err
 		}
 		if i.Image == nil {
+			if cacheMiss && s.imageLock.generation() == genBefore {
+				s.imageMisses.put(genBefore, missKey, "No such image", time.Now())
+			}
 			return fail(404, "No such image")
 		}
 		digests, err := s.node.inspectDockerRepoDigests(r.Context(), i.Image)
@@ -889,4 +908,60 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 	default:
 		return fail(501, "unsupported image operation")
 	}
+}
+
+const (
+	imageMissCacheTTL = 2 * time.Second
+	maxImageMissCache = 512
+)
+
+type imageMissKey struct {
+	scopeKey string
+	viewer   string
+	own      bool
+	raw      string
+}
+
+type imageMissEntry struct {
+	msg string
+	at  time.Time
+}
+
+// imageMissCache memoizes short-lived GET /images/{id}/json 404 misses (such as
+// `docker inspect <container-or-network>` probing /images before /networks and
+// /volumes), invalidated immediately whenever imageLock.generation() advances.
+type imageMissCache struct {
+	mu      sync.Mutex
+	gen     uint64
+	entries map[imageMissKey]imageMissEntry
+}
+
+func (c *imageMissCache) get(gen uint64, key imageMissKey, now time.Time) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen || c.entries == nil {
+		return "", false
+	}
+	e, ok := c.entries[key]
+	if !ok {
+		return "", false
+	}
+	if now.Sub(e.at) >= imageMissCacheTTL {
+		delete(c.entries, key)
+		return "", false
+	}
+	return e.msg, true
+}
+
+func (c *imageMissCache) put(gen uint64, key imageMissKey, msg string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen || c.entries == nil {
+		c.gen = gen
+		c.entries = map[imageMissKey]imageMissEntry{}
+	}
+	if len(c.entries) >= maxImageMissCache {
+		clear(c.entries)
+	}
+	c.entries[key] = imageMissEntry{msg: msg, at: now}
 }

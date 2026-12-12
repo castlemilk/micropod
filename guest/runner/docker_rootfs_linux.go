@@ -164,12 +164,17 @@ func (s *dockerEngine) bindDockerRootFS(ctx context.Context, c *dockerContainer,
 		return nil, errors.New("image parent changed for the recorded writable rootfs")
 	}
 	savePrepare := func(pending dockerRootFS) error {
+		c.saveMu.Lock()
+		defer c.saveMu.Unlock()
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		previous := c.RootFS
 		c.RootFS = &pending
-		if err := c.save(); err != nil {
+		snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+		s.mu.Unlock()
+		if err := snap.saveIn(dir); err != nil {
+			s.mu.Lock()
 			c.RootFS = previous
+			s.mu.Unlock()
 			return err
 		}
 		return nil
@@ -181,14 +186,21 @@ func (s *dockerEngine) bindDockerRootFS(ctx context.Context, c *dockerContainer,
 	// Save the ready layer and the cleanup plan in one durable write before
 	// containerd can attach the layer to a task or remove it during cleanup.
 	// It also puts the start's intent (Phase) on the disk before the task runs.
+	c.saveMu.Lock()
 	s.mu.Lock()
-	previousRoot := c.RootFS
+	previousRoot, previousBinding := c.RootFS, c.RootFSBinding
 	c.RootFS = &dockerRootFS{Parent: root.Parent, Ready: true}
-	err = saveRootFSBinding(c, binding, true)
-	if err != nil {
-		c.RootFS = previousRoot
-	}
+	c.RootFSBinding = binding
+	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
 	s.mu.Unlock()
+	err = snap.saveIn(dir)
+	if err != nil {
+		s.mu.Lock()
+		c.RootFS = previousRoot
+		c.RootFSBinding = previousBinding
+		s.mu.Unlock()
+	}
+	c.saveMu.Unlock()
 	if err != nil {
 		// Nothing has asked containerd to attach the layer: the CRI container
 		// still names its own scratch snapshot, so the run's ordinary cleanup
@@ -208,9 +220,19 @@ func (s *dockerEngine) bindDockerRootFS(ctx context.Context, c *dockerContainer,
 	// running one, which permits the cleanup by itself (checkCleanupBoot).
 	acknowledged := *binding
 	acknowledged.AttachAcknowledged = true
+	c.saveMu.Lock()
 	s.mu.Lock()
-	err = saveRootFSBinding(c, &acknowledged, false)
+	prevAck := c.RootFSBinding
+	c.RootFSBinding = &acknowledged
+	ackSnap, ackDir := c.dockerRecord.cloneForSave(), c.dir()
 	s.mu.Unlock()
+	_, err = writeRecord(ackSnap, ackDir, false)
+	if err != nil {
+		s.mu.Lock()
+		c.RootFSBinding = prevAck
+		s.mu.Unlock()
+	}
+	c.saveMu.Unlock()
 	if err != nil {
 		return binding, fmt.Errorf("record writable rootfs attachment acknowledgement: %w", err)
 	}

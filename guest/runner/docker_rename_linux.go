@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -36,11 +37,31 @@ func (s *dockerEngine) renameContainer(w http.ResponseWriter, r *http.Request, c
 	}
 	viewer := viewerOf(r.Context())
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if c.removed || c.Phase == "removing" {
+		s.mu.Unlock()
+		return fail(http.StatusConflict, "cannot rename container "+c.ID[:min(12, len(c.ID))]+": it is being removed")
+	}
+	s.mu.Unlock()
+	release, err := s.lockContainerLifecycle(r.Context(), c)
+	if err != nil {
+		var api apiError
+		if errors.As(err, &api) && api.code == http.StatusNotFound {
+			return fail(http.StatusConflict, "cannot rename container "+c.ID[:min(12, len(c.ID))]+": it is being removed")
+		}
+		return err
+	}
+	if release != nil {
+		defer release()
+	}
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	s.mu.Lock()
+	if c.removed || c.Phase == "removing" {
+		s.mu.Unlock()
 		return fail(http.StatusConflict, "cannot rename container "+c.ID[:min(12, len(c.ID))]+": it is being removed")
 	}
 	if c.Name == name {
+		s.mu.Unlock()
 		return fail(http.StatusBadRequest, "Renaming a container with the same name as its current name")
 	}
 	for _, other := range s.containers {
@@ -51,30 +72,38 @@ func (s *dockerEngine) renameContainer(w http.ResponseWriter, r *http.Request, c
 			continue
 		}
 		if !seesContainer(viewer, other) {
+			s.mu.Unlock()
 			return fail(http.StatusConflict, fmt.Sprintf("Error when allocating new name: Conflict. The container name %q is already in use by another job's container. %s", "/"+name, ownNamesAdvice))
 		}
-		return fail(http.StatusConflict, fmt.Sprintf("Error when allocating new name: Conflict. The container name %q is already in use by container %q. You have to remove (or rename) that container to be able to reuse that name.", "/"+name, other.ID))
+		otherID := other.ID
+		s.mu.Unlock()
+		return fail(http.StatusConflict, fmt.Sprintf("Error when allocating new name: Conflict. The container name %q is already in use by container %q. You have to remove (or rename) that container to be able to reuse that name.", "/"+name, otherID))
 	}
 	old := c.Name
+	// Reserve the new name under s.mu, persist off s.mu while c.saveMu keeps
+	// the container's record and bridge state stable, then publish DNS names
+	// and the rename event once durable.
+	c.Name = name
+	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+	s.mu.Unlock()
+	err = snap.saveIn(dir)
+	s.mu.Lock()
+	if err != nil {
+		c.Name = old
+		s.mu.Unlock()
+		return fmt.Errorf("rename container: %w", err)
+	}
 	// The names a running container answers to on its networks follow it:
 	// they are published at its start and withdrawn at its exit (or when its
 	// bridge retires first) under c.Name, so they move with the record.
-	live := c.Phase == "running" && (c.bridge == nil || !c.bridge.retiring)
-	if live {
-		s.publishDockerBridgeNames(c, false)
-	}
-	c.Name = name
-	err := c.save()
-	if err != nil {
+	if c.Phase == "running" && (c.bridge == nil || !c.bridge.retiring) {
 		c.Name = old
-	}
-	if live {
+		s.publishDockerBridgeNames(c, false)
+		c.Name = name
 		s.publishDockerBridgeNames(c, true)
 	}
-	if err != nil {
-		return fmt.Errorf("rename container: %w", err)
-	}
 	s.containerEvent(c, "rename", map[string]string{"oldName": "/" + old})
+	s.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -150,6 +151,7 @@ type dockerContainer struct {
 	dockerRecord
 	changed            chan struct{}
 	lifecycle          chan struct{}
+	saveMu             sync.Mutex
 	bridgeOps          sync.Mutex
 	bridge             *dockerRunningBridge
 	archive            *dockerLiveArchive
@@ -270,6 +272,9 @@ type dockerEngine struct {
 	// imageConfigs remembers each listed image's config creation time and
 	// layer chain (docker_image_list_linux.go).
 	imageConfigs dockerImageConfigCache
+	// imageMisses memoizes short-lived GET /images/{id}/json 404 misses,
+	// invalidated immediately whenever imageLock.generation() advances.
+	imageMisses imageMissCache
 	// layerSizes caches immutable unpacked image layer snapshot sizes (sha256:...)
 	// across GET /containers/json?size=1 and GET /system/df calls; invalidated
 	// whenever imageLock completes a drop.
@@ -483,6 +488,66 @@ func (c *dockerContainer) saveVisible() error {
 	return err
 }
 
+// cloneForSave returns a copy of r whose mutable pointer, slice, and map
+// fields are detached from live in-memory state so json.Marshal and disk I/O
+// can run without holding s.mu.
+func (r dockerRecord) cloneForSave() dockerRecord {
+	if len(r.SecondaryNetworks) > 0 {
+		r.SecondaryNetworks = slices.Clone(r.SecondaryNetworks)
+		for i := range r.SecondaryNetworks {
+			r.SecondaryNetworks[i].Aliases = slices.Clone(r.SecondaryNetworks[i].Aliases)
+		}
+	}
+	if r.BridgeGeneration != nil {
+		b := *r.BridgeGeneration
+		r.BridgeGeneration = &b
+	}
+	if r.Health != nil {
+		h := r.Health.snapshot()
+		r.Health = &h
+	}
+	if r.Config.HostConfig.PidsLimit != nil {
+		p := *r.Config.HostConfig.PidsLimit
+		r.Config.HostConfig.PidsLimit = &p
+	}
+	if r.RootFS != nil {
+		root := *r.RootFS
+		r.RootFS = &root
+	}
+	if r.RootFSBinding != nil {
+		b := *r.RootFSBinding
+		r.RootFSBinding = &b
+	}
+	if r.Cache != nil {
+		p := *r.Cache
+		p.Stores = slices.Clone(p.Stores)
+		r.Cache = &p
+	}
+	if r.CacheSkipped != nil {
+		r.CacheSkipped = maps.Clone(r.CacheSkipped)
+	}
+	if r.CacheAccess != nil {
+		r.CacheAccess = maps.Clone(r.CacheAccess)
+	}
+	if r.CacheGoView != nil {
+		v := *r.CacheGoView
+		v.Lowers = slices.Clone(v.Lowers)
+		r.CacheGoView = &v
+	}
+	if r.CacheProxy != nil {
+		r.CacheProxy = maps.Clone(r.CacheProxy)
+	}
+	return r
+}
+
+func (r dockerRecord) saveStartIntentIn(directory string) error {
+	if r.usesPreparedRootFS() {
+		_, err := writeRecord(r, directory, false)
+		return err
+	}
+	return r.saveIn(directory)
+}
+
 // saveStartIntent saves a start's record (Phase starting). The intent must be
 // durable before the process can run, so that recovery never reports an
 // earlier exit for an interrupted run. A retained rootfs puts it on the disk
@@ -491,10 +556,7 @@ func (c *dockerContainer) saveVisible() error {
 // crash loses a start nobody was told about. Any other container saves it as
 // save does (an AutoRemove one is never durable: recovery removes it).
 func (c *dockerContainer) saveStartIntent() error {
-	if c.usesPreparedRootFS() {
-		return c.saveVisible()
-	}
-	return c.save()
+	return c.dockerRecord.saveStartIntentIn(c.dir())
 }
 
 func (r dockerRecord) saveIn(directory string) error {
@@ -548,15 +610,6 @@ func (r dockerRecord) writeIn(directory string, durable bool) (bool, error) {
 // syncRecordDir is syncDir for the records' directories; a variable only so
 // tests can see when a record becomes durable.
 var syncRecordDir = syncDir
-
-func syncDir(path string) error {
-	d, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
-}
 
 func (s *dockerEngine) recover(ctx context.Context) error {
 	lease, err := engineRecoveryLease()
@@ -1306,10 +1359,14 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 			diskErr = c.save()
 		}
 		if diskErr == nil && !c.Config.HostConfig.AutoRemove {
-			diskErr = syncDir(filepath.Dir(c.dir()))
+			if !syncedByEarlierCommit(c.dir(), filepath.Dir(c.dir())) {
+				diskErr = syncDir(filepath.Dir(c.dir()))
+			}
 		}
 		if diskErr == nil && needVolumeSync {
-			diskErr = syncVolumeNames()
+			if c.Config.HostConfig.AutoRemove || !syncedByEarlierCommit(c.dir(), filepath.Join(volumeStore, "volume-meta")) || !syncedByEarlierCommit(c.dir(), filepath.Join(volumeStore, "volumes")) {
+				diskErr = syncVolumeNames()
+			}
 		}
 		if diskErr != nil {
 			os.RemoveAll(c.dir())
@@ -1919,12 +1976,23 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 				return s.bindDockerRootFS(ctx, c, pod, id)
 			}
 			hooks.clearRootFS = func() error {
-				s.mu.Lock()
-				defer s.mu.Unlock()
 				// The exit's save below makes this durable. A crash before it
 				// leaves the attachment recorded, and recovery repeats the
 				// cleanup, which finds nothing left to do.
-				return saveRootFSBinding(c, nil, false)
+				c.saveMu.Lock()
+				defer c.saveMu.Unlock()
+				s.mu.Lock()
+				previous := c.RootFSBinding
+				c.RootFSBinding = nil
+				snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+				s.mu.Unlock()
+				if _, err := writeRecord(snap, dir, false); err != nil {
+					s.mu.Lock()
+					c.RootFSBinding = previous
+					s.mu.Unlock()
+					return err
+				}
+				return nil
 			}
 		}
 		res, runErr := s.node.runProcess(ctx, j, "crun", hooks)
@@ -1956,6 +2024,18 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		if goView != nil {
 			s.recordGoViewExit(c, goView)
 		}
+		// An admitted explicit kill publishes only after its CRI acknowledgement.
+		// Wait for that acknowledgement before taking c.saveMu.
+		s.mu.Lock()
+		for c.killEventDone != nil {
+			done := c.killEventDone
+			s.mu.Unlock()
+			<-done
+			s.mu.Lock()
+		}
+		s.mu.Unlock()
+
+		c.saveMu.Lock()
 		s.mu.Lock()
 		if goView != nil {
 			c.CacheGoView = goView
@@ -1963,8 +2043,6 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		if c.binds == held {
 			c.binds = nil // its files close as this goroutine returns
 		}
-		// An admitted explicit kill publishes only after its CRI acknowledgement.
-		// Let that acknowledgement precede exit and automatic removal events.
 		for c.killEventDone != nil {
 			done := c.killEventDone
 			s.mu.Unlock()
@@ -1984,7 +2062,44 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		if logPersisted {
 			c.LogOffset = logOffset
 		}
-		if launched {
+		noteVolumesWritten(c.volumeRefs())
+		// Persist the exited record off s.mu while c stays busy() in memory so
+		// removeContainer cannot retire c.dir() mid-save and wait() never
+		// wakes before the exit record is durable.
+		var saveErr error
+		if !c.removedAtExit() {
+			stopping := s.machineStopping
+			tmp := &dockerContainer{dockerRecord: c.dockerRecord.cloneForSave(), manualStop: c.manualStop}
+			if launched {
+				s.recordExitLocked(tmp, res, runErr)
+			} else {
+				tmp.giveBackLocked(before, runErr)
+			}
+			snap, dir := tmp.dockerRecord, c.dir()
+			s.mu.Unlock()
+			saveErr = snap.saveIn(dir)
+			s.mu.Lock()
+			c.Phase = tmp.Phase
+			c.Started = tmp.Started
+			c.Finished = tmp.Finished
+			c.Exit = tmp.Exit
+			c.Exits = tmp.Exits
+			c.OOMKilled = tmp.OOMKilled
+			c.PressureKill = tmp.PressureKill
+			c.Failure = tmp.Failure
+			c.Interrupted = tmp.Interrupted
+			if !launched {
+				c.startFailures++
+			}
+			if saveErr == nil && launched && s.machineStopping != stopping && !c.manualStop {
+				if s.exitByMachineStopLocked(c) {
+					snap2 := c.dockerRecord.cloneForSave()
+					s.mu.Unlock()
+					saveErr = snap2.saveIn(dir)
+					s.mu.Lock()
+				}
+			}
+		} else if launched {
 			s.recordExitLocked(c, res, runErr)
 		} else {
 			// The command never ran (the runtime or the console refused
@@ -2013,17 +2128,21 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 				log.Printf("remove Docker container %s after exit %d: %v", c.ID, c.Exit, err)
 				runErr = errors.Join(runErr, err)
 				if c.BridgeGeneration != nil {
-					runErr = errors.Join(runErr, c.save())
+					snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+					s.mu.Unlock()
+					saveErr = snap.saveIn(dir)
+					s.mu.Lock()
+					runErr = errors.Join(runErr, saveErr)
 				}
 			}
-		} else if err := c.save(); err != nil {
+		} else if saveErr != nil {
 			c.Phase = "dead"
 			if !res.ExitKnown || runErr != nil {
 				c.Exit = -1
-				c.Failure = err.Error()
+				c.Failure = saveErr.Error()
 			}
-			log.Printf("save Docker container %s after exit %d: %v", c.ID, c.Exit, err)
-			runErr = errors.Join(runErr, err)
+			log.Printf("save Docker container %s after exit %d: %v", c.ID, c.Exit, saveErr)
+			runErr = errors.Join(runErr, saveErr)
 		} else if res.ExitKnown {
 			s.scheduleRestartLocked(c, c.Exit)
 		}
@@ -2036,6 +2155,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			restorePrivilegedSysctls = !s.hasOtherBusyPrivilegedLocked(c)
 		}
 		s.mu.Unlock()
+		c.saveMu.Unlock()
 		if restorePrivilegedSysctls {
 			s.recordSysctlBaseline()
 			s.sysctls.restore()
@@ -2382,6 +2502,11 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 			console.command = standInArgv(c)
 		}
 	}
+	// Release s.mu before acquiring c.saveMu (lock order: c.saveMu -> s.mu)
+	// so the start intent record write/fsync never holds the global engine lock.
+	s.mu.Unlock()
+	c.saveMu.Lock()
+	s.mu.Lock()
 	// Taken now, after s.mu was free, so that restoring it keeps what was
 	// saved meanwhile. Phase is starting since the claim.
 	previous := c.dockerRecord
@@ -2403,8 +2528,16 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	c.Exit = 0
 	// This start is what a restart due at the next engine start would do.
 	c.Interrupted = false
-	if err = c.saveStartIntent(); err != nil {
+	noteVolumesWritten(c.volumeRefs())
+	startSnap, startDir := c.dockerRecord.cloneForSave(), c.dir()
+	s.mu.Unlock()
+	err = startSnap.saveStartIntentIn(startDir)
+	s.mu.Lock()
+	if err != nil {
 		c.dockerRecord = previous
+		s.mu.Unlock()
+		c.saveMu.Unlock()
+		s.mu.Lock()
 		err = abandon(err)
 		closeSocket()
 		f.Close()
@@ -2421,6 +2554,7 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	ctx, cancel := context.WithCancel(context.Background())
 	c.signal()
 	s.mu.Unlock()
+	c.saveMu.Unlock()
 	return &preparedStart{
 		closeSocket: closeSocket, caches: caches, files: files, mounts: mounts, log: f, console: console,
 		jobParent: jobParent, namedPrimary: namedPrimary, bridgeEnabled: bridgeEnabled, held: held,
@@ -2566,7 +2700,7 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 		if hasRootFS {
 			// Commit both sides of the rename before deleting the snapshot. A
 			// crash must leave a tombstone, never a live record with a lost layer.
-			return errors.Join(syncDir(containersDir), syncDir(filepath.Dir(retired)))
+			return syncDirs(containersDir, filepath.Dir(retired))
 		}
 		return errors.Join(syncDir(containersDir), os.RemoveAll(retired))
 	}

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,22 +62,223 @@ func writeFileOut(path string, data []byte, mode os.FileMode) error {
 	return err
 }
 
-func onJournaledExt4(f *os.File) bool {
+func journaledExt4Device(f *os.File) (uint64, bool) {
 	var fs unix.Statfs_t
 	if unix.Fstatfs(int(f.Fd()), &fs) != nil || fs.Type != unix.EXT4_SUPER_MAGIC {
-		return false
+		return 0, false
 	}
 	var st unix.Stat_t
 	if unix.Fstat(int(f.Fd()), &st) != nil {
-		return false
+		return 0, false
 	}
-	return journaled(st.Dev)
+	if !journaled(st.Dev) {
+		return 0, false
+	}
+	return st.Dev, true
+}
+
+func pathJournaledExt4Device(path string) (uint64, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	return journaledExt4Device(f)
+}
+
+func onJournaledExt4(f *os.File) bool {
+	_, ok := journaledExt4Device(f)
+	return ok
 }
 
 // recordCommits and recordWrites count the container records' durable saves
 // and the ones that need only be whole (dockerRecord.writeIn), for the
-// engine's metrics.
-var recordCommits, recordWrites atomic.Int64
+// engine's metrics. journalCommitsCoalesced counts callers that shared a
+// journaled ext4 directory commit via deviceJournalSyncer instead of paying
+// for an extra ordered disk flush of their own.
+var recordCommits, recordWrites, journalCommitsCoalesced atomic.Int64
+
+type journalCommitWaiter struct {
+	done    chan struct{}
+	runDone chan struct{}
+	err     error
+}
+
+type journalDevice struct {
+	mu        sync.Mutex
+	running   bool
+	curDone   chan struct{}
+	nextBatch *journalCommitWaiter
+}
+
+// deviceJournalSyncer coalesces concurrent ext4 directory fsyncs on the same
+// journaled block device into one jbd2 commit per wave while preserving strict
+// linearizability: every caller waits for a commit that BEGAN strictly after
+// it entered sync, and receives that commit's exact error.
+type deviceJournalSyncer struct {
+	devices sync.Map // uint64 (st.Dev) -> *journalDevice
+}
+
+var journalSync deviceJournalSyncer
+
+func (j *deviceJournalSyncer) device(dev uint64) *journalDevice {
+	if v, ok := j.devices.Load(dev); ok {
+		return v.(*journalDevice)
+	}
+	d := &journalDevice{}
+	actual, _ := j.devices.LoadOrStore(dev, d)
+	return actual.(*journalDevice)
+}
+
+func (j *deviceJournalSyncer) finish(st *journalDevice, myDone chan struct{}) {
+	st.mu.Lock()
+	if next := st.nextBatch; next != nil {
+		next.runDone = make(chan struct{})
+		st.curDone = next.runDone
+		st.nextBatch = nil
+		close(myDone)
+	} else {
+		st.running = false
+		st.curDone = nil
+		close(myDone)
+	}
+	st.mu.Unlock()
+}
+
+func (j *deviceJournalSyncer) sync(dev uint64, commit func() error) error {
+	st := j.device(dev)
+	st.mu.Lock()
+	if !st.running {
+		st.running = true
+		myDone := make(chan struct{})
+		st.curDone = myDone
+		st.mu.Unlock()
+		defer j.finish(st, myDone)
+		return commit()
+	}
+	if st.nextBatch != nil {
+		batch := st.nextBatch
+		st.mu.Unlock()
+		journalCommitsCoalesced.Add(1)
+		<-batch.done
+		return batch.err
+	}
+	batch := &journalCommitWaiter{done: make(chan struct{})}
+	st.nextBatch = batch
+	waitFor := st.curDone
+	st.mu.Unlock()
+
+	<-waitFor
+	myDone := batch.runDone
+	defer j.finish(st, myDone)
+	var err error
+	panicking := true
+	defer func() {
+		if panicking {
+			batch.err = errors.New("journal commit panicked")
+		} else {
+			batch.err = err
+		}
+		close(batch.done)
+	}()
+	err = commit()
+	panicking = false
+	return err
+}
+
+func syncDir(path string) error {
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if dev, ok := journaledExt4Device(d); ok {
+		return journalSync.sync(dev, d.Sync)
+	}
+	return d.Sync()
+}
+
+func usingDefaultSync(fn, defaultFn func(string) error) bool {
+	return fn != nil && defaultFn != nil && reflect.ValueOf(fn).Pointer() == reflect.ValueOf(defaultFn).Pointer()
+}
+
+func usingDefaultWriteRecord() bool {
+	return writeRecord != nil && reflect.ValueOf(writeRecord).Pointer() == reflect.ValueOf(dockerRecord.writeIn).Pointer()
+}
+
+// syncDirs commits every directory in paths, paying at most one ext4 journal
+// commit per journaled ext4 device (since one jbd2 commit makes durable every
+// rename/mkdir completed on that filesystem before the commit began).
+func syncDirs(paths ...string) error {
+	return syncHookedDirs(syncDir, syncDir, paths...)
+}
+
+// syncHookedDirs is syncDirs that calls fn for every path whenever a test has
+// replaced fn (i.e. fn != defaultFn), preserving per-directory test hooks.
+func syncHookedDirs(fn, defaultFn func(string) error, paths ...string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	if !usingDefaultSync(fn, defaultFn) {
+		var errs []error
+		for _, p := range paths {
+			errs = append(errs, fn(p))
+		}
+		return errors.Join(errs...)
+	}
+	var (
+		seenDevs []uint64
+		errs     []error
+	)
+	for _, p := range paths {
+		d, err := os.Open(p)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if dev, ok := journaledExt4Device(d); ok {
+			already := false
+			for _, seen := range seenDevs {
+				if seen == dev {
+					already = true
+					break
+				}
+			}
+			if already {
+				d.Close()
+				continue
+			}
+			err = journalSync.sync(dev, d.Sync)
+			d.Close()
+			if err != nil {
+				errs = append(errs, err)
+			} else {
+				seenDevs = append(seenDevs, dev)
+			}
+			continue
+		}
+		err = d.Sync()
+		d.Close()
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// syncedByEarlierCommit reports whether an ext4 journal commit already
+// completed on anchor's device (after path was mutated) covers path too.
+func syncedByEarlierCommit(anchor, path string) bool {
+	if !usingDefaultSync(syncRecordDir, syncDir) || !usingDefaultWriteRecord() {
+		return false
+	}
+	devA, okA := pathJournaledExt4Device(anchor)
+	if !okA {
+		return false
+	}
+	devB, okB := pathJournaledExt4Device(path)
+	return okB && devA == devB
+}
 
 var journaledDevices sync.Map // device number -> bool
 

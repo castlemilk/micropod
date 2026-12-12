@@ -250,8 +250,44 @@ func (b markBatch) add(scope string) { b[scope] = true }
 // not be let in.
 func (b markBatch) sync() map[string]error {
 	failed := map[string]error{}
+	if len(b) == 0 {
+		return failed
+	}
+	if !usingDefaultSync(syncMarkDir, syncDir) {
+		for scope := range b {
+			if err := syncMarkDir(filepath.Join(cacheRoot, ".meta", scope)); err != nil {
+				failed[scope] = err
+			}
+		}
+		return failed
+	}
+	// On the journaled ext4 cache disk all scopes under cacheRoot/.meta share
+	// one journal, so one commit makes every scope's marks durable.
+	seenDevs := map[uint64]bool{}
 	for scope := range b {
-		if err := syncMarkDir(filepath.Join(cacheRoot, ".meta", scope)); err != nil {
+		dir := filepath.Join(cacheRoot, ".meta", scope)
+		d, err := os.Open(dir)
+		if err != nil {
+			failed[scope] = err
+			continue
+		}
+		if dev, ok := journaledExt4Device(d); ok {
+			if seenDevs[dev] {
+				d.Close()
+				continue
+			}
+			err = journalSync.sync(dev, d.Sync)
+			d.Close()
+			if err != nil {
+				failed[scope] = err
+			} else {
+				seenDevs[dev] = true
+			}
+			continue
+		}
+		err = d.Sync()
+		d.Close()
+		if err != nil {
 			failed[scope] = err
 		}
 	}
@@ -338,14 +374,15 @@ func (t *cacheDirtyTracker) syncOnce() error {
 		// fsync (holding every unlink), without flushing unrelated active
 		// writers' dirty cache pages across the entire cache disk a second time.
 		syncedScopes := map[string]bool{}
-		var syncErr error
+		var dirs []string
 		for _, u := range cleared {
 			if syncedScopes[u[0]] {
 				continue
 			}
 			syncedScopes[u[0]] = true
-			syncErr = errors.Join(syncErr, syncDir(filepath.Join(cacheRoot, ".meta", u[0])))
+			dirs = append(dirs, filepath.Join(cacheRoot, ".meta", u[0]))
 		}
+		syncErr := syncDirs(dirs...)
 		// A unit the cache janitor found marked and waits for is now its to
 		// evict (caches_janitor_linux.go).
 		for _, u := range cleared {
@@ -603,7 +640,7 @@ func discardDirtyCaches() {
 	removeMarkTemps()
 	marks := listDirtyMarks()
 	if len(marks) == 0 {
-		go emptyCacheTrash()
+		go emptyCacheTrash(filepath.Join(cacheRoot, ".trash"))
 		return
 	}
 	boot := currentBootID()
@@ -676,7 +713,7 @@ func discardDirtyCaches() {
 			log.Printf("cache %s/%s: kept: its last writers stopped with the boot cleanly (or this boot is still running)", m[0], m[1])
 		}
 	}
-	go emptyCacheTrash()
+	go emptyCacheTrash(filepath.Join(cacheRoot, ".trash"))
 }
 
 // lockForDiscard takes LOCK_EX|LOCK_NB on every lock whose holder could write
@@ -754,8 +791,7 @@ func discardUnit(l cacheLayout, scope, unit string) error {
 }
 
 // emptyCacheTrash deletes what earlier boots and this one moved to .trash.
-func emptyCacheTrash() {
-	dir := filepath.Join(cacheRoot, ".trash")
+func emptyCacheTrash(dir string) {
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -32,6 +34,160 @@ var volumeStore = engineRoot
 
 func volumePath(name string) string { return filepath.Join(volumeStore, "volumes", name) }
 func volumeMeta(name string) string { return filepath.Join(volumeStore, "volume-meta", name+".json") }
+
+type volMetaEntry struct {
+	info    volumeInfo
+	hasMeta bool
+	dev     uint64
+	ino     uint64
+}
+
+type volUsageEntry struct {
+	bytes      int64
+	modGen     uint64
+	dev        uint64
+	ino        uint64
+	mtimSec    int64
+	mtimNsec   int64
+	measuredAt time.Time
+}
+
+const (
+	volUsageCacheTTL = 5 * time.Minute
+	maxVolCacheSize  = 2048
+)
+
+// volCache memoizes immutable volume metadata (CreatedAt, Labels, createdBy)
+// and idle (RefCount == 0) volume disk usage across GET /volumes and
+// GET /system/df calls. Both maps reset automatically if volumeStore or
+// cacheRoot changes (tests).
+var volCache struct {
+	mu        sync.RWMutex
+	storeRoot string
+	cacheDir  string
+	meta      map[string]volMetaEntry
+	usage     map[string]volUsageEntry
+	modGen    map[string]uint64
+}
+
+func volCacheResetLocked() {
+	if volCache.storeRoot != volumeStore || volCache.cacheDir != cacheRoot {
+		volCache.storeRoot = volumeStore
+		volCache.cacheDir = cacheRoot
+		volCache.meta = map[string]volMetaEntry{}
+		volCache.usage = map[string]volUsageEntry{}
+		volCache.modGen = map[string]uint64{}
+	}
+}
+
+func cloneVolumeInfo(v volumeInfo) volumeInfo {
+	if v.Labels != nil {
+		v.Labels = maps.Clone(v.Labels)
+	}
+	return v
+}
+
+func noteVolumeChanged(name string) {
+	volCache.mu.Lock()
+	volCacheResetLocked()
+	delete(volCache.meta, name)
+	delete(volCache.usage, name)
+	volCache.modGen[name]++
+	volCache.mu.Unlock()
+}
+
+func forgetVolume(name string) {
+	noteVolumeChanged(name)
+}
+
+func noteVolumeWritten(name string) {
+	if name == "" {
+		return
+	}
+	volCache.mu.Lock()
+	volCacheResetLocked()
+	delete(volCache.usage, name)
+	volCache.modGen[name]++
+	volCache.mu.Unlock()
+}
+
+func noteVolumesWritten(names []string) {
+	if len(names) == 0 {
+		return
+	}
+	volCache.mu.Lock()
+	volCacheResetLocked()
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		delete(volCache.usage, name)
+		volCache.modGen[name]++
+	}
+	volCache.mu.Unlock()
+}
+
+func volumeModGen(name string) uint64 {
+	volCache.mu.RLock()
+	if volCache.storeRoot != volumeStore || volCache.cacheDir != cacheRoot {
+		volCache.mu.RUnlock()
+		return 0
+	}
+	gen := volCache.modGen[name]
+	volCache.mu.RUnlock()
+	return gen
+}
+
+func lookupCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, now time.Time) (int64, bool) {
+	volCache.mu.RLock()
+	if volCache.storeRoot != volumeStore || volCache.cacheDir != cacheRoot || volCache.usage == nil {
+		volCache.mu.RUnlock()
+		return 0, false
+	}
+	e, ok := volCache.usage[name]
+	volCache.mu.RUnlock()
+	if !ok || e.modGen != gen || e.dev != st.Dev || e.ino != st.Ino ||
+		e.mtimSec != st.Mtim.Sec || e.mtimNsec != st.Mtim.Nsec ||
+		now.Sub(e.measuredAt) >= volUsageCacheTTL {
+		return 0, false
+	}
+	return e.bytes, true
+}
+
+func storeCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, size int64, now time.Time) {
+	volCache.mu.Lock()
+	volCacheResetLocked()
+	if volCache.modGen[name] != gen {
+		volCache.mu.Unlock()
+		return
+	}
+	if len(volCache.usage) >= maxVolCacheSize {
+		clear(volCache.usage)
+	}
+	volCache.usage[name] = volUsageEntry{
+		bytes: size, modGen: gen, dev: st.Dev, ino: st.Ino,
+		mtimSec: st.Mtim.Sec, mtimNsec: st.Mtim.Nsec, measuredAt: now,
+	}
+	volCache.mu.Unlock()
+}
+
+// inspectVolumeDirEntry reads volume metadata for a directory entry already
+// known to exist under volumeStore/volumes, hitting volCache directly when the
+// volume has immutable metadata so GET /volumes and GET /system/df avoid
+// per-volume open/read/unmarshal syscalls.
+func inspectVolumeDirEntry(name string) (volumeInfo, error) {
+	volCache.mu.RLock()
+	if volCache.storeRoot == volumeStore && volCache.cacheDir == cacheRoot && volCache.meta != nil {
+		if e, ok := volCache.meta[name]; ok && e.hasMeta {
+			v := cloneVolumeInfo(e.info)
+			volCache.mu.RUnlock()
+			return v, nil
+		}
+	}
+	volCache.mu.RUnlock()
+	return inspectVolume(name)
+}
+
 func inspectVolume(name string) (volumeInfo, error) {
 	v := volumeInfo{Name: name, Driver: "local", Scope: "local", Mountpoint: volumePath(name), Labels: map[string]string{}}
 	i, err := os.Stat(volumePath(name))
@@ -40,6 +196,20 @@ func inspectVolume(name string) (volumeInfo, error) {
 	}
 	if !i.IsDir() {
 		return v, errors.New("invalid volume directory")
+	}
+	var dev, ino uint64
+	haveIno := false
+	if st, ok := i.Sys().(*syscall.Stat_t); ok {
+		dev, ino, haveIno = uint64(st.Dev), st.Ino, true
+		volCache.mu.RLock()
+		if volCache.storeRoot == volumeStore && volCache.cacheDir == cacheRoot && volCache.meta != nil {
+			if e, ok := volCache.meta[name]; ok && e.hasMeta && e.dev == dev && e.ino == ino {
+				cached := cloneVolumeInfo(e.info)
+				volCache.mu.RUnlock()
+				return cached, nil
+			}
+		}
+		volCache.mu.RUnlock()
 	}
 	if path, shared := sharedCachePath(name); shared {
 		v.Mountpoint = path
@@ -59,6 +229,15 @@ func inspectVolume(name string) (volumeInfo, error) {
 	v.CreatedAt = metadata.CreatedAt
 	v.Labels = metadata.Labels
 	v.createdBy = metadata.CreatedBy
+	if haveIno {
+		volCache.mu.Lock()
+		volCacheResetLocked()
+		if len(volCache.meta) >= maxVolCacheSize {
+			clear(volCache.meta)
+		}
+		volCache.meta[name] = volMetaEntry{info: cloneVolumeInfo(v), hasMeta: true, dev: dev, ino: ino}
+		volCache.mu.Unlock()
+	}
 	return v, nil
 }
 
@@ -85,6 +264,7 @@ func ensureVolumeBy(name string, labels map[string]string, creator string) error
 	if err := syncVolumeNames(); err != nil {
 		os.Remove(volumeMeta(name))
 		os.Remove(volumePath(name))
+		forgetVolume(name)
 		return err
 	}
 	return nil
@@ -155,8 +335,10 @@ func ensureVolumeWithStagedLocked(name string, labels map[string]string, creator
 	if err != nil {
 		os.Remove(volumeMeta(name))
 		os.Remove(volumePath(name))
+		forgetVolume(name)
 		return false, err
 	}
+	noteVolumeChanged(name)
 	return true, nil
 }
 
@@ -306,6 +488,7 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 				if !s.volumeInUse(opts.Name) {
 					os.Remove(volumeMeta(opts.Name))
 					os.Remove(volumePath(opts.Name))
+					forgetVolume(opts.Name)
 				}
 				s.mu.Unlock()
 				return syncErr
@@ -339,14 +522,19 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		if err != nil {
 			return err
 		}
+		hasNameFilter := len(filters["name"]) > 0
 		candidates := make([]volumeInfo, 0, len(entries))
 		for _, e := range entries {
 			if !e.IsDir() {
 				continue
 			}
-			v, inspectErr := inspectVolume(e.Name())
+			if hasNameFilter && !names.matches(e.Name()) {
+				continue
+			}
+			v, inspectErr := inspectVolumeDirEntry(e.Name())
 			if inspectErr != nil {
 				if os.IsNotExist(inspectErr) {
+					forgetVolume(e.Name())
 					continue
 				}
 				return inspectErr
@@ -553,9 +741,9 @@ func (r *volumeRemoval) dataErr() error {
 
 // syncVolumeNames makes the volumes' names durable: a created or removed
 // volume's metadata file and directory, by syncing the two directories that
-// name them (on the journaled OS disk the first sync's commit carries both).
+// name them (deduplicated to one ext4 journal commit on the OS disk).
 func syncVolumeNames() error {
-	return errors.Join(syncRecordDir(filepath.Join(volumeStore, "volume-meta")), syncRecordDir(filepath.Join(volumeStore, "volumes")))
+	return syncHookedDirs(syncRecordDir, syncDir, filepath.Join(volumeStore, "volume-meta"), filepath.Join(volumeStore, "volumes"))
 }
 
 // volumeTrash holds the data of removed volumes until it is deleted
@@ -705,6 +893,7 @@ func removeVolumeLocked(name string) (data string, err error) {
 		if err := os.Remove(volumeMeta(name)); err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
+		forgetVolume(name)
 		return "", nil
 	} else if err != nil {
 		return "", err
@@ -716,8 +905,10 @@ func removeVolumeLocked(name string) (data string, err error) {
 		return "", err
 	}
 	if err := os.Remove(volumeMeta(name)); err != nil && !os.IsNotExist(err) {
+		forgetVolume(name)
 		return data, err
 	}
+	forgetVolume(name)
 	return data, nil
 }
 

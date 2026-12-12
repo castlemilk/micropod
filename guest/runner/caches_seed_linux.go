@@ -649,22 +649,38 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 	if _, err := q.evictionsFor(j, q.seedEstimateBytes(j, set), set); err != nil {
 		return seedOutcome{status: "deferred", reason: err.Error()}, seedHelperResult{}
 	}
-	var relayBase string
+	var relayBase, relayFallback string
 	if j.kind == "modules" {
+		localProxy := ""
+		if builtinDepproxy != nil && builtinDepproxy.running.Load() {
+			localProxy = fmt.Sprintf("http://127.0.0.1:%d/go", depProxyListenPort)
+		}
 		proxy := firstProxyURL(q.engine.cachePolicy.get().GoProxy)
-		if proxy == "" && builtinDepproxy != nil && builtinDepproxy.running.Load() {
-			proxy = fmt.Sprintf("http://127.0.0.1:%d/go", depProxyListenPort)
+		if proxy == "" {
+			proxy = localProxy
 		}
 		if proxy == "" {
 			return fail(harvestNoGoProxy, false)
 		}
 		base, _, ok := cacheOnlyGoBase(proxy)
-		if !ok || !q.depproxyCacheOnly(ctx, proxy) {
-			return fail(harvestNoCacheOnly, false)
+		cacheOK := ok && q.depproxyCacheOnly(ctx, proxy)
+		if !cacheOK {
+			if localProxy != "" && localProxy != proxy {
+				if lbase, _, lok := cacheOnlyGoBase(localProxy); lok && probeCacheOnly(ctx, localProxy) {
+					base, cacheOK = lbase, true
+				}
+			}
+			if !cacheOK {
+				return fail(harvestNoCacheOnly, false)
+			}
+		} else if localProxy != "" && localProxy != proxy {
+			if lbase, _, lok := cacheOnlyGoBase(localProxy); lok {
+				relayFallback = lbase
+			}
 		}
 		// The seed reaches the proxy's cache-only path only, never /go/.
 		relayBase = base
-		kept, err := precheckRequires(ctx, relayBase, j.requires)
+		kept, err := precheckRequiresWithFallback(ctx, relayBase, relayFallback, j.requires)
 		if err != nil {
 			return fail("proxy: "+err.Error(), false)
 		}
@@ -738,6 +754,7 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 		view.Close()
 		return fail("pod: "+err.Error(), false)
 	}
+	spec.relayFallback = relayFallback
 	mon := newSeedMonitor(q, set, j)
 	q.metrics.running.Store(1)
 	res, runErr := q.runner(ctx, spec, mon)

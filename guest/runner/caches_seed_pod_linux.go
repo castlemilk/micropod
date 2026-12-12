@@ -35,13 +35,14 @@ type seedMount struct {
 }
 
 type seedPodSpec struct {
-	imageID   string
-	env       []string
-	mounts    []seedMount
-	tmpfs     map[string]string
-	cpus      int
-	logDir    string
-	relayBase string
+	imageID       string
+	env           []string
+	mounts        []seedMount
+	tmpfs         map[string]string
+	cpus          int
+	logDir        string
+	relayBase     string
+	relayFallback string
 	// stagingRoot is statfs'd for the disk floor; outputDirs are what the
 	// seed can write (seedOutputMeter).
 	stagingRoot string
@@ -360,7 +361,7 @@ func (n node) runSeedPod(ctx context.Context, spec seedPodSpec, mon *seedMonitor
 		if err != nil {
 			return res, err
 		}
-		relay, err = startSeedRelay(ns, spec.relayBase, seedMaxDownload)
+		relay, err = startSeedRelayWithFallback(ns, spec.relayBase, spec.relayFallback, seedMaxDownload)
 		ns.Close()
 		if err != nil {
 			return res, fmt.Errorf("seed relay: %w", err)

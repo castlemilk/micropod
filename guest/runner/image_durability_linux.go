@@ -115,13 +115,21 @@ type imageSyncRecord struct {
 // imageSyncer serialises the syncs and lets one serve every caller that
 // arrived before it began.
 type imageSyncer struct {
-	mu      sync.Mutex
-	cond    *sync.Cond
-	running bool
-	begun   uint64 // syncs begun
-	ended   uint64 // syncs ended
-	last    error  // the result of sync number ended
-	run     func() error
+	mu            sync.Mutex
+	cond          *sync.Cond
+	running       bool
+	begun         uint64 // syncs begun
+	ended         uint64 // syncs ended
+	last          error  // the result of sync number ended
+	run           func() error
+	durableBefore atomic.Int64 // UnixNano of the last completed syncImageStore
+}
+
+func (s *imageSyncer) DurableBefore() int64 {
+	if s == nil {
+		return 0
+	}
+	return s.durableBefore.Load()
 }
 
 func newImageSyncer(run func() error) *imageSyncer {
@@ -130,7 +138,11 @@ func newImageSyncer(run func() error) *imageSyncer {
 	return s
 }
 
-var imageSync = newImageSyncer(syncImageStore)
+var imageSync = newImageSyncer(nil)
+
+func init() {
+	imageSync.run = syncImageStore
+}
 
 // Sync returns when a sync that began after the call has ended, with its
 // error: on success everything containerd committed before the call is on the
@@ -180,6 +192,7 @@ func syncImageStore() error {
 	if err := writeImageSyncRecord(imageSyncRecord{Boot: currentBootID(), DurableBefore: begin.UnixNano()}); err != nil {
 		return fmt.Errorf("record the image store sync: %w", err)
 	}
+	imageSync.durableBefore.Store(begin.UnixNano())
 	imageSyncs.Add(1)
 	imageSyncUS.Add(time.Since(begin).Microseconds())
 	return nil

@@ -130,7 +130,7 @@ func (s *dockerEngine) serveDockerBuildControl(ctx context.Context, conn net.Con
 	cacheNS := s.buildCacheNamespace(viewer)
 	solver := grpc.NewServer(grpc.MaxRecvMsgSize(buildkitMaxMessage), grpc.MaxSendMsgSize(buildkitMaxMessage))
 	control.RegisterControlServer(solver, dockerBuildSolver{backend: bk, node: s.node, viewer: viewer, owner: requestOwner(ctx),
-		builds: &s.builds, cacheNS: cacheNS, scope: s.imageScopeOf(ctx)})
+		builds: &s.builds, cacheNS: cacheNS, scope: s.imageScopeOf(ctx), onImageChange: s.imageLock.noteChange})
 	if cacheNS != "" {
 		gwpb.RegisterLLBBridgeServer(solver, dockerBuildGateway{backend: gwpb.NewLLBBridgeClient(cc), cacheNS: cacheNS})
 	}
@@ -398,7 +398,8 @@ type dockerBuildSolver struct {
 	cacheNS string
 	// scope is whose image names the build's image exporters write
 	// (scopeBuildExports).
-	scope imageScope
+	scope         imageScope
+	onImageChange func()
 }
 
 // untrustedBuildCaches is the BuildKit cache-mount namespace of every build
@@ -644,6 +645,9 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 	// records) is on the disk before its Solve answers
 	// (image_durability_linux.go).
 	if err == nil {
+		if s.onImageChange != nil {
+			s.onImageChange()
+		}
 		if err := imageSync.Sync(); err != nil {
 			return nil, status.Error(codes.Unavailable, err.Error())
 		}

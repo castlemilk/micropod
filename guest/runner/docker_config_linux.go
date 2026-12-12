@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1120,6 +1121,7 @@ func makeVolumeSubdirs(root, name, sub string) error {
 		}
 		dir, owned = next, true
 	}
+	noteVolumeWritten(name)
 	return nil
 }
 
@@ -1641,6 +1643,31 @@ type cacheUnitView struct {
 // recorded with its upper under it before it is mounted (noteTrimHolder), so
 // a live trim of the store knows the upper before anything can be copied up
 // into it.
+// skipEmptyReaderOverlay reports whether openReaderView should bypass kernel
+// overlayfs for an empty env-mode non-gobuild store. Enabled in production
+// (when cacheOverlayMount is the real mountCacheOverlay), disabled when a unit
+// test swaps cacheOverlayMount to observe overlay mount plumbing directly.
+var skipEmptyReaderOverlay = func() bool {
+	return cacheOverlayMount != nil && reflect.ValueOf(cacheOverlayMount).Pointer() == reflect.ValueOf(mountCacheOverlay).Pointer()
+}
+
+// dirEmptyFD reports whether the directory referenced by an O_PATH (or normal)
+// descriptor holds no entries. Opening "." via openat stays on the exact inode
+// without following any symlinks.
+func dirEmptyFD(dir *os.File) bool {
+	if dir == nil {
+		return true
+	}
+	fd, err := unix.Openat(int(dir.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), dir.Name())
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	return err == io.EOF && len(names) == 0
+}
+
 func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st cacheStoreRef, storeScope, shimRoot string, lock *os.File) (cacheUnitView, string) {
 	var lower *os.File
 	if scopeDir != nil {
@@ -1660,6 +1687,29 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 	}
 	if lower != nil {
 		a.files = append(a.files, lower)
+	}
+	// When an env-mode non-gobuild store exists on disk but is completely empty
+	// (no cached files to overlay and no sealed lowers), give the reader an
+	// ephemeral writable directory instead of mounting and twice unmounting a
+	// kernel overlayfs (avoiding global mount-namespace lock contention).
+	if shimRoot != "" && st.Kind != "gobuild" && len(sealed) == 0 && plan.Tools[st.Kind].Mode == "env" && lower != nil && skipEmptyReaderOverlay() && dirEmptyFD(lower) {
+		base := filepath.Join(shimRoot, "cow-"+storeScope+"-"+st.Unit)
+		merged := filepath.Join(base, "merged")
+		if _, statErr := os.Lstat(merged); statErr == nil {
+			removeCacheOverlay(merged)
+		}
+		if err := os.MkdirAll(merged, 0777); err == nil {
+			if err := unix.Chmod(merged, 0777); err == nil {
+				if root, openErr := openDirNoFollow(unix.AT_FDCWD, merged, merged); openErr == nil {
+					a.scratch = append(a.scratch, base)
+					a.viewFiles = append(a.viewFiles, root)
+					a.files = append(a.files, root)
+					a.setAccess(st.Kind, accessCopyOnWrite)
+					return cacheUnitView{base: root, reader: true, cow: true}, ""
+				}
+			}
+			_ = os.RemoveAll(base)
+		}
 	}
 	if shimRoot != "" {
 		var lowers, labels []string

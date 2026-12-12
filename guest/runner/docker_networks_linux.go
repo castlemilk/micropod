@@ -352,19 +352,12 @@ func (s *dockerEngine) createNetwork(w http.ResponseWriter, r *http.Request) err
 	// Commit ownership before creating links. Startup can finish an interrupted
 	// operation using the same ID; incomplete catalog writes own no interfaces.
 	payload, _ := json.Marshal(n)
-	f, err := os.OpenFile(filepath.Join(n.dir(), "network.tmp"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err == nil {
-		_, err = f.Write(payload)
-		if err == nil {
-			err = f.Sync()
-		}
-		err = errors.Join(err, f.Close())
-	}
+	err = writeFileOut(filepath.Join(n.dir(), "network.tmp"), payload, 0600)
 	if err == nil {
 		err = os.Rename(filepath.Join(n.dir(), "network.tmp"), filepath.Join(n.dir(), "network.json"))
 	}
 	if err == nil {
-		err = errors.Join(syncDir(n.dir()), syncDir(filepath.Dir(n.dir())))
+		err = syncDirs(n.dir(), filepath.Dir(n.dir()))
 	}
 	if err != nil {
 		return errors.Join(err, os.RemoveAll(n.dir()))

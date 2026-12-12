@@ -454,6 +454,7 @@ func (s *dockerEngine) updateContainer(w http.ResponseWriter, r *http.Request, c
 	if release != nil {
 		defer release()
 	}
+	c.saveMu.Lock()
 	s.mu.Lock()
 	h := c.Config.HostConfig
 	if req.Memory > 0 {
@@ -488,6 +489,7 @@ func (s *dockerEngine) updateContainer(w http.ResponseWriter, r *http.Request, c
 		p := *req.RestartPolicy
 		if err := p.validate(h.AutoRemove); err != nil {
 			s.mu.Unlock()
+			c.saveMu.Unlock()
 			return fail(http.StatusBadRequest, err.Error())
 		}
 		if p.Name == "no" {
@@ -501,14 +503,20 @@ func (s *dockerEngine) updateContainer(w http.ResponseWriter, r *http.Request, c
 	}
 	previous := c.Config.HostConfig
 	c.Config.HostConfig = h
-	if err := c.save(); err != nil {
+	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+	s.mu.Unlock()
+	if err := snap.saveIn(dir); err != nil {
+		s.mu.Lock()
 		c.Config.HostConfig = previous
 		s.mu.Unlock()
+		c.saveMu.Unlock()
 		return err
 	}
+	s.mu.Lock()
 	running := c.Phase == "running"
 	s.containerEvent(c, "update", nil)
 	s.mu.Unlock()
+	c.saveMu.Unlock()
 	warnings := []string{}
 	if running {
 		// A container whose process exited since (errProcessGone) has the
