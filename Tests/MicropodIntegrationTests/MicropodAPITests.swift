@@ -7,6 +7,7 @@ final class MicropodAPITests: XCTestCase {
     private var server: Process!
     private var baseURL: URL!
     private var stateDir: URL!
+    private var serverLogURL: URL?
 
     override func setUp() async throws {
         stateDir = FileManager.default.temporaryDirectory
@@ -53,14 +54,20 @@ final class MicropodAPITests: XCTestCase {
                 // the test's own, so a server that never answers is the
                 // test's to report (a skip counts as run, and hid it).
                 await server.stopBounded()
-                throw APIServerDidNotStart(port: port)
+                throw APIServerDidNotStart(
+                    port: port, diagnostics: readBoundedDiagnostics(from: serverLogURL))
             }
         }
-        throw APIServerPortsTaken()
+        throw APIServerPortsTaken(diagnostics: readBoundedDiagnostics(from: serverLogURL))
     }
 
     private func startServer(binary: URL, port: UInt16, extraEnvironment: [String: String]) throws {
         baseURL = URL(string: "http://127.0.0.1:\(port)")!
+        let logURL = stateDir.appendingPathComponent("api-server-\(port).log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let logHandle = try FileHandle(forWritingTo: logURL)
+        defer { try? logHandle.close() }
+        serverLogURL = logURL
 
         server = Process()
         server.executableURL = binary
@@ -93,8 +100,8 @@ final class MicropodAPITests: XCTestCase {
             ]
             .merging(extraEnvironment) { _, new in new }
         ) { _, new in new }
-        server.standardOutput = FileHandle.nullDevice
-        server.standardError = FileHandle.nullDevice
+        server.standardOutput = logHandle
+        server.standardError = logHandle
         try server.run()
     }
 
@@ -128,9 +135,11 @@ final class MicropodAPITests: XCTestCase {
                 return .taken
             }
             guard server.isRunning else {
+                let diag = readBoundedDiagnostics(from: serverLogURL)
+                let suffix = diag.isEmpty ? "" : "\n--- MicropodAPI output ---\n\(diag)"
                 throw MandatoryFixtureError(
                     description:
-                        "MicropodAPI exited during readiness: status=\(server.terminationStatus), reason=\(server.terminationReason)"
+                        "MicropodAPI exited during readiness (phase=health-poll, port=\(port)): status=\(server.terminationStatus), reason=\(server.terminationReason)\(suffix)"
                 )
             }
             try await Task.sleep(for: .milliseconds(20))
@@ -2494,12 +2503,20 @@ enum RawHTTP {
 /// The API server a test started never answered /health.
 private struct APIServerDidNotStart: Error, CustomStringConvertible {
     let port: UInt16
-    var description: String { "the API server on 127.0.0.1:\(port) did not answer /health within 60 s" }
+    let diagnostics: String
+    var description: String {
+        let base = "the API server on 127.0.0.1:\(port) did not answer /health within 60 s (phase=health-poll)"
+        return diagnostics.isEmpty ? base : "\(base)\n--- MicropodAPI output ---\n\(diagnostics)"
+    }
 }
 
 /// Every port a test drew was held by another process.
 private struct APIServerPortsTaken: Error, CustomStringConvertible {
-    var description: String { "another process answered on each of five ports drawn from 45500-45999" }
+    let diagnostics: String
+    var description: String {
+        let base = "another process answered on each of five ports drawn from 45500-45999 (phase=port-selection)"
+        return diagnostics.isEmpty ? base : "\(base)\n--- MicropodAPI output ---\n\(diagnostics)"
+    }
 }
 
 /// The TCP sockets a process holds, read through libproc.

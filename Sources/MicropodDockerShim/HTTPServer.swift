@@ -362,6 +362,10 @@ final class ShimHTTPServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "shim-listeners", qos: .userInitiated)
     private let portLock = NSLock()
     private var boundPortStorage: UInt16?
+    private let stateLock = NSLock()
+    private var tcpListeners: [TCPListener] = []
+    private var activeConnections: [ObjectIdentifier: ShimConnection] = [:]
+    private var isShutdownStorage = false
 
     var boundPort: UInt16? {
         portLock.lock()
@@ -369,21 +373,32 @@ final class ShimHTTPServer: @unchecked Sendable {
         return boundPortStorage
     }
 
+    var activeConnectionCount: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return activeConnections.count
+    }
+
     init(handler: @escaping Handler) {
         self.handler = handler
     }
 
-    /// A bound TCP listener. `close()` stops accepting (the accept loop polls
-    /// so it notices within ~250 ms); established connections are untouched.
+    /// A bound TCP listener. `close()` wakes the accept loop immediately via
+    /// its self-pipe; `closeAndWait()` waits until the listening socket fd is
+    /// closed.
     final class TCPListener: @unchecked Sendable {
         let host: String
         let port: UInt16
         private let lock = NSLock()
         private var closed = false
+        private var finished = false
+        private var wakeWriteFD: Int32
+        private var finishWaiters: [CheckedContinuation<Void, Never>] = []
 
-        fileprivate init(host: String, port: UInt16) {
+        fileprivate init(host: String, port: UInt16, wakeWriteFD: Int32) {
             self.host = host
             self.port = port
+            self.wakeWriteFD = wakeWriteFD
         }
 
         var isClosed: Bool {
@@ -392,11 +407,47 @@ final class ShimHTTPServer: @unchecked Sendable {
             return closed
         }
 
-        /// The accept loop owns the fd and closes it when it sees the flag.
+        /// Wakes the accept loop so it closes the listening fd promptly.
         func close() {
             lock.lock()
+            let alreadyClosed = closed
             closed = true
+            let wakeFD = wakeWriteFD
+            wakeWriteFD = -1
             lock.unlock()
+            if !alreadyClosed, wakeFD >= 0 {
+                var byte: UInt8 = 1
+                _ = Darwin.write(wakeFD, &byte, 1)
+                Darwin.close(wakeFD)
+            }
+        }
+
+        fileprivate func markFinished() {
+            lock.lock()
+            finished = true
+            let wakeFD = wakeWriteFD
+            wakeWriteFD = -1
+            let waiters = finishWaiters
+            finishWaiters = []
+            lock.unlock()
+            if wakeFD >= 0 { Darwin.close(wakeFD) }
+            for waiter in waiters { waiter.resume() }
+        }
+
+        /// Closes the listener and waits until its accept thread has closed
+        /// the listening socket descriptor.
+        func closeAndWait() async {
+            close()
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if finished {
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                finishWaiters.append(continuation)
+                lock.unlock()
+            }
         }
     }
 
@@ -463,18 +514,56 @@ final class ShimHTTPServer: @unchecked Sendable {
             Darwin.close(fd)
             throw POSIXError(POSIXError.Code(rawValue: errno) ?? .ENODEV)
         }
+        var wakePipe: [Int32] = [-1, -1]
+        if Darwin.pipe(&wakePipe) == 0 {
+            for pipeFD in wakePipe {
+                _ = Darwin.fcntl(pipeFD, F_SETFD, FD_CLOEXEC)
+                let flags = Darwin.fcntl(pipeFD, F_GETFL)
+                if flags >= 0 { _ = Darwin.fcntl(pipeFD, F_SETFL, flags | O_NONBLOCK) }
+            }
+        }
+        let wakeReadFD = wakePipe[0]
+        let wakeWriteFD = wakePipe[1]
         portLock.lock()
         boundPortStorage = boundPort
         portLock.unlock()
-        let listener = TCPListener(host: host ?? "*", port: boundPort)
+        let listener = TCPListener(host: host ?? "*", port: boundPort, wakeWriteFD: wakeWriteFD)
+        stateLock.lock()
+        let alreadyShutdown = isShutdownStorage
+        if !alreadyShutdown {
+            tcpListeners.append(listener)
+        }
+        stateLock.unlock()
+        if alreadyShutdown {
+            Darwin.close(fd)
+            if wakeReadFD >= 0 { Darwin.close(wakeReadFD) }
+            listener.close()
+            listener.markFinished()
+            return listener
+        }
         fputs("[shim] tcp listening on \(host ?? "*"):\(boundPort)\n", stderr)
         let acceptThread = Thread { [weak self] in
-            var pollFD = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            defer {
+                Darwin.close(fd)
+                if wakeReadFD >= 0 { Darwin.close(wakeReadFD) }
+                listener.markFinished()
+                fputs("[shim] tcp listener \(host ?? "*"):\(boundPort) closed\n", stderr)
+            }
+            var pollFDs: [pollfd] =
+                wakeReadFD >= 0
+                ? [
+                    pollfd(fd: fd, events: Int16(POLLIN), revents: 0),
+                    pollfd(fd: wakeReadFD, events: Int16(POLLIN), revents: 0),
+                ]
+                : [pollfd(fd: fd, events: Int16(POLLIN), revents: 0)]
             while !listener.isClosed {
-                pollFD.revents = 0
-                let ready = Darwin.poll(&pollFD, 1, 250)
+                for i in pollFDs.indices { pollFDs[i].revents = 0 }
+                let ready = pollFDs.withUnsafeMutableBufferPointer { buffer in
+                    Darwin.poll(buffer.baseAddress, nfds_t(buffer.count), 250)
+                }
+                if listener.isClosed { break }
                 if ready < 0 && errno != EINTR { break }
-                guard ready > 0 else { continue }
+                guard ready > 0, (pollFDs[0].revents & Int16(POLLIN)) != 0 else { continue }
                 var peer = sockaddr_in()
                 var peerLength = socklen_t(MemoryLayout<sockaddr_in>.size)
                 let clientFD = withUnsafeMutablePointer(to: &peer) {
@@ -499,8 +588,6 @@ final class ShimHTTPServer: @unchecked Sendable {
                 }
                 self?.serve(fileDescriptor: clientFD, admissionPort: boundPort)
             }
-            Darwin.close(fd)
-            fputs("[shim] tcp listener \(host ?? "*"):\(boundPort) closed\n", stderr)
         }
         acceptThread.name = "shim-tcp-accept"
         acceptThread.stackSize = 256 * 1024
@@ -556,9 +643,24 @@ final class ShimHTTPServer: @unchecked Sendable {
     private func serve(fileDescriptor fd: Int32, admissionPort: UInt16? = nil) {
         let connection = ShimConnection(
             fileDescriptor: fd, readerAttached: true, admissionPort: admissionPort)
+        let key = ObjectIdentifier(connection)
+        stateLock.lock()
+        let alreadyShutdown = isShutdownStorage
+        if !alreadyShutdown {
+            activeConnections[key] = connection
+        }
+        stateLock.unlock()
+        if alreadyShutdown {
+            connection.close()
+            connection.readerDetached()
+            return
+        }
         Thread.detachNewThread { [weak self] in
             // The fd is released only once this thread no longer reads it.
-            defer { connection.readerDetached() }
+            defer {
+                self?.removeActiveConnection(key)
+                connection.readerDetached()
+            }
             var buffer = Data()
             var headerDone = false
             var bodyIsChunked = false
@@ -756,6 +858,49 @@ final class ShimHTTPServer: @unchecked Sendable {
         }
         listener.start(queue: queue)
         listeners.append(listener)
+    }
+
+    private func removeActiveConnection(_ key: ObjectIdentifier) {
+        stateLock.lock()
+        activeConnections.removeValue(forKey: key)
+        stateLock.unlock()
+    }
+
+    /// Synchronously closes all listeners and active connections (used as a
+    /// non-async teardown backstop from `deinit`).
+    func closeSynchronously() {
+        stateLock.lock()
+        isShutdownStorage = true
+        let nwListeners = listeners
+        listeners = []
+        let tcp = tcpListeners
+        tcpListeners = []
+        let connections = Array(activeConnections.values)
+        stateLock.unlock()
+        for listener in nwListeners { listener.cancel() }
+        for listener in tcp { listener.close() }
+        for connection in connections { connection.close() }
+    }
+
+    /// Deterministically closes all listeners and active connections and waits
+    /// for accept loops and active reader threads to finish (bounded).
+    func shutdown(connectionDrainTimeout: Duration = .seconds(2)) async {
+        let (nwListeners, tcp, connections) = stateLock.withLock {
+            isShutdownStorage = true
+            let nw = listeners
+            listeners = []
+            let tcp = tcpListeners
+            tcpListeners = []
+            let connections = Array(activeConnections.values)
+            return (nw, tcp, connections)
+        }
+        for listener in nwListeners { listener.cancel() }
+        for connection in connections { connection.close() }
+        for listener in tcp { await listener.closeAndWait() }
+        let deadline = ContinuousClock.now.advanced(by: connectionDrainTimeout)
+        while activeConnectionCount > 0, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     func awaitForever() async {

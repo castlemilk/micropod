@@ -23,7 +23,7 @@ enum AppTestCLI {
             .deletingLastPathComponent()
             .appendingPathComponent("MicropodIntegrationTests/Support/mock-container")
         guard FileManager.default.isExecutableFile(atPath: script.path) else {
-            throw XCTSkip("mock container CLI missing or not executable at \(script.path)")
+            throw AppFixtureError("mock container CLI missing or not executable at \(script.path)")
         }
 
         let wrapper = directory.appendingPathComponent("mock-container")
@@ -89,4 +89,9 @@ func waitUntil(
 private struct AppTestTimeout: LocalizedError {
     let timeout: Duration
     var errorDescription: String? { "Condition was not satisfied before \(timeout)" }
+}
+
+private struct AppFixtureError: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
 }

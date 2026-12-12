@@ -54,12 +54,13 @@ final class ShimHijackAfterCloseTests: XCTestCase {
     }
 
     private var opened: [Int32] = []
-    private var stateDirs: [URL] = []
+    private var shims: [ShimTestSupport.MockShim] = []
 
     override func tearDown() async throws {
         for fd in opened { Darwin.close(fd) }
         opened = []
-        for dir in stateDirs { try? FileManager.default.removeItem(at: dir) }
+        for shim in shims { await shim.stop() }
+        shims = []
     }
 
     /// An unconnected TCP socket, closed at tearDown.
@@ -169,7 +170,7 @@ final class ShimHijackAfterCloseTests: XCTestCase {
         let containerID = "mpfix-hijack-after-close"
         let backend = GatedList(id: containerID)
         let shim = try ShimTestSupport.makeMockShim(extraEnv: [:], containers: backend)
-        stateDirs.append(shim.stateDir)
+        shims.append(shim)
 
         let leaver = try tcpSocket()
         try connect(leaver, port: shim.port)
