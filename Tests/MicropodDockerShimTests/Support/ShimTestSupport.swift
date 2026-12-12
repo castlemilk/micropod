@@ -16,15 +16,41 @@ enum ShimTestSupport {
             .appendingPathComponent("MicropodIntegrationTests/Support/mock-container")
     }
 
-    struct MockShim {
+    final class MockShim: @unchecked Sendable {
         let client: ContainerCLIClient
         let stateDir: URL
         let port: UInt16
         let buildCache: BuildContextCache
+        private let listener: ShimHTTPServer.TCPListener
+        private let serverTask: Task<Void, Never>
+        private let eventsTask: Task<Void, Never>
         /// This shim's `VolumeClone.cloneRoot` (see `makeMockShim`).
         var cloneRoot: URL { stateDir.appendingPathComponent("volume-clones", isDirectory: true) }
         /// This shim's volume policy file (absent: the standard policy).
         var volumePolicyFile: URL { stateDir.appendingPathComponent("volume-policy.json") }
+
+        init(
+            client: ContainerCLIClient, stateDir: URL, port: UInt16, buildCache: BuildContextCache,
+            listener: ShimHTTPServer.TCPListener, serverTask: Task<Void, Never>, eventsTask: Task<Void, Never>
+        ) {
+            self.client = client
+            self.stateDir = stateDir
+            self.port = port
+            self.buildCache = buildCache
+            self.listener = listener
+            self.serverTask = serverTask
+            self.eventsTask = eventsTask
+        }
+
+        deinit {
+            stop()
+        }
+
+        func stop() {
+            listener.close()
+            eventsTask.cancel()
+            serverTask.cancel()
+        }
 
         func raw() -> RawHTTPClient { RawHTTPClient(port: port) }
     }
@@ -62,6 +88,7 @@ enum ShimTestSupport {
         var wrapperScript =
             "#!/bin/bash\n"
             + "export MICROPOD_MOCK_STATE_DIR=\"\(dir.path)\"\n"
+            + "export MICROPOD_MOCK_NO_SLEEP=\"${MICROPOD_MOCK_NO_SLEEP:-1}\"\n"
         for (key, value) in extraEnv.sorted(by: { $0.key < $1.key }) {
             wrapperScript += "export \(key)=\"\(value)\"\n"
         }
@@ -97,17 +124,20 @@ enum ShimTestSupport {
         let server = ShimHTTPServer(handler: { request, connection in
             await router.route(request, connection)
         })
-        try server.listenTCP(host: "127.0.0.1", port: 0)
+        let listener = try server.listenTCP(host: "127.0.0.1", port: 0)
         // A failure bound, not a budget: the loop ends once the port is in.
         let deadline = Date().addingTimeInterval(60)
         while Date() < deadline {
             if let port = server.boundPort, port > 0 {
-                Task { await server.awaitForever() }
-                Task { await events.start(state: state) }
-                return MockShim(client: client, stateDir: dir, port: port, buildCache: buildCache)
+                let serverTask = Task { await server.awaitForever() }
+                let eventsTask = Task { await events.start(state: state) }
+                return MockShim(
+                    client: client, stateDir: dir, port: port, buildCache: buildCache,
+                    listener: listener, serverTask: serverTask, eventsTask: eventsTask)
             }
             usleep(20_000)
         }
+        listener.close()
         throw XCTInternalError("listener never reported a bound port", file: file, line: line)
     }
 

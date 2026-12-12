@@ -84,7 +84,7 @@ final class AppControlTests: XCTestCase {
         try stub.start()
         defer { stub.stop() }
 
-        let client = AppControlClient(socketPath: socketPath, requestTimeout: 1)
+        let client = AppControlClient(socketPath: socketPath, requestTimeout: 0.25)
         let start = Date()
         await XCTAssertThrowsErrorAsync(try await client.updateStatus()) { error in
             guard case AppControlError.unavailable(let message) = error else {
@@ -157,6 +157,7 @@ private final class StubControlServer: @unchecked Sendable {
     private let handler: ([String: Any]) -> [String: Any]?
     private var listenFD: Int32 = -1
     private var thread: Thread?
+    private let release = DispatchSemaphore(value: 0)
 
     /// `handler` returning nil leaves the connection open with no reply —
     /// the "wedged listener" shape.
@@ -197,6 +198,7 @@ private final class StubControlServer: @unchecked Sendable {
     }
 
     func stop() {
+        release.signal()
         if listenFD >= 0 {
             close(listenFD)
             listenFD = -1
@@ -220,9 +222,9 @@ private final class StubControlServer: @unchecked Sendable {
             let request = try? JSONSerialization.jsonObject(with: buffer) as? [String: Any]
         else { return }
         guard let response = handler(request) else {
-            // Wedged-listener shape: hold the connection open so the
+            // Wedged-listener shape: hold the connection open until stop() so the
             // client's own timeout is what ends the exchange.
-            Thread.sleep(forTimeInterval: 30)
+            _ = release.wait(timeout: .now() + 30)
             return
         }
         guard let body = try? JSONSerialization.data(withJSONObject: response)

@@ -198,8 +198,8 @@ final class StorageLocationTests: XCTestCase {
         let disk = hvf.appendingPathComponent("disk.ext4")
         XCTAssertTrue(FileManager.default.createFile(atPath: disk.path, contents: nil))
         let handle = try FileHandle(forWritingTo: disk)
-        try handle.truncate(atOffset: 256 << 20)
-        try handle.seek(toOffset: 128 << 20)
+        try handle.truncate(atOffset: 64 << 20)
+        try handle.seek(toOffset: 32 << 20)
         try handle.write(contentsOf: Data(repeating: 7, count: 64 << 10))
         try handle.close()
         let target = root.appendingPathComponent("ext/micropod")
@@ -208,8 +208,8 @@ final class StorageLocationTests: XCTestCase {
 
         var copied = stat()
         XCTAssertEqual(lstat(target.appendingPathComponent("micropod/hvf/disk.ext4").path, &copied), 0)
-        XCTAssertEqual(copied.st_size, 256 << 20)
-        XCTAssertLessThan(Int64(copied.st_blocks) * 512, 16 << 20, "the 256 MiB image holding 64 KiB stayed sparse")
+        XCTAssertEqual(copied.st_size, 64 << 20)
+        XCTAssertLessThan(Int64(copied.st_blocks) * 512, 4 << 20, "the 64 MiB image holding 64 KiB stayed sparse")
     }
 
     /// What the injected copy saw while the move ran.

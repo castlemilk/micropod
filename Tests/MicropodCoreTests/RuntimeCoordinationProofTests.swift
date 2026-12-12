@@ -15,14 +15,24 @@ final class RuntimeCoordinationProofTests: XCTestCase {
         let claims: [String: Any]
     }
 
-    private func fixture() throws -> Fixture {
+    nonisolated(unsafe) private static let sharedKeyPair: (key: SecKey, publicKeyDER: Data) = makeKeyPair()
+    nonisolated(unsafe) private static let alternateKeyPair: (key: SecKey, publicKeyDER: Data) = makeKeyPair()
+
+    private static func makeKeyPair() -> (key: SecKey, publicKeyDER: Data) {
         let attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits as String: 2048,
             kSecAttrIsPermanent as String: false,
         ]
-        let key = try XCTUnwrap(SecKeyCreateRandomKey(attributes as CFDictionary, nil))
-        let publicKey = try XCTUnwrap(SecKeyCopyPublicKey(key))
-        let der = try XCTUnwrap(SecKeyCopyExternalRepresentation(publicKey, nil)) as Data
+        let key = SecKeyCreateRandomKey(attributes as CFDictionary, nil)!
+        let publicKey = SecKeyCopyPublicKey(key)!
+        let der = SecKeyCopyExternalRepresentation(publicKey, nil)! as Data
+        return (key, der)
+    }
+
+    private func fixture(alternateKey: Bool = false) throws -> Fixture {
+        let pair = alternateKey ? Self.alternateKeyPair : Self.sharedKeyPair
+        let key = pair.key
+        let der = pair.publicKeyDER
         let identity = IsolatedRuntimeIdentity(
             instance: UUID(), ownerUID: 501, serviceUID: 400, serviceGID: 401, accountGUID: UUID(), groupGUID: UUID())
         let peerFields: [String: Any] = [
@@ -187,7 +197,7 @@ final class RuntimeCoordinationProofTests: XCTestCase {
             ["alg": "RS256", "typ": "micropod-runtime-proof+jwt", "kid": "untrusted"],
         ] { XCTAssertThrowsError(try verify(sign(f.claims, fixture: f, header: header), f)) }
         let token = try sign(f.claims, fixture: f)
-        let other = try fixture()
+        let other = try fixture(alternateKey: true)
         XCTAssertThrowsError(
             try other.verifier.verifyEnrollment(
                 token, identity: f.identity, peer: f.peer, challenge: f.challenge, now: f.now))

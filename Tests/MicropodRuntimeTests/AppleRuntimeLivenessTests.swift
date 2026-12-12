@@ -134,11 +134,18 @@ final class AppleRuntimeLivenessTests: XCTestCase {
         XCTAssertEqual(probe.calls, 1, "one probe answers every call within its maxAge")
     }
 
+    private final class ManualClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current = ContinuousClock.now
+        func now() -> ContinuousClock.Instant { lock.withLock { current } }
+        func advance(by duration: Duration) { lock.withLock { current = current.advanced(by: duration) } }
+    }
+
     func testTheStateFlipsAfterItsTTLAndASystemStartForgetsItAtOnce() async throws {
         let cli = try stoppedCLI()
+        let clock = ManualClock()
         let probe = ScriptedProbe(.down)
-        // A TTL a loaded rig cannot outrun between two calls.
-        let liveness = AppleRuntimeLiveness(maxAge: .seconds(2), probe: probe.answer)
+        let liveness = AppleRuntimeLiveness(maxAge: .seconds(2), probe: probe.answer, now: clock.now)
         let client = ContainerCLIClient(executableURL: cli).gated(by: liveness)
 
         let first = await liveness.state()
@@ -146,14 +153,14 @@ final class AppleRuntimeLivenessTests: XCTestCase {
         probe.set(.up)
         let cached = await liveness.state()
         XCTAssertEqual(cached, .down, "fresh for 2 s")
-        try await Task.sleep(for: .milliseconds(2200))
+        clock.advance(by: .milliseconds(2200))
         let expired = await liveness.state()
         XCTAssertEqual(expired, .up, "an expired state waits for the probe")
         _ = try? await client.run(ContainerCommandFactory.listContainers())
         XCTAssertEqual(spawned.count, 1, "an up runtime spawns as before: \(spawned)")
 
         // A long TTL: only a start (or stop) through the client refreshes it.
-        let slow = AppleRuntimeLiveness(maxAge: .seconds(60), probe: probe.answer)
+        let slow = AppleRuntimeLiveness(maxAge: .seconds(60), probe: probe.answer, now: clock.now)
         let slowClient = ContainerCLIClient(executableURL: cli).gated(by: slow)
         probe.set(.down)
         let down = await slow.state()
@@ -211,11 +218,10 @@ final class AppleRuntimeLivenessTests: XCTestCase {
     /// another probe. Now it stands, and the next probe runs in the
     /// background.
     func testATimedOutProbeIsNotWaitedOnAgain() async throws {
-        // Each probe takes 4 s, so a call that waited on one takes that
-        // long: the calls that must not wait are bounded at half of it.
-        let delay = Duration.seconds(4)
+        let virtualClock = ManualClock()
+        let delay = Duration.milliseconds(150)
         let probe = ScriptedProbe(.unknown, delay: delay)
-        let liveness = AppleRuntimeLiveness(maxAge: .seconds(2), probe: probe.answer)
+        let liveness = AppleRuntimeLiveness(maxAge: .seconds(2), probe: probe.answer, now: virtualClock.now)
         let clock = ContinuousClock()
         let first = await liveness.state()
         XCTAssertEqual(first, .unknown)
@@ -229,7 +235,7 @@ final class AppleRuntimeLivenessTests: XCTestCase {
 
         // Older than maxAge: still answered at once; a new probe starts in
         // the background, one at a time.
-        try await Task.sleep(for: .milliseconds(2500))
+        virtualClock.advance(by: .milliseconds(2500))
         started = clock.now
         for _ in 0..<5 {
             let stale = await liveness.state()
@@ -247,7 +253,7 @@ final class AppleRuntimeLivenessTests: XCTestCase {
         let answered = clock.now + .seconds(60)
         var down = await liveness.state()
         while down != .down, clock.now < answered {
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(10))
             down = await liveness.state()
         }
         XCTAssertEqual(down, .down)

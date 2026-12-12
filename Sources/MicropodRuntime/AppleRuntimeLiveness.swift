@@ -55,16 +55,19 @@ public final class AppleRuntimeLiveness: ContainerRuntimeGate {
 
     private let inner = Mutex(Inner())
     private let probe: @Sendable () async -> (State, APIServerHealth?)
+    private let now: @Sendable () -> ContinuousClock.Instant
     public let maxAge: Duration
     public let refreshAfter: Duration
 
     public init(
         maxAge: Duration = .seconds(2), refreshAfter: Duration? = nil,
-        probe: @escaping @Sendable () async -> (State, APIServerHealth?) = { await AppleRuntimeLiveness.ping() }
+        probe: @escaping @Sendable () async -> (State, APIServerHealth?) = { await AppleRuntimeLiveness.ping() },
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.maxAge = maxAge
         self.refreshAfter = refreshAfter ?? maxAge / 2
         self.probe = probe
+        self.now = now
     }
 
     /// One XPC `ping` over a fresh connection (an invalidated connection
@@ -110,9 +113,10 @@ public final class AppleRuntimeLiveness: ContainerRuntimeGate {
     /// process) must not refuse the commands of the backend that ping just
     /// chose, such as the init image read behind a create.
     public func runtimeAnswered() {
+        let at = now()
         inner.withLock { inner in
             inner.generation += 1
-            inner.observed = Observation(state: .up, health: inner.observed?.health, at: .now)
+            inner.observed = Observation(state: .up, health: inner.observed?.health, at: at)
             inner.probe = nil
         }
     }
@@ -131,9 +135,9 @@ public final class AppleRuntimeLiveness: ContainerRuntimeGate {
     /// The kept state while it is younger than `maxAge`, starting the
     /// background refresh once it is `refreshAfter` old.
     private func fresh() -> State? {
-        let now = ContinuousClock.now
+        let current = now()
         guard let observed = inner.withLock({ $0.observed }) else { return nil }
-        let age = now - observed.at
+        let age = current - observed.at
         if observed.state == .unknown {
             // Refuses nothing: kept while the next probe runs in the
             // background, at most one every `maxAge`.
@@ -150,13 +154,14 @@ public final class AppleRuntimeLiveness: ContainerRuntimeGate {
             if let running = inner.probe, running.generation == inner.generation { return running.task }
             let generation = inner.generation
             let probe = self.probe
+            let now = self.now
             let task = Task { [weak self] in
-                let started = ContinuousClock.now
+                let started = now()
                 let (state, health) = await probe()
                 // A timeout's age counts from when it gave up: stamped with
                 // its start it would be `maxAge` old (the ping's own bound)
                 // on arrival, already expired.
-                let at = state == .unknown ? ContinuousClock.now : started
+                let at = state == .unknown ? now() : started
                 self?.record(state, health: health, at: at, generation: generation)
                 return state
             }

@@ -16,21 +16,26 @@ final class RuntimeCoordinatorAuthorityTests: XCTestCase {
         let resource = "mrt-" + UUID().uuidString.lowercased()
         let now = Date(timeIntervalSince1970: 1_700_000_000)
     }
+    nonisolated(unsafe) private static let sharedKeyPair: (key: SecKey, publicKeyDER: Data) = {
+        let key = SecKeyCreateRandomKey(
+            [
+                kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048, kSecAttrIsPermanent: false,
+            ] as CFDictionary, nil)!
+        let pub = SecKeyCopyPublicKey(key)!
+        let der = SecKeyCopyExternalRepresentation(pub, nil)! as Data
+        return (key, der)
+    }()
+
     private func fixture() throws -> Fixture {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
             "runtime-coordinator-" + UUID().uuidString)
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         addTeardownBlock { try FileManager.default.removeItem(at: dir) }
-        let key = try XCTUnwrap(
-            SecKeyCreateRandomKey(
-                [
-                    kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048, kSecAttrIsPermanent: false,
-                ] as CFDictionary, nil))
-        let pub = try XCTUnwrap(SecKeyCopyPublicKey(key))
-        let der = try XCTUnwrap(SecKeyCopyExternalRepresentation(pub, nil)) as Data
         return Fixture(
-            key: key, verifier: .init(issuer: "https://api.cuttlefish.sh", keyID: "fixture", publicKeyDER: der),
+            key: Self.sharedKeyPair.key,
+            verifier: .init(
+                issuer: "https://api.cuttlefish.sh", keyID: "fixture", publicKeyDER: Self.sharedKeyPair.publicKeyDER),
             identity: .init(
                 instance: UUID(), ownerUID: getuid(), serviceUID: 400, serviceGID: 401, accountGUID: UUID(),
                 groupGUID: UUID()),

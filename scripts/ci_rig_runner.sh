@@ -337,6 +337,9 @@ write_keepalive() {
 }
 
 # write_plist: onboard-repo.sh's LaunchAgent. Umask 18 is octal 022.
+# ProcessType=Interactive keeps the runner off macOS's daemon/Background QoS
+# (PRI 20, restricted to E-cores on Apple Silicon, which causes .NET
+# Runner.Worker 30s handshake timeouts and 10x slower Swift builds under load).
 write_plist() {
     printf '%s\n' \
         '<?xml version="1.0" encoding="UTF-8"?>' \
@@ -346,6 +349,7 @@ write_plist() {
         "  <key>Label</key><string>${LABEL}</string>" \
         '  <key>ProgramArguments</key>' \
         "  <array><string>${WRAPPER}</string></array>" \
+        '  <key>ProcessType</key><string>Interactive</string>' \
         '  <key>RunAtLoad</key><true/>' \
         '  <key>KeepAlive</key><true/>' \
         '  <key>ThrottleInterval</key><integer>30</integer>' \

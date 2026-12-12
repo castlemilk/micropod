@@ -14,7 +14,11 @@ final class ShimRequestFramingTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        try? FileManager.default.removeItem(at: shim.stateDir)
+        shim?.stop()
+        if let dir = shim?.stateDir {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        shim = nil
     }
 
     private func statuses(_ data: Data) -> [String] {

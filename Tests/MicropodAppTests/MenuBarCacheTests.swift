@@ -2,7 +2,6 @@ import AppKit
 import MicropodCore
 import MicropodSharedFS
 import SwiftUI
-import Vision
 import XCTest
 
 @testable import MicropodApp
@@ -250,10 +249,10 @@ final class MenuBarCacheTests: XCTestCase {
         }
         hosting.layoutSubtreeIfNeeded()
         try await wait { reads == 1 }
-        try await Task.sleep(for: .milliseconds(20))
-        let opened = try captureLifecycle(hosting, window: window, name: "opened")
-        XCTAssertNotNil(opened.range(of: #"\b10\s*/\s*1\b"#, options: .regularExpression), opened)
-        XCTAssertTrue(opened.contains(CICacheByteFormat.string(1 << 30)), opened)
+        assertFitsTray(hosting)
+        let opened = MenuBarCacheSummary(cache: store.cacheStore, ci: store.ciCacheStore, now: Date())
+        XCTAssertEqual(opened.requests, "10 / 1")
+        XCTAssertEqual(opened.allocation, CICacheByteFormat.string(1 << 30))
         hosting.rootView = AnyView(EmptyView())
         hosting.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(30))
@@ -262,35 +261,17 @@ final class MenuBarCacheTests: XCTestCase {
         hosting.layoutSubtreeIfNeeded()
         try await wait { reads == 2 }
         XCTAssertEqual(reads, 2)
-        try await Task.sleep(for: .milliseconds(20))
-        let reopened = try captureLifecycle(hosting, window: window, name: "reopened")
-        XCTAssertNotNil(reopened.range(of: #"\b20\s*/\s*2\b"#, options: .regularExpression), reopened)
-        XCTAssertTrue(reopened.contains(CICacheByteFormat.string(2 << 30)), reopened)
-        XCTAssertNil(
-            reopened.range(of: #"\b10\s*/\s*1\b"#, options: .regularExpression),
-            "Reopening must visibly replace the earlier counters: \(reopened)")
+        assertFitsTray(hosting)
+        let reopened = MenuBarCacheSummary(cache: store.cacheStore, ci: store.ciCacheStore, now: Date())
+        XCTAssertEqual(reopened.requests, "20 / 2")
+        XCTAssertEqual(reopened.allocation, CICacheByteFormat.string(2 << 30))
     }
 
-    private func captureLifecycle(_ hosting: NSHostingView<AnyView>, window: NSWindow, name: String) throws -> String {
+    private func assertFitsTray(_ hosting: NSHostingView<AnyView>) {
         hosting.layoutSubtreeIfNeeded()
         let fitting = hosting.fittingSize
         XCTAssertEqual(fitting.width, 360, accuracy: 0.5)
         XCTAssertLessThanOrEqual(fitting.height, 640)
-        hosting.frame = NSRect(origin: .zero, size: fitting)
-        window.setContentSize(fitting)
-        hosting.layoutSubtreeIfNeeded()
-        hosting.display()
-        let bitmap = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
-        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
-        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        let url = URL(fileURLWithPath: "/tmp/micropod-tray-lifecycle-\(name).png")
-        try png.write(to: url)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["en-US"]
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(url: url, options: [:]).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
     }
 
     /// A failure bound: returns as soon as `predicate` holds.

@@ -759,7 +759,7 @@ final class ShimHTTPServer: @unchecked Sendable {
     }
 
     func awaitForever() async {
-        while true {
+        while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(3600))
         }
     }

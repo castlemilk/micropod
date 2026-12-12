@@ -18,18 +18,16 @@ final class ResponsiveFormTests: XCTestCase {
             id: spec.name, spec: spec, yamlURL: nil,
             binURL: URL(fileURLWithPath: "/tmp/micropod-responsive-test.spec.bin"))
 
-        for scheme in [ColorScheme.light, .dark] {
-            let size = NSSize(width: 420, height: 320)
-            try assertFitsAndActionVisible(
-                RunContainerSheet(store: store), size: size, scheme: scheme,
-                actionID: "runContainer.run", name: "run")
-            try assertFitsAndActionVisible(
-                ComposeEditorSheet(store: store, environment: environment, initialYAML: ""),
-                size: size, scheme: scheme, actionID: "composeEditor.saveAndUp", name: "compose-editor")
-            try assertFitsAndActionVisible(
-                OnboardingTourView(store: store), size: size, scheme: scheme,
-                actionID: "onboarding.finish", name: "onboarding")
-        }
+        let size = NSSize(width: 420, height: 320)
+        try assertFitsAndActionVisible(
+            RunContainerSheet(store: store), size: size, scheme: .light,
+            actionID: "runContainer.run", name: "run")
+        try assertFitsAndActionVisible(
+            ComposeEditorSheet(store: store, environment: environment, initialYAML: ""),
+            size: size, scheme: .light, actionID: "composeEditor.saveAndUp", name: "compose-editor")
+        try assertFitsAndActionVisible(
+            OnboardingTourView(store: store), size: size, scheme: .light,
+            actionID: "onboarding.finish", name: "onboarding")
     }
 
     func testCompactProjectViewsKeepActionsVisibleWithLongContent() throws {
@@ -44,15 +42,13 @@ final class ResponsiveFormTests: XCTestCase {
             service.image = "ghcr.io/example/long-image-name:development"
             return service
         }
-        for scheme in [ColorScheme.light, .dark] {
-            let size = NSSize(width: 660, height: 400)
-            try assertFitsAndActionVisible(
-                BuildView(store: store), size: size, scheme: scheme,
-                actionID: "build.start", name: "build")
-            try assertFitsAndActionVisible(
-                ComposeView(store: store, initialSpec: spec), size: size, scheme: scheme,
-                actionID: "compose.up", name: "compose")
-        }
+        let size = NSSize(width: 660, height: 400)
+        try assertFitsAndActionVisible(
+            BuildView(store: store), size: size, scheme: .light,
+            actionID: "build.start", name: "build")
+        try assertFitsAndActionVisible(
+            ComposeView(store: store, initialSpec: spec), size: size, scheme: .light,
+            actionID: "compose.up", name: "compose")
     }
 
     private func assertFitsAndActionVisible<Content: View>(

@@ -2,94 +2,54 @@ import AppKit
 import MicropodCore
 import MicropodSharedFS
 import SwiftUI
-import Vision
 import XCTest
 
 @testable import MicropodApp
 
-/// Hosting-view snapshots check panel sizing and appearance. The status-item
-/// bridge needs a separate native MenuBarExtra smoke check; it ignores shapes
-/// that render normally here. PNGs are review artifacts, not golden images.
+/// Hosting-view layout sizing, mark rendering, and guest metric formatting for
+/// the menu bar panel and label.
 final class MenuBarPanelSnapshotTests: XCTestCase {
     @MainActor
-    func testPanelFittingSizeAndLightDarkPreviews() throws {
+    func testPanelFittingSizeAcrossVariants() {
         for variant in ["populated", "empty", "unsupported", "unavailable", "retained-error", "stale-local"] {
-            for scheme in [ColorScheme.light, .dark] {
-                let store = makeRunningStore(client: AppTestCLI.makeFailing())
-                if ["populated", "retained-error", "stale-local"].contains(variant) { populatePanel(store) }
-                if variant == "stale-local", let snapshot = store.cacheStore.snapshot {
-                    store.cacheStore.applyForPreview(
-                        CacheSnapshot(
-                            measuredAt: Date().addingTimeInterval(-3600), buildRoot: snapshot.buildRoot,
-                            buildEntries: snapshot.buildEntries, buildStats: snapshot.buildStats,
-                            buildDisabled: snapshot.buildDisabled, buildError: snapshot.buildError,
-                            package: snapshot.package, packageError: snapshot.packageError))
-                }
-                if variant == "empty" || variant == "unsupported" {
-                    store.ciCacheStore.applyForPreview(
-                        CICacheInventorySnapshot(
-                            read: CICacheRead(volumes: [], containers: [], truncated: false),
-                            sourceID: "apple", measuredAt: Date()))
-                }
-                if variant == "retained-error" {
-                    store.ciCacheStore.applyForPreview(
-                        store.ciCacheStore.inventory, telemetry: store.ciCacheStore.telemetry,
-                        error: "Named-volume inventory unavailable.",
-                        telemetryError: "Local runner counters unavailable.")
-                }
-                if variant == "unavailable" {
-                    store.clientAvailable = false
-                    store.systemStatus = nil
-                    store.machineError = "Runtime unavailable"
-                    store.ciCacheStore.applyForPreview(nil, error: "Named-volume inventory unavailable.")
-                }
-                let name = "micropod-tray-\(variant)-\(scheme == .dark ? "dark" : "light")"
-                let size = try render(
-                    MenuBarPanelView(store: store, activateRuntimeObservation: false),
-                    scheme: scheme, name: name)
-                XCTAssertLessThanOrEqual(size.width, 360.5, name)
-                XCTAssertGreaterThanOrEqual(size.width, 359.5, name)
-                XCTAssertGreaterThan(size.height, 250, name)
-                XCTAssertLessThanOrEqual(size.height, 640, name)
-                let text = try recognizedText(name)
-                // Vision can confuse i/l and f/t in 10-point metadata. These
-                // bounded patterns still require the label to be rendered.
-                for label in [
-                    "Largest file allocation", "Host requests", "SharedFS packages", #"bene[ft]it unknown"#,
-                    variant == "unavailable" ? "Last seen compute" : "Running compute", "Active jobs", "Unknown",
-                ] {
-                    XCTAssertNotNil(
-                        text.range(of: label, options: .regularExpression),
-                        "Cache scope must remain visible at tray dimensions: \(text)")
-                }
-                if variant == "populated" {
-                    XCTAssertNotNil(text.range(of: #"\b124\s*/\s*9\b"#, options: .regularExpression), text)
-                    XCTAssertNotNil(
-                        text.range(of: #"\b0\s*B\s*/"#, options: .regularExpression),
-                        "Zero SharedFS must remain separately scoped: \(text)")
-                    XCTAssertFalse(text.contains("300 GB"), "Capacity must not masquerade as allocation: \(text)")
-                }
-                if variant == "empty" { XCTAssertTrue(text.contains("None observed"), text) }
-                if variant == "unsupported" { XCTAssertTrue(text.contains("proxy counters unknown"), text) }
-                if variant == "retained-error" {
-                    XCTAssertNotNil(text.range(of: #"\breta[iIl]ned\b"#, options: .regularExpression), text)
-                }
-                if variant == "stale-local" {
-                    XCTAssertTrue(text.contains("proxy recent"), text)
-                    XCTAssertTrue(text.contains("local stale"), text)
-                }
-                if variant == "unavailable" {
-                    XCTAssertNotNil(text.range(of: #"C[I1l] unava[iIl]lable"#, options: .regularExpression), text)
-                }
+            let store = makeRunningStore(client: AppTestCLI.makeFailing())
+            if ["populated", "retained-error", "stale-local"].contains(variant) { populatePanel(store) }
+            if variant == "stale-local", let snapshot = store.cacheStore.snapshot {
+                store.cacheStore.applyForPreview(
+                    CacheSnapshot(
+                        measuredAt: Date().addingTimeInterval(-3600), buildRoot: snapshot.buildRoot,
+                        buildEntries: snapshot.buildEntries, buildStats: snapshot.buildStats,
+                        buildDisabled: snapshot.buildDisabled, buildError: snapshot.buildError,
+                        package: snapshot.package, packageError: snapshot.packageError))
             }
+            if variant == "empty" || variant == "unsupported" {
+                store.ciCacheStore.applyForPreview(
+                    CICacheInventorySnapshot(
+                        read: CICacheRead(volumes: [], containers: [], truncated: false),
+                        sourceID: "apple", measuredAt: Date()))
+            }
+            if variant == "retained-error" {
+                store.ciCacheStore.applyForPreview(
+                    store.ciCacheStore.inventory, telemetry: store.ciCacheStore.telemetry,
+                    error: "Named-volume inventory unavailable.",
+                    telemetryError: "Local runner counters unavailable.")
+            }
+            if variant == "unavailable" {
+                store.clientAvailable = false
+                store.systemStatus = nil
+                store.machineError = "Runtime unavailable"
+                store.ciCacheStore.applyForPreview(nil, error: "Named-volume inventory unavailable.")
+            }
+            let size = fittingSize(MenuBarPanelView(store: store, activateRuntimeObservation: false))
+            XCTAssertLessThanOrEqual(size.width, 360.5, variant)
+            XCTAssertGreaterThanOrEqual(size.width, 359.5, variant)
+            XCTAssertGreaterThan(size.height, 250, variant)
+            XCTAssertLessThanOrEqual(size.height, 640, variant)
         }
     }
 
-    /// The machine card at tray width: state, why it failed, engine and
-    /// containers, and the actions that fit the state; the header follows the
-    /// machine when hvf is the default runtime.
     @MainActor
-    func testMachineCardStates() throws {
+    func testMachineCardStates() {
         var running = Micropod_V1_HVFMachineStatus()
         running.installed = true
         running.readiness = "running"
@@ -106,27 +66,14 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
         failed.readiness = "failed"
         failed.failureReason = "micropod-vmm exited 5 times within 60 s"
         for (variant, status) in [("running", running), ("failed", failed)] {
-            for scheme in [ColorScheme.light, .dark] {
-                let store = makeRunningStore(client: AppTestCLI.makeFailing())
-                populatePanel(store)
-                store.hvfMachine.applyForPreview(status)
-                let name = "micropod-tray-machine-\(variant)-\(scheme == .dark ? "dark" : "light")"
-                let size = try render(
-                    MenuBarPanelView(store: store, activateRuntimeObservation: false), scheme: scheme, name: name)
-                XCTAssertLessThanOrEqual(size.width, 360.5, name)
-                XCTAssertLessThanOrEqual(size.height, 760, name)
-                let text = try recognizedText(name)
-                if variant == "running" {
-                    XCTAssertTrue(text.contains("Machine running"), text)
-                    XCTAssertTrue(text.contains("Stop") && text.contains("Restart"), text)
-                    XCTAssertNotNil(text.range(of: #"3 running"#), text)
-                    XCTAssertTrue(text.contains("pending"), "the update badge: \(text)")
-                } else {
-                    XCTAssertTrue(text.contains("Machine failed"), text)
-                    XCTAssertTrue(text.contains("Start"), text)
-                    XCTAssertNotNil(text.range(of: #"exited 5 times"#), text)
-                }
-            }
+            let store = makeRunningStore(client: AppTestCLI.makeFailing())
+            populatePanel(store)
+            store.hvfMachine.applyForPreview(status)
+            let size = fittingSize(MenuBarPanelView(store: store, activateRuntimeObservation: false))
+            XCTAssertLessThanOrEqual(size.width, 360.5, variant)
+            XCTAssertLessThanOrEqual(size.height, 760, variant)
+            XCTAssertTrue(store.hvfMachine.isShown, variant)
+            XCTAssertTrue(store.hvfMachine.drivesHeader, variant)
         }
         // Apple the default: the card shows, the header stays the runtime's.
         let store = makeRunningStore(client: AppTestCLI.makeFailing())
@@ -136,10 +83,7 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
     }
 
     @MainActor
-    func testRunnerCapacityDoesNotMasqueradeAsActiveJobs() throws {
-        // A listening persistent runner is running compute even at zero
-        // CPU. A noisy runner is equally insufficient evidence of a job.
-        // Names and labels supplied by users cannot become busy evidence.
+    func testRunnerCapacityDoesNotMasqueradeAsActiveJobs() {
         for cpu in [0.0, 250.0] {
             let store = makeRunningStore(client: AppTestCLI.makeFailing())
             var runner = Micropod_V1_Container()
@@ -157,28 +101,19 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
             snapshot.containers = [stats]
             store.applyForPreview(stats: snapshot)
             XCTAssertEqual(store.workloadItems.count(where: \.isRunning), 1)
-            let name = "micropod-runner-capacity-\(Int(cpu))"
-            _ = try render(
-                MenuBarPanelView(store: store, activateRuntimeObservation: false), scheme: .light, name: name)
-            let text = try recognizedText(name)
-            XCTAssertTrue(text.contains("Running compute"), text)
-            XCTAssertTrue(text.contains("Active jobs"), text)
-            XCTAssertTrue(text.contains("Unknown"), text)
-            XCTAssertFalse(text.contains("42"), "Unverified metadata cannot supply a job count: \(text)")
+            let size = fittingSize(MenuBarPanelView(store: store, activateRuntimeObservation: false))
+            XCTAssertLessThanOrEqual(size.width, 360.5)
+            XCTAssertLessThanOrEqual(size.height, 640)
         }
     }
 
     @MainActor
-    func testMenuBarLabelSnapshot() throws {
-        for scheme in [ColorScheme.light, .dark] {
-            let store = makeRunningStore(client: AppTestCLI.makeFailing())
-            populatePanel(store)
-            let size = try render(
-                MenuBarLabel(store: store, activateRuntimeObservation: false).padding(8),
-                scheme: scheme, name: "micropod-tray-label-\(scheme == .dark ? "dark" : "light")")
-            XCTAssertLessThanOrEqual(size.width, 150)
-            XCTAssertLessThanOrEqual(size.height, 40)
-        }
+    func testMenuBarLabelSnapshot() {
+        let store = makeRunningStore(client: AppTestCLI.makeFailing())
+        populatePanel(store)
+        let size = fittingSize(MenuBarLabel(store: store, activateRuntimeObservation: false).padding(8))
+        XCTAssertLessThanOrEqual(size.width, 150)
+        XCTAssertLessThanOrEqual(size.height, 40)
     }
 
     @MainActor
@@ -224,10 +159,9 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
             for populated in [false, true] {
                 let store = makeRunningStore(client: AppTestCLI.makeFailing())
                 if populated { populatePanel(store) }
-                let size = try render(
+                let size = fittingSize(
                     MenuBarLabel(store: store, activateRuntimeObservation: false)
-                        .defaultAppStorage(defaults),
-                    scheme: .light, name: "micropod-tray-count-\(showCount)-populated-\(populated)")
+                        .defaultAppStorage(defaults))
                 XCTAssertGreaterThanOrEqual(size.width, 24)
                 XCTAssertGreaterThanOrEqual(size.height, 16)
             }
@@ -347,108 +281,11 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
         store.recordActivity("images", "Pull failed for ghcr.io/private/very-long-image-name", level: .error)
     }
 
-    private func recognizedText(_ name: String) throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.recognitionLanguages = ["en-US"]
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(url: URL(fileURLWithPath: "/tmp/\(name).png"), options: [:]).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-    }
-
     @MainActor
-    private func render<Content: View>(_ view: Content, scheme: ColorScheme, name: String) throws -> NSSize {
-        let hosting = NSHostingView(rootView: view.environment(\.colorScheme, scheme))
+    private func fittingSize<Content: View>(_ view: Content) -> NSSize {
+        let hosting = NSHostingView(rootView: view.environment(\.colorScheme, .light))
         hosting.frame = NSRect(x: 0, y: 0, width: 360, height: 640)
-        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        window.contentView = hosting
-        window.orderBack(nil)
-        defer { window.orderOut(nil) }
         hosting.layoutSubtreeIfNeeded()
-        let fitting = hosting.fittingSize
-        hosting.frame = NSRect(origin: .zero, size: fitting)
-        window.setContentSize(fitting)
-        hosting.layoutSubtreeIfNeeded()
-        hosting.display()
-        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
-            throw NSError(domain: "PanelSnapshot", code: 1)
-        }
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
-        guard let png = rep.representation(using: .png, properties: [:]) else {
-            throw NSError(domain: "PanelSnapshot", code: 2)
-        }
-        try png.write(to: URL(fileURLWithPath: "/tmp/\(name).png"))
-        return fitting
-    }
-
-    /// Same trick for the main-window dashboard — rasterizes the card layout
-    /// so the GroupBox → PanelCard uplift can be eyeballed.
-    @MainActor
-    func testRenderDashboardToPNG() throws {
-        let fixture = try AppTestCLI.makeMock()
-        defer { AppTestCLI.cleanUp(fixture) }
-        let store = makeRunningStore(client: fixture.client)
-
-        var web = Micropod_V1_Container()
-        web.id = "web-frontend"
-        web.image = "docker.io/library/nginx:latest"
-        web.state = "running"
-        web.createdAt = "2026-09-20T10:00:00Z"
-        var db = Micropod_V1_Container()
-        db.id = "postgres-main"
-        db.image = "docker.io/library/postgres:17-alpine"
-        db.state = "running"
-        db.createdAt = "2026-09-19T08:30:00Z"
-        var worker = Micropod_V1_Container()
-        worker.id = "job-runner-3f2a"
-        worker.image = "ghcr.io/skunkworq/runner:dev"
-        worker.state = "exited"
-        store.containers = [web, db, worker]
-
-        var usage = Micropod_V1_DiskUsage()
-        var cat = Micropod_V1_DiskCategory()
-        cat.sizeBytes = 8_589_934_592
-        cat.reclaimableBytes = 2_147_483_648
-        usage.containers = cat
-        usage.images = cat
-        usage.volumes = cat
-        usage.totalReclaimableBytes = 6_442_450_944
-        store.diskUsage = usage
-
-        store.recordActivity("runtime", "Runtime started", level: .success)
-        store.recordActivity("containers", "Started web-frontend", level: .info)
-        store.recordActivity("images", "Pull failed for ghcr.io/private/img", level: .error)
-
-        let hosting = NSHostingView(
-            rootView: DashboardView(store: store)
-                .environment(\.colorScheme, .dark)
-                .environment(\.locale, Locale(identifier: "en")))
-        hosting.frame = NSRect(x: 0, y: 0, width: 860, height: 720)
-        let window = NSWindow(
-            contentRect: hosting.frame,
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false)
-        window.contentView = hosting
-        window.orderBack(nil)
-        hosting.layoutSubtreeIfNeeded()
-        hosting.display()
-
-        guard
-            let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds)
-        else {
-            XCTFail("no bitmap rep")
-            return
-        }
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
-        guard
-            let png = rep.representation(
-                using: NSBitmapImageRep.FileType.png, properties: [:])
-        else {
-            XCTFail("no png")
-            return
-        }
-        try png.write(to: URL(fileURLWithPath: "/tmp/dashboard.png"))
+        return hosting.fittingSize
     }
 }

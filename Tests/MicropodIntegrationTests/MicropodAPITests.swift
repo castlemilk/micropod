@@ -16,7 +16,7 @@ final class MicropodAPITests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        server?.terminate()
+        if let server { await server.stopBounded() }
         try? FileManager.default.removeItem(at: stateDir)
     }
 
@@ -76,6 +76,7 @@ final class MicropodAPITests: XCTestCase {
                 "MICROPOD_PARENT_PID": String(getpid()),
                 "MICROPOD_CONTAINER_CLI_PATH": MockContainerCLI.scriptURL.path,
                 "MICROPOD_MOCK_STATE_DIR": stateDir.path,
+                "MICROPOD_MOCK_NO_SLEEP": "1",
                 "MICROPOD_API_PORT": String(port),
                 // Never the owner's ~/.micropod/api.sock, which the rig's
                 // API serves: this suite drives the server over TCP only.

@@ -66,6 +66,36 @@ def select(classes: dict, only: list, skip: list) -> list:
     return sorted(picked, key=lambda name: (-classes[name], name))
 
 
+def batch(order: list, classes: dict, max_classes: int = 8, max_tests: int = 16, solo_above: int = 6) -> list:
+    """Group small XCTest classes (<= solo_above tests) from the same module
+    into comma-separated xctest invocations to cut repeated 230 MB bundle loads.
+    Larger classes stay isolated and run first so they never block behind others."""
+    if max_classes <= 1:
+        return [[name] for name in order]
+    solo = []
+    by_module = {}
+    for name in order:
+        if classes[name] > solo_above:
+            solo.append([name])
+        else:
+            module = name.split(".")[0]
+            by_module.setdefault(module, []).append(name)
+    batched = []
+    for module in sorted(by_module):
+        group, total = [], 0
+        for name in by_module[module]:
+            count = classes[name]
+            if group and (len(group) >= max_classes or total + count > max_tests):
+                batched.append(group)
+                group, total = [], 0
+            group.append(name)
+            total += count
+        if group:
+            batched.append(group)
+    batched.sort(key=lambda items: (-sum(classes[n] for n in items), items[0]))
+    return solo + batched
+
+
 def swift_testing_filter(only: list, skip: list) -> list:
     """swiftpm-testing-helper's arguments for the same targets."""
     if only:
@@ -237,7 +267,11 @@ def main(argv) -> int:
     parser.add_argument("--only", default="", help="'|'-separated test targets to run")
     parser.add_argument("--skip", default="", help="'|'-separated test targets not to run")
     parser.add_argument("--build-dir", default=".build")
-    parser.add_argument("--timeout", type=float, default=900, help="seconds one class may take")
+    parser.add_argument("--timeout", type=float, default=900, help="seconds one class or batch may take")
+    parser.add_argument("--batch-max-classes", type=int, default=8,
+                        help="max small classes (<=6 tests) per xctest process (1 disables batching)")
+    parser.add_argument("--batch-max-tests", type=int, default=16,
+                        help="max combined tests per small-class xctest batch")
     parser.add_argument("--real-home", action="store_true",
                         help="keep the user's home (opt-in live tests that read this Mac's own state)")
     args = parser.parse_args(argv)
@@ -280,6 +314,7 @@ def run_all(args, only: list, skip: list, bundle: str, binary: str, xctest: str,
         print(f"::error::no XCTest class in {', '.join(missing)}: a renamed or removed test target?")
         return 1
     order = select(classes, only, skip)
+    batches = batch(order, classes, max_classes=args.batch_max_classes, max_tests=args.batch_max_tests)
     listed_xctest = sum(classes[name] for name in order)
     listing_env, listing_home = homes.env(env)
     try:
@@ -290,14 +325,18 @@ def run_all(args, only: list, skip: list, bundle: str, binary: str, xctest: str,
     lock = threading.Lock()
     failed, took, ran, skipped = [], {}, {}, [0]
 
-    def run(item: str) -> None:
+    def run(item) -> None:
         if item == SWIFT_TESTING:
+            label = SWIFT_TESTING
             command = [os.path.join(helpers, "swiftpm-testing-helper"), "--test-bundle-path", binary,
                        "--testing-library", "swift-testing", *swift_testing_filter(only, skip)]
             item_env = env
+            expected = listed_swift_testing
         else:
-            command = [xctest, "-XCTest", item, bundle]
+            label = item[0] if len(item) == 1 else f"{item[0].split('.')[0]} ({len(item)} classes: {item[0].split('.')[1]}…)"
+            command = [xctest, "-XCTest", ",".join(item), bundle]
             item_env = dict(env, SWIFT_TESTING_ENABLED="0")
+            expected = sum(classes[name] for name in item)
         started = time.monotonic()
         item_env, home = homes.env(item_env)
         try:
@@ -305,28 +344,28 @@ def run_all(args, only: list, skip: list, bundle: str, binary: str, xctest: str,
         finally:
             homes.done(home)
         if item == SWIFT_TESTING:
-            passed, count, why = judge_swift_testing(code, output, listed_swift_testing)
+            passed, count, why = judge_swift_testing(code, output, expected)
         else:
-            passed, count, why = judge_xctest(code, output, classes[item])
+            passed, count, why = judge_xctest(code, output, expected)
         with lock:
-            took[item] = time.monotonic() - started
-            ran[item] = count
+            took[label] = time.monotonic() - started
+            ran[label] = count
             if item != SWIFT_TESTING:
                 skipped[0] += (executed(output) or (0, 0, 0))[1]
             if passed:
-                print(f"{item} passed in {took[item]:.1f} s ({count} tests)")
+                print(f"{label} passed in {took[label]:.1f} s ({count} tests)")
             else:
-                failed.append(item)
-                print(f"{output.rstrip()}\n::error::{item} failed after {took[item]:.1f} s: {why}")
+                failed.append(label)
+                print(f"{output.rstrip()}\n::error::{label} failed after {took[label]:.1f} s: {why}")
             sys.stdout.flush()
 
     started = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        list(pool.map(run, [*order, SWIFT_TESTING]))
+        list(pool.map(run, [*batches, SWIFT_TESTING]))
     slowest = sorted(took.items(), key=lambda item: -item[1])[:10]
     ran_xctest = sum(count for item, count in ran.items() if item != SWIFT_TESTING)
     ran_swift_testing = ran.get(SWIFT_TESTING, 0)
-    print(f"{len(order)} classes, {args.jobs} at a time: {time.monotonic() - started:.1f} s, "
+    print(f"{len(order)} classes in {len(batches)} processes, {args.jobs} at a time: {time.monotonic() - started:.1f} s, "
           f"{sum(took.values()):.1f} s in processes")
     print(f"XCTest: {listed_xctest} listed, {ran_xctest} ran ({skipped[0]} skipped); "
           f"Swift Testing: {listed_swift_testing} listed, {ran_swift_testing} ran")

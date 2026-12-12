@@ -225,7 +225,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.macos != 'false'
     runs-on: ${{ fromJSON(needs.changes.outputs.macos_runner) }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Runner image
         run: |
@@ -305,15 +305,16 @@ jobs:
   # the last build saw, which is the incremental build ci_source_mtimes.py
   # recreates on a restored cache, so it does not run. The script deletes
   # .build when its toolchain or untracked inputs (TOOLCHAIN, INPUTS) differ
-  # from this job's, for a full dispatch (the release gate builds from
-  # scratch) and for a re-run with debug logging. A rig's cores run more
-  # test classes at once.
+  # from this job's, or for a re-run with debug logging. A full dispatch runs
+  # every job while keeping the rig's warm incremental .build (release.yml
+  # always builds the shipping binary from scratch on macos-26). A rig's cores
+  # run test classes concurrently, capped to stay gentle on a shared CI rig.
   build-test-part:
     name: build-test (part ${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.swift != 'false'
     runs-on: ${{ fromJSON(needs.changes.outputs.swift_runner) }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -340,7 +341,7 @@ jobs:
       - name: Rig checkout and build directory
         if: runner.environment == 'self-hosted'
         env:
-          CLEAN_BUILD: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || runner.debug == '1' }}
+          CLEAN_BUILD: ${{ runner.debug == '1' }}
         run: bash scripts/ci_rig_workspace.sh swift
       # In the shorter part, so it costs no wall time.
       - name: Swift format check
@@ -372,9 +373,11 @@ jobs:
             # runner's git configuration (scripts/ci_rig_runner.sh: not the
             # rig user's ~/.gitconfig) for SwiftPM's git.
             user="${USER:-$(id -un)}"
+            # Cap compiler jobs on a shared rig so SwiftPM does not starve
+            # concurrent Cuttlefish workloads or the runner's GitHub heartbeat.
             env -i HOME="$HOME" PATH="$PATH" USER="$user" LOGNAME="${LOGNAME:-$user}" TMPDIR="${TMPDIR:-/tmp}" \
               GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:?the rig runner sets it}" GIT_CONFIG_NOSYSTEM=1 \
-              swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
+              swift build --build-tests -j 6 2>&1 | tee "$RUNNER_TEMP/build.log"
           else
             swift build --build-tests 2>&1 | tee "$RUNNER_TEMP/build.log"
           fi
@@ -402,11 +405,10 @@ jobs:
           # its own from ci_swift_test.py (a short /private/tmp path, for the
           # 104-byte Unix socket limit), here as anywhere: the rig user's home
           # holds the rig's own Micropod and other runners' state.
-          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-            jobs1=6 jobs2=8
-          else
-            jobs1=3 jobs2=4
-          fi
+          # Keep concurrency gentle (3/4): fits 3-core hosted runners and avoids
+          # starving latency-sensitive tests when a shared self-hosted rig runs
+          # under heavy concurrent workload or background LaunchAgent QoS.
+          jobs1=3 jobs2=4
           case "$PART" in
             1) python3 scripts/ci_swift_test.py --jobs "$jobs1" --only "$PART_1" ;;
             2) python3 scripts/ci_swift_test.py --jobs "$jobs2" --skip "$PART_1" ;;
@@ -457,7 +459,7 @@ jobs:
           [ "$PARTS" = success ] || { echo "::error::build-test parts ended '$PARTS'"; exit 1; }
 
   # On a rig, vmm/target persists like build-test's .build (cargo rebuilds on
-  # its own when the toolchain changes); a full dispatch deletes it.
+  # its own when the toolchain changes); a debug re-run deletes it.
   vmm-rust:
     needs: changes
     if: needs.changes.outputs.vmm != 'false'
@@ -482,7 +484,7 @@ jobs:
       - name: Rig checkout and build directory
         if: runner.environment == 'self-hosted'
         env:
-          CLEAN_BUILD: ${{ (github.event_name == 'workflow_dispatch' && inputs.full) || runner.debug == '1' }}
+          CLEAN_BUILD: ${{ runner.debug == '1' }}
         run: bash scripts/ci_rig_workspace.sh vmm
       - name: Check and test Rust VMM
         run: |
@@ -525,16 +527,19 @@ jobs:
           # MICROPOD_REQUIRE_OVERLAY: the tests that need a real overlayfs
           # with the guest's features (metacopy, index) and the right to drop
           # the dentry cache fail here rather than skip.
-          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 go test ./...
+          # Skip the three real-overlayfs/FITRIM tests here; the next step runs
+          # them once verbosely so they do not pay mkfs.ext4 + loop-mount twice.
+          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 \
+            go test -skip '^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$' ./...
       # Live trim under real overlayfs views (the EIO a metadata-only
       # copy-up without its data gives, and the guards that prevent it),
-      # again verbosely, so the log shows each case ran and what it read.
+      # verbosely, so the log shows each case ran and what it read.
       - name: Live trim on a real overlay
         run: |
           set -euo pipefail
           cd guest/runner
           sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 \
-            go test -count=1 -v -run 'TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem' .
+            go test -count=1 -v -run '^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$' .
 
   # Micropod's docker command (dockercli/, a Go module of its own, shipped in
   # the app as micropod-docker): gofmt, vet, its tests (the no-Docker-
@@ -593,6 +598,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
+          cache: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc

@@ -93,7 +93,7 @@ final class ImagePullStallTests: XCTestCase {
                 fi
                 for i in $(seq 1 300); do
                   echo "[1/2] Fetching image [${i}s]"
-                  sleep 1
+                  sleep 0.05
                 done
                 ;;
               "registry list")
@@ -140,7 +140,7 @@ final class ImagePullStallTests: XCTestCase {
               "image pull")
                 for i in $(seq 1 300); do
                   echo "[1/2] Fetching image [${i}s]"
-                  sleep 1
+                  sleep 0.05
                 done
                 ;;
               "registry list") echo '[]' ;;

@@ -13,15 +13,21 @@ private final class ScopedProofFixture: @unchecked Sendable {
     let peer: RuntimeProcessBirth
     let enrollment: RuntimeCoordinationEnrollment
 
+    nonisolated(unsafe) private static let sharedKeyPair: (key: SecKey, publicKeyDER: Data) = {
+        let key = SecKeyCreateRandomKey(
+            [
+                kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048, kSecAttrIsPermanent: false,
+            ] as CFDictionary, nil)!
+        let publicKey = SecKeyCopyPublicKey(key)!
+        let der = SecKeyCopyExternalRepresentation(publicKey, nil)! as Data
+        return (key, der)
+    }()
+
     init(peer: RuntimeProcessBirth? = nil) throws {
-        key = try XCTUnwrap(
-            SecKeyCreateRandomKey(
-                [
-                    kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048, kSecAttrIsPermanent: false,
-                ] as CFDictionary, nil))
-        let publicKey = try XCTUnwrap(SecKeyCopyPublicKey(key))
-        let der = try XCTUnwrap(SecKeyCopyExternalRepresentation(publicKey, nil)) as Data
-        verifier = .init(issuer: "https://api.cuttlefish.sh", keyID: "scoped-fixture", publicKeyDER: der)
+        key = Self.sharedKeyPair.key
+        verifier = .init(
+            issuer: "https://api.cuttlefish.sh", keyID: "scoped-fixture",
+            publicKeyDER: Self.sharedKeyPair.publicKeyDER)
         identity = .init(
             instance: UUID(), ownerUID: getuid(), serviceUID: 400, serviceGID: 401,
             accountGUID: UUID(), groupGUID: UUID())
@@ -1223,7 +1229,9 @@ extension ScopedRuntimeHostControllerTests {
         let offered = await rig.driver.reusedCandidates
         XCTAssertEqual(offered.last?.first, serving, "Staging restarts onto the serving build first")
 
-        try await eventually { entries(rig.root, "apple/versions").count <= 1 }
+        try await eventually {
+            entries(rig.root, "apple/versions").count <= 1 && entries(rig.root, "apple/staging").isEmpty
+        }
         XCTAssertEqual(entries(rig.root, "apple/versions"), [serving.directoryName])
         XCTAssertEqual(entries(rig.root, "apple/staging"), [])
         XCTAssertEqual(

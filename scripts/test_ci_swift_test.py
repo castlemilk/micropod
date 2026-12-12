@@ -20,6 +20,30 @@ class SelectionTest(unittest.TestCase):
     def test_largest_class_first_and_a_class_listing_no_test_is_not_run(self):
         self.assertEqual(runner.select(CLASSES, [], []), ["ATests.Big", "BTests.Mid", "ATests.Small", "CTests.One"])
 
+    def test_batch_keeps_large_classes_solo_and_packs_small_same_module_classes(self):
+        many = {
+            "ATests.Big": 12,
+            "ATests.Small1": 3,
+            "ATests.Small2": 4,
+            "ATests.Small3": 5,
+            "BTests.Mid": 7,
+            "BTests.Tiny1": 2,
+            "BTests.Tiny2": 1,
+        }
+        order = runner.select(many, [], [])
+        batches = runner.batch(order, many, max_classes=2, max_tests=10, solo_above=6)
+        self.assertEqual(batches[0], ["ATests.Big"])
+        self.assertEqual(batches[1], ["BTests.Mid"])
+        self.assertEqual(sorted(c for group in batches for c in group), sorted(order))
+        # Every batched group stays within one module and within caps.
+        for group in batches:
+            self.assertEqual(len({c.split(".")[0] for c in group}), 1)
+            if len(group) > 1:
+                self.assertLessEqual(len(group), 2)
+                self.assertLessEqual(sum(many[c] for c in group), 10)
+        # max_classes=1 disables batching.
+        self.assertEqual(runner.batch(order, many, max_classes=1), [[c] for c in order])
+
     def test_swift_testing_follows_the_same_targets(self):
         self.assertEqual(runner.swift_testing_filter(["A", "B"], []), ["--filter", r"^(A|B)\."])
         self.assertEqual(runner.swift_testing_filter([], ["A"]), ["--skip", r"^(A)\."])

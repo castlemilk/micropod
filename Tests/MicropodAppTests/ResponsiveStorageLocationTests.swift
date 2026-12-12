@@ -13,15 +13,13 @@ final class ResponsiveStorageLocationTests: XCTestCase {
             mountPoint: URL(fileURLWithPath: "/Volumes/" + name + "/a-long-project-directory/retained-runtime-data"),
             name: name, format: "apfs", availableBytes: 128 << 30, totalBytes: 512 << 30,
             isInternal: false, isRemovable: false, formatDescription: "APFS (Case-sensitive)")
-        for scheme in [ColorScheme.light, .dark] {
-            let card = StorageDriveCard(volume: volume, isCurrent: false, isSelected: true, dataBytes: nil, select: {})
-            let compact = fitted(card, scheme: scheme, width: 320)
-            let wide = fitted(card, scheme: scheme, width: 900)
-            XCTAssertLessThanOrEqual(compact.width, 320.5)
-            XCTAssertLessThanOrEqual(wide.width, 900.5)
-            XCTAssertGreaterThan(compact.height, wide.height + 25, "Long drive text must wrap instead of compressing")
-            XCTAssertLessThan(compact.height, 480)
-        }
+        let card = StorageDriveCard(volume: volume, isCurrent: false, isSelected: true, dataBytes: nil, select: {})
+        let compact = fitted(card, scheme: .light, width: 320)
+        let wide = fitted(card, scheme: .light, width: 900)
+        XCTAssertLessThanOrEqual(compact.width, 320.5)
+        XCTAssertLessThanOrEqual(wide.width, 900.5)
+        XCTAssertGreaterThan(compact.height, wide.height + 25, "Long drive text must wrap instead of compressing")
+        XCTAssertLessThan(compact.height, 480)
     }
 
     func testUnsupportedRemovableDriveKeepsItsExplanationVisible() {

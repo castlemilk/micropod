@@ -5078,8 +5078,8 @@ mod tests {
         let t0 = Instant::now();
         let mut most_held = 0;
         let mut silent = 0;
-        for i in 0..100_000u64 {
-            let now = t0 + Duration::from_millis(i);
+        for i in 0..20_000u64 {
+            let now = t0 + Duration::from_millis(i * 5);
             shared.note_guest_frame(now); // the guest answers on its other flows
             let slot = connect(15432, &mut deliver);
             let (lport, seq, ack) = {

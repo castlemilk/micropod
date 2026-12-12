@@ -491,7 +491,10 @@ func TestProxyHealthCheck(t *testing.T) {
 		t.Fatal("a closed port counted as up")
 	}
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(2 * time.Second)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
 	}))
 	defer slow.Close()
 	start := time.Now()

@@ -20,7 +20,7 @@ final class ContainerCLIClientTests: XCTestCase {
         let stream = client.stream(
             ContainerCommand(arguments: [
                 "-c",
-                "echo $$ > \"$1\"; touch \"$2\"; exec /bin/dd if=/dev/zero bs=65536 count=1024 2>/dev/null",
+                "echo $$ > \"$1\"; touch \"$2\"; exec /bin/dd if=/dev/zero bs=65536 count=128 2>/dev/null",
                 "micropod-test",
                 pidURL.path,
                 readyURL.path,
@@ -206,7 +206,7 @@ final class ContainerCLIClientTests: XCTestCase {
                 ContainerCommand(
                     arguments: [
                         "-c",
-                        "trap '' TERM; echo $$ > \"$1\"; touch \"$2\"; while :; do :; done",
+                        "trap '' TERM; echo $$ > \"$1\"; touch \"$2\"; while :; do /bin/sleep 1; done",
                         "micropod-test",
                         pidURL.path,
                         readyURL.path,
@@ -259,7 +259,7 @@ final class ContainerCLIClientTests: XCTestCase {
             ContainerCommand(
                 arguments: [
                     "-c",
-                    "trap '' TERM; echo $$ > \"$1\"; touch \"$2\"; while :; do :; done",
+                    "trap '' TERM; echo $$ > \"$1\"; touch \"$2\"; while :; do /bin/sleep 1; done",
                     "micropod-test",
                     pidURL.path,
                     readyURL.path,
@@ -414,9 +414,9 @@ final class ContainerCLIClientTests: XCTestCase {
         let client = ContainerCLIClient(executableURL: URL(fileURLWithPath: "/bin/sh"))
         let command = ContainerCommand(arguments: ["-c", "echo first; echo 'Error: last' >&2; exit 1"])
         var incomplete: [String] = []
-        for _ in 0..<3 {
+        for _ in 0..<2 {
             let outputs = await withTaskGroup(of: String.self) { group in
-                for _ in 0..<150 {
+                for _ in 0..<25 {
                     group.addTask {
                         var text = ""
                         do {

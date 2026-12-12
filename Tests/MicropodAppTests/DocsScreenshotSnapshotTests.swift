@@ -14,6 +14,9 @@ final class DocsScreenshotSnapshotTests: XCTestCase {
     private static let outputDir = URL(fileURLWithPath: "/tmp/micropod-doc-shots", isDirectory: true)
 
     func testRenderDocumentationScreenshots() throws {
+        guard ProcessInfo.processInfo.environment["MICROPOD_DOC_SHOTS"] == "1" else {
+            throw XCTSkip("set MICROPOD_DOC_SHOTS=1 to regenerate documentation screenshots")
+        }
         try FileManager.default.createDirectory(at: Self.outputDir, withIntermediateDirectories: true)
 
         try renderDashboardScreenshot()

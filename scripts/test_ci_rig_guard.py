@@ -162,15 +162,15 @@ class PrepareTest(unittest.TestCase):
                              "what was moved aside is deleted")
         return result
 
-    def test_a_full_run_or_debug_logging_is_a_full_run(self):
+    def test_only_debug_logging_empties_the_workspace(self):
         dispatch = {"GITHUB_EVENT_NAME": "workflow_dispatch"}
-        self.assertTrue(guard.full_run(dispatch, {"inputs": {"full": True}}))
-        self.assertTrue(guard.full_run(dispatch, {"inputs": {"full": "true"}}))
+        self.assertFalse(guard.full_run(dispatch, {"inputs": {"full": True}}))
+        self.assertFalse(guard.full_run(dispatch, {"inputs": {"full": "true"}}))
         self.assertFalse(guard.full_run(dispatch, {"inputs": {"full": False}}))
-        self.assertFalse(guard.full_run(dispatch, {"inputs": {"full": "false"}}))
         self.assertFalse(guard.full_run(dispatch, {}))
         self.assertFalse(guard.full_run({"GITHUB_EVENT_NAME": "push"}, {"inputs": {"full": True}}))
         self.assertTrue(guard.full_run({"GITHUB_EVENT_NAME": "push", "RUNNER_DEBUG": "1"}, {}))
+        self.assertTrue(guard.full_run({"GITHUB_EVENT_NAME": "workflow_dispatch", "RUNNER_DEBUG": "1"}, {}))
 
     def test_the_git_an_earlier_job_left_keeps_nothing_that_runs_or_redirects_git(self):
         git_dir = poisoned_git(self.workspace)
@@ -273,29 +273,37 @@ class PrepareTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("_PipelineMapping", lines[0])
 
-    def test_a_full_run_starts_from_an_empty_workspace_once_per_run_attempt(self):
+    def test_a_debug_run_starts_from_an_empty_workspace_once_per_run_and_full_dispatch_keeps_builds(self):
         full = {"repository": {"full_name": REPO}, "inputs": {"full": True}}
         dispatch = {"GITHUB_EVENT_NAME": "workflow_dispatch"}
         poisoned_git(self.workspace)
-        write(os.path.join(self.workspace, ".build", "old"), "build")
+        write(os.path.join(self.workspace, ".build", "warm"), "build")
+        # A full dispatch runs every job while preserving warm builds and still scrubbing .git.
         ok, lines = self.prepare(full, **dispatch)
         self.assertTrue(ok, lines)
-        self.assertIn("emptied for a full run", lines[0])
+        self.assertTrue(os.path.exists(os.path.join(self.workspace, ".build", "warm")))
+        # Debug logging empties the workspace once per run ID, shared across parts and rerun attempts.
+        ok, lines = self.prepare(full, RUNNER_DEBUG="1", **dispatch)
+        self.assertTrue(ok, lines)
+        self.assertIn("emptied for a debug run", lines[0])
         self.assertEqual(os.listdir(self.workspace), [])
-        # The first job's clone and build; the second job of the attempt keeps them.
         write(os.path.join(self.workspace, ".build", "part1"), "build")
-        ok, lines = self.prepare(full, **dispatch)
-        self.assertIn("an earlier job of this run 5 attempt 1", lines[0])
+        ok, lines = self.prepare(full, RUNNER_DEBUG="1", **dispatch)
+        self.assertIn("an earlier job of this run 5", lines[0])
         self.assertTrue(os.path.exists(os.path.join(self.workspace, ".build", "part1")))
-        ok, lines = self.prepare(full, GITHUB_RUN_ATTEMPT="2", **dispatch)
-        self.assertIn("emptied for a full run", lines[0])
+        ok, lines = self.prepare(full, GITHUB_RUN_ATTEMPT="2", RUNNER_DEBUG="1", **dispatch)
+        self.assertIn("an earlier job of this run 5", lines[0])
+        self.assertTrue(os.path.exists(os.path.join(self.workspace, ".build", "part1")))
+        # A new workflow run ID empties again under RUNNER_DEBUG=1.
+        ok, lines = self.prepare(full, GITHUB_RUN_ID="6", RUNNER_DEBUG="1", **dispatch)
+        self.assertIn("emptied for a debug run", lines[0])
         self.assertEqual(os.listdir(self.workspace), [])
-        # A job that is not a full run forgets the attempt.
+        # A non-debug job forgets the stamp.
         write(os.path.join(self.workspace, ".build", "part1"), "build")
         ok, lines = self.prepare()
         self.assertFalse(os.path.exists(os.path.join(self.root, guard.FRESH_STAMP)))
         self.assertTrue(os.path.exists(os.path.join(self.workspace, ".build", "part1")))
-        ok, lines = self.prepare(full, GITHUB_RUN_ATTEMPT="2", **dispatch)
+        ok, lines = self.prepare(full, GITHUB_RUN_ID="6", RUNNER_DEBUG="1", **dispatch)
         self.assertEqual(os.listdir(self.workspace), [], "a stamp a later job could have left is gone")
 
 

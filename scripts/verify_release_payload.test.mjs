@@ -15,6 +15,9 @@ const cliEntitlements = join(repo, "signing/micropod-cli.entitlements");
 const source = "0123456789abcdef0123456789abcdef01234567";
 let scratch;
 let vmmTemplate;
+let vmmEntitledTemplate;
+let cliEntitledTemplate;
+let plainSignedTemplate;
 
 function run(command, args, options = {}) {
     const result = spawnSync(command, args, { encoding: "utf8", ...options });
@@ -25,8 +28,21 @@ function run(command, args, options = {}) {
 before(() => {
     scratch = mkdtempSync(join(tmpdir(), "verify-release-payload-test-"));
     // A real arm64 Mach-O, so codesign and lipo see what a release VMM is.
+    // Pre-sign each flavor once so fixtures copy instead of running codesign hundreds of times.
     vmmTemplate = join(scratch, "vmm-template");
     run("cc", ["-arch", "arm64", "-x", "c", "-", "-o", vmmTemplate], { input: "int main(void) { return 0; }\n" });
+    vmmEntitledTemplate = join(scratch, "vmm-entitled-template");
+    copyFileSync(vmmTemplate, vmmEntitledTemplate);
+    chmodSync(vmmEntitledTemplate, 0o755);
+    signMachO(vmmEntitledTemplate, "entitled", entitlements);
+    cliEntitledTemplate = join(scratch, "cli-entitled-template");
+    copyFileSync(vmmTemplate, cliEntitledTemplate);
+    chmodSync(cliEntitledTemplate, 0o755);
+    signMachO(cliEntitledTemplate, "entitled", cliEntitlements);
+    plainSignedTemplate = join(scratch, "plain-signed-template");
+    copyFileSync(vmmTemplate, plainSignedTemplate);
+    chmodSync(plainSignedTemplate, 0o755);
+    signMachO(plainSignedTemplate, "plain", null);
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -73,9 +89,8 @@ function signVMM(path, how = "entitled") {
 function payload(bin, resources, { engineCommit = source, engineDirty = false } = {}) {
     const vmm = join(bin, "micropod-vmm");
     mkdirSync(bin, { recursive: true });
-    copyFileSync(vmmTemplate, vmm);
+    copyFileSync(vmmEntitledTemplate, vmm);
     chmodSync(vmm, 0o755);
-    signVMM(vmm);
     file(join(resources, "vmlinux-hvf"), kernel());
     file(join(resources, "mp-hvf-init.cpio"), initrd());
     const tools = join(resources, "micropod-oci-tools");
@@ -107,12 +122,15 @@ function app(dir, options) {
     const bin = join(bundle, "Contents/MacOS");
     const res = join(bundle, "Contents/Resources");
     payload(bin, res, options);
-    for (const [name, ent] of [["MicropodAPI", cliEntitlements], ["micropod-cli", cliEntitlements], ["MicropodMCP", null],
-        ["micropod-docker", null]]) {
+    for (const [name, template] of [
+        ["MicropodAPI", cliEntitledTemplate],
+        ["micropod-cli", cliEntitledTemplate],
+        ["MicropodMCP", plainSignedTemplate],
+        ["micropod-docker", plainSignedTemplate],
+    ]) {
         const dest = join(bin, name);
-        copyFileSync(vmmTemplate, dest);
+        copyFileSync(template, dest);
         chmodSync(dest, 0o755);
-        signMachO(dest, ent ? "entitled" : "plain", ent);
     }
     file(join(res, "micropod-guest"), elf(), 0o755);
     file(join(res, "micropod-docker-NOTICE.txt"), "Micropod's docker command (micropod-docker)\n");

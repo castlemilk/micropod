@@ -148,7 +148,6 @@ let package = Package(
             name: "MicropodCLI",
             dependencies: [
                 "MicropodCore", "MicropodSharedFS", "MicropodRuntime", "MicropodBuildInfo", "MicropodRuntimeHostKit",
-                .product(name: "Crypto", package: "swift-crypto"),
             ],
             swiftSettings: [
                 .enableUpcomingFeature("StrictConcurrency")

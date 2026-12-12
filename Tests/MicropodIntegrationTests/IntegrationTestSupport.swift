@@ -36,6 +36,7 @@ enum MockContainerCLI {
         let contents =
             "#!/bin/bash\n"
             + "export MICROPOD_MOCK_STATE_DIR=\"\(dir.path)\"\n"
+            + "export MICROPOD_MOCK_NO_SLEEP=\"${MICROPOD_MOCK_NO_SLEEP:-1}\"\n"
             + "exec \"\(script.path)\" \"$@\"\n"
         try Data(contents.utf8).write(to: wrapper)
         try FileManager.default.setAttributes(
