@@ -1,0 +1,1132 @@
+{
+  "schema": 1,
+  "date": "2026-12-12",
+  "title": "Micropod HVF v0.23.2 and v0.23.3 everyday Docker lifecycle, Wave 1+2 engine optimizations, and live CI telemetry",
+  "host": {
+    "name": "Gamma",
+    "cpu": "Apple M5 Max",
+    "ncpu": 18,
+    "mem_gib": 128,
+    "os": "macOS 26.5.1",
+    "os_build": "25F80",
+    "guest_kernel": "7.3.5-micropod-cc",
+    "guest_ncpu": 16
+  },
+  "v0_23_3": {
+    "version": "0.23.3",
+    "commit": "92071dbcc17fcc5176affa0ce03ea83918d2d22a",
+    "env": {
+      "captured_at_utc": "2026-12-12T16:32:53Z",
+      "host_os": "macOS 26.5.1",
+      "host_build": "25F80",
+      "host_cpu": "Apple M5 Max",
+      "host_ncpu": 18,
+      "host_mem_bytes": 137438953472,
+      "host_loadavg": [
+        36.79,
+        43.25,
+        45.73
+      ],
+      "python": "3.15.0",
+      "docker_version": "micropod",
+      "api_version": "1.47",
+      "guest_kernel": "7.3.5-micropod-cc",
+      "guest_ncpu": 16,
+      "guest_mem_bytes": 50502496256,
+      "live_containers_total": 6,
+      "live_containers_running": 5,
+      "live_images": 39
+    },
+    "api_ms": {
+      "ping": {
+        "n": 30,
+        "p50_ms": 0.337,
+        "p95_ms": 0.419,
+        "mean_ms": 0.333,
+        "min_ms": 0.205,
+        "max_ms": 0.68
+      },
+      "version": {
+        "n": 30,
+        "p50_ms": 0.268,
+        "p95_ms": 0.376,
+        "mean_ms": 0.283,
+        "min_ms": 0.183,
+        "max_ms": 0.498
+      },
+      "info": {
+        "n": 30,
+        "p50_ms": 0.283,
+        "p95_ms": 0.459,
+        "mean_ms": 0.303,
+        "min_ms": 0.208,
+        "max_ms": 0.477
+      },
+      "containers_json_all": {
+        "n": 30,
+        "p50_ms": 0.4,
+        "p95_ms": 0.583,
+        "mean_ms": 0.416,
+        "min_ms": 0.305,
+        "max_ms": 0.608
+      },
+      "images_json": {
+        "n": 30,
+        "p50_ms": 3.432,
+        "p95_ms": 4.477,
+        "mean_ms": 3.48,
+        "min_ms": 2.812,
+        "max_ms": 4.554
+      },
+      "inspect_container": {
+        "n": 30,
+        "p50_ms": 0.453,
+        "p95_ms": 0.648,
+        "mean_ms": 0.481,
+        "min_ms": 0.334,
+        "max_ms": 0.75
+      },
+      "volumes_list_all": {
+        "n": 30,
+        "p50_ms": 0.483,
+        "p95_ms": 0.851,
+        "mean_ms": 0.521,
+        "min_ms": 0.326,
+        "max_ms": 0.968
+      },
+      "volumes_list_filtered": {
+        "n": 30,
+        "p50_ms": 0.424,
+        "p95_ms": 0.609,
+        "mean_ms": 0.436,
+        "min_ms": 0.267,
+        "max_ms": 0.64
+      },
+      "inspect_image_404_cold_ms": 0.872,
+      "inspect_image_404_warm": {
+        "n": 30,
+        "p50_ms": 0.353,
+        "p95_ms": 0.538,
+        "mean_ms": 0.356,
+        "min_ms": 0.201,
+        "max_ms": 0.599
+      }
+    },
+    "system_df_ms": {
+      "df_full": {
+        "n": 5,
+        "p50_ms": 139.937,
+        "p95_ms": 143.206,
+        "mean_ms": 138.616,
+        "min_ms": 128.834,
+        "max_ms": 143.206,
+        "cold_first_ms": 695.848
+      },
+      "df_image": {
+        "n": 5,
+        "p50_ms": 15.721,
+        "p95_ms": 18.419,
+        "mean_ms": 16.252,
+        "min_ms": 15.579,
+        "max_ms": 18.419,
+        "cold_first_ms": 17.303
+      },
+      "df_container": {
+        "n": 5,
+        "p50_ms": 122.032,
+        "p95_ms": 125.09,
+        "mean_ms": 121.138,
+        "min_ms": 116.107,
+        "max_ms": 125.09,
+        "cold_first_ms": 121.327
+      },
+      "df_volume": {
+        "n": 5,
+        "p50_ms": 0.8,
+        "p95_ms": 1.333,
+        "mean_ms": 0.9,
+        "min_ms": 0.743,
+        "max_ms": 1.333,
+        "cold_first_ms": 0.972
+      },
+      "df_build_cache": {
+        "n": 5,
+        "p50_ms": 125.725,
+        "p95_ms": 134.398,
+        "mean_ms": 124.396,
+        "min_ms": 111.275,
+        "max_ms": 134.398,
+        "cold_first_ms": 124.452
+      }
+    },
+    "mutations_ms": {
+      "volume_create": {
+        "n": 10,
+        "p50_ms": 4.572,
+        "p95_ms": 7.705,
+        "mean_ms": 4.134,
+        "min_ms": 1.773,
+        "max_ms": 7.705
+      },
+      "volume_delete": {
+        "n": 10,
+        "p50_ms": 3.246,
+        "p95_ms": 5.363,
+        "mean_ms": 3.258,
+        "min_ms": 1.843,
+        "max_ms": 5.363
+      },
+      "network_create": {
+        "n": 10,
+        "p50_ms": 4.621,
+        "p95_ms": 123.598,
+        "mean_ms": 16.361,
+        "min_ms": 3.533,
+        "max_ms": 123.598
+      },
+      "network_delete": {
+        "n": 10,
+        "p50_ms": 28.932,
+        "p95_ms": 35.002,
+        "mean_ms": 28.794,
+        "min_ms": 23.106,
+        "max_ms": 35.002
+      }
+    },
+    "lifecycle_ms": {
+      "clean_sigterm": {
+        "create": {
+          "n": 10,
+          "p50_ms": 2.182,
+          "p95_ms": 4.475,
+          "mean_ms": 2.385,
+          "min_ms": 1.68,
+          "max_ms": 4.475
+        },
+        "start": {
+          "n": 10,
+          "p50_ms": 53.586,
+          "p95_ms": 85.503,
+          "mean_ms": 47.795,
+          "min_ms": 26.105,
+          "max_ms": 85.503
+        },
+        "exec_create": {
+          "n": 10,
+          "p50_ms": 0.492,
+          "p95_ms": 0.691,
+          "mean_ms": 0.509,
+          "min_ms": 0.372,
+          "max_ms": 0.691
+        },
+        "exec_start": {
+          "n": 10,
+          "p50_ms": 4.565,
+          "p95_ms": 7.884,
+          "mean_ms": 4.961,
+          "min_ms": 4.245,
+          "max_ms": 7.884
+        },
+        "logs": {
+          "n": 10,
+          "p50_ms": 0.588,
+          "p95_ms": 2.451,
+          "mean_ms": 0.79,
+          "min_ms": 0.492,
+          "max_ms": 2.451
+        },
+        "stop": {
+          "n": 10,
+          "p50_ms": 64.563,
+          "p95_ms": 105.639,
+          "mean_ms": 68.884,
+          "min_ms": 41.067,
+          "max_ms": 105.639
+        },
+        "rm": {
+          "n": 10,
+          "p50_ms": 2.291,
+          "p95_ms": 2.838,
+          "mean_ms": 2.316,
+          "min_ms": 1.983,
+          "max_ms": 2.838
+        },
+        "full_roundtrip": {
+          "n": 10,
+          "p50_ms": 131.349,
+          "p95_ms": 172.623,
+          "mean_ms": 127.691,
+          "min_ms": 77.064,
+          "max_ms": 172.623
+        }
+      },
+      "sleep_t0": {
+        "create": {
+          "n": 10,
+          "p50_ms": 2.015,
+          "p95_ms": 3.695,
+          "mean_ms": 2.234,
+          "min_ms": 1.389,
+          "max_ms": 3.695
+        },
+        "start": {
+          "n": 10,
+          "p50_ms": 53.731,
+          "p95_ms": 131.18,
+          "mean_ms": 58.764,
+          "min_ms": 26.706,
+          "max_ms": 131.18
+        },
+        "exec_create": {
+          "n": 10,
+          "p50_ms": 0.494,
+          "p95_ms": 0.813,
+          "mean_ms": 0.54,
+          "min_ms": 0.416,
+          "max_ms": 0.813
+        },
+        "exec_start": {
+          "n": 10,
+          "p50_ms": 4.944,
+          "p95_ms": 8.143,
+          "mean_ms": 5.214,
+          "min_ms": 4.166,
+          "max_ms": 8.143
+        },
+        "logs": {
+          "n": 10,
+          "p50_ms": 0.582,
+          "p95_ms": 0.711,
+          "mean_ms": 0.578,
+          "min_ms": 0.419,
+          "max_ms": 0.711
+        },
+        "stop": {
+          "n": 10,
+          "p50_ms": 64.47,
+          "p95_ms": 234.154,
+          "mean_ms": 97.639,
+          "min_ms": 61.479,
+          "max_ms": 234.154
+        },
+        "rm": {
+          "n": 10,
+          "p50_ms": 2.291,
+          "p95_ms": 5.138,
+          "mean_ms": 2.545,
+          "min_ms": 1.844,
+          "max_ms": 5.138
+        },
+        "full_roundtrip": {
+          "n": 10,
+          "p50_ms": 134.372,
+          "p95_ms": 304.37,
+          "mean_ms": 167.559,
+          "min_ms": 99.353,
+          "max_ms": 304.37
+        }
+      },
+      "sleep_t2_exact_shim": {
+        "create": {
+          "n": 3,
+          "p50_ms": 1.928,
+          "p95_ms": 2.284,
+          "mean_ms": 2.031,
+          "min_ms": 1.883,
+          "max_ms": 2.284
+        },
+        "start": {
+          "n": 3,
+          "p50_ms": 28.146,
+          "p95_ms": 51.249,
+          "mean_ms": 35.781,
+          "min_ms": 27.947,
+          "max_ms": 51.249
+        },
+        "exec_create": {
+          "n": 3,
+          "p50_ms": 0.4,
+          "p95_ms": 2.368,
+          "mean_ms": 1.054,
+          "min_ms": 0.394,
+          "max_ms": 2.368
+        },
+        "exec_start": {
+          "n": 3,
+          "p50_ms": 4.55,
+          "p95_ms": 4.606,
+          "mean_ms": 4.407,
+          "min_ms": 4.065,
+          "max_ms": 4.606
+        },
+        "logs": {
+          "n": 3,
+          "p50_ms": 0.533,
+          "p95_ms": 0.563,
+          "mean_ms": 0.523,
+          "min_ms": 0.474,
+          "max_ms": 0.563
+        },
+        "stop": {
+          "n": 3,
+          "p50_ms": 2228.775,
+          "p95_ms": 2353.511,
+          "mean_ms": 2256.579,
+          "min_ms": 2187.45,
+          "max_ms": 2353.511
+        },
+        "rm": {
+          "n": 3,
+          "p50_ms": 2.48,
+          "p95_ms": 2.68,
+          "mean_ms": 2.505,
+          "min_ms": 2.355,
+          "max_ms": 2.68
+        },
+        "full_roundtrip": {
+          "n": 3,
+          "p50_ms": 2266.556,
+          "p95_ms": 2417.288,
+          "mean_ms": 2302.937,
+          "min_ms": 2224.968,
+          "max_ms": 2417.288
+        }
+      },
+      "run_rm_true": {
+        "n": 10,
+        "p50_ms": 149.238,
+        "p95_ms": 828.506,
+        "mean_ms": 255.473,
+        "min_ms": 73.626,
+        "max_ms": 828.506
+      }
+    },
+    "concurrent": {
+      "10x_full_lifecycle_t0": {
+        "concurrency": 10,
+        "wall_ms": 635.53,
+        "per_op_ms": 63.55,
+        "errors": 0,
+        "error_samples": [],
+        "worker_latency": {
+          "n": 10,
+          "p50_ms": 620.018,
+          "p95_ms": 633.972,
+          "mean_ms": 583.374,
+          "min_ms": 380.945,
+          "max_ms": 633.972
+        }
+      },
+      "10x_run_rm_true": {
+        "concurrency": 10,
+        "wall_ms": 572.17,
+        "per_op_ms": 57.22,
+        "errors": 0,
+        "error_samples": [],
+        "worker_latency": {
+          "n": 10,
+          "p50_ms": 558.243,
+          "p95_ms": 570.79,
+          "mean_ms": 556.58,
+          "min_ms": 520.667,
+          "max_ms": 570.79
+        }
+      },
+      "10x_volume_create_rm": {
+        "concurrency": 10,
+        "wall_ms": 19.16,
+        "per_op_ms": 1.92,
+        "errors": 0,
+        "error_samples": [],
+        "worker_latency": {
+          "n": 10,
+          "p50_ms": 17.128,
+          "p95_ms": 17.969,
+          "mean_ms": 16.471,
+          "min_ms": 13.599,
+          "max_ms": 17.969
+        }
+      },
+      "10x_container_create_rm": {
+        "concurrency": 10,
+        "wall_ms": 30.2,
+        "per_op_ms": 3.02,
+        "errors": 0,
+        "error_samples": [],
+        "worker_latency": {
+          "n": 10,
+          "p50_ms": 27.94,
+          "p95_ms": 28.598,
+          "mean_ms": 24.878,
+          "min_ms": 8.241,
+          "max_ms": 28.598
+        }
+      }
+    },
+    "engine_telemetry_delta": {
+      "journal_commits_coalesced": {
+        "before": 0,
+        "after": 58,
+        "delta": 58
+      },
+      "record_writes": {
+        "before": 22,
+        "after": 188,
+        "delta": 166
+      },
+      "record_commits": {
+        "before": 30,
+        "after": 262,
+        "delta": 232
+      },
+      "prepared_pods_used": {
+        "before": 4,
+        "after": 20,
+        "delta": 16
+      },
+      "containers_created": {
+        "before": 8,
+        "after": 74,
+        "delta": 66
+      },
+      "runs_finished": {
+        "before": 4,
+        "after": 58,
+        "delta": 54
+      }
+    }
+  },
+  "v0_23_2_baseline": {
+    "version": "0.23.2",
+    "commit": "8848c4d446816160b9f86462a66433b22fb54856",
+    "env": {
+      "captured_at_utc": "2026-12-12T11:26:57Z",
+      "host_os": "macOS 26.5.1",
+      "host_build": "25F80",
+      "host_cpu": "Apple M5 Max",
+      "host_ncpu": 18,
+      "host_mem_bytes": 137438953472,
+      "host_loadavg": [
+        80.94,
+        78.67,
+        82.36
+      ],
+      "python": "3.15.0",
+      "docker_version": "micropod",
+      "api_version": "1.47",
+      "guest_kernel": "7.3.5-micropod-cc",
+      "guest_ncpu": 16,
+      "guest_mem_bytes": 50502496256,
+      "live_containers_total": 13,
+      "live_containers_running": 13,
+      "live_images": 39
+    },
+    "api_ms": {
+      "ping": {
+        "n": 30,
+        "p50_ms": 0.452,
+        "p95_ms": 5.557,
+        "mean_ms": 1.437,
+        "min_ms": 0.32,
+        "max_ms": 12.746
+      },
+      "version": {
+        "n": 30,
+        "p50_ms": 0.435,
+        "p95_ms": 0.783,
+        "mean_ms": 0.49,
+        "min_ms": 0.312,
+        "max_ms": 1.054
+      },
+      "info": {
+        "n": 30,
+        "p50_ms": 2.127,
+        "p95_ms": 15.561,
+        "mean_ms": 4.58,
+        "min_ms": 0.355,
+        "max_ms": 18.796
+      },
+      "containers_json_all": {
+        "n": 30,
+        "p50_ms": 0.912,
+        "p95_ms": 4.424,
+        "mean_ms": 1.703,
+        "min_ms": 0.632,
+        "max_ms": 17.65
+      },
+      "images_json": {
+        "n": 30,
+        "p50_ms": 6.121,
+        "p95_ms": 29.198,
+        "mean_ms": 9.511,
+        "min_ms": 3.404,
+        "max_ms": 49.438
+      },
+      "inspect_container": {
+        "n": 30,
+        "p50_ms": 1.267,
+        "p95_ms": 15.15,
+        "mean_ms": 2.994,
+        "min_ms": 0.392,
+        "max_ms": 15.614
+      },
+      "volumes_list_all": {
+        "n": 30,
+        "p50_ms": 1.136,
+        "p95_ms": 2.926,
+        "mean_ms": 1.395,
+        "min_ms": 0.886,
+        "max_ms": 4.605
+      },
+      "volumes_list_filtered": {
+        "n": 30,
+        "p50_ms": 1.345,
+        "p95_ms": 2.882,
+        "mean_ms": 1.572,
+        "min_ms": 0.902,
+        "max_ms": 3.174
+      },
+      "inspect_image_404_cold_ms": 0.94,
+      "inspect_image_404_warm": {
+        "n": 30,
+        "p50_ms": 0.668,
+        "p95_ms": 1.761,
+        "mean_ms": 0.808,
+        "min_ms": 0.388,
+        "max_ms": 1.903
+      }
+    },
+    "system_df_ms": {
+      "df_full": {
+        "n": 5,
+        "p50_ms": 1873.761,
+        "p95_ms": 2200.562,
+        "mean_ms": 1923.612,
+        "min_ms": 1792.851,
+        "max_ms": 2200.562,
+        "cold_first_ms": 1765.832
+      },
+      "df_image": {
+        "n": 5,
+        "p50_ms": 18.879,
+        "p95_ms": 23.666,
+        "mean_ms": 19.488,
+        "min_ms": 16.477,
+        "max_ms": 23.666,
+        "cold_first_ms": 23.549
+      },
+      "df_container": {
+        "n": 5,
+        "p50_ms": 1621.191,
+        "p95_ms": 1635.354,
+        "mean_ms": 1610.215,
+        "min_ms": 1559.232,
+        "max_ms": 1635.354,
+        "cold_first_ms": 1666.511
+      },
+      "df_volume": {
+        "n": 5,
+        "p50_ms": 174.115,
+        "p95_ms": 195.234,
+        "mean_ms": 180.349,
+        "min_ms": 168.464,
+        "max_ms": 195.234,
+        "cold_first_ms": 178.846
+      },
+      "df_build_cache": {
+        "n": 5,
+        "p50_ms": 170.015,
+        "p95_ms": 201.766,
+        "mean_ms": 174.011,
+        "min_ms": 157.43,
+        "max_ms": 201.766,
+        "cold_first_ms": 165.911
+      }
+    },
+    "mutations_ms": {
+      "volume_create": {
+        "n": 10,
+        "p50_ms": 12.891,
+        "p95_ms": 349.293,
+        "mean_ms": 53.154,
+        "min_ms": 3.541,
+        "max_ms": 349.293
+      },
+      "volume_delete": {
+        "n": 10,
+        "p50_ms": 20.423,
+        "p95_ms": 68.472,
+        "mean_ms": 23.239,
+        "min_ms": 2.864,
+        "max_ms": 68.472
+      },
+      "network_create": {
+        "n": 10,
+        "p50_ms": 38.117,
+        "p95_ms": 94.589,
+        "mean_ms": 44.568,
+        "min_ms": 12.498,
+        "max_ms": 94.589
+      },
+      "network_delete": {
+        "n": 10,
+        "p50_ms": 49.672,
+        "p95_ms": 106.209,
+        "mean_ms": 57.428,
+        "min_ms": 40.75,
+        "max_ms": 106.209
+      }
+    },
+    "lifecycle_ms": {
+      "clean_sigterm": {
+        "create": {
+          "n": 10,
+          "p50_ms": 24.284,
+          "p95_ms": 780.87,
+          "mean_ms": 97.559,
+          "min_ms": 10.366,
+          "max_ms": 780.87
+        },
+        "start": {
+          "n": 10,
+          "p50_ms": 152.712,
+          "p95_ms": 1318.357,
+          "mean_ms": 270.531,
+          "min_ms": 71.921,
+          "max_ms": 1318.357
+        },
+        "exec_create": {
+          "n": 10,
+          "p50_ms": 3.866,
+          "p95_ms": 28.565,
+          "mean_ms": 8.014,
+          "min_ms": 0.587,
+          "max_ms": 28.565
+        },
+        "exec_start": {
+          "n": 10,
+          "p50_ms": 10.636,
+          "p95_ms": 26.31,
+          "mean_ms": 12.021,
+          "min_ms": 7.165,
+          "max_ms": 26.31
+        },
+        "logs": {
+          "n": 10,
+          "p50_ms": 1.361,
+          "p95_ms": 83.194,
+          "mean_ms": 12.89,
+          "min_ms": 0.544,
+          "max_ms": 83.194
+        },
+        "stop": {
+          "n": 10,
+          "p50_ms": 1369.224,
+          "p95_ms": 2765.048,
+          "mean_ms": 1465.58,
+          "min_ms": 1084.528,
+          "max_ms": 2765.048
+        },
+        "rm": {
+          "n": 10,
+          "p50_ms": 28.345,
+          "p95_ms": 106.932,
+          "mean_ms": 39.275,
+          "min_ms": 10.432,
+          "max_ms": 106.932
+        },
+        "full_roundtrip": {
+          "n": 10,
+          "p50_ms": 1601.054,
+          "p95_ms": 3648.245,
+          "mean_ms": 1905.949,
+          "min_ms": 1274.122,
+          "max_ms": 3648.245
+        }
+      },
+      "sleep_t0": {
+        "create": {
+          "n": 10,
+          "p50_ms": 18.366,
+          "p95_ms": 30.037,
+          "mean_ms": 18.439,
+          "min_ms": 6.142,
+          "max_ms": 30.037
+        },
+        "start": {
+          "n": 10,
+          "p50_ms": 142.985,
+          "p95_ms": 319.759,
+          "mean_ms": 176.006,
+          "min_ms": 92.791,
+          "max_ms": 319.759
+        },
+        "exec_create": {
+          "n": 10,
+          "p50_ms": 1.201,
+          "p95_ms": 17.122,
+          "mean_ms": 3.299,
+          "min_ms": 0.461,
+          "max_ms": 17.122
+        },
+        "exec_start": {
+          "n": 10,
+          "p50_ms": 9.83,
+          "p95_ms": 20.69,
+          "mean_ms": 10.835,
+          "min_ms": 6.682,
+          "max_ms": 20.69
+        },
+        "logs": {
+          "n": 10,
+          "p50_ms": 2.074,
+          "p95_ms": 8.529,
+          "mean_ms": 2.968,
+          "min_ms": 0.666,
+          "max_ms": 8.529
+        },
+        "stop": {
+          "n": 10,
+          "p50_ms": 173.375,
+          "p95_ms": 831.308,
+          "mean_ms": 228.295,
+          "min_ms": 95.653,
+          "max_ms": 831.308
+        },
+        "rm": {
+          "n": 10,
+          "p50_ms": 25.175,
+          "p95_ms": 92.259,
+          "mean_ms": 29.69,
+          "min_ms": 4.804,
+          "max_ms": 92.259
+        },
+        "full_roundtrip": {
+          "n": 10,
+          "p50_ms": 360.44,
+          "p95_ms": 1146.552,
+          "mean_ms": 469.638,
+          "min_ms": 280.182,
+          "max_ms": 1146.552
+        }
+      },
+      "sleep_t2_exact_shim": {
+        "create": {
+          "n": 3,
+          "p50_ms": 25.67,
+          "p95_ms": 43.8,
+          "mean_ms": 26.933,
+          "min_ms": 11.33,
+          "max_ms": 43.8
+        },
+        "start": {
+          "n": 3,
+          "p50_ms": 141.584,
+          "p95_ms": 177.018,
+          "mean_ms": 150.326,
+          "min_ms": 132.377,
+          "max_ms": 177.018
+        },
+        "exec_create": {
+          "n": 3,
+          "p50_ms": 0.72,
+          "p95_ms": 5.715,
+          "mean_ms": 2.355,
+          "min_ms": 0.629,
+          "max_ms": 5.715
+        },
+        "exec_start": {
+          "n": 3,
+          "p50_ms": 7.742,
+          "p95_ms": 12.336,
+          "mean_ms": 9.106,
+          "min_ms": 7.24,
+          "max_ms": 12.336
+        },
+        "logs": {
+          "n": 3,
+          "p50_ms": 1.9,
+          "p95_ms": 3.127,
+          "mean_ms": 1.952,
+          "min_ms": 0.828,
+          "max_ms": 3.127
+        },
+        "stop": {
+          "n": 3,
+          "p50_ms": 2279.404,
+          "p95_ms": 2438.247,
+          "mean_ms": 2295.223,
+          "min_ms": 2168.02,
+          "max_ms": 2438.247
+        },
+        "rm": {
+          "n": 3,
+          "p50_ms": 46.288,
+          "p95_ms": 47.239,
+          "mean_ms": 38.691,
+          "min_ms": 22.546,
+          "max_ms": 47.239
+        },
+        "full_roundtrip": {
+          "n": 3,
+          "p50_ms": 2534.411,
+          "p95_ms": 2638.057,
+          "mean_ms": 2524.637,
+          "min_ms": 2401.442,
+          "max_ms": 2638.057
+        }
+      },
+      "run_rm_true": {
+        "n": 10,
+        "p50_ms": 375.974,
+        "p95_ms": 452.357,
+        "mean_ms": 350.869,
+        "min_ms": 196.248,
+        "max_ms": 452.357
+      }
+    },
+    "concurrent": {
+      "10x_full_lifecycle_t0": {
+        "concurrency": 10,
+        "wall_ms": 1653.58,
+        "per_op_ms": 165.36,
+        "errors": 0,
+        "error_samples": [],
+        "worker_latency": {
+          "n": 10,
+          "p50_ms": 1465.465,
+          "p95_ms": 1647.506,
+          "mean_ms": 1421.393,
+          "min_ms": 1031.367,
+          "max_ms": 1647.506
+        }
+      },
+      "10x_run_rm_true": {
+        "concurrency": 10,
+        "wall_ms": 1306.05,
+        "per_op_ms": 130.6,
+        "errors": 0,
+        "error_samples": [],
+        "worker_latency": {
+          "n": 10,
+          "p50_ms": 1164.355,
+          "p95_ms": 1288.159,
+          "mean_ms": 1161.942,
+          "min_ms": 1027.38,
+          "max_ms": 1288.159
+        }
+      },
+      "10x_volume_create_rm": {
+        "concurrency": 10,
+        "wall_ms": 52.98,
+        "per_op_ms": 5.3,
+        "errors": 0,
+        "error_samples": [],
+        "worker_latency": {
+          "n": 10,
+          "p50_ms": 48.503,
+          "p95_ms": 49.421,
+          "mean_ms": 47.332,
+          "min_ms": 41.898,
+          "max_ms": 49.421
+        }
+      },
+      "10x_container_create_rm": {
+        "concurrency": 10,
+        "wall_ms": 83.71,
+        "per_op_ms": 8.37,
+        "errors": 0,
+        "error_samples": [],
+        "worker_latency": {
+          "n": 10,
+          "p50_ms": 52.186,
+          "p95_ms": 76.907,
+          "mean_ms": 57.103,
+          "min_ms": 44.02,
+          "max_ms": 76.907
+        }
+      }
+    },
+    "engine_telemetry_delta": {
+      "journal_commits_coalesced": {
+        "before": 0,
+        "after": 0,
+        "delta": 0
+      },
+      "record_writes": {
+        "before": 726,
+        "after": 927,
+        "delta": 201
+      },
+      "record_commits": {
+        "before": 777,
+        "after": 1042,
+        "delta": 265
+      },
+      "prepared_pods_used": {
+        "before": 217,
+        "after": 269,
+        "delta": 52
+      },
+      "containers_created": {
+        "before": 276,
+        "after": 355,
+        "delta": 79
+      },
+      "runs_finished": {
+        "before": 258,
+        "after": 326,
+        "delta": 68
+      }
+    }
+  },
+  "live_ci_telemetry": {
+    "v0_23_0_14_1h": {
+      "containers_created": 917,
+      "runs_finished": 900,
+      "prepared_pods_used": 0,
+      "depproxy_requests": 0,
+      "depproxy_npm_existing_cache_hits": 0,
+      "depproxy_bytes_saved": 0,
+      "routes": {
+        "GET /containers/json": {
+          "count": 20844,
+          "avg_ms": 13.206,
+          "max_ms": 998.909,
+          "errors": 0
+        },
+        "GET /info": {
+          "count": 47356,
+          "avg_ms": 1.127,
+          "max_ms": 23.557,
+          "errors": 0
+        },
+        "POST /containers/create": {
+          "count": 963,
+          "avg_ms": 25.877,
+          "max_ms": 1133.637,
+          "errors": 46
+        },
+        "POST /volumes/create": {
+          "count": 324,
+          "avg_ms": 36.864,
+          "max_ms": 1554.369,
+          "errors": 0
+        },
+        "DELETE /volumes/{id}": {
+          "count": 288,
+          "avg_ms": 162.732,
+          "max_ms": 7261.381,
+          "errors": 0
+        },
+        "GET /system/df": {
+          "count": 194,
+          "avg_ms": 458.521,
+          "max_ms": 3764.695,
+          "errors": 0
+        },
+        "GET /images/{id}/json": {
+          "count": 48874,
+          "avg_ms": 0.465,
+          "max_ms": 109.384,
+          "errors": 46668
+        }
+      }
+    },
+    "v0_23_2_0_30h": {
+      "containers_created": 122,
+      "runs_finished": 114,
+      "prepared_pods_used": 89,
+      "depproxy_requests": 1272,
+      "depproxy_npm_existing_cache_hits": 325,
+      "depproxy_bytes_saved": 335306270,
+      "routes": {
+        "GET /containers/json": {
+          "count": 342,
+          "avg_ms": 0.118,
+          "max_ms": 3.03,
+          "errors": 0
+        },
+        "GET /info": {
+          "count": 1050,
+          "avg_ms": 0.242,
+          "max_ms": 4.331,
+          "errors": 0
+        },
+        "POST /containers/create": {
+          "count": 122,
+          "avg_ms": 11.166,
+          "max_ms": 68.49,
+          "errors": 0
+        },
+        "POST /volumes/create": {
+          "count": 10,
+          "avg_ms": 11.771,
+          "max_ms": 38.367,
+          "errors": 0
+        },
+        "DELETE /volumes/{id}": {
+          "count": 13,
+          "avg_ms": 5.675,
+          "max_ms": 32.939,
+          "errors": 3
+        },
+        "GET /system/df": {
+          "count": 9,
+          "avg_ms": 493.382,
+          "max_ms": 2903.723,
+          "errors": 0
+        },
+        "GET /images/{id}/json": {
+          "count": 1033,
+          "avg_ms": 0.516,
+          "max_ms": 4.185,
+          "errors": 969
+        }
+      }
+    }
+  },
+  "historical_references": {
+    "source": "docs/performance.md (2026-09-22, M-series warm, alpine:3.20)",
+    "note": "Historical Sept 2026 measurements from the legacy per-container Apple-runtime shim and Docker Desktop on an M-series Mac; included for architecture context alongside the live Dec 12 HVF v0.23.2 and v0.23.3 captures.",
+    "docker_desktop_p50_ms": {
+      "ping": 1.9,
+      "version": 5.4,
+      "containers_json_all": 35.2,
+      "images_json": 153.7,
+      "inspect_container": 1.8,
+      "system_df": 9003.1,
+      "info": 4.6,
+      "create": 45.2,
+      "start": 69.6,
+      "exec_create": 2.5,
+      "exec_start": 19.6,
+      "logs": 4.6,
+      "stop_sleep_t2": 2083.0,
+      "rm": 26.8,
+      "full_roundtrip_t2": 2252.0,
+      "10x_concurrent_wall": 2620.0
+    },
+    "legacy_apple_vm_shim_p50_ms": {
+      "ping": 0.3,
+      "version": 0.4,
+      "containers_json_all": 0.3,
+      "images_json": 0.3,
+      "inspect_container": 0.5,
+      "system_df": 3.0,
+      "info": 0.4,
+      "create": 39.2,
+      "start": 529.0,
+      "exec_create": 0.9,
+      "exec_start": 73.1,
+      "logs": 28.3,
+      "stop_atomic": 72.2,
+      "rm": 69.5,
+      "full_roundtrip": 838.0,
+      "10x_concurrent_wall_range": [
+        6500.0,
+        9000.0
+      ]
+    }
+  }
+}

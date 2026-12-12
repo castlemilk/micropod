@@ -13,7 +13,7 @@
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://castlemilk.github.io/micropod/benchmarks/" />
   <meta property="og:title" content="Micropod Apple Silicon Benchmarks" />
-  <meta property="og:description" content="Paired A/B Apple M5 Max benchmarks comparing Micropod’s Rust HVF VMM against OrbStack 2.2.5, Apple VZ, Docker Desktop, Colima, and Micropod v0.20.0." />
+  <meta property="og:description" content="Paired A/B and live M5 Max benchmarks comparing Micropod’s Rust HVF VMM (through v0.23.3) against OrbStack 2.2.5, Apple VZ, Docker Desktop, Colima, and Micropod v0.20.0–v0.23.2." />
   <meta property="og:image" content="https://castlemilk.github.io/micropod/icon.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -62,8 +62,8 @@
             <span class="expander-tag">M5 Max · 18 cores · 128 GB</span>
           </summary>
           <div class="expander-body">
-            <p>All runs were captured on Gamma (Apple M5 Max, 18 CPU cores, 128 GB unified memory, macOS 26.5.1) between 20 November and 11 December 2026 on named builds and commits (listed in each suite’s expander), in VMs whose sizing varies by suite.</p>
-            <p>Comparisons: OrbStack 2.2.5 (Docker 29.8.2), Apple Virtualization.framework (VZ), Micropod <code>v0.20.0</code> (<code>c6dbe1837</code>), <code>v0.22.0</code> (<code>2edb8836caf1</code>), and <code>3327716f9</code> vs <code>17dbaf64d</code> (December 11 conformance, <code>kind</code>, and engine pass), plus Docker Desktop 4.101.0 and Colima 0.10.3 for <code>kind</code>.</p>
+            <p>All runs were captured on Gamma (Apple M5 Max, 18 CPU cores, 128 GB unified memory, macOS 26.5.1) between 20 November and 12 December 2026 on named builds and commits (listed in each suite’s expander), in VMs whose sizing varies by suite.</p>
+            <p>Comparisons: OrbStack 2.2.5 (Docker 29.8.2), Apple Virtualization.framework (VZ), Micropod <code>v0.20.0</code> (<code>c6dbe1837</code>), <code>v0.22.0</code> (<code>2edb8836caf1</code>), <code>3327716f9</code> vs <code>17dbaf64d</code> (December 11 conformance, <code>kind</code>, and engine pass), and <code>v0.23.0</code> → <code>v0.23.2</code> (<code>8848c4d44</code>) → <code>v0.23.3</code> (<code>92071dbcc</code>, December 12 everyday Docker lifecycle, Wave 1+2 engine, and lock-free <code>sync.Map</code> pass), plus Docker Desktop 4.101.0 and Colima 0.10.3 for <code>kind</code>.</p>
             <p>Most rows link directly to raw JSON/Markdown receipts in <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks" target="_blank" rel="noopener">docs/benchmarks</a>. Rows marked “reported, no published receipt” come from a repository doc or blog post without raw JSON checked in. Known regressions and tradeoffs are listed in the <a href="#caveats">regressions section</a> below.</p>
           </div>
         </details>
@@ -75,12 +75,34 @@
       <div class="container">
         <div class="band-head">
           <h2>Micropod HVF benchmark summary</h2>
-          <p>Proportional VMM overhead reductions (Dec 10 paired A/B vs v0.20.0), disk and TCP throughput, latency comparisons, and 1-node kind timings.</p>
+          <p>Proportional VMM overhead reductions (Dec 10 paired A/B vs v0.20.0), everyday Docker lifecycle and Wave 1+2 HVF engine gains (Dec 12 v0.23.3), disk and TCP throughput, latency comparisons, and 1-node kind timings.</p>
         </div>
 
         <div id="bench-rings"></div>
 
         <div class="bklit-grid">
+          <div class="bklit-card">
+            <div class="bklit-head">
+              <div>
+                <h3 class="bklit-title">Everyday Docker Lifecycle (<code>alpine:3.20</code>)</h3>
+                <p class="bklit-sub">Lower wins. Live HVF v0.23.3 (load 36.8) vs Sep 2026 Docker Desktop ref.</p>
+              </div>
+              <div class="bklit-legend" id="bench-docker-legend"></div>
+            </div>
+            <div class="bklit-svg-wrap" id="bench-docker-chart"></div>
+          </div>
+
+          <div class="bklit-card">
+            <div class="bklit-head">
+              <div>
+                <h3 class="bklit-title">Wave 1 + Wave 2 HVF Engine &amp; <code>/system/df</code> (<code>v0.23.3</code>)</h3>
+                <p class="bklit-sub">Lower wins. Parallel upperdir walk, idle volume cache, <code>iptables-restore</code> &amp; <code>sync.Map</code>.</p>
+              </div>
+              <div class="bklit-legend" id="bench-wave2-legend"></div>
+            </div>
+            <div class="bklit-svg-wrap" id="bench-wave2-chart"></div>
+          </div>
+
           <div class="bklit-card">
             <div class="bklit-head">
               <div>
@@ -165,6 +187,113 @@
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-filter="scale">1,000-Pod Scale</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-filter="cache">Caches &amp; CI</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-filter="amd64">linux/amd64</button>
+        </div>
+
+        <!-- Suite 0a: Dec 12 Everyday Docker Lifecycle, Wave 1+2 Engine & Lock-Free sync.Map Pass -->
+        <div class="bench-section" data-cat="vmm" style="margin-top: var(--space-xl)">
+          <div class="band-head" style="margin-bottom: var(--space-md)">
+            <h3>Dec 12 everyday Docker lifecycle, Wave 1+2 engine &amp; lock-free <code>sync.Map</code> pass (<code>v0.23.3</code> · <code>92071dbcc</code>)</h3>
+            <p>Live Gamma HVF rig benchmarks covering everyday <code>alpine:3.20</code> Docker lifecycle, API latency, <code>/system/df</code>, network/volume mutations, ext4 journal group commit, off-lock <code>c.saveMu</code> saves, and 7 lock-free <code>sync.Map</code>/<code>atomic.Pointer</code> hot paths.</p>
+          </div>
+          <details class="expander expander--compact">
+            <summary>
+              <span class="expander-left">
+                <span class="expander-chev" aria-hidden="true">▸</span>
+                <span>Methodology, live CI load disclosure &amp; raw JSON receipt</span>
+              </span>
+              <span class="expander-tag">12 Dec 2026 · JSON receipt</span>
+            </summary>
+            <div class="expander-body">
+              <p>Captured on Gamma (Apple M5 Max, 18 cores, 128 GB, macOS 26.5.1, Linux <code>7.3.5-micropod-cc</code>, 16 vCPU / 47 GiB shared HVF machine, <code>osDiskFlush=fsync</code>) over <code>~/.micropod/hvf/run/docker.sock</code> comparing <code>v0.23.0</code> (14.1 h live CI telemetry), <code>v0.23.2</code> (<code>8848c4d44</code>, live CI load <code>80.94</code>, 13 active containers), and <code>v0.23.3</code> (<code>92071dbcc</code>, live CI load <code>36.79</code>, 5–6 live containers, 39 images, 60+ volumes), alongside the historical September 2026 Docker Desktop and legacy Apple-runtime shim references (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.json" target="_blank" rel="noopener">JSON receipt</a> · <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.md" target="_blank" rel="noopener">write-up</a> · <a href="../blog/hvf-everyday-docker-and-wave2-engine/">blog post</a>).</p>
+              <p>During the 23-second <code>v0.23.3</code> benchmark run (<code>+66</code> containers created, <code>+166</code> record writes, <code>+232</code> commits), <code>deviceJournalSyncer</code> coalesced <strong>58</strong> ext4 journal commits and the prepared pod pool served <strong>16</strong> starts directly. In live CI telemetry (<code>v0.23.0</code> → <code>v0.23.2</code>), <code>GET /containers/json</code> dropped <strong>110×</strong> (13.21 to 0.12 ms avg, max 998.9 to 3.0 ms), prepared pods handled <strong>73%</strong> of starts (89/122), and built-in <code>depproxy</code> saved <strong>335.3 MB</strong> across 1,272 requests in 18 minutes.</p>
+            </div>
+          </details>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Everyday Docker API, <code>/system/df</code> &amp; Lifecycle (<code>alpine:3.20</code>)</th>
+                  <th class="num">Baseline (<code>v0.23.2</code> / Desktop ref)</th>
+                  <th class="num">Micropod HVF <code>v0.23.3</code> (p50)</th>
+                  <th class="num">Delta</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>GET /_ping</code> / <code>/version</code> / <code>/info</code> (n=30)</td>
+                  <td class="num">1.9 / 5.4 / 4.6 ms (Desktop)</td>
+                  <td class="num win">0.34 / 0.27 / 0.28 ms</td>
+                  <td class="num win">5.6× / 20× / 16.4× faster</td>
+                </tr>
+                <tr>
+                  <td><code>GET /containers/json?all=1</code> / <code>/images/json</code> (n=30)</td>
+                  <td class="num">35.2 / 153.7 ms (Desktop)</td>
+                  <td class="num win">0.40 / 3.43 ms</td>
+                  <td class="num win">88× / 45× faster</td>
+                </tr>
+                <tr>
+                  <td><code>GET /volumes</code> / filtered by name / <code>/images/{missing}/json</code> 404</td>
+                  <td class="num">1.14 / 1.34 / 0.67 ms (<code>v0.23.2</code>)</td>
+                  <td class="num win">0.48 / 0.42 / 0.35 ms</td>
+                  <td class="num win">2.4× / 3.2× / 1.9× faster</td>
+                </tr>
+                <tr>
+                  <td><code>GET /system/df</code> warm full / <code>?type=container</code> / <code>?type=volume</code></td>
+                  <td class="num">1,873.8 / 1,621.2 / 174.1 ms (<code>v0.23.2</code>)</td>
+                  <td class="num win">139.9 / 122.0 / 0.80 ms</td>
+                  <td class="num win">13.4× / 13.3× / 217× faster</td>
+                </tr>
+                <tr>
+                  <td><code>POST /volumes/create</code> / <code>DELETE /volumes/{id}</code> (n=10)</td>
+                  <td class="num">12.89 / 20.42 ms (<code>v0.23.2</code>)</td>
+                  <td class="num win">4.57 / 3.25 ms</td>
+                  <td class="num win">2.8× / 6.3× faster</td>
+                </tr>
+                <tr>
+                  <td><code>POST /networks/create</code> / <code>DELETE /networks/{id}</code> (n=10)</td>
+                  <td class="num">38.12 / 49.67 ms (<code>v0.23.2</code>)</td>
+                  <td class="num win">4.62 / 28.93 ms</td>
+                  <td class="num win">8.2× / 1.7× faster</td>
+                </tr>
+                <tr>
+                  <td>Container <code>create</code> / <code>start</code> (<code>alpine:3.20</code>, n=10)</td>
+                  <td class="num">45.2 / 69.6 ms (Desktop)</td>
+                  <td class="num win">2.02 / 28.15–53.73 ms</td>
+                  <td class="num win">22× / 1.3×–2.5× faster</td>
+                </tr>
+                <tr>
+                  <td>Container <code>exec create</code> / <code>exec start</code> / <code>logs</code> / <code>rm</code></td>
+                  <td class="num">2.5 / 19.6 / 4.6 / 26.8 ms (Desktop)</td>
+                  <td class="num win">0.49 / 4.57 / 0.58 / 2.29 ms</td>
+                  <td class="num win">5.1× / 4.3× / 7.9× / 11.7× faster</td>
+                </tr>
+                <tr>
+                  <td>Full 7-step lifecycle roundtrip (clean SIGTERM / <code>t=0</code>)</td>
+                  <td class="num">838 ms (legacy shim) · 2,252 ms (Desktop <code>t=2</code>)</td>
+                  <td class="num win">131.4–134.4 ms (min 77.1 ms)</td>
+                  <td class="num win">6.3× vs legacy shim</td>
+                </tr>
+                <tr>
+                  <td>10× concurrent full lifecycles (<code>sleep 60</code>, <code>t=0</code>, 0 errors)</td>
+                  <td class="num">2,620 ms (Desktop) · 1,653.6 ms (<code>v0.23.2</code>)</td>
+                  <td class="num win">635.5 ms (63.6 ms/container)</td>
+                  <td class="num win">4.1× vs Desktop · 2.6× vs <code>v0.23.2</code></td>
+                </tr>
+                <tr>
+                  <td>10× concurrent <code>volume</code> / <code>container create+rm</code></td>
+                  <td class="num">53.0 / 83.7 ms (<code>v0.23.2</code>)</td>
+                  <td class="num win">19.2 / 30.2 ms (1.9 / 3.0 ms/op)</td>
+                  <td class="num win">2.76× / 2.77× faster (+58 coalesced)</td>
+                </tr>
+                <tr>
+                  <td>Live CI <code>GET /containers/json</code> avg / max (<code>v0.23.0</code> → <code>v0.23.2</code>)</td>
+                  <td class="num">13.21 / 998.91 ms (n=20,844)</td>
+                  <td class="num win">0.12 / 3.03 ms (n=342)</td>
+                  <td class="num win">110× faster avg · 330× lower max</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <!-- Suite 0: Dec 11 Engine, Conformance, kind & Linux VM Optimization Pass -->
@@ -1250,6 +1379,16 @@
 
           <details class="caveat-item">
             <summary>
+              <span class="caveat-title"><span class="expander-chev" aria-hidden="true">▸</span>Live CI load, cold first <code>/system/df</code> &amp; POSIX SIGTERM grace on <code>v0.23.3</code></span>
+              <span class="expander-badge">Load 36.8 vs 80.9 · cold df 696 ms</span>
+            </summary>
+            <div class="caveat-body">
+              <p>The December 12 <code>v0.23.2</code> and <code>v0.23.3</code> lifecycle captures ran on Gamma’s live production CI rig (<code>load1 = 80.94</code> with 13 active containers on <code>v0.23.2</code> vs <code>load1 = 36.79</code> with 5–6 live containers on <code>v0.23.3</code>). Cold first <code>GET /system/df</code> took 695.85 ms before warming the idle volume cache to 139.94 ms (<code>?type=volume</code> 0.80 ms), one of 10 <code>POST /networks/create</code> samples hit 123.60 ms (p50 4.62 ms), and stopping a naive <code>sleep 60</code> PID 1 with <code>stop?t=2</code> honors Docker’s full 2 s POSIX SIGTERM grace period (2,228.8 ms, vs 64.5 ms when the container traps SIGTERM or uses <code>t=0</code>). September 2026 Docker Desktop rows come from an earlier M-series capture in <code>docs/performance.md</code> and are cited as historical context rather than same-day paired A/B (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.json" target="_blank" rel="noopener">receipt</a>).</p>
+            </div>
+          </details>
+
+          <details class="caveat-item">
+            <summary>
               <span class="caveat-title"><span class="expander-chev" aria-hidden="true">▸</span>Testcontainers core outlier</span>
               <span class="caveat-badge">1 of 51 starts</span>
             </summary>
@@ -1426,6 +1565,108 @@
             note: "Zero-copy mmap kernel loading (-29.6 MiB before first container)",
           },
         ]);
+
+        window.MicropodCharts.renderCompareBars(document.getElementById("bench-docker-chart"), {
+          ariaLabel: "Everyday alpine:3.20 Docker lifecycle latency comparing Micropod HVF v0.23.3 against Docker Desktop",
+          legendEl: document.getElementById("bench-docker-legend"),
+          seriesA: { label: "Micropod HVF v0.23.3", color: "#1d5fe0" },
+          seriesB: { label: "Docker Desktop (Sep 2026 ref)", color: "#98a4b8" },
+          rows: [
+            {
+              label: "Container create",
+              sub: "alpine:3.20 · p50 (n=10)",
+              a: 2.02, b: 45.2, aText: "2.02 ms", bText: "45.2 ms",
+              bLabel: "Docker Desktop", delta: "22×",
+              detail: "min 1.39 ms; off-s.mu dir create + journal group commit",
+            },
+            {
+              label: "Container rm",
+              sub: "force=1 · p50 (n=10)",
+              a: 2.29, b: 26.8, aText: "2.29 ms", bText: "26.8 ms",
+              bLabel: "Docker Desktop", delta: "11.7×",
+              detail: "Deferred dir unlink + deduplicated journal sync",
+            },
+            {
+              label: "Container logs",
+              sub: "stdout+stderr · p50 (n=10)",
+              a: 0.58, b: 4.6, aText: "0.58 ms", bText: "4.6 ms",
+              bLabel: "Docker Desktop", delta: "7.9×",
+              detail: "Direct log frame read with lock-free API metrics",
+            },
+            {
+              label: "exec start",
+              sub: "echo bench · p50 (n=10)",
+              a: 4.57, b: 19.6, aText: "4.57 ms", bText: "19.6 ms",
+              bLabel: "Docker Desktop", delta: "4.3×",
+              detail: "Cached OCI Process spec (execSpecCache sync.Map)",
+            },
+            {
+              label: "10× concurrent wall",
+              sub: "Full lifecycle · 0 errors",
+              a: 635.5, b: 2620, aText: "635.5 ms", bText: "2,620 ms",
+              bLabel: "Docker Desktop", delta: "4.1×",
+              detail: "63.6 ms/container on live Gamma (load 36.8); legacy shim was 6.5–9.0 s",
+            },
+            {
+              label: "Container start",
+              sub: "alpine:3.20 · p50",
+              a: 28.15, b: 69.6, aText: "28.2 ms", bText: "69.6 ms",
+              bLabel: "Docker Desktop", delta: "2.5×",
+              detail: "28.15–53.73 ms across runs (min 26.11 ms); prepared pod pool active",
+            },
+          ],
+        });
+
+        window.MicropodCharts.renderCompareBars(document.getElementById("bench-wave2-chart"), {
+          ariaLabel: "Wave 1 and Wave 2 HVF engine latency reductions in Micropod v0.23.3",
+          legendEl: document.getElementById("bench-wave2-legend"),
+          seriesA: { label: "Micropod v0.23.3", color: "#1d5fe0" },
+          seriesB: { label: "v0.23.2 / v0.23.0", color: "#98a4b8" },
+          rows: [
+            {
+              label: "df?type=volume",
+              sub: "60+ vols · warm p50",
+              a: 0.80, b: 174.12, aText: "0.80 ms", bText: "174.1 ms",
+              bLabel: "v0.23.2", delta: "217×",
+              detail: "Lock-free sync.Map volCache + idle volume usage cache",
+            },
+            {
+              label: "containers/json (CI)",
+              sub: "Live CI avg · max 3.0 ms",
+              a: 0.12, b: 13.21, aText: "0.12 ms", bText: "13.21 ms",
+              bLabel: "v0.23.0 CI", delta: "110×",
+              detail: "Max latency dropped 330x (998.9 to 3.03 ms)",
+            },
+            {
+              label: "GET /system/df",
+              sub: "Warm full report · p50",
+              a: 139.94, b: 1873.76, aText: "139.9 ms", bText: "1,874 ms",
+              bLabel: "v0.23.2", delta: "13.4×",
+              detail: "Cold first call 695.9 ms; 64x faster than Docker Desktop (9,003 ms)",
+            },
+            {
+              label: "df?type=container",
+              sub: "Parallel upperdir walk",
+              a: 122.03, b: 1621.19, aText: "122.0 ms", bText: "1,621 ms",
+              bLabel: "v0.23.2", delta: "13.3×",
+              detail: "8-worker unsorted upperdir walk concurrent with image sizing",
+            },
+            {
+              label: "POST /networks/create",
+              sub: "iptables-restore batch",
+              a: 4.62, b: 38.12, aText: "4.62 ms", bText: "38.1 ms",
+              bLabel: "v0.23.2", delta: "8.2×",
+              detail: "Single iptables-restore -w 5 --noflush + deduplicated dir sync",
+            },
+            {
+              label: "DELETE /volumes/{id}",
+              sub: "Journal group commit",
+              a: 3.25, b: 20.42, aText: "3.25 ms", bText: "20.4 ms",
+              bLabel: "v0.23.2", delta: "6.3×",
+              detail: "+58 coalesced ext4 journal commits during 23s benchmark run",
+            },
+          ],
+        });
 
         window.MicropodCharts.renderCompareBars(document.getElementById("bench-thru-chart"), {
           ariaLabel: "VMM and networking throughput comparison",
