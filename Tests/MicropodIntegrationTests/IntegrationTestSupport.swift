@@ -17,28 +17,45 @@ func requireFixtureExecutable(_ url: URL, name: String) throws {
     }
 }
 
+/// Reads up to the last `maxBytes` of a fixture's captured stdout/stderr log.
+func readBoundedDiagnostics(from url: URL?, maxBytes: Int = 16 * 1024) -> String {
+    guard let url, let data = try? Data(contentsOf: url), !data.isEmpty else { return "" }
+    let truncated = data.count > maxBytes
+    let slice = truncated ? data.suffix(maxBytes) : data
+    let text = String(decoding: slice, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return "" }
+    return truncated ? "[truncated to last \(maxBytes) bytes]\n\(text)" : text
+}
+
 /// Probe only while the owned process is alive. Callers must bound each probe.
 func waitForMandatoryFixture(
     _ process: Process,
     name: String,
     timeout: Duration = .seconds(10),
     pollInterval: Duration = .milliseconds(250),
+    diagnostics: (() -> String)? = nil,
     readiness: () async -> Bool
 ) async throws {
+    func format(_ base: String) -> String {
+        let diag = diagnostics?().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return diag.isEmpty ? base : "\(base)\n--- fixture output ---\n\(diag)"
+    }
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
         guard process.isRunning else {
             throw MandatoryFixtureError(
-                description:
+                description: format(
                     "\(name) exited during readiness: status=\(process.terminationStatus), reason=\(process.terminationReason)"
+                )
             )
         }
         let ready = await readiness()
         // A response from another listener must not hide our child exiting.
         guard process.isRunning else {
             throw MandatoryFixtureError(
-                description:
+                description: format(
                     "\(name) exited during readiness: status=\(process.terminationStatus), reason=\(process.terminationReason)"
+                )
             )
         }
         if ContinuousClock.now >= deadline { break }
@@ -47,7 +64,7 @@ func waitForMandatoryFixture(
         if remaining > .zero { try await Task.sleep(for: min(pollInterval, remaining)) }
     }
     throw MandatoryFixtureError(
-        description: "\(name) readiness timed out after \(timeout); processRunning=\(process.isRunning)")
+        description: format("\(name) readiness timed out after \(timeout); processRunning=\(process.isRunning)"))
 }
 
 /// Harness for driving the Micropod services against the stateful mock

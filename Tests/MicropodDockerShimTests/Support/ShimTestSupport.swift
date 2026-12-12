@@ -21,35 +21,101 @@ enum ShimTestSupport {
         let stateDir: URL
         let port: UInt16
         let buildCache: BuildContextCache
+        let server: ShimHTTPServer
         private let listener: ShimHTTPServer.TCPListener
-        private let serverTask: Task<Void, Never>
         private let eventsTask: Task<Void, Never>
+        private let previousEnv: [(String, String?)]
+        private let lock = NSLock()
+        private var stopped = false
         /// This shim's `VolumeClone.cloneRoot` (see `makeMockShim`).
         var cloneRoot: URL { stateDir.appendingPathComponent("volume-clones", isDirectory: true) }
         /// This shim's volume policy file (absent: the standard policy).
         var volumePolicyFile: URL { stateDir.appendingPathComponent("volume-policy.json") }
 
+        var isStopped: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return stopped
+        }
+
+        private static let abandonmentLock = NSLock()
+        nonisolated(unsafe) private static var abandonmentHandlerStorage: (@Sendable (URL) -> Void)?
+
+        /// Test-only hook notified if a `MockShim` deallocates without `stop()`
+        /// having been called.
+        static var onAbandonedFixture: (@Sendable (URL) -> Void)? {
+            get {
+                abandonmentLock.lock()
+                defer { abandonmentLock.unlock() }
+                return abandonmentHandlerStorage
+            }
+            set {
+                abandonmentLock.lock()
+                abandonmentHandlerStorage = newValue
+                abandonmentLock.unlock()
+            }
+        }
+
         init(
             client: ContainerCLIClient, stateDir: URL, port: UInt16, buildCache: BuildContextCache,
-            listener: ShimHTTPServer.TCPListener, serverTask: Task<Void, Never>, eventsTask: Task<Void, Never>
+            server: ShimHTTPServer, listener: ShimHTTPServer.TCPListener,
+            eventsTask: Task<Void, Never>, previousEnv: [(String, String?)]
         ) {
             self.client = client
             self.stateDir = stateDir
             self.port = port
             self.buildCache = buildCache
+            self.server = server
             self.listener = listener
-            self.serverTask = serverTask
             self.eventsTask = eventsTask
+            self.previousEnv = previousEnv
         }
 
         deinit {
-            stop()
+            let needsCleanup: Bool = {
+                lock.lock()
+                defer { lock.unlock() }
+                if stopped { return false }
+                stopped = true
+                return true
+            }()
+            if needsCleanup {
+                Self.onAbandonedFixture?(stateDir)
+                eventsTask.cancel()
+                listener.close()
+                server.closeSynchronously()
+                restoreEnvironment()
+                try? FileManager.default.removeItem(at: stateDir)
+            }
         }
 
-        func stop() {
-            listener.close()
+        /// Explicit bounded teardown: cancels and awaits the events loop,
+        /// closes the listener and all active connections, restores process
+        /// environment variables, and removes `stateDir`.
+        func stop() async {
+            let shouldStop: Bool = {
+                lock.lock()
+                defer { lock.unlock() }
+                if stopped { return false }
+                stopped = true
+                return true
+            }()
+            guard shouldStop else { return }
             eventsTask.cancel()
-            serverTask.cancel()
+            await eventsTask.value
+            await server.shutdown()
+            restoreEnvironment()
+            try? FileManager.default.removeItem(at: stateDir)
+        }
+
+        private func restoreEnvironment() {
+            for (key, previous) in previousEnv {
+                if let previous {
+                    setenv(key, previous, 1)
+                } else {
+                    unsetenv(key)
+                }
+            }
         }
 
         func raw() -> RawHTTPClient { RawHTTPClient(port: port) }
@@ -76,13 +142,20 @@ enum ShimTestSupport {
 
         let script = mockScriptURL
         guard FileManager.default.isExecutableFile(atPath: script.path) else {
-            throw XCTSkip(
-                "mock container CLI missing or not executable at \(script.path)", file: file, line: line)
+            try? FileManager.default.removeItem(at: dir)
+            throw XCTInternalError(
+                "mandatory mock container CLI missing or not executable at \(script.path)",
+                file: file, line: line)
         }
 
         // The shim runs in this process, and its prunes read — and sweep —
         // the clone root and read the volume policy: point both into this
-        // shim's state dir, never at the real ones in Application Support.
+        // shim's state dir, never at the real ones in Application Support, and
+        // restore prior values on teardown.
+        let envKeys = ["MICROPOD_VOLUME_CLONE_ROOT", "MICROPOD_VOLUME_POLICY"]
+        let previousEnv: [(String, String?)] = envKeys.map { key in
+            (key, ProcessInfo.processInfo.environment[key])
+        }
         setenv("MICROPOD_VOLUME_CLONE_ROOT", dir.appendingPathComponent("volume-clones").path, 1)
         setenv("MICROPOD_VOLUME_POLICY", dir.appendingPathComponent("volume-policy.json").path, 1)
 
@@ -129,19 +202,18 @@ enum ShimTestSupport {
             await router.route(request, connection)
         })
         let listener = try server.listenTCP(host: "127.0.0.1", port: 0)
-        // A failure bound, not a budget: the loop ends once the port is in.
-        let deadline = Date().addingTimeInterval(60)
-        while Date() < deadline {
-            if let port = server.boundPort, port > 0 {
-                let serverTask = Task { await server.awaitForever() }
-                let eventsTask = Task { await events.start(state: state) }
-                return MockShim(
-                    client: client, stateDir: dir, port: port, buildCache: buildCache,
-                    listener: listener, serverTask: serverTask, eventsTask: eventsTask)
-            }
-            usleep(20_000)
+        // listenTCP sets boundPort synchronously before returning.
+        if let port = server.boundPort, port > 0 {
+            let eventsTask = Task { await events.start(state: state) }
+            return MockShim(
+                client: client, stateDir: dir, port: port, buildCache: buildCache,
+                server: server, listener: listener, eventsTask: eventsTask, previousEnv: previousEnv)
         }
-        listener.close()
+        server.closeSynchronously()
+        for (key, previous) in previousEnv {
+            if let previous { setenv(key, previous, 1) } else { unsetenv(key) }
+        }
+        try? FileManager.default.removeItem(at: dir)
         throw XCTInternalError("listener never reported a bound port", file: file, line: line)
     }
 

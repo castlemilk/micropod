@@ -116,4 +116,49 @@ final class MandatoryFixtureTests: XCTestCase {
         }
     }
 
+    func testPrematureExitRetainsBoundedStartupDiagnostics() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fixture-diag-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let logURL = dir.appendingPathComponent("child.log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: logURL)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "echo 'startup-banner-line'; echo 'fatal: port bind boom' >&2; exit 42"]
+        process.standardOutput = handle
+        process.standardError = handle
+        try process.run()
+        try? handle.close()
+        addTeardownBlock { await process.stopBounded() }
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while process.isRunning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        do {
+            try await waitForMandatoryFixture(
+                process, name: "crashing server", timeout: .seconds(1),
+                diagnostics: { readBoundedDiagnostics(from: logURL) },
+                readiness: { true })
+            XCTFail("Prematurely exited server must fail")
+        } catch {
+            XCTAssertTrue(error is MandatoryFixtureError)
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("status=42"), message)
+            XCTAssertTrue(message.contains("fatal: port bind boom"), message)
+        }
+    }
+
+    func testBoundedDiagnosticsTruncatesOversizedOutput() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fixture-trunc-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let logURL = dir.appendingPathComponent("big.log")
+        let payload = String(repeating: "A", count: 2048) + "TAIL_MARKER"
+        try Data(payload.utf8).write(to: logURL)
+        let diag = readBoundedDiagnostics(from: logURL, maxBytes: 128)
+        XCTAssertTrue(diag.contains("[truncated to last 128 bytes]"), diag)
+        XCTAssertTrue(diag.contains("TAIL_MARKER"), diag)
+    }
+
 }

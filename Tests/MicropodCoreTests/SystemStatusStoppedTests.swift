@@ -32,7 +32,7 @@ final class SystemStatusStoppedTests: XCTestCase {
     private func makeStoppedClient() throws -> ContainerCLIClient {
         let script = Self.mockScriptURL
         guard FileManager.default.isExecutableFile(atPath: script.path) else {
-            throw XCTSkip("mock container CLI missing or not executable at \(script.path)")
+            throw MicropodError.message("mandatory mock container CLI missing or not executable at \(script.path)")
         }
         stateDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("micropod-stopped-runtime-\(UUID().uuidString)")

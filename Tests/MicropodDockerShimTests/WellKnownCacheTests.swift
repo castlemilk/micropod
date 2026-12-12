@@ -182,7 +182,8 @@ final class ShimWellKnownIntegrationTests: XCTestCase {
     private func makeRouter(mockFS: MockSharedFS) throws -> Router {
         let script = ShimTestSupport.mockScriptURL
         guard FileManager.default.isExecutableFile(atPath: script.path) else {
-            throw XCTSkip("mock container CLI missing at \(script.path)")
+            throw XCTInternalError(
+                "mandatory mock container CLI missing at \(script.path)", file: #filePath, line: #line)
         }
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("micropod-shim-int-\(UUID().uuidString)")

@@ -17,8 +17,7 @@ final class ShimPruneTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        shim?.stop()
-        try? FileManager.default.removeItem(at: shim.stateDir)
+        await shim?.stop()
         shim = nil
     }
 

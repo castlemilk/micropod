@@ -41,7 +41,7 @@ final class AppleRuntimeLivenessTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("MicropodIntegrationTests/Support/mock-container")
         guard FileManager.default.isExecutableFile(atPath: mock.path) else {
-            throw XCTSkip("mock container CLI missing at \(mock.path)")
+            throw MicropodError.message("mandatory mock container CLI missing at \(mock.path)")
         }
         let wrapper = directory.appendingPathComponent("bin/container")
         let script =

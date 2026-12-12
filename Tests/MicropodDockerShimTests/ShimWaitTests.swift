@@ -68,10 +68,11 @@ final class ShimWaitTests: XCTestCase {
         func copy(from: String, to: String) async throws {}
     }
 
-    private var stateDirs: [URL] = []
+    private var shims: [ShimTestSupport.MockShim] = []
 
     override func tearDown() async throws {
-        for dir in stateDirs { try? FileManager.default.removeItem(at: dir) }
+        for shim in shims { await shim.stop() }
+        shims = []
     }
 
     /// A runtime id the shim passes straight through (no list resolution).
@@ -84,7 +85,7 @@ final class ShimWaitTests: XCTestCase {
     ) throws -> ShimTestSupport.MockShim {
         let shim = try ShimTestSupport.makeMockShim(
             extraEnv: [:], containers: containers, exitCodes: exitCodes, configure: configure)
-        stateDirs.append(shim.stateDir)
+        shims.append(shim)
         return shim
     }
 

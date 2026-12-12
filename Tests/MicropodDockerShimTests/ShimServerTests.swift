@@ -12,8 +12,7 @@ final class ShimServerTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        shim?.stop()
-        try? FileManager.default.removeItem(at: shim.stateDir)
+        await shim?.stop()
         shim = nil
     }
 
@@ -440,12 +439,12 @@ final class ShimServerTests: XCTestCase {
             404)
     }
 
-    func testLogsFollowTerminatesWhenContainerDead() throws {
+    func testLogsFollowTerminatesWhenContainerDead() async throws {
         // Apple `logs -f` never terminates on its own (proven live); the
         // shim's death watch must finish follow streams ~2s after death.
         // The hanging mock (MICROPOD_MOCK_FOLLOW_HANG) emulates that CLI.
         let hanging = try ShimTestSupport.makeMockShim(extraEnv: ["MICROPOD_MOCK_FOLLOW_HANG": "1"])
-        defer { try? FileManager.default.removeItem(at: hanging.stateDir) }
+        addTeardownBlock { await hanging.stop() }
         let created = try hanging.raw().request(
             "POST", "/containers/create?name=follow-dead",
             body: ShimTestSupport.jsonBody(["Image": "alpine:3.20", "Cmd": ["sleep", "60"]]),
