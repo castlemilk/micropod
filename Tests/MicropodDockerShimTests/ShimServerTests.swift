@@ -345,6 +345,38 @@ final class ShimServerTests: XCTestCase {
         XCTAssertEqual(try client.request("GET", "/images/bctx:test1/json").status, 200)
     }
 
+    func testBuildRejectsTraversalTarAndHostDockerfileAndCachesGzip() async throws {
+        let client = shim.raw()
+        let traversalTar = TarBuilder.archive(
+            TarBuilder.file(name: "../escape.txt", content: Data("nope".utf8)))
+        let badTarResp = try client.request(
+            "POST", "/build?t=bctx:badtar", body: traversalTar,
+            headers: [("Content-Type", "application/x-tar")])
+        XCTAssertEqual(badTarResp.status, 400, "traversal archive must be rejected before tar extract")
+
+        let validTar = TarBuilder.archive(
+            TarBuilder.file(name: "Dockerfile", content: Data("FROM alpine:3.20\n".utf8)),
+            TarBuilder.file(name: ".dockerignore", content: Data("*.log\n".utf8)))
+        let absDF = try client.request(
+            "POST", "/build?t=bctx:absdf&dockerfile=/etc/passwd", body: validTar,
+            headers: [("Content-Type", "application/x-tar")])
+        XCTAssertEqual(absDF.status, 400, "absolute host dockerfile must be rejected")
+
+        let dotdotDF = try client.request(
+            "POST", "/build?t=bctx:dotdotdf&dockerfile=../Dockerfile", body: validTar,
+            headers: [("Content-Type", "application/x-tar")])
+        XCTAssertEqual(dotdotDF.status, 400, "escaping relative dockerfile must be rejected")
+
+        let gzTar = try TarBuilder.gzip(validTar)
+        let gzResp = try client.request(
+            "POST", "/build?t=bctx:gz", body: gzTar,
+            headers: [("Content-Type", "application/x-tar"), ("Content-Encoding", "gzip")])
+        XCTAssertEqual(
+            gzResp.status, 200, String(decoding: gzResp.body.prefix(300), as: UTF8.self))
+        let stats = await shim.buildCache.stats()
+        XCTAssertGreaterThanOrEqual(stats.entries, 1)
+    }
+
     // MARK: Runtime compat shims
 
     func testNetworkUppercaseLabelsAreNormalized() throws {

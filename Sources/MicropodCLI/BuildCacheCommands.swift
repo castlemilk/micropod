@@ -55,11 +55,16 @@ enum BuildCacheCommands {
     private static func stats(_ args: [String]) {
         let (_, stats) = BuildCacheStore.scan(root: root(args: args))
         print("entries: \(stats.entries)")
+        print("logical-bytes: \(stats.logicalBytes)")
         print("content-bytes: \(stats.contentBytes)")
+        print("distinct-content-bytes: \(stats.distinctContentBytes)")
         print("content-bytes-complete: \(stats.contentAccountingComplete)")
         print("content-bytes-unknown-entries: \(stats.unknownContentEntries)")
+        print("stale-entries: \(stats.staleEntries)")
         print("shared-bytes: \(stats.sharedBytes)")
         print("shared-bytes-complete: \(stats.contentAccountingComplete)")
+        print("representation-stored-bytes: \(stats.representationStoredBytes)")
+        print("allocated-bytes-nonadditive: \(stats.allocatedBytes.map(String.init) ?? "unknown")")
         print("cap-bytes: \(stats.capBytes)")
     }
 

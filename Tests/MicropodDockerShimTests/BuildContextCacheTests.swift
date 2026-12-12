@@ -8,17 +8,28 @@ import XCTest
 /// Minimal ustar builder: stock metadata, caller-controlled names, mtimes
 /// and order so tree-hash determinism is testable.
 enum TarBuilder {
-    static func file(name: String, content: Data, mtime: UInt32 = 1_700_000_000) -> Data {
-        header(name: name, size: content.count, mtime: mtime, typeflag: 0x30, linkname: "")
+    static func file(
+        name: String, content: Data, mtime: UInt32 = 1_700_000_000, mode: Int = 0o644
+    ) -> Data {
+        header(
+            name: name, size: content.count, mtime: mtime, typeflag: 0x30, linkname: "", mode: mode)
             + padded(content)
     }
 
-    static func dir(name: String, mtime: UInt32 = 1_700_000_000) -> Data {
-        header(name: name, size: 0, mtime: mtime, typeflag: 0x35, linkname: "")
+    static func dir(name: String, mtime: UInt32 = 1_700_000_000, mode: Int = 0o755) -> Data {
+        header(name: name, size: 0, mtime: mtime, typeflag: 0x35, linkname: "", mode: mode)
     }
 
-    static func symlink(name: String, target: String) -> Data {
-        header(name: name, size: 0, mtime: 1_700_000_000, typeflag: 0x32, linkname: target)
+    static func symlink(name: String, target: String, mode: Int = 0o777) -> Data {
+        header(name: name, size: 0, mtime: 1_700_000_000, typeflag: 0x32, linkname: target, mode: mode)
+    }
+
+    static func hardlink(name: String, target: String, mode: Int = 0o644) -> Data {
+        header(name: name, size: 0, mtime: 1_700_000_000, typeflag: 0x31, linkname: target, mode: mode)
+    }
+
+    static func special(name: String, typeflag: UInt8) -> Data {
+        header(name: name, size: 0, mtime: 1_700_000_000, typeflag: typeflag, linkname: "", mode: 0o644)
     }
 
     static func gnuLongFile(longName: String, shortName: String, content: Data) -> Data {
@@ -28,10 +39,41 @@ enum TarBuilder {
             + file(name: shortName, content: content)
     }
 
+    static func paxRecord(_ key: String, _ value: String) -> String {
+        let body = " \(key)=\(value)\n"
+        var total = body.utf8.count + 1
+        while "\(total)\(body)".utf8.count != total {
+            total = "\(total)\(body)".utf8.count
+        }
+        return "\(total)\(body)"
+    }
+
     static func paxHeader(entries: String) -> Data {
         let content = Data(entries.utf8)
         return header(name: "pax-header", size: content.count, mtime: 0, typeflag: 0x78, linkname: "")
             + padded(content)
+    }
+
+    static func paxGlobalHeader(entries: String) -> Data {
+        let content = Data(entries.utf8)
+        return header(name: "pax-global", size: content.count, mtime: 0, typeflag: 0x67, linkname: "")
+            + padded(content)
+    }
+
+    static func gzip(_ data: Data) throws -> Data {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+        proc.arguments = ["-c"]
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        proc.standardInput = inPipe
+        proc.standardOutput = outPipe
+        try proc.run()
+        try inPipe.fileHandleForWriting.write(contentsOf: data)
+        try inPipe.fileHandleForWriting.close()
+        let compressed = outPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        return compressed
     }
 
     static func archive(_ parts: Data...) -> Data {
@@ -46,7 +88,7 @@ enum TarBuilder {
     }
 
     private static func header(
-        name: String, size: Int, mtime: UInt32, typeflag: UInt8, linkname: String
+        name: String, size: Int, mtime: UInt32, typeflag: UInt8, linkname: String, mode: Int = 0o644
     ) -> Data {
         var h = Data(repeating: 0, count: 512)
         func put(_ string: String, at offset: Int, length: Int) {
@@ -54,7 +96,7 @@ enum TarBuilder {
             h.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
         }
         put(name, at: 0, length: 100)
-        put("0000644", at: 100, length: 8)
+        put(String(format: "%07o", mode), at: 100, length: 8)
         put("0000000", at: 108, length: 8)
         put("0000000", at: 116, length: 8)
         put(String(format: "%011o", size), at: 124, length: 12)
@@ -125,10 +167,170 @@ final class BuildContextCacheTests: XCTestCase {
         let file = TarBuilder.file(name: "a.txt", content: Data("hello".utf8))
         let plain = TarBuilder.archive(file)
         let withPax = TarBuilder.archive(
-            TarBuilder.paxHeader(entries: "11 mtime=123\n"), file)
+            TarBuilder.paxHeader(entries: TarBuilder.paxRecord("mtime", "123")), file)
         XCTAssertEqual(
             try BuildContextHasher.treeHash(tarData: plain),
             try BuildContextHasher.treeHash(tarData: withPax))
+    }
+
+    func testTreeHashSensitiveToExecutableModeBits() throws {
+        let nonExec = TarBuilder.archive(
+            TarBuilder.file(name: "run.sh", content: Data("#!/bin/sh\necho hi\n".utf8), mode: 0o644))
+        let exec = TarBuilder.archive(
+            TarBuilder.file(name: "run.sh", content: Data("#!/bin/sh\necho hi\n".utf8), mode: 0o755))
+        XCTAssertNotEqual(
+            try BuildContextHasher.treeHash(tarData: nonExec),
+            try BuildContextHasher.treeHash(tarData: exec),
+            "executable mode change must invalidate v2 tree hash")
+    }
+
+    func testTreeHashHonorsPaxPathLinkpathAndGlobalHeaders() throws {
+        let content = Data("payload".utf8)
+        let paxPath = TarBuilder.archive(
+            TarBuilder.paxHeader(entries: TarBuilder.paxRecord("path", "dir/effective.txt")),
+            TarBuilder.file(name: "ignored-ustar-name.txt", content: content))
+        let directPath = TarBuilder.archive(
+            TarBuilder.file(name: "dir/effective.txt", content: content))
+        XCTAssertEqual(
+            try BuildContextHasher.treeHash(tarData: paxPath),
+            try BuildContextHasher.treeHash(tarData: directPath))
+
+        let paxLinkA = TarBuilder.archive(
+            TarBuilder.paxHeader(entries: TarBuilder.paxRecord("linkpath", "target-a")),
+            TarBuilder.symlink(name: "ln", target: "short"))
+        let paxLinkB = TarBuilder.archive(
+            TarBuilder.paxHeader(entries: TarBuilder.paxRecord("linkpath", "target-b")),
+            TarBuilder.symlink(name: "ln", target: "short"))
+        XCTAssertNotEqual(
+            try BuildContextHasher.treeHash(tarData: paxLinkA),
+            try BuildContextHasher.treeHash(tarData: paxLinkB))
+
+        // Global PAX header applies to subsequent members until cleared.
+        let globalPax = TarBuilder.archive(
+            TarBuilder.paxGlobalHeader(entries: TarBuilder.paxRecord("path", "global-name.txt")),
+            TarBuilder.file(name: "placeholder", content: content))
+        let directGlobal = TarBuilder.archive(
+            TarBuilder.file(name: "global-name.txt", content: content))
+        XCTAssertEqual(
+            try BuildContextHasher.treeHash(tarData: globalPax),
+            try BuildContextHasher.treeHash(tarData: directGlobal))
+    }
+
+    func testTreeHashLastWriterWinsForDuplicatePaths() throws {
+        let dup = TarBuilder.archive(
+            TarBuilder.file(name: "a.txt", content: Data("old-value".utf8), mode: 0o644),
+            TarBuilder.file(name: "./a.txt", content: Data("new-value".utf8), mode: 0o755))
+        let single = TarBuilder.archive(
+            TarBuilder.file(name: "a.txt", content: Data("new-value".utf8), mode: 0o755))
+        let dupManifest = try BuildContextHasher.treeManifest(tarData: dup)
+        let singleManifest = try BuildContextHasher.treeManifest(tarData: single)
+        XCTAssertEqual(dupManifest.treeHash, singleManifest.treeHash)
+        XCTAssertEqual(dupManifest.files, singleManifest.files)
+        XCTAssertEqual(dupManifest.files.count, 1)
+    }
+
+    func testTreeHashNormalizesPathsAndRejectsTraversalSymlinkEscapeAndUnsupportedTypes() throws {
+        // Dot-slash and root dir entries normalize cleanly.
+        let withDot = TarBuilder.archive(
+            TarBuilder.dir(name: "./"),
+            TarBuilder.file(name: "./sub/a.txt", content: Data("ok".utf8)))
+        let plain = TarBuilder.archive(
+            TarBuilder.file(name: "sub/a.txt", content: Data("ok".utf8)))
+        XCTAssertEqual(
+            try BuildContextHasher.treeHash(tarData: withDot),
+            try BuildContextHasher.treeHash(tarData: plain))
+
+        // Absolute member path rejected.
+        let absTar = TarBuilder.archive(
+            TarBuilder.file(name: "/etc/passwd", content: Data("x".utf8)))
+        XCTAssertThrowsError(try BuildContextHasher.treeHash(tarData: absTar)) { error in
+            XCTAssertEqual(error as? BuildContextHashError, .pathEscapesContext("/etc/passwd"))
+        }
+
+        // Parent traversal rejected.
+        let dotdotTar = TarBuilder.archive(
+            TarBuilder.file(name: "sub/../../escape.txt", content: Data("x".utf8)))
+        XCTAssertThrowsError(try BuildContextHasher.treeHash(tarData: dotdotTar)) { error in
+            XCTAssertEqual(error as? BuildContextHashError, .pathEscapesContext("sub/../../escape.txt"))
+        }
+
+        // Escaping symlink target rejected.
+        let escapingSymlink = TarBuilder.archive(
+            TarBuilder.symlink(name: "sub/out", target: "../../etc/passwd"))
+        XCTAssertThrowsError(try BuildContextHasher.treeHash(tarData: escapingSymlink))
+
+        // Member traversing an earlier in-archive symlink rejected.
+        let symlinkTraverse = TarBuilder.archive(
+            TarBuilder.symlink(name: "sub", target: "real"),
+            TarBuilder.file(name: "sub/payload.txt", content: Data("hi".utf8)))
+        XCTAssertThrowsError(try BuildContextHasher.treeHash(tarData: symlinkTraverse))
+
+        // Hardlink escaping root rejected.
+        let badHardlink = TarBuilder.archive(
+            TarBuilder.hardlink(name: "hl", target: "../outside"))
+        XCTAssertThrowsError(try BuildContextHasher.treeHash(tarData: badHardlink))
+
+        // Device / FIFO special entries rejected.
+        let fifoTar = TarBuilder.archive(TarBuilder.special(name: "pipe", typeflag: 0x36))
+        XCTAssertThrowsError(try BuildContextHasher.treeHash(tarData: fifoTar)) { error in
+            XCTAssertEqual(error as? BuildContextHashError, .unsupportedEntryType("6"))
+        }
+
+        // Expanded size cap enforced.
+        let bigTar = TarBuilder.archive(
+            TarBuilder.file(name: "big.bin", content: Data(repeating: 0x41, count: 2048)))
+        XCTAssertThrowsError(
+            try BuildContextHasher.treeHash(tarData: bigTar, maxExpandedBytes: 1024)
+        ) { error in
+            XCTAssertEqual(error as? BuildContextHashError, .expandedSizeExceeded(2048))
+        }
+    }
+
+    func testInflateGzipBoundedRoundtripsAndRejectsDecompressionBomb() throws {
+        let tar = TarBuilder.archive(
+            TarBuilder.file(name: "Dockerfile", content: Data("FROM alpine\n".utf8)))
+        let gz = try TarBuilder.gzip(tar)
+        let inflated = try BuildContextHasher.inflateGzipBounded(gz, maxOutputBytes: 1 << 20)
+        XCTAssertEqual(inflated, tar)
+
+        // 256 KiB of zeros compresses to a few hundred bytes; enforce 4 KiB output cap.
+        let bomb = try TarBuilder.gzip(Data(repeating: 0, count: 256 * 1024))
+        XCTAssertLessThan(bomb.count, 2048)
+        XCTAssertThrowsError(
+            try BuildContextHasher.inflateGzipBounded(bomb, maxOutputBytes: 4096)
+        ) { error in
+            guard case .expandedSizeExceeded = error as? BuildContextHashError else {
+                return XCTFail("expected expandedSizeExceeded, got \(error)")
+            }
+        }
+    }
+
+    func testResolveDockerfilePathConfinesToContextDir() throws {
+        let root = try tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let context = root.appendingPathComponent("context", isDirectory: true)
+        let dockerSub = context.appendingPathComponent("docker", isDirectory: true)
+        try FileManager.default.createDirectory(at: dockerSub, withIntermediateDirectories: true)
+        let nestedDF = dockerSub.appendingPathComponent("Dockerfile.prod")
+        try Data("FROM scratch\n".utf8).write(to: nestedDF)
+        let outside = root.appendingPathComponent("host-secret")
+        try Data("secret".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(
+            at: context.appendingPathComponent("escape.df"), withDestinationURL: outside)
+        try FileManager.default.createSymbolicLink(
+            at: context.appendingPathComponent("internal.df"), withDestinationURL: nestedDF)
+
+        let resolved = try Router.resolveDockerfilePath("./docker/Dockerfile.prod", in: context)
+        XCTAssertEqual(resolved, nestedDF.standardizedFileURL.resolvingSymlinksInPath().path)
+
+        let internalLink = try Router.resolveDockerfilePath("internal.df", in: context)
+        XCTAssertEqual(internalLink, nestedDF.standardizedFileURL.resolvingSymlinksInPath().path)
+
+        XCTAssertNil(try Router.resolveDockerfilePath(nil, in: context))
+        XCTAssertThrowsError(try Router.resolveDockerfilePath("/etc/passwd", in: context))
+        XCTAssertThrowsError(try Router.resolveDockerfilePath("../host-secret", in: context))
+        XCTAssertThrowsError(try Router.resolveDockerfilePath("docker/../../host-secret", in: context))
+        XCTAssertThrowsError(try Router.resolveDockerfilePath("escape.df", in: context))
     }
 
     func testTreeHashGnuLongName() throws {
@@ -308,6 +510,176 @@ final class BuildContextCacheTests: XCTestCase {
         let disabledHit = await cache.checkout(
             treeHash: String(repeating: "a", count: 64), dest: dir.appendingPathComponent("x"))
         XCTAssertFalse(disabledHit)
+    }
+
+    // MARK: - Unified byte accounting (#211)
+
+    func testDuplicateContentTwoPathAccountingUnifiedAcrossRestoreEvictRestart() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cacheRoot = dir.appendingPathComponent("cache")
+        let payload = String(repeating: "a", count: 100)
+        // Two paths with identical content: logical = 200B, distinct content = 100B.
+        let ctxA = try contextFixture(
+            dir.appendingPathComponent("a"), files: ["one.txt": payload, "two.txt": payload])
+        let manifestA = try BuildContextHasher.treeManifest(
+            tarData: tarOf(files: ["one.txt": payload, "two.txt": payload]))
+
+        let cache = BuildContextCache(root: cacheRoot, maxBytes: 250)
+        await cache.store(
+            treeHash: manifestA.treeHash, contextDir: ctxA, tarBytes: 1024, files: manifestA.files)
+        let afterInsert = await cache.stats()
+        XCTAssertEqual(afterInsert.entries, 1)
+        XCTAssertEqual(afterInsert.bytes, 200, "cap basis must use path-logical bytes (200)")
+
+        // Re-store must not double-count or drift.
+        await cache.store(
+            treeHash: manifestA.treeHash, contextDir: ctxA, tarBytes: 1024, files: manifestA.files)
+        let afterRestore = await cache.stats()
+        XCTAssertEqual(afterRestore.entries, 1)
+        XCTAssertEqual(afterRestore.bytes, 200)
+
+        // Restart reconciliation agrees exactly with in-memory accounting.
+        let restarted = BuildContextCache(root: cacheRoot, maxBytes: 250)
+        let afterRestart = await restarted.stats()
+        XCTAssertEqual(afterRestart.entries, 1)
+        XCTAssertEqual(afterRestart.bytes, 200)
+
+        // Inserting a second 200B context exceeds the 250B cap and evicts A cleanly.
+        let payloadB = String(repeating: "b", count: 100)
+        let ctxB = try contextFixture(
+            dir.appendingPathComponent("b"), files: ["one.txt": payloadB, "two.txt": payloadB])
+        let manifestB = try BuildContextHasher.treeManifest(
+            tarData: tarOf(files: ["one.txt": payloadB, "two.txt": payloadB]))
+        await restarted.store(
+            treeHash: manifestB.treeHash, contextDir: ctxB, tarBytes: 1024, files: manifestB.files)
+        let snap = await restarted.snapshot()
+        XCTAssertEqual(snap.entries, 1)
+        XCTAssertEqual(snap.logicalBytes, 200)
+        XCTAssertEqual(snap.reclaimedLogicalBytes, 200)
+
+        let (_, scanned) = BuildCacheStore.scan(root: cacheRoot)
+        XCTAssertEqual(scanned.entries, 1)
+        XCTAssertEqual(scanned.logicalBytes, 200)
+        XCTAssertEqual(scanned.contentBytes, 100)
+        XCTAssertEqual(scanned.distinctContentBytes, 100)
+        XCTAssertTrue(scanned.contentAccountingComplete)
+    }
+
+    func testInjectedDeleteFailureDoesNotDecrementRetainedBudget() async throws {
+        struct DeleteFailureDriver: BuildContextCacheDriver {
+            let base = DefaultBuildContextCacheDriver()
+            let blockedHashes: Set<String>
+            struct ForcedDeleteError: Error {}
+            func createDirectory(at url: URL) throws { try base.createDirectory(at: url) }
+            func cloneDirectory(from src: URL, to dst: URL) -> Bool { base.cloneDirectory(from: src, to: dst) }
+            func copyDirectory(from src: URL, to dst: URL) throws { try base.copyDirectory(from: src, to: dst) }
+            func moveItem(from src: URL, to dst: URL) throws { try base.moveItem(from: src, to: dst) }
+            func removeItem(at url: URL) throws {
+                if blockedHashes.contains(url.lastPathComponent) { throw ForcedDeleteError() }
+                try base.removeItem(at: url)
+            }
+            func touch(entry: URL) { base.touch(entry: entry) }
+        }
+
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bigA = String(repeating: "x", count: 100)
+        let ctxA = try contextFixture(dir.appendingPathComponent("a"), files: ["f": bigA])
+        let manifestA = try BuildContextHasher.treeManifest(tarData: tarOf(files: ["f": bigA]))
+        let bigB = String(repeating: "y", count: 100)
+        let ctxB = try contextFixture(dir.appendingPathComponent("b"), files: ["f": bigB])
+        let manifestB = try BuildContextHasher.treeManifest(tarData: tarOf(files: ["f": bigB]))
+
+        // Case 1: Only A's delete fails — A stays accounted for at 100B so B pays the cap instead.
+        let cacheRoot1 = dir.appendingPathComponent("cache-partial")
+        let partialCache = BuildContextCache(
+            root: cacheRoot1, maxBytes: 150,
+            driver: DeleteFailureDriver(blockedHashes: [manifestA.treeHash]))
+        await partialCache.store(
+            treeHash: manifestA.treeHash, contextDir: ctxA, tarBytes: 100, files: manifestA.files)
+        await partialCache.store(
+            treeHash: manifestB.treeHash, contextDir: ctxB, tarBytes: 100, files: manifestB.files)
+        let snap1 = await partialCache.snapshot()
+        XCTAssertEqual(snap1.entries, 1)
+        XCTAssertEqual(snap1.logicalBytes, 100)
+        XCTAssertEqual(snap1.entryLogicalBytes[manifestA.treeHash], 100)
+        XCTAssertNil(snap1.entryLogicalBytes[manifestB.treeHash])
+        XCTAssertEqual(snap1.reclaimedLogicalBytes, 100)
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: cacheRoot1.appendingPathComponent(manifestA.treeHash).path))
+
+        // Case 2: Both deletes fail — neither entry is dropped and the budget stays 200B.
+        let cacheRoot2 = dir.appendingPathComponent("cache-blocked")
+        let blockedCache = BuildContextCache(
+            root: cacheRoot2, maxBytes: 150,
+            driver: DeleteFailureDriver(blockedHashes: [manifestA.treeHash, manifestB.treeHash]))
+        await blockedCache.store(
+            treeHash: manifestA.treeHash, contextDir: ctxA, tarBytes: 100, files: manifestA.files)
+        await blockedCache.store(
+            treeHash: manifestB.treeHash, contextDir: ctxB, tarBytes: 100, files: manifestB.files)
+        let snap2 = await blockedCache.snapshot()
+        XCTAssertEqual(snap2.entries, 2)
+        XCTAssertEqual(snap2.logicalBytes, 200)
+        XCTAssertEqual(snap2.reclaimedLogicalBytes, 0)
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: cacheRoot2.appendingPathComponent(manifestA.treeHash).path))
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: cacheRoot2.appendingPathComponent(manifestB.treeHash).path))
+    }
+
+    func testConcurrentSameHashStoreNeverDoubleCountsAndFailedReplacePreservesOriginal() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cacheRoot = dir.appendingPathComponent("cache")
+        let payload = String(repeating: "z", count: 120)
+        let ctx = try contextFixture(dir.appendingPathComponent("src"), files: ["f.txt": payload])
+        let manifest = try BuildContextHasher.treeManifest(tarData: tarOf(files: ["f.txt": payload]))
+
+        let cache = BuildContextCache(root: cacheRoot, maxBytes: 10_000)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    await cache.store(
+                        treeHash: manifest.treeHash, contextDir: ctx, tarBytes: 512,
+                        files: manifest.files)
+                }
+            }
+        }
+        let snap = await cache.snapshot()
+        XCTAssertEqual(snap.entries, 1)
+        XCTAssertEqual(snap.logicalBytes, 120)
+
+        // Verify atomic swap rollback when promoting replacement fails.
+        struct FailSecondMoveDriver: BuildContextCacheDriver {
+            let base = DefaultBuildContextCacheDriver()
+            struct MoveFail: Error {}
+            func createDirectory(at url: URL) throws { try base.createDirectory(at: url) }
+            func cloneDirectory(from src: URL, to dst: URL) -> Bool { base.cloneDirectory(from: src, to: dst) }
+            func copyDirectory(from src: URL, to dst: URL) throws { try base.copyDirectory(from: src, to: dst) }
+            func moveItem(from src: URL, to dst: URL) throws {
+                if src.lastPathComponent.hasPrefix(".staging-") { throw MoveFail() }
+                try base.moveItem(from: src, to: dst)
+            }
+            func removeItem(at url: URL) throws { try base.removeItem(at: url) }
+            func touch(entry: URL) { base.touch(entry: entry) }
+        }
+        let guarded = BuildContextCache(
+            root: cacheRoot, maxBytes: 10_000, driver: FailSecondMoveDriver())
+        let replacementCtx = try contextFixture(
+            dir.appendingPathComponent("bad"), files: ["f.txt": "corrupted"])
+        await guarded.store(
+            treeHash: manifest.treeHash, contextDir: replacementCtx, tarBytes: 64,
+            files: manifest.files)
+        let dest = dir.appendingPathComponent("checked-out")
+        let hit = await guarded.checkout(treeHash: manifest.treeHash, dest: dest)
+        XCTAssertTrue(hit, "original entry must be restored intact when atomic swap fails")
+        XCTAssertEqual(
+            try String(contentsOf: dest.appendingPathComponent("f.txt"), encoding: .utf8), payload)
+        await guarded.release(manifest.treeHash)
     }
 
     // MARK: - Build request flags

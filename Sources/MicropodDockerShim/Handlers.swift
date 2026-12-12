@@ -713,72 +713,82 @@ final class Router: @unchecked Sendable {
         {
             labelSpecs = dict.map { LabelSpec(key: $0.key, value: $0.value) }
         }
-        // Create temp context — lifetime tied to the streaming Task, not the
-        // request scope, under config.buildStagingRoot (the home directory's).
-        let buildsRoot = config.buildStagingRoot
-        try? FileManager.default.createDirectory(at: buildsRoot, withIntermediateDirectories: true)
-        let tmpRoot = buildsRoot.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
-        let contextDir = tmpRoot.appendingPathComponent("context")
-        try FileManager.default.createDirectory(at: contextDir, withIntermediateDirectories: true)
         // Detect gzip by magic bytes 1f 8b
         let isGzip: Bool = {
             if request.header("content-encoding").lowercased().contains("gzip") { return true }
             if request.body.count >= 2 && request.body[0] == 0x1F && request.body[1] == 0x8B { return true }
             return false
         }()
+        // Validate and hash BEFORE touching the filesystem so traversal,
+        // decompression bombs, corrupt headers or unsupported entry types are
+        // rejected cleanly without ever invoking /usr/bin/tar or leaking a temp tree.
         let stageClock = ContinuousClock()
         let stageStart = stageClock.now
-        // Content-addressed context cache: hash the tar's file tree
-        // (paths + bytes, mtime-insensitive) and reuse a retained extraction
-        // on hit. Gzip bodies skip the gate (would need inflating to hash)
-        // but still get the streaming extract below.
-        let manifest: (treeHash: String, files: [BuildFileEntry])? = {
-            guard !isGzip else { return nil }
-            return try? BuildContextHasher.treeManifest(tarData: request.body)
-        }()
-        let treeHash = manifest?.treeHash
-        let cacheHit: Bool = await {
-            guard let treeHash else { return false }
-            return await self.buildCache.checkout(treeHash: treeHash, dest: contextDir)
-        }()
-        if cacheHit, let treeHash {
+        let validatedTar: Data
+        let manifest: (treeHash: String, files: [BuildFileEntry])
+        do {
+            validatedTar =
+                isGzip
+                ? try BuildContextHasher.inflateGzipBounded(request.body)
+                : request.body
+            manifest = try BuildContextHasher.treeManifest(tarData: validatedTar)
+        } catch {
+            throw ShimError.badRequest("invalid build context: \(error)")
+        }
+        let treeHash = manifest.treeHash
+
+        // Create temp context — lifetime tied to the streaming Task once handed
+        // off; cleaned up here if any setup step fails before streaming begins.
+        let buildsRoot = config.buildStagingRoot
+        try? FileManager.default.createDirectory(at: buildsRoot, withIntermediateDirectories: true)
+        let tmpRoot = buildsRoot.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        let contextDir = tmpRoot.appendingPathComponent("context")
+        try FileManager.default.createDirectory(at: contextDir, withIntermediateDirectories: true)
+        var handedOffToStream = false
+        defer {
+            if !handedOffToStream {
+                try? FileManager.default.removeItem(at: tmpRoot)
+            }
+        }
+
+        let cacheHit = await self.buildCache.checkout(treeHash: treeHash, dest: contextDir)
+        if cacheHit {
             let ms = stageElapsedMs(since: stageStart, clock: stageClock)
             fputs(
-                "[shim] build context-cache HIT \(treeHash.prefix(12)) (\(request.body.count) tar bytes, gated in \(Int(ms))ms)\n",
+                "[shim] build context-cache HIT \(treeHash.prefix(12)) (\(validatedTar.count) tar bytes, gated in \(Int(ms))ms)\n",
                 stderr)
             // Self-healing: entries retained before manifests existed gain
             // one now (the gate already hashed every file).
             await buildCache.ensureManifest(
-                treeHash: treeHash, files: manifest?.files ?? [], tarBytes: request.body.count)
+                treeHash: treeHash, files: manifest.files, tarBytes: validatedTar.count)
         } else {
-            // Miss (or unhashable): stream the body straight into tar's
+            // Miss: stream the already-validated tar body straight into tar's
             // stdin — no intermediate context.tar disk write — then retain
             // the extraction for next time.
             do {
-                try Self.extractTarStream(request.body, gzip: isGzip, dest: contextDir)
+                try Self.extractTarStream(validatedTar, gzip: false, dest: contextDir)
             } catch {
                 throw ShimError.badRequest("failed to unpack build context: \(error)")
             }
-            if let treeHash {
-                await buildCache.store(
-                    treeHash: treeHash, contextDir: contextDir, tarBytes: request.body.count,
-                    files: manifest?.files ?? [])
-            }
+            await buildCache.store(
+                treeHash: treeHash, contextDir: contextDir, tarBytes: validatedTar.count,
+                files: manifest.files)
             let ms = stageElapsedMs(since: stageStart, clock: stageClock)
             fputs(
-                "[shim] build context-cache MISS \(treeHash?.prefix(12) ?? "?") (\(request.body.count) tar bytes, staged in \(Int(ms))ms)\n",
+                "[shim] build context-cache MISS \(treeHash.prefix(12)) (\(validatedTar.count) tar bytes, staged in \(Int(ms))ms)\n",
                 stderr)
         }
-        // The Docker CLI already applied .dockerignore when creating the tar;
-        // avoid a second filtering pass in the nested builder.
-        try? FileManager.default.removeItem(at: contextDir.appendingPathComponent(".dockerignore"))
-        // Resolve dockerfile to absolute path inside context (container build needs file existence check)
-        let resolvedDockerfile: String? = {
-            guard let df = dockerfile else { return nil }
-            if df.hasPrefix("/") { return df }
-            return contextDir.appendingPathComponent(df).path
-        }()
+        // Resolve dockerfile strictly inside contextDir (rejecting absolute
+        // host paths, traversal and symlink escapes). Preserve .dockerignore
+        // rather than stripping ignore metadata blindly.
+        let resolvedDockerfile: String?
+        do {
+            resolvedDockerfile = try Self.resolveDockerfilePath(dockerfile, in: contextDir)
+        } catch {
+            if cacheHit { await self.buildCache.release(treeHash) }
+            throw error
+        }
         // Debug: list context
         fputs(
             "[shim] build tags=\(tags) dockerfile=\(String(describing: resolvedDockerfile)) context=\(contextDir.path) contents=\((try? FileManager.default.contentsOfDirectory(atPath: contextDir.path)) ?? [])\n",
@@ -814,6 +824,7 @@ final class Router: @unchecked Sendable {
         let (stream, cont) = AsyncStream<Data>.makeStream()
         let buildCache = self.buildCache
         let k8sService = self.k8s
+        handedOffToStream = true
         Task.detached(priority: .userInitiated) {
             @Sendable func emit(_ text: String) {
                 if let data = try? JSONEncoder().encode(BuildStreamLine(stream: text + "\n")) {
@@ -858,12 +869,45 @@ final class Router: @unchecked Sendable {
             }
             // Linear tail (not defer: await is illegal in defer bodies).
             // Runs on success, error, and stream-cancellation throws alike.
-            if let treeHash { await buildCache.release(treeHash) }
+            // Only release the pin if this request checked it out.
+            if cacheHit { await buildCache.release(treeHash) }
             await self.readCache.invalidateImages()
             cont.finish()
             try? FileManager.default.removeItem(at: tmpRoot)
         }
         return .stream(200, [("Content-Type", "application/json")], stream)
+    }
+
+    /// Resolve a `dockerfile` query parameter strictly inside `contextDir`.
+    /// Rejects absolute host paths, NUL bytes, `..` traversal, and symlinks
+    /// whose resolved target lies outside `contextDir`.
+    static func resolveDockerfilePath(_ dockerfile: String?, in contextDir: URL) throws -> String? {
+        guard let raw = dockerfile, !raw.isEmpty else { return nil }
+        guard !raw.contains("\0") else {
+            throw ShimError.badRequest("dockerfile path contains NUL byte")
+        }
+        guard !raw.hasPrefix("/") else {
+            throw ShimError.badRequest("dockerfile path must be relative to build context")
+        }
+        var segments: [Substring] = []
+        for part in raw.split(separator: "/", omittingEmptySubsequences: false) {
+            if part.isEmpty || part == "." { continue }
+            if part == ".." {
+                throw ShimError.badRequest("dockerfile path escapes build context")
+            }
+            segments.append(part)
+        }
+        guard !segments.isEmpty else {
+            throw ShimError.badRequest("dockerfile path must name a file inside build context")
+        }
+        let canonicalRoot = contextDir.standardizedFileURL.resolvingSymlinksInPath().path
+        let normalizedRoot = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        let candidate = contextDir.appendingPathComponent(segments.joined(separator: "/"))
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        guard candidate.hasPrefix(normalizedRoot) else {
+            throw ShimError.badRequest("dockerfile path escapes build context")
+        }
+        return candidate
     }
 
     /// Milliseconds from `start` to now (same components math as the bench
