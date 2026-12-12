@@ -1911,6 +1911,26 @@
             "title": "init_image",
             "minLength": 1,
             "description": "Init image the micro-VM boots from in place of the runtime's default\n (`container run --init-image`), e.g. a vminit build that adds a guest\n service. The native backend of the \"apple\" engine honours it only when\n the image's config label `org.opencontainers.image.base.name` equals the\n runtime's default init image (the `vminit.image` property): an init\n image built for another runtime version may not speak the host's\n guest-agent protocol. Otherwise the VM boots the default init image and\n the container's `com.micropod.init-image.fallback` label holds the\n reason. The `com.micropod.init-image` label names the init image the VM\n booted.\n Follows `no_pull` like `image`. Servers that honour it list\n \"init_image\" in `PingResponse.features`. Other engines fail the request\n with `unimplemented`."
+          },
+          "networks": {
+            "type": "array",
+            "examples": [
+              [
+                "cf-ci-untrusted"
+              ]
+            ],
+            "items": {
+              "type": "string",
+              "examples": [
+                [
+                  "cf-ci-untrusted"
+                ]
+              ],
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$"
+            },
+            "title": "networks",
+            "maxItems": 16,
+            "description": "Named networks to attach the container to (`container run --network`),\n e.g. `[\"cf-ci-untrusted\"]` or `[\"none\"]`. Unset keeps the runtime's\n default network. Named networks must already exist (create them via\n `NetworkService.CreateNetwork`, optionally with a fixed subnet). `\"none\"`\n cannot be combined with other networks. Servers that honour it list\n `\"networks\"` in `PingResponse.features`."
           }
         },
         "title": "RunContainerRequest",

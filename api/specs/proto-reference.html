@@ -8080,6 +8080,18 @@ Follows `no_pull` like `image`. Servers that honour it list
 with `unimplemented`. </p></td>
                 </tr>
               
+                <tr>
+                  <td>networks</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>Named networks to attach the container to (`container run --network`),
+e.g. `[&#34;cf-ci-untrusted&#34;]` or `[&#34;none&#34;]`. Unset keeps the runtime&#39;s
+default network. Named networks must already exist (create them via
+`NetworkService.CreateNetwork`, optionally with a fixed subnet). `&#34;none&#34;`
+cannot be combined with other networks. Servers that honour it list
+`&#34;networks&#34;` in `PingResponse.features`. </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
