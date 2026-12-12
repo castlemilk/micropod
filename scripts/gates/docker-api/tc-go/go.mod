@@ -2,6 +2,8 @@ module github.com/castlemilk/micropod/scripts/gates/docker-api/tc-go
 
 go 1.25.0
 
+toolchain go1.27.5
+
 require (
 	github.com/moby/moby/api v1.55.0
 	github.com/testcontainers/testcontainers-go v0.44.0

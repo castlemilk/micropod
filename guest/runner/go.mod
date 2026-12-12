@@ -2,6 +2,8 @@ module github.com/castlemilk/micropod/guest/runner
 
 go 1.25.0
 
+toolchain go1.27.5
+
 require (
 	github.com/containerd/containerd/api v1.11.1
 	github.com/containerd/platforms v1.0.0-rc.2

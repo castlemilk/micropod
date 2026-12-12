@@ -2,6 +2,8 @@ module micropod/api
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	connectrpc.com/connect v1.20.0
 	connectrpc.com/validate v0.7.0

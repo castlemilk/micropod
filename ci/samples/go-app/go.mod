@@ -2,6 +2,8 @@ module example.com/ci-demo/goapp
 
 go 1.25.0
 
+toolchain go1.27.5
+
 require github.com/testcontainers/testcontainers-go v0.40.0
 
 require (
