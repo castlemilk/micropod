@@ -8,6 +8,8 @@ covers the native app's CPU, memory, responsiveness, bounded streaming and
 inventory-model benchmarks. Guest VM and runtime measurements below have a
 different scope.
 
+Gamma's December 12 Wave 1 + Wave 2 + lock-free `sync.Map` guest engine pass (`v0.23.0` → `v0.23.2` `8848c4d44` → `v0.23.3` `92071dbcc`) brought everyday `alpine:3.20` Docker lifecycle latencies on the live HVF rig (`load1 = 36.8`, 16 vCPU) to **`1.93–2.18 ms`** `create`, **`28.15–53.73 ms`** (`min 26.11 ms`) `start`, **`0.40–0.49 ms`** `exec create`, **`4.55–4.94 ms`** `exec start`, **`0.53–0.59 ms`** `logs`, **`2.29–2.48 ms`** `rm`, **`131.35 ms`** full clean-SIGTERM roundtrip, and **`635.5 ms`** (`63.6 ms/container`) for 10× concurrent lifecycles — while cutting `GET /system/df?type=volume` **217×** (`174.12` → **`0.80 ms`**), `GET /system/df?type=container` **13.3×** (`1,621.2` → **`122.0 ms`**), full `GET /system/df` **13.4×** (`1,873.8` → **`139.9 ms`**), `POST /networks/create` **8.2×** (`38.1` → **`4.62 ms`**), and live CI `GET /containers/json` **110×** (`13.21` → **`0.12 ms`** avg). [Everyday Docker lifecycle, Wave 1+2 engine, and live CI telemetry measurements](benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.md) ([raw JSON receipt](benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.json))
+
 Gamma's December 11 conformance, `kind`, and core engine optimization pass (`17dbaf64d` vs `3327716f9` and `v0.22.0`) cut throwaway HVF machine boot 18.6% (1,707.1 to 1,389.0 ms), accelerated 64 MiB `docker save` 5.5x (487.7 to 88.4 ms, ~724 MiB/s), cut 6-way parallel 24-container `run --rm` fanout 4.51x under triple profiling (2,640.9 to 585.3 ms; VMM `fsync` samples -97.9%, `__psynch_mutexwait` -100%, guest I/O PSI `io_full` -83% to -91%), expanded the Docker API conformance sweep to 259 passing checks while cutting sweep wall time 33.5% (99.12 to 65.92 s), accelerated `micropod kind` 1-node 64 MiB image load 2.10x (1.22 to 0.58 s), 3-node create 11.6% (17.16 to 15.17 s), stock `kind v0.32` 1-node create 24.1% (9.57 to 7.26 s) and Ready 10.0% (25.67 to 23.11 s), and cut interleaved persistent `micropod vm` create 36.6% (329.6 to 209.1 ms), `vm exec` 40.8% (23.3 to 13.8 ms on the same release CLI), and `vm snapshot` 46.0% (47.2 to 25.5 ms). [Docker conformance, kind, and core engine measurements](benchmarks/2026-12-11/conformance-kind-and-engine-perf.md) ([raw JSON receipt](benchmarks/2026-12-11/conformance-kind-and-engine-perf.json))
 
 Gamma's HVF VMM, fast Linux VMs (`micropod vm`), and HVF sandbox backend (`77356ad78` vs `v0.20.0` `c6dbe1837`) cut boot MMIO exits 154x (36,460 to 236), drop idle interrupt wakeups 15.4x (423.5/s to 27.5/s), double `eth0` TCP download throughput to 7,200 MiB/s (1-stream) and 6,802 MiB/s (4-stream), lift `VirtioBlk` 16K random reads under an `fsync` storm 4.09x to 87,894 IOPS, bring quiet cold Linux boot under 100 ms (98.36 ms median), and run ephemeral HVF sandboxes 2.03x faster than Apple VZ (171.7 ms vs 348.3 ms quiet; 1.46x under load 24). [HVF VMM, fast Linux VMs, and sandbox measurements](benchmarks/2026-12-10/hvf-vmm-and-linux-vms.md) ([raw JSON receipt](benchmarks/2026-12-10/hvf-vmm-and-linux-vms.json))
@@ -524,7 +526,46 @@ fastest in fan-out.
 
 Boot is a tie, and the Go job is within noise.
 
-## Results (2026-09-22, M-series, both engines warm)
+## Everyday Docker lifecycle & API latency (2026-12-12, HVF engine `v0.23.3`)
+
+Measured over `~/.micropod/hvf/run/docker.sock` on live Gamma (Apple M5 Max, 18 cores, 128 GiB RAM, macOS 26.5.1, Linux `7.3.5-micropod-cc`, 16 vCPU guest, `load1 = 36.79`, 5–6 live containers, 39 images, 60+ volumes), `alpine:3.20` pre-pulled, API `n=30`, lifecycle `n=10`, mutations `n=10`. Full receipt: [2026-12-12 write-up](benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.md) ([raw JSON](benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.json)).
+
+### API latency & `/system/df` p50, ms — lower is better
+
+| op | HVF `v0.23.2` (load 80.9) | HVF `v0.23.3` p50 (p95, load 36.8) | Docker Desktop (Sep 2026 ref) | verdict |
+|---|---:|---:|---:|---|
+| `GET /_ping` | 0.45 | **0.34** (0.42) | 1.9 | **5.6× faster** |
+| `GET /version` | 0.43 | **0.27** (0.38) | 5.4 | **20× faster** |
+| `GET /info` | 2.13 | **0.28** (0.46) | 4.6 | **16.4× faster** (lock-free `atomic.Pointer`) |
+| `GET /containers/json?all=1` | 0.91 | **0.40** (0.58) | 35.2 | **88× faster** |
+| `GET /images/json` (39 images) | 6.12 | **3.43** (4.48) | 153.7 | **45× faster** |
+| `GET /containers/{id}/json` | 1.27 | **0.45** (0.65) | 1.8 | **4.0× faster** |
+| `GET /volumes` / filtered | 1.14 / 1.34 | **0.48** / **0.42** | — | **2.4×–3.2× faster** (`sync.Map` `volCache`) |
+| `GET /images/{missing}/json` (404) | 0.67 | **0.35** (cold 0.87) | — | **1.9× faster** (lock-free negative cache) |
+| `GET /system/df` (warm, full) | 1,873.8 | **139.9** (cold 695.9) | 9,003.1 | **64× vs Desktop · 13.4× vs v0.23.2** |
+| `GET /system/df?type=volume` | 174.1 | **0.80** (1.33) | — | **217× faster** (idle volume usage cache) |
+| `GET /system/df?type=container` | 1,621.2 | **122.0** (125.1) | — | **13.3× faster** (parallel upperdir walk) |
+| `POST /volumes/create` / `DELETE` | 12.9 / 20.4 | **4.57** / **3.25** | — | **2.8× / 6.3× faster** (journal group commit) |
+| `POST /networks/create` / `DELETE` | 38.1 / 49.7 | **4.62** / **28.93** | — | **8.2× / 1.7× faster** (`iptables-restore`) |
+
+### Everyday lifecycle p50, ms (`alpine:3.20`)
+
+| phase | HVF `v0.23.3` (clean SIGTERM / `t=0`) | Docker Desktop (Sep 2026 ref) | Legacy Apple-VM shim (Sep 2026) | note |
+|---|---:|---:|---:|---|
+| `create` | **2.02–2.18** (`min 1.39`) | 45.2 | 39.2 | **~22× faster than Desktop** |
+| `start` | **28.15–53.73** (`min 26.11`) | 69.6 | 529.0 | **1.3×–2.5× faster than Desktop · 10×–19× vs legacy shim** |
+| `exec create` | **0.40–0.49** | 2.5 | 0.9 | **5×–6× faster than Desktop** |
+| `exec start` | **4.55–4.94** (`min 4.07`) | 19.6 | 73.1 | **~4.1× faster than Desktop** |
+| `logs` | **0.53–0.59** | 4.6 | 28.3 | **~8× faster than Desktop** |
+| `stop` | **64.5** (`sleep t=2`: 2,229) | 2,083 (`sleep t=2`) | 72.2 (atomic) | Honors full POSIX SIGTERM grace on `sleep t=2` |
+| `rm` | **2.29–2.48** (`min 1.84`) | 26.8 | 69.5 | **~11.5× faster than Desktop** |
+| **FULL roundtrip** | **131.4–134.4** (`min 77.1`) | 2,252 (`sleep t=2`) | 838 | **6.3× vs legacy shim** (`sleep t=2`: 2,267 ms parity) |
+| `10× concurrent` full lifecycle | **635.5 ms** (`63.6 ms/op`) | 2,620 ms | 6,500–9,000 ms | **4.1× faster than Desktop · 10×–14× vs legacy shim** |
+| `10× concurrent` `run --rm true` | **572.2 ms** (`57.2 ms/op`) | — | — | `10×` `vol/ctr create+rm`: **19.2 ms / 30.2 ms** |
+
+## Legacy Apple-runtime shim baseline (2026-09-22, M-series, historical)
+
+> **Historical note:** The tables below measured Micropod's original September 2026 Docker shim wrapping Apple's per-container micro-VM CLI (`container`), before Micropod's shared Rust HVF engine (`micropod-vmm` + Linux `7.3.5-micropod-cc` + containerd) replaced it as the default engine. See the December 12 `v0.23.3` HVF results above for current numbers.
 
 ### API latency p50, ms — lower is better
 

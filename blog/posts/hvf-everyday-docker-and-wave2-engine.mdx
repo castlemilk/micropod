@@ -1,0 +1,116 @@
+---
+title: "Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths"
+date: 2026-12-12
+reading: 8 min read
+tags: [benchmarks, docker, hvf, performance, go]
+image: assets/thumb-vs-docker.jpg
+description: "Live M5 Max measurements across Micropod v0.23.0 to v0.23.3: everyday alpine:3.20 Docker lifecycle, ext4 journal group commit, off-lock record saves, parallel /system/df upperdir walks, iptables-restore batching, and 7 lock-free sync.Map hot paths."
+standfirst: "Our September 2026 Docker comparison measured Micropod's old per-container Apple-VM shim (529 ms start, 6.5 to 9 s for 10x concurrent lifecycles). After shipping our native Rust HVF engine and two telemetry-driven guest-runner optimization waves in v0.23.2 and v0.23.3, everyday Docker operations now beat Docker Desktop across every phase — create in 2.0 ms, start in 28 to 54 ms, exec in 4.6 ms, logs in 0.58 ms, rm in 2.3 ms, and 10x concurrent lifecycles in 635.5 ms — while cutting /system/df 13.4x and volume df 217x."
+---
+
+## Why we re-measured everyday Docker operations
+
+In September 2026 we published [Micropod vs Docker Desktop, measured on the same Mac](/micropod/blog/micropod-vs-docker-measured/). At the time, Micropod sat as a Docker API shim in front of Apple's per-container micro-VM CLI: API reads were fast, but every container `start` booted a fresh micro-VM (`529 ms`), every `exec` or `rm` spawned a CLI subprocess (`73 ms` / `70 ms`), and `10x` concurrent lifecycles took `6.5 to 9.0 s`.
+
+Today Micropod's default engine is the **shared Rust HVF machine** (`micropod-vmm` on Apple Silicon `Hypervisor.framework`, Linux `7.3.5-micropod-cc` with 16 KiB pages, `containerd 2.2`, BuildKit, and our Go guest engine `guest/runner`). Running live multi-tenant CI fleets on Gamma (18-core Apple M5 Max, 128 GiB RAM, macOS 26.5.1) gave us production `/micropod/metrics` traces across hundreds of real CI jobs — and showed us exactly where milliseconds were still going.
+
+We fixed those hot paths across two release waves (`v0.23.2` `8848c4d44` and `v0.23.3` `92071dbcc`), then re-ran the full everyday Docker API, `/system/df`, mutation, lifecycle, and 10x concurrency suite directly against `~/.micropod/hvf/run/docker.sock`. Every raw sample is published in [docs/benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.json](https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.json).
+
+<StatGrid
+  title="Micropod HVF v0.23.3 on live Gamma (load 36.8, 16 vCPU)"
+  items={[
+    { value: "2.0 ms", label: "container create (22x vs Desktop)" },
+    { value: "4.6 ms", label: "exec start (4.3x vs Desktop)" },
+    { value: "635.5 ms", label: "10x concurrent lifecycles (4.1x)" },
+    { value: "0.80 ms", label: "volume df (217x vs v0.23.2)" },
+  ]}
+/>
+
+## Everyday Docker lifecycle: every phase faster
+
+All `v0.23.3` timings below were captured on Gamma while live workloads were running (`load1 = 36.79`, 5 to 6 active containers, 39 images, 60+ volumes), with `alpine:3.20` pre-pulled and `n=10` sequential samples (`n=30` for API endpoints).
+
+<PerfChart
+  title="Everyday alpine:3.20 Docker lifecycle — p50 (ms), per-phase scale"
+  unit="ms"
+  columns={["Micropod HVF v0.23.3", "Docker Desktop (Sep 2026 ref)", "Legacy Apple-VM shim (Sep 2026)"]}
+  rows={[
+    { label: "create", values: [2.02, 45.2, 39.2] },
+    { label: "start (t=2 / t=0)", values: [28.15, 69.6, 529.0] },
+    { label: "exec create", values: [0.49, 2.5, 0.9] },
+    { label: "exec start", values: [4.57, 19.6, 73.1] },
+    { label: "logs", values: [0.58, 4.6, 28.3] },
+    { label: "rm", values: [2.29, 26.8, 69.5] },
+    { label: "10x concurrent wall", values: [635.5, 2620, 7750] },
+  ]}
+/>
+
+<DataTable
+  title="Everyday alpine:3.20 lifecycle breakdown (p50 ms, n=10)"
+  columns={["Phase", "HVF v0.23.3 (clean SIGTERM)", "HVF v0.23.3 (sleep t=0)", "Docker Desktop (Sep 2026)", "Legacy shim (Sep 2026)"]}
+  align={["left", "right", "right", "right", "right"]}
+  rows={[
+    ["create", "2.18 ms", "2.02 ms (min 1.39)", "45.2 ms", "39.2 ms"],
+    ["start", "53.59 ms (min 26.11)", "53.73 ms (t=2 run: 28.15)", "69.6 ms", "529.0 ms"],
+    ["exec create", "0.49 ms", "0.49 ms", "2.5 ms", "0.9 ms"],
+    ["exec start", "4.57 ms", "4.94 ms (min 4.07)", "19.6 ms", "73.1 ms"],
+    ["logs", "0.59 ms", "0.58 ms", "4.6 ms", "28.3 ms"],
+    ["stop", "64.56 ms (trap TERM)", "64.47 ms (sleep t=2: 2,229)", "2,083 ms (sleep t=2)", "72.2 ms (atomic)"],
+    ["rm", "2.29 ms", "2.29 ms (min 1.84)", "26.8 ms", "69.5 ms"],
+    ["FULL roundtrip", "131.35 ms (min 77.06)", "134.37 ms (min 99.35)", "2,252 ms (sleep t=2)", "838 ms"],
+    ["10x concurrent wall", "—", "635.5 ms (63.6 ms/op)", "2,620 ms", "6,500 to 9,000 ms"],
+  ]}
+/>
+
+Notice the honest POSIX detail on `stop`: unlike the old September 2026 shim (which bypassed SIGTERM with an atomic stop), Micropod's HVF engine honors Docker's exact SIGTERM grace period. Stopping a `sleep 60` PID 1 with `stop?t=2` therefore waits the full 2 seconds (`2,228.8 ms`, matching Docker Desktop's `2,083 ms`). Stopping a container that traps SIGTERM cleanly (`sh -c "trap 'exit 0' TERM; sleep 60 & wait"`) or passing `t=0` completes in **`64.5 ms`**, putting the entire 7-step roundtrip at **`131.35 ms`** (fastest sample **`77.06 ms`**).
+
+## Live CI telemetry: Wave 1 (`v0.23.0` to `v0.23.2`)
+
+Before touching Wave 2, we captured 14.1 hours of live Cuttlefish CI telemetry on `v0.23.0` (`917` containers) and compared it against `v0.23.2` (`122` containers in 18 minutes):
+
+<DataTable
+  title="Production CI engine routes on Gamma (GET /micropod/metrics)"
+  columns={["Route / counter", "v0.23.0 (14.1 h, 917 ctrs)", "v0.23.2 (0.30 h, 122 ctrs)", "Delta"]}
+  align={["left", "right", "right", "left"]}
+  rows={[
+    ["GET /containers/json avg / max", "13.21 ms / 998.91 ms", "0.12 ms / 3.03 ms", "110x faster avg, 330x lower max"],
+    ["GET /info avg / max", "1.13 ms / 23.56 ms", "0.24 ms / 4.33 ms", "4.7x faster avg"],
+    ["POST /containers/create avg / max", "25.88 ms / 1,133.64 ms", "11.17 ms / 68.49 ms", "2.3x faster avg, 16.5x lower max"],
+    ["POST /volumes/create avg / max", "36.86 ms / 1,554.37 ms", "11.77 ms / 38.37 ms", "3.1x faster avg, 40x lower max"],
+    ["DELETE /volumes/{id} avg / max", "162.73 ms / 7,261.38 ms", "5.67 ms / 32.94 ms", "28.7x faster avg, 220x lower max"],
+    ["Prepared pod reuse", "0 / 917 (0%)", "89 / 122 (73%)", "Pre-warmed CRI sandboxes"],
+    ["Built-in depproxy", "0 MB", "1,272 reqs, 325 npm hits, 335.3 MB saved", "In first 18 minutes"],
+  ]}
+/>
+
+## Wave 2 + lock-free `sync.Map` (`v0.23.2` to `v0.23.3`)
+
+Profiling live `v0.23.2` revealed the next layer of bottlenecks:
+
+1. **`GET /system/df?type=container` took `1,621 ms` and `?type=volume` took `174 ms`.** Containerd's `overlayfs.Usage()` runs a single-threaded sorted `filepath.Walk` across every active container's writable `upperdir`, and volume sizing re-walked 55+ idle (`RefCount == 0`) cache volumes on every call. In `v0.23.3`, we resolve `upperdir=` via containerd `Mounts()` and walk active writable layers with an 8-worker unsorted parallel walker concurrently with image sizing, while caching immutable volume metadata and idle volume disk usage validated by `(modGen, dev, ino, mtim)`.
+2. **Concurrent directory `fsync` storms and global `s.mu` record saves.** Every container create, start intent, rootfs bind, exit, volume create, and network create performed independent directory `fsync`s, and several lifecycle paths persisted records while holding global `s.mu`. We added per-device ext4 journal group commit (`deviceJournalSyncer`, coalescing concurrent fsyncs per `st.Dev` via generation barriers), deduplicated multi-directory syncs, and moved every live container record write off `s.mu` behind per-container `c.saveMu` (strict `lifecycle -> c.saveMu -> s.mu` lock order, also serializing container directory retirement). During the 23-second `v0.23.3` benchmark alone, `deviceJournalSyncer` coalesced **`58`** journal commits.
+3. **Network firewall spawns.** Setting up or tearing down a user-defined bridge network spawned ~8 sequential `iptables` subprocesses. Batching `*filter` + `*nat` rules through a single `iptables-restore -w 5 --noflush` invocation cut `POST /networks/create` **8.2x** (`38.12 ms` to **`4.62 ms`**).
+4. **Seven hot-path mutexes replaced with lock-free `sync.Map` + `atomic.Pointer`.** Even with caching in place, `apiMetrics.recordHTTP` was acquiring a global `sync.Mutex` on every single Docker API HTTP request just to increment route counters. Moving `apiMetrics.routes`, `volCache`, `imageMissCache`, `immutableLayerSizeCache`, `dockerImageConfigCache`, `dockerImageHealthCache` (`fastByID`), and `infoImages` to `sync.Map` and `atomic.Pointer` removed every mutex from the healthy HTTP read path.
+
+<PerfChart
+  title="v0.23.2 vs v0.23.3 — /system/df, API reads & mutations (p50 ms, per-row scale)"
+  unit="ms"
+  columns={["Micropod v0.23.3", "Micropod v0.23.2"]}
+  rows={[
+    { label: "df?type=volume", values: [0.80, 174.12] },
+    { label: "df (warm full)", values: [139.94, 1873.76] },
+    { label: "df?type=container", values: [122.03, 1621.19] },
+    { label: "network create", values: [4.62, 38.12] },
+    { label: "GET /info", values: [0.28, 2.13] },
+    { label: "volume delete", values: [3.25, 20.42] },
+    { label: "10x vol create+rm", values: [19.2, 53.0] },
+    { label: "10x ctr create+rm", values: [30.2, 83.7] },
+  ]}
+/>
+
+## Honest caveats
+
+- **Live rig load differences:** Both `v0.23.2` (`load1 = 80.94`, 13 active CI containers) and `v0.23.3` (`load1 = 36.79`, 5 to 6 active containers) ran on Gamma's live production CI rig. Algorithmic wins (`df_volume` 217x, `df_container` 13.3x, `network_create` 8.2x, `58` coalesced journal commits) hold regardless of load, while raw `start` latency reflects both Wave 2 and lower background contention.
+- **Cold first `/system/df`:** The first `GET /system/df` after boot measured `695.85 ms` while warming the idle volume cache; subsequent calls averaged `139.94 ms`.
+- **Network create tail:** One of 10 `POST /networks/create` samples hit `123.60 ms` (`p50 = 4.62 ms`, `min = 3.53 ms`) under concurrent CI disk/xtables contention.
+- **Reference baselines:** The September 2026 Docker Desktop and legacy Apple-VM shim columns come from `docs/performance.md` on an earlier M-series Mac and are provided for architectural context rather than same-day paired A/B runs.

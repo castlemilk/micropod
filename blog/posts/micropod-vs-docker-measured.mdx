@@ -10,6 +10,10 @@ standfirst: "We benchmarked Micropod's Docker Engine shim against Docker Desktop
 
 ## Methodology
 
+<Callout title="December 2026 update — Micropod HVF v0.23.3">
+This September 2026 post measured Micropod's original Docker shim wrapping Apple's per-container micro-VM CLI (`529 ms` start, `6.5–9 s` for 10× concurrent lifecycles). Micropod now ships its own native Rust Hypervisor.framework engine (`micropod-vmm` + Linux 7.3.5 + containerd): on `v0.23.3`, everyday `alpine:3.20` lifecycle medians are **2.0 ms create**, **28–54 ms start**, **4.6 ms exec**, **0.58 ms logs**, **2.3 ms rm**, **131 ms full clean-SIGTERM roundtrip**, and **635.5 ms for 10× concurrent lifecycles** (**4.1× faster than Docker Desktop**). Read the December 12 measured update in [Everyday Docker Lifecycle & Wave 2 HVF Engine (`/blog/hvf-everyday-docker-and-wave2-engine/`)](/micropod/blog/hvf-everyday-docker-and-wave2-engine/).
+</Callout>
+
 `scripts/bench_shim_vs_docker.py` drives both daemons through their Docker-compatible sockets — Micropod on `unix://~/.micropod/docker.sock`, Docker Desktop on `unix:///var/run/docker.sock`. Identical request sequences, warm caches, no cold-start pollution (the cold-start numbers are measured separately and are equally unflattering to a heavyweight VM — 169 MB versus 1.24 GB at idle includes everything).
 
 ## API latency — where the shim wins outright
