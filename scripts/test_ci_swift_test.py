@@ -44,6 +44,17 @@ class SelectionTest(unittest.TestCase):
             if len(group) > 1:
                 self.assertLessEqual(len(group), 2)
                 self.assertLessEqual(sum(many[c] for c in group), 10)
+        # Pinned slow classes always stay solo and precede normal solo/batched work even if small.
+        pinned = runner.batch(
+            order,
+            many,
+            max_classes=4,
+            max_tests=20,
+            solo_above=18,
+            solo_classes=frozenset({"ATests.Small1", "BTests.Tiny1"}),
+        )
+        self.assertEqual(pinned[:2], [["ATests.Small1"], ["BTests.Tiny1"]])
+        self.assertEqual(sorted(c for group in pinned for c in group), sorted(order))
         # max_classes=1 disables batching.
         self.assertEqual(runner.batch(order, many, max_classes=1), [[c] for c in order])
 

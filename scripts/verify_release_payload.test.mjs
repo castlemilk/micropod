@@ -2,7 +2,7 @@
 // absent, incomplete or unsigned. Run: node --test scripts/verify_release_payload.test.mjs
 import assert from "node:assert/strict";
 import { test, before, after } from "node:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -152,6 +152,31 @@ function verifyWith(env, ...args) {
     return { status: result.status, stderr: result.stderr, stdout: result.stdout };
 }
 
+function verifyAsync(...args) {
+    return new Promise((finish, fail) => {
+        const child = spawn("bash", [script, ...args], { env: { ...process.env, GITHUB_ACTIONS: "" } });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => { stdout += chunk; });
+        child.stderr.on("data", (chunk) => { stderr += chunk; });
+        child.on("error", fail);
+        child.on("close", (status) => finish({ status, stderr, stdout }));
+    });
+}
+
+async function runPool(items, concurrency, fn) {
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+        while (cursor < items.length) {
+            const index = cursor++;
+            await fn(items[index]);
+        }
+    });
+    await Promise.all(workers);
+}
+
 function assertRefused(result, ...fragments) {
     assert.equal(result.status, 1, `expected a refusal, got ${result.status}: ${result.stdout}${result.stderr}`);
     for (const fragment of fragments) assert.ok(result.stderr.includes(fragment), `stderr lacks "${fragment}":\n${result.stderr}`);
@@ -201,12 +226,12 @@ test("a complete app bundle passes and its assets are summarised with their size
     assert.match(table, /\| Micropod\.app \| micropod-oci-tools\/ \| [1-9][0-9]* \| 17 files \|/);
 });
 
-test("a bundle missing any one HVF asset fails and names it", () => {
-    for (const [relative, message] of assets) {
+test("a bundle missing any one HVF asset fails and names it", async () => {
+    await runPool(assets, 6, async ([relative, message]) => {
         const bundle = app(fresh("missing"));
         rmSync(join(bundle, relative), { recursive: true, force: true });
-        assertRefused(verify(bundle), message);
-    }
+        assertRefused(await verifyAsync(bundle), message);
+    });
 });
 
 test("every missing asset is reported, not just the first", () => {
@@ -220,7 +245,7 @@ test("every missing asset is reported, not just the first", () => {
     assert.match(result.stderr, /failed with 11 problem\(s\)/);
 });
 
-test("empty, symlinked, non-executable or foreign-architecture assets fail", () => {
+test("empty, symlinked, non-executable or foreign-architecture assets fail", async () => {
     const cases = [
         ["Contents/Resources/vmlinux-hvf", (path) => writeFileSync(path, ""), "vmlinux-hvf is empty"],
         ["Contents/Resources/vmlinux-hvf", (path) => writeFileSync(path, Buffer.alloc(256)), "vmlinux-hvf is not an ARM64 Linux Image"],
@@ -232,44 +257,57 @@ test("empty, symlinked, non-executable or foreign-architecture assets fail", () 
         ["Contents/Resources/micropod-oci-tools", (path) => { const outside = join(dirname(path), "../../../tools-elsewhere"); run("mv", [path, outside]); symlinkSync(outside, path); }, "micropod-oci-tools/ (guest tool bundle) is missing"],
         ["Contents/MacOS/micropod-vmm", (path) => writeFileSync(path, "#!/bin/sh\n"), "micropod-vmm is not an arm64 Mach-O"],
     ];
-    for (const [relative, mutate, message] of cases) {
+    await runPool(cases, 6, async ([relative, mutate, message]) => {
         const bundle = app(fresh("malformed"));
         mutate(join(bundle, relative));
-        assertRefused(verify(bundle), message);
-    }
+        assertRefused(await verifyAsync(bundle), message);
+    });
 });
 
-test("an unsigned VMM, or one signed without the hypervisor entitlement, fails", () => {
+test("an unsigned VMM, or one signed without the hypervisor entitlement, fails", async () => {
     const unsigned = app(fresh("unsigned"));
     signVMM(join(unsigned, "Contents/MacOS/micropod-vmm"), "unsigned");
-    assertRefused(verify(unsigned), "micropod-vmm is unsigned or its signature is invalid");
 
     const plain = app(fresh("plain"));
     signVMM(join(plain, "Contents/MacOS/micropod-vmm"), "plain");
-    assertRefused(verify(plain), "micropod-vmm is not signed with com.apple.security.hypervisor");
 
     const tampered = app(fresh("tampered"));
     const vmm = join(tampered, "Contents/MacOS/micropod-vmm");
     const bytes = readFileSync(vmm);
     bytes[0x2000] ^= 0xff; // inside __TEXT: the code no longer matches its signature
     writeFileSync(vmm, bytes);
-    assertRefused(verify(tampered), "micropod-vmm is unsigned or its signature is invalid");
+
+    const [rUnsigned, rPlain, rTampered] = await Promise.all([
+        verifyAsync(unsigned),
+        verifyAsync(plain),
+        verifyAsync(tampered),
+    ]);
+    assertRefused(rUnsigned, "micropod-vmm is unsigned or its signature is invalid");
+    assertRefused(rPlain, "micropod-vmm is not signed with com.apple.security.hypervisor");
+    assertRefused(rTampered, "micropod-vmm is unsigned or its signature is invalid");
 });
 
-test("--developer-id refuses an ad-hoc signed VMM and an unsealed app", () => {
+test("--developer-id refuses an ad-hoc signed VMM and an unsealed app", async () => {
     const bundle = app(fresh("adhoc"));
-    assert.equal(verify(bundle).status, 0);
-    assertRefused(verify("--developer-id", bundle), "micropod-vmm is not signed with a Developer ID Application identity",
+    const [ok, dev] = await Promise.all([verifyAsync(bundle), verifyAsync("--developer-id", bundle)]);
+    assert.equal(ok.status, 0);
+    assertRefused(dev, "micropod-vmm is not signed with a Developer ID Application identity",
         "micropod-vmm is not signed with the hardened runtime", "the app's signature does not seal its contents");
 });
 
-test("--source pins the guest engine to the release commit, built from a clean tree", () => {
-    assertRefused(verify("--source", source, app(fresh("other-commit"), { engineCommit: "f".repeat(40) })),
-        `was built from ${"f".repeat(40)}, not the release source ${source}`);
-    assertRefused(verify("--source", source, app(fresh("dirty"), { engineDirty: true })), "was built from a modified tree");
+test("--source pins the guest engine to the release commit, built from a clean tree", async () => {
+    const other = app(fresh("other-commit"), { engineCommit: "f".repeat(40) });
+    const dirty = app(fresh("dirty"), { engineDirty: true });
     const bundle = app(fresh("no-buildkit"));
     writeFileSync(join(bundle, "Contents/Resources/micropod-oci-tools/runner/manifest.json"), JSON.stringify({ engineCommit: source, capabilities: [] }));
-    assertRefused(verify(bundle), "does not declare the buildkit capability");
+    const [rOther, rDirty, rNoBuildkit] = await Promise.all([
+        verifyAsync("--source", source, other),
+        verifyAsync("--source", source, dirty),
+        verifyAsync(bundle),
+    ]);
+    assertRefused(rOther, `was built from ${"f".repeat(40)}, not the release source ${source}`);
+    assertRefused(rDirty, "was built from a modified tree");
+    assertRefused(rNoBuildkit, "does not declare the buildkit capability");
 });
 
 // Deduplicated release tarball: Micropod.app + relative bin/ symlinks.
@@ -298,24 +336,40 @@ function tarball(dir, mutate = () => {}) {
     return archive;
 }
 
-test("the deduplicated tarball verifies Micropod.app and bin/ symlinks and refuses root duplicates", () => {
-    assert.equal(verify("--source", source, dedupTarball(fresh("dedup"))).status, 0);
-    assertRefused(verify(dedupTarball(fresh("dedup-bad-link"), (tree) => {
+test("the deduplicated tarball verifies Micropod.app and bin/ symlinks and refuses root duplicates", async () => {
+    const good = dedupTarball(fresh("dedup"));
+    const badLink = dedupTarball(fresh("dedup-bad-link"), (tree) => {
         rmSync(join(tree, "bin/micropod"));
         symlinkSync("/tmp/elsewhere", join(tree, "bin/micropod"));
-    })), "bin/micropod points to");
-    assertRefused(verify(dedupTarball(fresh("dedup-dup"), (tree) => {
+    });
+    const dup = dedupTarball(fresh("dedup-dup"), (tree) => {
         copyFileSync(join(tree, "Micropod.app/Contents/MacOS/micropod-vmm"), join(tree, "micropod-vmm"));
-    })), "unexpectedly duplicates micropod-vmm at root");
+    });
+    const [rGood, rBadLink, rDup] = await Promise.all([
+        verifyAsync("--source", source, good),
+        verifyAsync(badLink),
+        verifyAsync(dup),
+    ]);
+    assert.equal(rGood.status, 0);
+    assertRefused(rBadLink, "bin/micropod points to");
+    assertRefused(rDup, "unexpectedly duplicates micropod-vmm at root");
 });
 
-test("the legacy flat tarball carries the runtime too, identical to the app's copy", () => {
-    assert.equal(verify("--source", source, tarball(fresh("tgz"))).status, 0);
-    assertRefused(verify(tarball(fresh("tgz-missing"), (tree) => rmSync(join(tree, "vmlinux-hvf")))), "Micropod.9.9.9.tgz: HVF asset vmlinux-hvf is missing");
-    assertRefused(verify(tarball(fresh("tgz-app-missing"), (tree) => rmSync(join(tree, "Micropod.app/Contents/Resources/micropod-oci-tools/runner/bin/job")))),
-        "Micropod.9.9.9.tgz: Micropod.app: HVF asset micropod-oci-tools/runner/bin/job is missing");
-    assertRefused(verify(tarball(fresh("tgz-differs"), (tree) => writeFileSync(join(tree, "mp-hvf-init.cpio"), Buffer.concat([initrd(), Buffer.from("x")])))),
-        "the standalone mp-hvf-init.cpio differs from the app's copy");
+test("the legacy flat tarball carries the runtime too, identical to the app's copy", async () => {
+    const good = tarball(fresh("tgz"));
+    const missing = tarball(fresh("tgz-missing"), (tree) => rmSync(join(tree, "vmlinux-hvf")));
+    const appMissing = tarball(fresh("tgz-app-missing"), (tree) => rmSync(join(tree, "Micropod.app/Contents/Resources/micropod-oci-tools/runner/bin/job")));
+    const differs = tarball(fresh("tgz-differs"), (tree) => writeFileSync(join(tree, "mp-hvf-init.cpio"), Buffer.concat([initrd(), Buffer.from("x")])));
+    const [rGood, rMissing, rAppMissing, rDiffers] = await Promise.all([
+        verifyAsync("--source", source, good),
+        verifyAsync(missing),
+        verifyAsync(appMissing),
+        verifyAsync(differs),
+    ]);
+    assert.equal(rGood.status, 0);
+    assertRefused(rMissing, "Micropod.9.9.9.tgz: HVF asset vmlinux-hvf is missing");
+    assertRefused(rAppMissing, "Micropod.9.9.9.tgz: Micropod.app: HVF asset micropod-oci-tools/runner/bin/job is missing");
+    assertRefused(rDiffers, "the standalone mp-hvf-init.cpio differs from the app's copy");
 });
 
 const noHdiutil = () => spawnSync("hdiutil", ["help"]).status === null;

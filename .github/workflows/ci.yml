@@ -339,7 +339,7 @@ jobs:
         part: [1, 2]
     env:
       PART: ${{ matrix.part }}
-      PART_1: MicropodAppTests|MicropodIntegrationTests
+      PART_1: MicropodAppTests|MicropodIntegrationTests|MicropodRuntimeTests
     steps:
       - name: Runner image
         run: |
@@ -361,9 +361,9 @@ jobs:
         env:
           CLEAN_BUILD: ${{ runner.debug == '1' }}
         run: bash scripts/ci_rig_workspace.sh swift
-      # In the shorter part, so it costs no wall time.
+      # Run in part 1 so part 2 (which also fetches gitleaks and runs Core/API/Shim) stays balanced.
       - name: Swift format check
-        if: matrix.part == 2
+        if: matrix.part == 1
         run: swift format lint --strict --recursive --parallel Sources Tests Package.swift
       # Ensure ApplePayloadSecretScanTests executes with pinned gitleaks and
       # its historical checksum commit rather than skipping silently.
@@ -443,7 +443,7 @@ jobs:
           # Keep concurrency gentle (3/4): fits 3-core hosted runners and avoids
           # starving latency-sensitive tests when a shared self-hosted rig runs
           # under heavy concurrent workload or background LaunchAgent QoS.
-          jobs1=3 jobs2=4
+          jobs1=4 jobs2=4
           results_dir="$RUNNER_TEMP/swift-test-results"
           mkdir -p "$results_dir"
           report_args=(
@@ -541,8 +541,7 @@ jobs:
         run: |
           set -euo pipefail
           cd vmm
-          cargo check --locked
-          cargo test --locked
+          cargo test --locked --all-targets
 
   guest-go:
     needs: changes

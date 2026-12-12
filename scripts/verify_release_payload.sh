@@ -130,225 +130,304 @@ attach() {
     done
 }
 
-# Hex of COUNT bytes at OFFSET.
-bytes_at() { od -An -tx1 -j "$1" -N "$2" "$3" 2>/dev/null | tr -d ' \n'; }
-size_of() { stat -f %z "$1"; }
-sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
+# Single-process verifier for an app bundle or flat HVF payload. Checks all file
+# presence/type/exec constraints, Linux ARM64 ELF / kernel / initrd headers,
+# runner & release JSON manifests, summary sizing/SHA-256, and (in parallel)
+# Mach-O arm64 architecture, codesign signatures, entitlements, and --developer-id
+# sealing without spawning dozens of od/tr/stat/shasum/python3 subprocesses.
+run_python_check() {
+    local mode=$1 target=$2 bin=$3 resources=$4 app=$5 line
+    while IFS= read -r line; do
+        [ -n "$line" ] && fail "$line"
+    done < <(/usr/bin/python3 - "$mode" "$target" "$bin" "$resources" "$app" "$developer_id" "$source_revision" "$summary" <<'PY'
+import concurrent.futures
+import hashlib
+import json
+import os
+import plistlib
+import re
+import subprocess
+import sys
 
-# asset_labeled TARGET LABEL PATH [exec]: a non-empty regular file inside the
-# payload (a symlink could point anywhere at install time).
-asset_labeled() {
-    local target=$1 label=$2 path=$3 mode=${4:-}
-    if [ -L "$path" ]; then
-        fail "$target: $label is a symlink, not a bundled file ($path)"
-    elif [ ! -e "$path" ]; then
-        fail "$target: $label is missing ($path)"
-    elif [ ! -f "$path" ]; then
-        fail "$target: $label is not a regular file ($path)"
-    elif [ ! -s "$path" ]; then
-        fail "$target: $label is empty ($path)"
-    elif [ "$mode" = exec ] && [ ! -x "$path" ]; then
-        fail "$target: $label is not executable ($path)"
-    else
-        return 0
-    fi
-    return 1
-}
+mode, target, bin_dir, res_dir, app_dir, dev_id_s, source_rev, summary_path = sys.argv[1:9]
+dev_id = dev_id_s == "true"
 
-# asset TARGET NAME PATH [exec]: an HVF runtime asset.
-asset() {
-    asset_labeled "$1" "HVF asset $2" "$3" "${4:-}"
-}
+TOOL_EXECUTABLES = [
+    "crun-1.31-arm64",
+    "runner/bin/containerd",
+    "runner/bin/containerd-shim-runc-v2",
+    "runner/bin/job",
+    "runner/bin/buildkitd",
+    "runner/emulators/qemu-x86_64",
+    "e2fsprogs/e2fsck",
+    "e2fsprogs/resize2fs",
+    "runner/cni/bridge",
+    "runner/cni/macvlan",
+    "runner/cni/host-local",
+    "runner/cni/loopback",
+]
+TOOL_SCRIPTS = ["runner/start.sh", "runner/cni/micropod-bridge"]
+TOOL_FILES = ["runner/buildkitd.toml", "runner/containerd.toml", "runner/manifest.json"]
 
-linux_arm64_elf() {
-    [ "$(bytes_at 0 6 "$1")" = 7f454c460201 ] && [ "$(bytes_at 18 2 "$1")" = b700 ]
-}
+errors = []
 
-# Check a boolean entitlement key on a signed Mach-O binary.
-has_entitlement() {
-    local binary=$1 key=$2
-    codesign --display --entitlements - --xml "$binary" 2>/dev/null | /usr/bin/python3 -c '
-import plistlib, sys
-key = sys.argv[1]
-data = sys.stdin.buffer.read()
-try:
-    entitled = bool(data) and plistlib.loads(data).get(key) is True
-except Exception:
-    entitled = False
-sys.exit(0 if entitled else 1)
-' "$key"
-}
 
-check_signed_host_binary() {
-    local target=$1 label=$2 binary=$3 app=$4 required_entitlement=${5:-} info team app_team
-    asset_labeled "$target" "$label" "$binary" exec || return 0
-    if ! lipo -archs "$binary" 2>/dev/null | tr ' ' '\n' | grep -qx arm64; then
-        fail "$target: $label is not an arm64 Mach-O executable ($binary)"
-        return 0
-    fi
-    if ! codesign --verify --strict "$binary" 2>/dev/null; then
-        fail "$target: $label is unsigned or its signature is invalid ($binary)"
-        return 0
-    fi
-    if [ -n "$required_entitlement" ] && ! has_entitlement "$binary" "$required_entitlement"; then
-        fail "$target: $label is not signed with $required_entitlement ($binary)"
-    fi
-    "$developer_id" || return 0
-    info=$(codesign -dvv "$binary" 2>&1 || true)
-    team=$(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p')
-    app_team=$(codesign -dvv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p' || true)
-    if ! printf '%s\n' "$info" | grep -q '^Authority=Developer ID Application: '; then
-        fail "$target: $label is not signed with a Developer ID Application identity ($binary)"
-    elif [ -z "$team" ] || [ "$team" = "not set" ] || [ "$team" != "$app_team" ]; then
-        fail "$target: $label is signed by team '${team:-none}', not the app's '${app_team:-none}' ($binary)"
-    fi
-    if ! printf '%s\n' "$info" | grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime'; then
-        fail "$target: $label is not signed with the hardened runtime ($binary)"
-    fi
-}
+def check_asset(label, path, require_exec=False, out=errors):
+    if os.path.islink(path):
+        out.append(f"{target}: {label} is a symlink, not a bundled file ({path})")
+        return False
+    if not os.path.exists(path):
+        out.append(f"{target}: {label} is missing ({path})")
+        return False
+    if not os.path.isfile(path):
+        out.append(f"{target}: {label} is not a regular file ({path})")
+        return False
+    if os.path.getsize(path) <= 0:
+        out.append(f"{target}: {label} is empty ({path})")
+        return False
+    if require_exec and not os.access(path, os.X_OK):
+        out.append(f"{target}: {label} is not executable ({path})")
+        return False
+    return True
 
-check_vmm() {
-    local target=$1 vmm=$2 app=$3
-    check_signed_host_binary "$target" "HVF asset micropod-vmm" "$vmm" "$app" "com.apple.security.hypervisor"
-}
 
-check_kernel() {
-    local target=$1 kernel=$2
-    asset "$target" vmlinux-hvf "$kernel" || return 0
-    if [ "$(bytes_at 56 4 "$kernel")" != 41524d64 ]; then
-        fail "$target: HVF asset vmlinux-hvf is not an ARM64 Linux Image ($kernel)"
-    fi
-}
+def is_linux_arm64_elf(path):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(20)
+        return len(head) >= 20 and head[:6] == b"\x7fELF\x02\x01" and head[18:20] == b"\xb7\x00"
+    except OSError:
+        return False
 
-check_initrd() {
-    local target=$1 initrd=$2
-    asset "$target" mp-hvf-init.cpio "$initrd" || return 0
-    case "$(bytes_at 0 6 "$initrd")" in
-        303730373031 | 303730373032 | 1f8b* | 28b52ffd* | fd377a585a00) ;;
-        *) fail "$target: HVF asset mp-hvf-init.cpio is not a cpio initramfs ($initrd)" ;;
-    esac
-}
 
-tool_executables="crun-1.31-arm64 runner/bin/containerd runner/bin/containerd-shim-runc-v2 runner/bin/job runner/bin/buildkitd runner/emulators/qemu-x86_64 e2fsprogs/e2fsck e2fsprogs/resize2fs runner/cni/bridge runner/cni/macvlan runner/cni/host-local runner/cni/loopback"
-tool_scripts="runner/start.sh runner/cni/micropod-bridge"
-tool_files="runner/buildkitd.toml runner/containerd.toml runner/manifest.json"
+def get_app_team(app_path):
+    res = subprocess.run(["codesign", "-dvv", app_path], capture_output=True, text=True)
+    for line in (res.stdout + "\n" + res.stderr).splitlines():
+        if line.startswith("TeamIdentifier="):
+            return line[len("TeamIdentifier="):]
+    return ""
 
-check_tools() {
-    local target=$1 tools=$2 name problem
-    if [ -L "$tools" ] || [ ! -d "$tools" ]; then
-        fail "$target: HVF asset micropod-oci-tools/ (guest tool bundle) is missing ($tools)"
-        return 0
-    fi
-    for name in $tool_executables; do
-        if asset "$target" "micropod-oci-tools/$name" "$tools/$name" exec && ! linux_arm64_elf "$tools/$name"; then
-            fail "$target: HVF asset micropod-oci-tools/$name is not a Linux arm64 executable ($tools/$name)"
-        fi
-    done
-    for name in $tool_scripts; do
-        asset "$target" "micropod-oci-tools/$name" "$tools/$name" exec || true
-    done
-    for name in $tool_files; do asset "$target" "micropod-oci-tools/$name" "$tools/$name" || true; done
-    [ -f "$tools/runner/manifest.json" ] && [ ! -L "$tools/runner/manifest.json" ] || return 0
-    problem=$(/usr/bin/python3 - "$tools/runner/manifest.json" "$source_revision" <<'PY'
-import json, sys
-path, source = sys.argv[1:]
-try:
-    manifest = json.load(open(path))
-except Exception as error:
-    print(f"is not JSON ({error})")
-    sys.exit()
-commit = manifest.get("engineCommit") if isinstance(manifest, dict) else None
-if not isinstance(commit, str) or not commit:
-    print("names no engineCommit")
-elif "buildkit" not in (manifest.get("capabilities") or []):
-    print("does not declare the buildkit capability")
-elif source and commit != source:
-    print(f"was built from {commit}, not the release source {source}")
-elif source and manifest.get("engineDirty") is not False:
-    print("was built from a modified tree")
-PY
+
+def check_signed_host_binary(label, binary, required_entitlement, app_team):
+    local_errors = []
+    if not check_asset(label, binary, require_exec=True, out=local_errors):
+        return local_errors
+    lipo = subprocess.run(["lipo", "-archs", binary], capture_output=True, text=True)
+    archs = lipo.stdout.split() if lipo.returncode == 0 else []
+    if "arm64" not in archs:
+        local_errors.append(f"{target}: {label} is not an arm64 Mach-O executable ({binary})")
+        return local_errors
+    verify = subprocess.run(["codesign", "--verify", "--strict", binary], capture_output=True)
+    if verify.returncode != 0:
+        local_errors.append(f"{target}: {label} is unsigned or its signature is invalid ({binary})")
+        return local_errors
+    if required_entitlement:
+        ent = subprocess.run(
+            ["codesign", "--display", "--entitlements", "-", "--xml", binary],
+            capture_output=True,
+        )
+        entitled = False
+        if ent.returncode == 0 and ent.stdout:
+            try:
+                entitled = plistlib.loads(ent.stdout).get(required_entitlement) is True
+            except Exception:
+                entitled = False
+        if not entitled:
+            local_errors.append(f"{target}: {label} is not signed with {required_entitlement} ({binary})")
+    if not dev_id:
+        return local_errors
+    info_res = subprocess.run(["codesign", "-dvv", binary], capture_output=True, text=True)
+    info = info_res.stdout + "\n" + info_res.stderr
+    team = ""
+    for line in info.splitlines():
+        if line.startswith("TeamIdentifier="):
+            team = line[len("TeamIdentifier="):]
+            break
+    if not re.search(r"^Authority=Developer ID Application: ", info, re.M):
+        local_errors.append(f"{target}: {label} is not signed with a Developer ID Application identity ({binary})")
+    elif not team or team == "not set" or team != app_team:
+        local_errors.append(
+            f"{target}: {label} is signed by team '{team or 'none'}', not the app's '{app_team or 'none'}' ({binary})"
+        )
+    if not re.search(r"^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime", info, re.M):
+        local_errors.append(f"{target}: {label} is not signed with the hardened runtime ({binary})")
+    return local_errors
+
+
+def check_kernel(path):
+    if not check_asset("HVF asset vmlinux-hvf", path):
+        return
+    try:
+        with open(path, "rb") as f:
+            f.seek(56)
+            magic = f.read(4)
+    except OSError:
+        magic = b""
+    if magic != b"ARMd":
+        errors.append(f"{target}: HVF asset vmlinux-hvf is not an ARM64 Linux Image ({path})")
+
+
+def check_initrd(path):
+    if not check_asset("HVF asset mp-hvf-init.cpio", path):
+        return
+    try:
+        with open(path, "rb") as f:
+            head = f.read(6)
+    except OSError:
+        head = b""
+    ok = (
+        head in (b"070701", b"070702", b"\xfd7zXZ\x00")
+        or head.startswith(b"\x1f\x8b")
+        or head.startswith(b"\x28\xb5\x2f\xfd")
     )
-    if [ -n "$problem" ]; then
-        fail "$target: HVF asset micropod-oci-tools/runner/manifest.json $problem"
-    fi
-}
+    if not ok:
+        errors.append(f"{target}: HVF asset mp-hvf-init.cpio is not a cpio initramfs ({path})")
 
-check_release_manifest() {
-    local target=$1 manifest=$2 problem
-    asset_labeled "$target" release-manifest.json "$manifest" || return 0
-    problem=$(/usr/bin/python3 - "$manifest" <<'PY'
-import json, sys
-try:
-    data = json.load(open(sys.argv[1]))
-except Exception as error:
-    print(f"is not valid JSON ({error})")
-    sys.exit()
-if not isinstance(data, dict) or data.get("schema") != 1:
-    print("does not declare schema 1")
-elif not isinstance(data.get("version"), str) or not data["version"]:
-    print("declares no version")
-elif not isinstance(data.get("hvfPayload"), dict) or not data["hvfPayload"].get("digest"):
-    print("declares no hvfPayload.digest")
+
+def check_tools(tools):
+    if os.path.islink(tools) or not os.path.isdir(tools):
+        errors.append(f"{target}: HVF asset micropod-oci-tools/ (guest tool bundle) is missing ({tools})")
+        return
+    for name in TOOL_EXECUTABLES:
+        p = os.path.join(tools, name)
+        if check_asset(f"HVF asset micropod-oci-tools/{name}", p, require_exec=True) and not is_linux_arm64_elf(p):
+            errors.append(f"{target}: HVF asset micropod-oci-tools/{name} is not a Linux arm64 executable ({p})")
+    for name in TOOL_SCRIPTS:
+        check_asset(f"HVF asset micropod-oci-tools/{name}", os.path.join(tools, name), require_exec=True)
+    for name in TOOL_FILES:
+        check_asset(f"HVF asset micropod-oci-tools/{name}", os.path.join(tools, name))
+    manifest_path = os.path.join(tools, "runner/manifest.json")
+    if not os.path.isfile(manifest_path) or os.path.islink(manifest_path):
+        return
+    problem = ""
+    try:
+        with open(manifest_path, encoding="utf-8") as f:
+            manifest = json.load(f)
+    except Exception as error:
+        problem = f"is not JSON ({error})"
+        manifest = None
+    if not problem:
+        commit = manifest.get("engineCommit") if isinstance(manifest, dict) else None
+        if not isinstance(commit, str) or not commit:
+            problem = "names no engineCommit"
+        elif "buildkit" not in (manifest.get("capabilities") or []):
+            problem = "does not declare the buildkit capability"
+        elif source_rev and commit != source_rev:
+            problem = f"was built from {commit}, not the release source {source_rev}"
+        elif source_rev and manifest.get("engineDirty") is not False:
+            problem = "was built from a modified tree"
+    if problem:
+        errors.append(f"{target}: HVF asset micropod-oci-tools/runner/manifest.json {problem}")
+
+
+def check_release_manifest(path):
+    if not check_asset("release-manifest.json", path):
+        return
+    problem = ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as error:
+        problem = f"is not valid JSON ({error})"
+        data = None
+    if not problem:
+        if not isinstance(data, dict) or data.get("schema") != 1:
+            problem = "does not declare schema 1"
+        elif not isinstance(data.get("version"), str) or not data["version"]:
+            problem = "declares no version"
+        elif not isinstance(data.get("hvfPayload"), dict) or not data["hvfPayload"].get("digest"):
+            problem = "declares no hvfPayload.digest"
+    if problem:
+        errors.append(f"{target}: release-manifest.json {problem} ({path})")
+
+
+def write_summary_rows():
+    if not summary_path:
+        return
+    rows = [
+        ("micropod-vmm", os.path.join(bin_dir, "micropod-vmm")),
+        ("vmlinux-hvf", os.path.join(res_dir, "vmlinux-hvf")),
+        ("mp-hvf-init.cpio", os.path.join(res_dir, "mp-hvf-init.cpio")),
+        ("micropod-oci-tools/", os.path.join(res_dir, "micropod-oci-tools")),
+        ("micropod-oci-tools/runner/bin/job", os.path.join(res_dir, "micropod-oci-tools/runner/bin/job")),
+        ("micropod-oci-tools/runner/bin/buildkitd", os.path.join(res_dir, "micropod-oci-tools/runner/bin/buildkitd")),
+    ]
+    lines = []
+    for name, path in rows:
+        if os.path.islink(path) or not os.path.exists(path):
+            lines.append(f"| {target} | {name} | missing | |\n")
+        elif os.path.isdir(path):
+            total_bytes = 0
+            count = 0
+            for root, _dirs, files in os.walk(path):
+                for fn in files:
+                    fp = os.path.join(root, fn)
+                    if os.path.isfile(fp) and not os.path.islink(fp):
+                        total_bytes += os.path.getsize(fp)
+                        count += 1
+            lines.append(f"| {target} | {name} | {total_bytes} | {count} files |\n")
+        else:
+            size = os.path.getsize(path)
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                while chunk := f.read(1 << 20):
+                    h.update(chunk)
+            lines.append(f"| {target} | {name} | {size} | `{h.hexdigest()}` |\n")
+    with open(summary_path, "a", encoding="utf-8") as f:
+        f.writelines(lines)
+
+
+if mode == "app" and not os.path.isdir(os.path.join(app_dir, "Contents")):
+    errors.append(f"{target}: no app bundle at {app_dir}")
+else:
+    app_team = get_app_team(app_dir) if dev_id else ""
+    host_binaries = [("HVF asset micropod-vmm", os.path.join(bin_dir, "micropod-vmm"), "com.apple.security.hypervisor")]
+    if mode == "app":
+        host_binaries.extend([
+            ("MicropodAPI", os.path.join(bin_dir, "MicropodAPI"), "com.apple.security.virtualization"),
+            ("micropod-cli", os.path.join(bin_dir, "micropod-cli"), "com.apple.security.virtualization"),
+            ("MicropodMCP", os.path.join(bin_dir, "MicropodMCP"), ""),
+            ("micropod-docker", os.path.join(bin_dir, "micropod-docker"), ""),
+        ])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(host_binaries)) as pool:
+        bin_futures = [
+            pool.submit(check_signed_host_binary, label, path, ent, app_team)
+            for label, path, ent in host_binaries
+        ]
+        seal_future = (
+            pool.submit(subprocess.run, ["codesign", "--verify", "--deep", "--strict", app_dir], capture_output=True)
+            if (mode == "app" and dev_id)
+            else None
+        )
+        # Run fast pure-Python payload/manifest checks concurrently with codesign!
+        check_kernel(os.path.join(res_dir, "vmlinux-hvf"))
+        check_initrd(os.path.join(res_dir, "mp-hvf-init.cpio"))
+        check_tools(os.path.join(res_dir, "micropod-oci-tools"))
+        write_summary_rows()
+        if mode == "app":
+            check_asset("micropod-docker-NOTICE.txt", os.path.join(res_dir, "micropod-docker-NOTICE.txt"))
+            guest = os.path.join(res_dir, "micropod-guest")
+            if check_asset("micropod-guest", guest) and not is_linux_arm64_elf(guest):
+                errors.append(f"{target}: micropod-guest is not a Linux arm64 executable ({guest})")
+            check_release_manifest(os.path.join(res_dir, "release-manifest.json"))
+        for fut in bin_futures:
+            errors.extend(fut.result())
+        if seal_future is not None and seal_future.result().returncode != 0:
+            errors.append(f"{target}: the app's signature does not seal its contents ({app_dir})")
+
+for err in errors:
+    print(err)
 PY
-    )
-    if [ -n "$problem" ]; then
-        fail "$target: release-manifest.json $problem ($manifest)"
-    fi
-}
-
-summary_row() {
-    local target=$1 name=$2 path=$3 bytes digest
-    [ -n "$summary" ] || return 0
-    if [ -L "$path" ] || [ ! -e "$path" ]; then
-        printf '| %s | %s | missing | |\n' "$target" "$name" >>"$summary"
-    elif [ -d "$path" ]; then
-        bytes=$(find "$path" -type f -exec stat -f %z {} + | awk '{ total += $1 } END { print total + 0 }')
-        printf '| %s | %s | %s | %s files |\n' "$target" "$name" "$bytes" "$(find "$path" -type f | wc -l | tr -d ' ')" \
-            >>"$summary"
-    else
-        bytes=$(size_of "$path")
-        digest=$(sha_of "$path")
-        printf '| %s | %s | %s | `%s` |\n' "$target" "$name" "$bytes" "$digest" >>"$summary"
-    fi
+)
 }
 
 # check_payload TARGET BIN RESOURCES APP: the four HVF assets in one layout.
 check_payload() {
-    local target=$1 bin=$2 resources=$3 app=$4
-    check_vmm "$target" "$bin/micropod-vmm" "$app"
-    check_kernel "$target" "$resources/vmlinux-hvf"
-    check_initrd "$target" "$resources/mp-hvf-init.cpio"
-    check_tools "$target" "$resources/micropod-oci-tools"
-    summary_row "$target" micropod-vmm "$bin/micropod-vmm"
-    summary_row "$target" vmlinux-hvf "$resources/vmlinux-hvf"
-    summary_row "$target" mp-hvf-init.cpio "$resources/mp-hvf-init.cpio"
-    summary_row "$target" micropod-oci-tools/ "$resources/micropod-oci-tools"
-    summary_row "$target" micropod-oci-tools/runner/bin/job "$resources/micropod-oci-tools/runner/bin/job"
-    summary_row "$target" micropod-oci-tools/runner/bin/buildkitd "$resources/micropod-oci-tools/runner/bin/buildkitd"
+    run_python_check payload "$1" "$2" "$3" "$4"
 }
 
 check_app() {
-    local target=$1 app=$2
-    if [ ! -d "$app/Contents" ]; then
-        fail "$target: no app bundle at $app"
-        return 0
-    fi
-    check_payload "$target" "$app/Contents/MacOS" "$app/Contents/Resources" "$app"
-    # Verify host helper binaries, entitlements, and (with --developer-id) Developer ID + hardened runtime.
-    check_signed_host_binary "$target" "MicropodAPI" "$app/Contents/MacOS/MicropodAPI" "$app" "com.apple.security.virtualization"
-    check_signed_host_binary "$target" "micropod-cli" "$app/Contents/MacOS/micropod-cli" "$app" "com.apple.security.virtualization"
-    check_signed_host_binary "$target" "MicropodMCP" "$app/Contents/MacOS/MicropodMCP" "$app" ""
-    # Micropod's own docker command and the notice of what it links (docs/docker-cli.md).
-    check_signed_host_binary "$target" "micropod-docker" "$app/Contents/MacOS/micropod-docker" "$app" ""
-    asset_labeled "$target" micropod-docker-NOTICE.txt "$app/Contents/Resources/micropod-docker-NOTICE.txt" || true
-    # Verify sandbox guest helper (Linux ARM64 ELF) and bundled release-manifest.json.
-    if asset_labeled "$target" micropod-guest "$app/Contents/Resources/micropod-guest" && ! linux_arm64_elf "$app/Contents/Resources/micropod-guest"; then
-        fail "$target: micropod-guest is not a Linux arm64 executable ($app/Contents/Resources/micropod-guest)"
-    fi
-    check_release_manifest "$target" "$app/Contents/Resources/release-manifest.json"
-    if "$developer_id" && ! codesign --verify --deep --strict "$app" 2>/dev/null; then
-        fail "$target: the app's signature does not seal its contents ($app)"
-    fi
+    run_python_check app "$1" "$2/Contents/MacOS" "$2/Contents/Resources" "$2"
 }
 
 # Verify deduplicated tarball symlinks (`bin/micropod`, `bin/micropod-mcp`) and
