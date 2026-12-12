@@ -52,7 +52,8 @@ struct ShimBootstrap {
         let containerService = runtime.containers
         let state = ShimState.loadPersisted(from: URL(fileURLWithPath: statePath))
         let readCache = ReadThroughCache()
-        let events = EventsHub(containers: containerService, readCache: readCache)
+        let events = EventsHub(
+            containers: containerService, readCache: readCache, exitCodes: runtime.exitCodes)
         let router = Router(
             config: config, state: state, events: events, client: client, sharedFS: nil, buildCache: nil,
             readCache: readCache, runtime: runtime, gateways: pinnedBridge == nil ? gateways : nil)

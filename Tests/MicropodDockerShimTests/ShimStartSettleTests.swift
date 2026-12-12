@@ -245,5 +245,14 @@ final class ShimStartSettleTests: XCTestCase {
         let waited = await waited(wait)
         XCTAssertEqual(waited?["StatusCode"] as? Int, 3, "\(String(describing: waited))")
         XCTAssertNil(waited?["Error"])
+
+        // Let the events loop poll at least once to verify it does not clobber
+        // the recorded exit code with 0 before inspect reads it.
+        try await Task.sleep(for: .milliseconds(250))
+        let inspect = try shim.raw().request("GET", "/containers/\(id)/json")
+        XCTAssertEqual(inspect.status, 200)
+        let inspectJSON = try JSONSerialization.jsonObject(with: inspect.body) as? [String: Any]
+        let state = inspectJSON?["State"] as? [String: Any]
+        XCTAssertEqual(state?["ExitCode"] as? Int, 3, "\(String(describing: inspectJSON))")
     }
 }

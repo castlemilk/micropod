@@ -234,6 +234,7 @@ actor ShimState {
 
     func markAttachRunning(id: String) {
         attachInFlightIDs.insert(id)
+        clearExitCode(for: id)
     }
 
     func clearAttachRunning(id: String) {
@@ -257,6 +258,7 @@ actor ShimState {
 
     func beginStart(id: String) {
         startsInFlight[id, default: 0] += 1
+        clearExitCode(for: id)
     }
 
     func endStart(id: String) {
@@ -317,6 +319,12 @@ actor ShimState {
 
     func exitCode(for id: String) -> Int? {
         lastExitCodes[id]
+    }
+
+    func clearExitCode(for id: String) {
+        if lastExitCodes.removeValue(forKey: id) != nil {
+            exitCodeOrder.removeAll { $0 == id }
+        }
     }
 
     // MARK: - In-flight stops (fast-stop safety)

@@ -2,6 +2,7 @@ import XCTest
 
 @testable import MicropodCore
 @testable import MicropodDockerShim
+@testable import MicropodRuntime
 
 /// Deterministic tests for the EventsHub reconcile state machine —
 /// especially the fast-exit paths that wall-clock tests can only catch
@@ -366,5 +367,65 @@ final class EventsHubReconcileTests: XCTestCase {
         XCTAssertEqual(actions.filter { $0 == "die" }.count, 1, "got \(actions)")
         // And no create: it was pre-existing at subscribe time.
         XCTAssertTrue(actions.filter { $0 == "create" }.isEmpty, "got \(actions)")
+    }
+
+    func testHandleExitUsesExitCodeRegistryAndEmitsRealExitCode() async throws {
+        let id = "registry-exit-3"
+        let exits = ExitCodeRegistry()
+        await exits.track(id: id) {
+            try? await Task.sleep(for: .milliseconds(25))
+            return 3
+        }
+        let serving = ScriptedContainers([[]])
+        let hub = EventsHub(containers: serving, exitCodes: exits)
+        let state = ShimState()
+        let (subscription, stream) = await hub.subscribe(filters: [:], state: state)
+        await hub.reconcile([container(id, state: "running")], observedAt: Date(), state: state)
+        await hub.reconcile([container(id, state: "stopped")], observedAt: Date(), state: state)
+
+        let recorded = await state.exitCode(for: id)
+        XCTAssertEqual(recorded, 3)
+
+        var iterator = stream.makeAsyncIterator()
+        var dieEvent: DockerEvent?
+        for _ in 0..<3 {
+            if let data = await iterator.next(),
+                let decoded = try? JSONDecoder().decode(DockerEvent.self, from: data),
+                decoded.Action == "die"
+            {
+                dieEvent = decoded
+                break
+            }
+        }
+        XCTAssertEqual(dieEvent?.Actor.Attributes["exitCode"], "3")
+        await hub.unsubscribe(subscription)
+    }
+
+    func testHandleExitPreservesRecordedStateExitCodeInsteadOfOverwritingWithZero() async throws {
+        let id = "attach-exit-3"
+        let serving = ScriptedContainers([[]])
+        let hub = EventsHub(containers: serving)
+        let state = ShimState()
+        await state.noteExit(id: id, code: 3)
+        let (subscription, stream) = await hub.subscribe(filters: [:], state: state)
+        await hub.reconcile([container(id, state: "running")], observedAt: Date(), state: state)
+        await hub.reconcile([container(id, state: "stopped")], observedAt: Date(), state: state)
+
+        let recorded = await state.exitCode(for: id)
+        XCTAssertEqual(recorded, 3, "EventsHub must not overwrite an attached exit code with 0")
+
+        var iterator = stream.makeAsyncIterator()
+        var dieEvent: DockerEvent?
+        for _ in 0..<3 {
+            if let data = await iterator.next(),
+                let decoded = try? JSONDecoder().decode(DockerEvent.self, from: data),
+                decoded.Action == "die"
+            {
+                dieEvent = decoded
+                break
+            }
+        }
+        XCTAssertEqual(dieEvent?.Actor.Attributes["exitCode"], "3")
+        await hub.unsubscribe(subscription)
     }
 }

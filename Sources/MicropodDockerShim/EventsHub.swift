@@ -1,5 +1,6 @@
 import Foundation
 import MicropodCore
+import MicropodRuntime
 
 /// Polls the runtime container list and synthesizes Docker-shaped events
 /// (create/start/die/destroy) for /events subscribers, drives AutoRemove,
@@ -29,11 +30,18 @@ actor EventsHub {
     /// changes from other clients). Nil in unit tests that drive reconcile
     /// directly.
     private let readCache: ReadThroughCache?
+    /// Native backend's exit-code registry, populated from pre-registered
+    /// `containerWait` XPC calls on `start`.
+    private let exitCodes: ExitCodeRegistry?
 
-    init(containers: any ContainerServing, interval: Double = 0.5, readCache: ReadThroughCache? = nil) {
+    init(
+        containers: any ContainerServing, interval: Double = 0.5,
+        readCache: ReadThroughCache? = nil, exitCodes: ExitCodeRegistry? = nil
+    ) {
         self.containers = containers
         self.interval = interval
         self.readCache = readCache
+        self.exitCodes = exitCodes
     }
 
     func start(state: ShimState) async {
@@ -487,8 +495,7 @@ actor EventsHub {
         let id = entry.id
         // Every settled start so far is accounted for by this exit.
         handledStarts[id] = await state.settledStartCount(id: id)
-        // The runtime rarely reports exit codes; treat missing as 0.
-        let code = Int(entry.exitCode) ?? 0
+        let code = await resolveExitCode(for: entry, state: state)
         await state.noteExit(id: id, code: code)
         await emit(
             "container", "die", observation, id: id,
@@ -514,6 +521,26 @@ actor EventsHub {
                 }
             }
         }
+    }
+
+    private func resolveExitCode(
+        for entry: Micropod_V1_Container, state: ShimState
+    ) async -> Int {
+        if let parsed = Int(entry.exitCode) { return parsed }
+        if let exitCodes {
+            var snapshot = await exitCodes.snapshot(for: entry.id)
+            if snapshot.entry == nil, await exitCodes.isTracked(id: entry.id) {
+                _ = await exitCodes.await(id: entry.id, timeout: .milliseconds(500))
+                snapshot = await exitCodes.snapshot(for: entry.id)
+            }
+            if await NativeContainerService.acceptsExitCode(entry.id),
+                await exitCodes.snapshot(for: entry.id) == snapshot,
+                let code = snapshot.entry?.exitCode
+            {
+                return Int(code)
+            }
+        }
+        return await state.exitCode(for: entry.id) ?? 0
     }
 
     private func emit(

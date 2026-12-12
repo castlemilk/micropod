@@ -40,6 +40,15 @@ enum NativePendingState {
         _ data: Data,
         state: @Sendable (String, String) async -> String
     ) async throws -> Data {
+        try await normalizeInspect(data) { id, raw, _ in
+            await state(id, raw)
+        }
+    }
+
+    static func normalizeInspect(
+        _ data: Data,
+        state: @Sendable (String, String, Bool) async -> String
+    ) async throws -> Data {
         let object = try JSONSerialization.jsonObject(with: data)
         let wasArray = object is [Any]
         let rows: [[String: Any]]
@@ -55,7 +64,8 @@ enum NativePendingState {
             if let id = row["id"] as? String, var status = row["status"] as? [String: Any],
                 let raw = status["state"] as? String
             {
-                status["state"] = await state(id, raw)
+                let hasStartedDate = (status["startedDate"] as? String).map { !$0.isEmpty } ?? false
+                status["state"] = await state(id, raw, hasStartedDate)
                 row["status"] = status
             }
             result.append(row)

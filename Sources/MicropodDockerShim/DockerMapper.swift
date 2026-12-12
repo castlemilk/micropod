@@ -118,7 +118,7 @@ enum DockerMapper {
     }()
 
     static func summary(
-        _ container: Micropod_V1_Container, create: DockerCreateRequest?
+        _ container: Micropod_V1_Container, create: DockerCreateRequest?, exitCode: Int? = nil
     ) -> DockerContainerSummary {
         let state = stateName(container.state)
         var ports = [DockerContainerSummary.DockerSummaryPort]()
@@ -155,7 +155,7 @@ enum DockerMapper {
             Command: create?.Cmd?.joined(separator: " ") ?? "",
             Created: unixSeconds(container.createdAt),
             State: state == "created" ? "created" : state,
-            Status: statusText(container),
+            Status: statusText(container, exitCode: exitCode),
             Labels: mergeLabels(runtime: container.labels, create: create),
             Ports: ports,
             HostConfig: DockerContainerSummary.HostRef(
@@ -275,11 +275,11 @@ enum DockerMapper {
 
     static func inspect(
         _ container: Micropod_V1_Container, create: DockerCreateRequest?,
-        health: ShimHealthView? = nil
+        health: ShimHealthView? = nil, exitCode exitCodeOverride: Int? = nil
     ) -> DockerContainerInspect {
         let state = stateName(container.state)
         let running = state == "running"
-        var exitCode = Int(container.exitCode) ?? 0
+        var exitCode = Int(container.exitCode) ?? exitCodeOverride ?? 0
         if running { exitCode = 0 }
         let started = running || exitCode != 0 ? rfc3339(container.createdAt) : "0001-01-01T00:00:00Z"
         let finishedAt = !running && exitCode != 0 ? started : "0001-01-01T00:00:00Z"
@@ -356,13 +356,14 @@ enum DockerMapper {
             Mounts: mounts(container))
     }
 
-    static func statusText(_ container: Micropod_V1_Container) -> String {
+    static func statusText(_ container: Micropod_V1_Container, exitCode: Int? = nil) -> String {
         let state = stateName(container.state)
         switch state {
         case "running":
             return "Up \(relativeAge(unixSeconds(container.createdAt)))"
         case "exited":
-            return "Exited (\(Int(container.exitCode) ?? 0)) \(relativeAge(unixSeconds(container.createdAt))) ago"
+            let code = Int(container.exitCode) ?? exitCode ?? 0
+            return "Exited (\(code)) \(relativeAge(unixSeconds(container.createdAt))) ago"
         default:
             return state.capitalized
         }
