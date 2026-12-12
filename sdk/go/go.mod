@@ -2,6 +2,8 @@ module github.com/castlemilk/micropod/sdk/go
 
 go 1.26
 
+toolchain go1.27.5
+
 require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2
 	connectrpc.com/connect v1.19.2

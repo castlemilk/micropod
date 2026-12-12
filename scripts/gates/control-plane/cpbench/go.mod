@@ -2,6 +2,8 @@ module micropod.local/gates/cpbench
 
 go 1.26
 
+toolchain go1.27.5
+
 require (
 	connectrpc.com/connect v1.19.2
 	github.com/castlemilk/micropod/sdk/go v0.0.0

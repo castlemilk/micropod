@@ -2,6 +2,8 @@ module github.com/castlemilk/micropod/dockercli
 
 go 1.26.11
 
+toolchain go1.27.5
+
 require (
 	github.com/compose-spec/compose-go/v2 v2.17.0
 	github.com/containerd/platforms v1.0.0-rc.2
