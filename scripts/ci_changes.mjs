@@ -29,15 +29,9 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { CONTROL, SWIFT_READS, SWIFT_UNREAD, within } from "./ci_inputs.mjs";
 
-// Changes here run everything: they decide what runs.
-export const CONTROL = [".github/", "scripts/ci_changes.mjs", "scripts/ci_record_check.mjs"];
-
-// Paths no Swift build or test reads, except the SWIFT_READS beneath them.
-// scripts/ci_changes.test.mjs fails if Sources/, Tests/ or Package.swift
-// name a file under these that SWIFT_READS does not cover.
-export const SWIFT_UNREAD = ["docs/", "landing/", "blog/", "web/", "vmm/", "guest/", "dockercli/", "README.md"];
-export const SWIFT_READS = ["docs/contracts/", "guest/runner/testdata/"];
+export { CONTROL, SWIFT_READS, SWIFT_UNREAD, within };
 
 // The tests macos-scripts runs under macOS's /bin/bash 3.2: each runs a
 // shell script the Macs run. scripts/ci_changes.test.mjs fails if ci.yml
@@ -60,13 +54,16 @@ export const JOB_INPUTS = {
     // Micropod's docker command, a Go module of its own.
     dockercli: ["dockercli/", ".go-version"],
     sdk: ["proto/", "sdk/", "api/", "Sources/MicropodCore/Generated/", "buf.yaml", "buf.lock", "buf.gen.yaml",
-        "buf.gen.sdk.yaml", "scripts/gen-sdk.sh", ".go-version"],
+        "buf.gen.sdk.yaml", "scripts/gen-sdk.sh", "Tests/MicropodIntegrationTests/Support/mock-container",
+        ".go-version", ".nvmrc"],
     // MACOS_TESTS and every repository file they read or run.
     // release_lib.test.mjs runs release_publish.sh, which runs release_verify.sh, which runs appcast_policy.py.
-    macos: [...MACOS_TESTS, ".githooks/pre-push", ".nvmrc", "release/updater-policy.json", "scripts/appcast_policy.py",
-        "scripts/check_shell_syntax.sh", "scripts/e2e_hvf_caches.sh", "scripts/fixtures/caches/", "scripts/make_dmg.sh",
-        "scripts/package_app.sh", "scripts/release_lib.sh", "scripts/release_publish.sh", "scripts/release_verify.sh",
-        "scripts/rig_cutover_hvf.sh", "scripts/stage_hvf_base_disk.sh", "scripts/verify_release_payload.sh", "signing/"],
+    macos: [...MACOS_TESTS, ".githooks/pre-push", ".nvmrc", "Package.swift", "Package.resolved",
+        "release/updater-policy.json", "scripts/appcast_policy.py", "scripts/check_shell_syntax.sh",
+        "scripts/e2e_hvf_caches.sh", "scripts/fixtures/caches/", "scripts/make_dmg.sh", "scripts/package_app.sh",
+        "scripts/release_lib.sh", "scripts/release_publish.sh", "scripts/release_verify.sh",
+        "scripts/rig_cutover_hvf.sh", "scripts/stage_hvf_base_disk.sh", "scripts/swift_targets.mjs",
+        "scripts/verify_release_payload.sh", "signing/"],
     // cache-eval-fast's host layer runs bench_package_caches.py with go and npm.
     other: ["scripts/bench_ci_cache_eval.py", "scripts/bench_package_caches.py", "scripts/ci_benchmark_store.py",
         ".go-version", ".nvmrc"],
@@ -88,8 +85,6 @@ export const MAX_EVIDENCE_RUNS = 30;
 
 export const RECORD = /^docs\/qualified-releases\/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.json$/;
 export const OUTPUTS = ["swift", "vmm", "guest", "dockercli", "sdk", "lint", "macos", "other"];
-
-export const within = (path, prefixes) => prefixes.some((p) => (p.endsWith("/") ? path.startsWith(p) : path === p));
 
 // `git diff --name-status -z --no-renames` output: status NUL path NUL ...
 export function parseNameStatus(text) {

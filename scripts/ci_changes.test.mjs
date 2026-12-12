@@ -72,7 +72,7 @@ test("each job runs when its inputs change and only then", () => {
         "proto/micropod/v1/api.proto": ["swift", "sdk", "lint"],
         "Sources/MicropodCore/Generated/api.pb.swift": ["swift", "sdk", "lint"],
         "sdk/go/client.go": ["swift", "sdk", "lint"],
-        "Package.resolved": ["swift", "lint"],
+        "Package.resolved": ["swift", "lint", "macos"],
         "scripts/package_app.sh": ["swift", "lint", "macos"],
         "scripts/verify_release_payload.sh": ["swift", "lint", "macos"],
         "signing/micropod-vmm.entitlements": ["swift", "lint", "macos"],
@@ -83,7 +83,7 @@ test("each job runs when its inputs change and only then", () => {
         "ci/worker-pipeline.sh": ["swift", "lint", "macos"],
         "scripts/release_publication.test.mjs": ["swift", "lint"],
         "scripts/bench_package_caches.py": ["swift", "lint", "other"],
-        ".nvmrc": ["swift", "lint", "macos", "other"],
+        ".nvmrc": ["swift", "sdk", "lint", "macos", "other"],
         ".go-version": ["swift", "guest", "dockercli", "sdk", "lint", "other"],
         "dockercli/internal/cli/cli.go": ["dockercli", "lint"],
         "dockercli/conformance/testdata/grammar.json": ["dockercli", "lint"],
@@ -816,7 +816,10 @@ test("the scan finds the modules and files Python names, and fails on a path it 
 });
 
 test("macos-scripts' tests read and run no repository file outside its inputs", () => {
-    const { reads, computed } = namesOf(MACOS_TESTS);
+    // scripts/ci_inputs.mjs is a CONTROL file whose literals are path-prefix
+    // classification rules (SWIFT_UNREAD/SWIFT_READS), not files macos-scripts
+    // reads from disk.
+    const { reads, computed } = namesOf(MACOS_TESTS, ["scripts/ci_inputs.mjs"]);
     assert.deepEqual(computed, [], "name these files literally, so that the scan sees them");
     for (const name of ["scripts/verify_release_payload.sh", "scripts/release_lib.sh", ".githooks/pre-push", "scripts/fixtures/caches/"]) {
         assert.ok(reads.includes(name), `the scan finds ${name}`);

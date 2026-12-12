@@ -101,6 +101,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             /scripts/ci_changes.mjs
+            /scripts/ci_inputs.mjs
             /.nvmrc
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
@@ -168,9 +169,26 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
-          cache-dependency-path: sdk/go/go.sum
+          cache-dependency-path: |
+            sdk/go/go.sum
+            api/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: sdk/ts/package-lock.json
       - name: Verify generated SDKs
         run: scripts/gen-sdk.sh --check
+      - name: Test Go SDK and API server
+        run: |
+          set -euo pipefail
+          (cd sdk/go && go test ./...)
+          (cd api && go test ./...)
+      - name: Build TypeScript SDK
+        working-directory: sdk/ts
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
 
   # Workflows, shell, protos and the script tests, on Linux and its bash 5:
   # none of it needs macOS. The Swift format check runs in build-test (part
@@ -347,6 +365,23 @@ jobs:
       - name: Swift format check
         if: matrix.part == 2
         run: swift format lint --strict --recursive --parallel Sources Tests Package.swift
+      # Ensure ApplePayloadSecretScanTests executes with pinned gitleaks and
+      # its historical checksum commit rather than skipping silently.
+      - name: Provision gitleaks and secret-scan commit
+        if: matrix.part == 2
+        run: |
+          set -euo pipefail
+          if ! command -v gitleaks >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/gitleaks"
+            curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
+              https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_darwin_arm64.tar.gz
+            echo "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5  $RUNNER_TEMP/gitleaks.tgz" | shasum -a 256 -c -
+            tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+            echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+          fi
+          if ! git cat-file -e "88bda58c903de60681c91dbbfc92403a4ee8094c^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=2 origin 88bda58c903de60681c91dbbfc92403a4ee8094c
+          fi
       - name: Restore Swift debug build
         id: restore
         if: runner.debug != '1' && runner.environment != 'self-hosted'
@@ -409,11 +444,27 @@ jobs:
           # starving latency-sensitive tests when a shared self-hosted rig runs
           # under heavy concurrent workload or background LaunchAgent QoS.
           jobs1=3 jobs2=4
+          results_dir="$RUNNER_TEMP/swift-test-results"
+          mkdir -p "$results_dir"
+          report_args=(
+            --junit-xml "$results_dir/junit-part-${PART}.xml"
+            --summary-json "$results_dir/summary-part-${PART}.json"
+            --failure-logs-dir "$results_dir/failures-part-${PART}"
+          )
           case "$PART" in
-            1) python3 scripts/ci_swift_test.py --jobs "$jobs1" --only "$PART_1" ;;
-            2) python3 scripts/ci_swift_test.py --jobs "$jobs2" --skip "$PART_1" ;;
+            1) python3 scripts/ci_swift_test.py --jobs "$jobs1" --only "$PART_1" "${report_args[@]}" ;;
+            2) MICROPOD_REQUIRE_GITLEAKS=1 python3 scripts/ci_swift_test.py --jobs "$jobs2" --skip "$PART_1" "${report_args[@]}" ;;
             *) echo "::error::unknown part $PART"; exit 1 ;;
           esac
+      - name: Upload structured test results
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: swift-test-results-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/swift-test-results
+          retention-days: 14
+          if-no-files-found: ignore
       # GitHub's macos-26 runners are mid-way through a move between two
       # images (Dec 2026), and a build restored on the other image compiles
       # every C file again (+3 min). So that each image has a warm build, part

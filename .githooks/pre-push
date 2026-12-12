@@ -26,27 +26,51 @@ if $tags_only; then
     exit 0
 fi
 
-echo "hook: swift build…"
-swift build
-
-# Test only the targets the push changes (Sources/<T> -> Tests/<T>Tests);
-# CI runs the whole suite. PRE_PUSH_FULL=1, a Package.swift change, or no
-# origin/master base runs everything here too.
+# Select affected Swift targets conservatively via Package.swift's reverse
+# dependency graph (scripts/swift_targets.mjs, shared with ci_changes.mjs).
+# Non-Swift pushes skip both swift build and swift test; PRE_PUSH_FULL=1, no
+# origin/master base, manifest/fixture changes, or missing node run everything.
 base=$(git merge-base origin/master HEAD 2>/dev/null || true)
 changed=""
 [ -n "$base" ] && changed=$(git diff --name-only "$base" HEAD)
-if [ -n "${PRE_PUSH_FULL:-}" ] || [ -z "$base" ] || grep -q '^Package\.swift$' <<< "$changed"; then
+
+mode=""
+targets=""
+reason=""
+if [ -n "${PRE_PUSH_FULL:-}" ] || [ -z "$base" ]; then
+    mode="full"
+    reason="full run requested or origin/master base unavailable"
+elif command -v node >/dev/null 2>&1 && [ -f scripts/swift_targets.mjs ] && [ -f Package.swift ]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            MODE) mode="$value" ;;
+            TARGETS) targets="$value" ;;
+            REASON) reason="$value" ;;
+        esac
+    done <<EOF
+$(printf '%s\n' "$changed" | node scripts/swift_targets.mjs --cli --package Package.swift)
+EOF
+fi
+
+if [ "$mode" = "skip" ]; then
+    echo "hook: $reason — skipping swift build and swift test"
+    exit 0
+fi
+
+echo "hook: swift build…"
+swift build
+
+if [ "$mode" = "full" ] || [ -z "$mode" ]; then
     echo "hook: swift test…"
     swift test
     exit 0
 fi
 
-targets=$(echo "$changed" | sed -n 's|^Sources/\([^/]*\)/.*|\1Tests|p; s|^Tests/\([^/]*\)/.*|\1|p' |
-    sort -u | while read -r t; do if [ -d "Tests/$t" ]; then echo "$t"; fi; done)
-if [ -z "$targets" ]; then
-    echo "hook: no test target covers this push; skipping swift test"
+if [ "$mode" = "build-only" ] || [ -z "$targets" ]; then
+    echo "hook: no test target covers this push ($reason); skipping swift test"
     exit 0
 fi
-filter="^($(echo $targets | tr ' ' '|'))\."
-echo "hook: swift test --filter '$filter'…"
+
+filter="^(${targets})\\."
+echo "hook: swift test --filter '$filter' ($reason)…"
 swift test --filter "$filter"

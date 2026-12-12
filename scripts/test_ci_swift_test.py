@@ -1,6 +1,9 @@
+import json
 import os
+import tempfile
 import time
 import unittest
+import xml.etree.ElementTree as ET
 
 import ci_swift_test as runner
 
@@ -140,6 +143,66 @@ class TimeoutTest(unittest.TestCase):
         self.assertEqual(code, -9)
         self.assertIn("started", output)
         self.assertIn("killed with its process group after 1 s", output)
+
+
+class ReportTest(unittest.TestCase):
+    def test_junit_xml_reconciles_counts_strips_control_chars_and_records_failures(self):
+        records = [
+            {
+                "label": "ATests.Pass",
+                "classes": ["ATests.Pass"],
+                "listed": 3,
+                "ran": 3,
+                "skipped": 1,
+                "failures": 0,
+                "passed": True,
+                "duration_seconds": 0.42,
+                "why": "",
+            },
+            {
+                "label": "BTests.Fail",
+                "classes": ["BTests.Fail"],
+                "listed": 2,
+                "ran": 2,
+                "skipped": 0,
+                "failures": 1,
+                "passed": False,
+                "duration_seconds": 1.25,
+                "why": "exit 1",
+            },
+        ]
+        failure_outputs = {"BTests.Fail": "\x1b[31mboom\x00\x07\x1b[0m\nassertion failed\n"}
+        with tempfile.TemporaryDirectory() as tmp:
+            junit_path = os.path.join(tmp, "out", "junit.xml")
+            summary_path = os.path.join(tmp, "out", "summary.json")
+            logs_dir = os.path.join(tmp, "out", "failures")
+            runner.write_junit_xml(junit_path, records, failure_outputs)
+            runner.write_summary_json(summary_path, {"passed": False, "suites": records})
+            written = runner.write_failure_logs(logs_dir, {"BTests.Fail": "x" * 512}, max_bytes=128)
+
+            root = ET.parse(junit_path).getroot()
+            self.assertEqual(root.attrib["tests"], "5")
+            self.assertEqual(root.attrib["failures"], "1")
+            self.assertEqual(root.attrib["skipped"], "1")
+            suites = {suite.attrib["name"]: suite for suite in root.findall("testsuite")}
+            self.assertEqual(sorted(suites), ["ATests.Pass", "BTests.Fail"])
+            failure = suites["BTests.Fail"].find("./testcase/failure")
+            self.assertIsNotNone(failure)
+            self.assertEqual(failure.attrib["message"], "exit 1")
+            self.assertIn("boom", failure.text)
+            self.assertNotIn("\x00", failure.text)
+            self.assertNotIn("\x1b", failure.text)
+
+            with open(summary_path, encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            self.assertEqual(loaded["passed"], False)
+            self.assertEqual(len(loaded["suites"]), 2)
+
+            self.assertEqual(len(written), 1)
+            with open(written[0], encoding="utf-8") as handle:
+                log_text = handle.read()
+            self.assertIn("[truncated to last 128 bytes]", log_text)
+            self.assertLessEqual(len(log_text.encode("utf-8")), 200)
 
 
 if __name__ == "__main__":

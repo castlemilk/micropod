@@ -29,8 +29,9 @@ jobs:
         with:
           fetch-depth: 0  # gen-api-docs.py derives info.version from git describe
 
-      - uses: bufbuild/buf-setup-action@v1
+      - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
         with:
+          version: v1.50.0
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
       # Regenerates landing/api/{openapi.json,proto-reference.html,
