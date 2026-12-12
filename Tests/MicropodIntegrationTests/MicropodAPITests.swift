@@ -1449,9 +1449,45 @@ final class MicropodAPITests: XCTestCase {
     func testPingAdvertisesFeatures() async throws {
         let ping = try await json("POST", "api/micropod.v1.SystemService/Ping", body: [:])
         XCTAssertEqual(
-            ping["features"] as? [String], ["cap_add", "cap_drop", "rosetta", "privileged", "runtime"], "\(ping)")
+            ping["features"] as? [String],
+            ["cap_add", "cap_drop", "rosetta", "privileged", "runtime", "networks"], "\(ping)")
         let system = try await json("GET", "v1/system")
-        XCTAssertEqual(system["features"] as? [String], ["cap_add", "cap_drop", "rosetta", "privileged", "runtime"])
+        XCTAssertEqual(
+            system["features"] as? [String],
+            ["cap_add", "cap_drop", "rosetta", "privileged", "runtime", "networks"])
+    }
+
+    func testRunContainerForwardsNetworksAndValidatesNoneExclusivity() async throws {
+        let (createStatus, _) = try await jsonStatus(
+            "POST", "api/micropod.v1.NetworkService/CreateNetwork",
+            body: ["name": "cf-ci-untrusted", "subnet": "192.168.200.0/24"])
+        XCTAssertEqual(createStatus, 200)
+
+        let (runStatus, runBody) = try await jsonStatus(
+            "POST", "api/micropod.v1.ContainerService/RunContainer",
+            body: ["image": "alpine:3.20", "name": "net-connect", "networks": ["cf-ci-untrusted"]])
+        XCTAssertEqual(runStatus, 200, "\(runBody)")
+        XCTAssertTrue(
+            mockCalls().contains { $0.contains("net-connect") && $0.contains("--network cf-ci-untrusted") },
+            "\(mockCalls())")
+
+        let (restStatus, restBody) = try await jsonStatus(
+            "POST", "v1/containers",
+            body: ["image": "alpine:3.20", "name": "net-rest", "networks": ["cf-ci-untrusted"]])
+        XCTAssertEqual(restStatus, 201, "\(restBody)")
+        XCTAssertTrue(
+            mockCalls().contains { $0.contains("net-rest") && $0.contains("--network cf-ci-untrusted") },
+            "\(mockCalls())")
+
+        let (badConnectStatus, _) = try await jsonStatus(
+            "POST", "api/micropod.v1.ContainerService/RunContainer",
+            body: ["image": "alpine:3.20", "name": "net-bad", "networks": ["none", "cf-ci-untrusted"]])
+        XCTAssertEqual(badConnectStatus, 400)
+
+        let (badRestStatus, _) = try await jsonStatus(
+            "POST", "v1/containers",
+            body: ["image": "alpine:3.20", "name": "net-bad-rest", "networks": ["none", "cf-ci-untrusted"]])
+        XCTAssertEqual(badRestStatus, 400)
     }
 
     /// Legacy REST: a mistyped capability list or flag is a 400, never a

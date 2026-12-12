@@ -251,6 +251,17 @@ message RunContainerRequest {
     (buf.validate.field).string.min_len = 1,
     (gnostic.openapi.v3.property).example = {yaml: "'registry.example.com/vminit:0.47.0-custom.1'"}
   ];
+  // Named networks to attach the container to (`container run --network`),
+  // e.g. `["cf-ci-untrusted"]` or `["none"]`. Unset keeps the runtime's
+  // default network. Named networks must already exist (create them via
+  // `NetworkService.CreateNetwork`, optionally with a fixed subnet). `"none"`
+  // cannot be combined with other networks. Servers that honour it list
+  // `"networks"` in `PingResponse.features`.
+  repeated string networks = 24 [
+    (buf.validate.field).repeated.max_items = 16,
+    (buf.validate.field).repeated.items.string.pattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+    (gnostic.openapi.v3.property).example = {yaml: "['cf-ci-untrusted']"}
+  ];
 }
 
 // What a sandbox may reach beyond its own VM, and the credentials it may use

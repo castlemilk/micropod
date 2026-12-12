@@ -156,7 +156,8 @@ final class RunSecurityOptionsTests: XCTestCase {
     }
 
     func testFeaturesListTheOptionalRunFields() {
-        XCTAssertEqual(APIFeatures.supported, ["cap_add", "cap_drop", "rosetta", "privileged", "runtime"])
+        XCTAssertEqual(
+            APIFeatures.supported, ["cap_add", "cap_drop", "rosetta", "privileged", "runtime", "networks"])
     }
 
     // MARK: - CLI backend argv

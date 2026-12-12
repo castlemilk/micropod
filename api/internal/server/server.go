@@ -152,7 +152,7 @@ func (s *Server) GetSystem(ctx context.Context, req *connect.Request[micropodv1.
 // CLI version is memoised so repeated pings cost a single process.
 // Features are the optional RunContainerRequest capabilities this server
 // honours (PingResponse.features). Mirrors MicropodCore's APIFeatures.
-var Features = []string{"cap_add", "cap_drop", "rosetta", "privileged", "runtime"}
+var Features = []string{"cap_add", "cap_drop", "rosetta", "privileged", "runtime", "networks"}
 
 func (s *Server) Ping(ctx context.Context, req *connect.Request[micropodv1.Empty]) (*connect.Response[micropodv1.PingResponse], error) {
 	version, _ := s.cachedCLIVersion(ctx)
@@ -404,6 +404,9 @@ func runArgs(req *micropodv1.RunContainerRequest) []string {
 	for _, vol := range req.Volumes {
 		args = append(args, "--volume", vol)
 	}
+	for _, network := range req.Networks {
+		args = append(args, "--network", network)
+	}
 	for k, v := range req.Labels {
 		args = append(args, "--label", k+"="+v)
 	}
@@ -544,6 +547,21 @@ func normalizeRunRequest(req *micropodv1.RunContainerRequest) error {
 			"cap_drop ALL cannot be combined with privileged (privileged grants every capability); drop specific capabilities instead"))
 	case dropAll && addAll:
 		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("cap_drop ALL cannot be combined with cap_add ALL"))
+	}
+	if len(req.Networks) > 16 {
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("networks: at most 16 entries"))
+	}
+	hasNone := false
+	for _, network := range req.Networks {
+		if network == "" {
+			return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("networks: empty network name"))
+		}
+		if network == "none" {
+			hasNone = true
+		}
+	}
+	if hasNone && len(req.Networks) > 1 {
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("networks: 'none' cannot be combined with other networks"))
 	}
 	return nil
 }

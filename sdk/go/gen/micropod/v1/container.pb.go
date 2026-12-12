@@ -624,7 +624,14 @@ type RunContainerRequest struct {
 	// Follows `no_pull` like `image`. Servers that honour it list
 	// "init_image" in `PingResponse.features`. Other engines fail the request
 	// with `unimplemented`.
-	InitImage     *string `protobuf:"bytes,23,opt,name=init_image,json=initImage,proto3,oneof" json:"init_image,omitempty"`
+	InitImage *string `protobuf:"bytes,23,opt,name=init_image,json=initImage,proto3,oneof" json:"init_image,omitempty"`
+	// Named networks to attach the container to (`container run --network`),
+	// e.g. `["cf-ci-untrusted"]` or `["none"]`. Unset keeps the runtime's
+	// default network. Named networks must already exist (create them via
+	// `NetworkService.CreateNetwork`, optionally with a fixed subnet). `"none"`
+	// cannot be combined with other networks. Servers that honour it list
+	// `"networks"` in `PingResponse.features`.
+	Networks      []string `protobuf:"bytes,24,rep,name=networks,proto3" json:"networks,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -818,6 +825,13 @@ func (x *RunContainerRequest) GetInitImage() string {
 		return *x.InitImage
 	}
 	return ""
+}
+
+func (x *RunContainerRequest) GetNetworks() []string {
+	if x != nil {
+		return x.Networks
+	}
+	return nil
 }
 
 // What a sandbox may reach beyond its own VM, and the credentials it may use
@@ -1635,7 +1649,7 @@ const file_micropod_v1_container_proto_rawDesc = "" +
 	"\x16ListContainersResponse\x126\n" +
 	"\n" +
 	"containers\x18\x01 \x03(\v2\x16.micropod.v1.ContainerR\n" +
-	"containers\"\xd2\v\n" +
+	"containers\"\xb9\f\n" +
 	"\x13RunContainerRequest\x124\n" +
 	"\x05image\x18\x01 \x01(\tB\x1e\xbaG\x11:\x0f\x12\r'alpine:3.20'\xbaH\a\xc8\x01\x01r\x02\x10\x01R\x05image\x12%\n" +
 	"\x04name\x18\x02 \x01(\tB\f\xbaG\t:\a\x12\x05'web'H\x00R\x04name\x88\x01\x01\x12#\n" +
@@ -1667,7 +1681,8 @@ const file_micropod_v1_container_proto_rawDesc = "" +
 	"\asandbox\x18\x16 \x01(\v2\x1b.micropod.v1.SandboxOptionsR\asandbox\x12_\n" +
 	"\n" +
 	"init_image\x18\x17 \x01(\tB;\xbaG1:/\x12-'registry.example.com/vminit:0.47.0-custom.1'\xbaH\x04r\x02\x10\x01H\n" +
-	"R\tinitImage\x88\x01\x01\x1a9\n" +
+	"R\tinitImage\x88\x01\x01\x12e\n" +
+	"\bnetworks\x18\x18 \x03(\tBI\xbaG\x17:\x15\x12\x13['cf-ci-untrusted']\xbaH,\x92\x01)\x10\x10\"%r#2!^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$R\bnetworks\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\a\n" +
