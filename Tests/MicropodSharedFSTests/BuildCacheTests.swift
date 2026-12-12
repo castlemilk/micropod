@@ -125,4 +125,37 @@ final class BuildCacheTests: XCTestCase {
         XCTAssertEqual(manifest.legacyBytes, UInt64.max)
         XCTAssertFalse(manifest.contentBytesKnown)
     }
+
+    func testSeparatedByteScopesAndStaleEntryReporting() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bcache-scopes-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // Entry A has two paths with the SAME digest (logical 200, per-entry content 100).
+        try entry(
+            root, hash: String(repeating: "a", count: 64),
+            files: [("p1", "d-shared", 100), ("p2", "d-shared", 100)])
+        // Entry B shares d-shared (100) and adds unique d-only (300) -> logical 400, content 400.
+        try entry(
+            root, hash: String(repeating: "b", count: 64),
+            files: [("p1", "d-shared", 100), ("u", "d-only", 300)])
+        // Corrupt/stale entry directory without valid manifest.
+        let stale = root.appendingPathComponent(String(repeating: "c", count: 64), isDirectory: true)
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+        // Hidden staging dir must be ignored completely.
+        let staging = root.appendingPathComponent(".staging-\(String(repeating: "d", count: 64))", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+
+        let (_, stats) = BuildCacheStore.scan(root: root)
+        XCTAssertEqual(stats.entries, 2)
+        XCTAssertEqual(stats.logicalBytes, 600, "path-logical sum across entries (200 + 400)")
+        XCTAssertEqual(stats.contentBytes, 500, "per-entry distinct content sum (100 + 400)")
+        XCTAssertEqual(stats.distinctContentBytes, 400, "global unique content union (100 + 300)")
+        XCTAssertEqual(stats.sharedBytes, 100, "matching-digest bytes in >= 2 entries")
+        XCTAssertEqual(stats.representationStoredBytes, 2000, "tarBytes sum")
+        XCTAssertNil(stats.allocatedBytes, "unmeasured allocation stays explicit nil")
+        XCTAssertEqual(stats.staleEntries, 1)
+        XCTAssertFalse(stats.contentAccountingComplete)
+    }
 }

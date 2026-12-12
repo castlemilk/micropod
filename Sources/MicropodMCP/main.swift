@@ -707,11 +707,16 @@ actor MCPServer {
                     id,
                     """
                     entries: \(stats.entries)
+                    logical-bytes: \(stats.logicalBytes)
                     content-bytes: \(stats.contentBytes)
+                    distinct-content-bytes: \(stats.distinctContentBytes)
                     content-bytes-complete: \(stats.contentAccountingComplete)
                     content-bytes-unknown-entries: \(stats.unknownContentEntries)
+                    stale-entries: \(stats.staleEntries)
                     shared-bytes: \(stats.sharedBytes)
                     shared-bytes-complete: \(stats.contentAccountingComplete)
+                    representation-stored-bytes: \(stats.representationStoredBytes)
+                    allocated-bytes-nonadditive: \(stats.allocatedBytes.map(String.init) ?? "unknown")
                     cap-bytes: \(stats.capBytes)
                     """)
 
