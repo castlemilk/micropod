@@ -573,6 +573,10 @@ func (s *dockerEngine) saveArchiveRootFS(c *dockerContainer, root dockerRootFS) 
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()
 	s.mu.Lock()
+	if c.removed || c.Phase == "removing" {
+		s.mu.Unlock()
+		return fail(http.StatusNotFound, "container removed")
+	}
 	previous := c.RootFS
 	c.RootFS = &root
 	snap, dir := c.dockerRecord.cloneForSave(), c.dir()

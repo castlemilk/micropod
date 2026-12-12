@@ -479,6 +479,22 @@ func (c *dockerContainer) save() error {
 	return c.dockerRecord.saveIn(c.dir())
 }
 
+// saveContainerRecord persists c's current record without holding s.mu,
+// serialized with every other record write and directory retirement of c by
+// c.saveMu (lock order: lifecycle -> c.saveMu -> s.mu).
+func (s *dockerEngine) saveContainerRecord(c *dockerContainer) error {
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	s.mu.Lock()
+	if c.removed {
+		s.mu.Unlock()
+		return nil
+	}
+	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+	s.mu.Unlock()
+	return snap.saveIn(dir)
+}
+
 // saveVisible replaces c's record whole without waiting for the disk: a crash
 // leaves this record or the one before it, never a torn one. Only for a write
 // that a durable save repeats before anything depends on it surviving a
@@ -1756,9 +1772,11 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		}
 		// The failure is on c's record already (failedStart, unclaim). As
 		// dockerd does, an AutoRemove container whose start failed goes.
+		c.saveMu.Lock()
 		s.mu.Lock()
 		if !c.Config.HostConfig.AutoRemove || c.removed || c.busy() || c.Phase == "removing" {
 			s.mu.Unlock()
+			c.saveMu.Unlock()
 			return
 		}
 		finalize, remErr := s.retireContainerLocked(c)
@@ -1768,10 +1786,16 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			// removes it.
 			startErr = errors.Join(startErr, remErr)
 			c.Phase, c.Exit, c.Failure = "dead", -1, startErr.Error()
-			startErr = errors.Join(startErr, c.save())
+			snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+			s.mu.Unlock()
+			if saveErr := snap.saveIn(dir); saveErr != nil {
+				startErr = errors.Join(startErr, saveErr)
+			}
+			s.mu.Lock()
 		}
 		c.signal()
 		s.mu.Unlock()
+		c.saveMu.Unlock()
 		if finalize != nil {
 			startErr = errors.Join(startErr, finalize())
 		}
@@ -2240,17 +2264,17 @@ func (c *dockerContainer) giveBackLocked(b startBefore, err error) {
 	c.startFailures++
 }
 
-// recordStartFailure records a failed start on c as dockerd does: the error
+// recordStartFailure records a failed start on r as dockerd does: the error
 // is State.Error, and the exit code the one the runtime's error maps to
-// (execFailure), else the one c had unless 0, else 128.
-func (c *dockerContainer) recordStartFailure(err error) {
-	c.Failure = err.Error()
+// (execFailure), else the one r had unless 0, else 128.
+func (r *dockerRecord) recordStartFailure(err error) {
+	r.Failure = err.Error()
 	var exec dockerExecError
 	switch {
 	case errors.As(err, &exec):
-		c.Exit = exec.exit
-	case c.Exit == 0:
-		c.Exit = 128
+		r.Exit = exec.exit
+	case r.Exit == 0:
+		r.Exit = 128
 	}
 }
 
@@ -2267,21 +2291,27 @@ func (s *dockerEngine) failedStart(c *dockerContainer, err error) error {
 	if refused && (api.code == 304 || api.code == 404) {
 		return err
 	}
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if c.removed || c.busy() || c.Phase == "removing" {
+		s.mu.Unlock()
 		return err
 	}
 	if !refused {
 		c.recordStartFailure(err)
 		if !c.Config.HostConfig.AutoRemove {
-			if saveErr := c.save(); saveErr != nil {
+			snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+			s.mu.Unlock()
+			if saveErr := snap.saveIn(dir); saveErr != nil {
 				err = errors.Join(err, saveErr)
 			}
+			s.mu.Lock()
 		}
 	}
 	c.startFailures++
 	c.signal()
+	s.mu.Unlock()
 	return err
 }
 
@@ -2415,16 +2445,6 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	// or a follower that saw c busy sees it no longer busy at the signal and
 	// answers with what c has now (awaitExit), and an attach taken before the
 	// claim ends (startFailures).
-	unclaim := func(err error) error {
-		c.giveBackLocked(before, err)
-		if !c.Config.HostConfig.AutoRemove {
-			if saveErr := c.save(); saveErr != nil {
-				err = errors.Join(err, saveErr)
-			}
-		}
-		c.signal()
-		return err
-	}
 	// abandon ends the start after a failure below: called with s.mu held, it
 	// returns with s.mu free. The cache views go while c is still claimed, and
 	// only then is c given back (unclaim). Their release unmounts and removes
@@ -2437,12 +2457,36 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	// all, to retired/ before they were unmounted. s.mu is free while they go,
 	// as it is while they are mounted: each umount waits for the kernel's
 	// namespace lock.
+	//
+	// Keeping c claimed (Phase "starting") while writing the restored record
+	// under c.saveMu off s.mu serializes this write with concurrent docker cp
+	// saves (saveArchiveRootFS) and prevents a second start or forced remove
+	// from observing c free until its restored state is durable on disk.
 	abandon := func(err error) error {
 		s.mu.Unlock()
 		caches.release()
+		c.saveMu.Lock()
 		s.mu.Lock()
-		err = unclaim(err)
+		needSave := !c.Config.HostConfig.AutoRemove
+		var snap dockerRecord
+		var dir string
+		if needSave {
+			snap = c.dockerRecord.cloneForSave()
+			snap.Phase, snap.Started, snap.Finished, snap.Exit, snap.OOMKilled = before.phase, before.started, before.finished, before.exit, before.oomKilled
+			snap.recordStartFailure(err)
+			dir = c.dir()
+		}
 		s.mu.Unlock()
+		if needSave {
+			if saveErr := snap.saveIn(dir); saveErr != nil {
+				err = errors.Join(err, saveErr)
+			}
+		}
+		s.mu.Lock()
+		c.giveBackLocked(before, err)
+		c.signal()
+		s.mu.Unlock()
+		c.saveMu.Unlock()
 		return err
 	}
 	caches.env = withoutProxies(caches.env, proxyDown)
@@ -2726,7 +2770,14 @@ func (s *dockerEngine) stopWith(ctx context.Context, c *dockerContainer, timeout
 	// the next engine start.
 	c.manualStop = true
 	c.cancelRestartLocked()
-	s.dropRestartDueLocked(c)
+	droppedRestart := s.dropRestartDueLocked(c)
+	if droppedRestart {
+		s.mu.Unlock()
+		if err := s.saveContainerRecord(c); err != nil {
+			log.Printf("save Docker container %s: %v", c.ID, err)
+		}
+		s.mu.Lock()
+	}
 	// Starting and running share the same exit count. A replacement can start
 	// before this waiter observes the original runtime's exit notification.
 	exits := c.Exits
@@ -2834,11 +2885,13 @@ func (s *dockerEngine) awaitFamily(ctx context.Context, c *dockerContainer) bool
 func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force bool) error {
 	recoveredBinding := false
 	for {
+		c.saveMu.Lock()
 		s.mu.Lock()
 		if c.removed {
 			// Removed meanwhile: on its exit (AutoRemove) or by another
 			// request. This answer, too, waits for its family.
 			s.mu.Unlock()
+			c.saveMu.Unlock()
 			s.awaitFamily(ctx, c)
 			return nil
 		}
@@ -2851,17 +2904,30 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 				binding := *b
 				recoveredBinding = true
 				s.mu.Unlock()
+				c.saveMu.Unlock()
 				if err := s.node.cleanupDockerRootFSBinding(ctx, binding, true); err == nil {
+					c.saveMu.Lock()
 					s.mu.Lock()
 					if !c.removed && !c.busy() && c.RootFSBinding != nil && *c.RootFSBinding == binding {
-						_ = saveRootFSBinding(c, nil, true)
+						prev := c.RootFSBinding
+						c.RootFSBinding = nil
+						snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+						s.mu.Unlock()
+						if err := snap.saveIn(dir); err != nil {
+							s.mu.Lock()
+							c.RootFSBinding = prev
+							s.mu.Unlock()
+						}
+					} else {
+						s.mu.Unlock()
 					}
-					s.mu.Unlock()
+					c.saveMu.Unlock()
 				}
 				continue
 			}
 			finalize, err := s.retireContainerLocked(c)
 			s.mu.Unlock()
+			c.saveMu.Unlock()
 			if err == nil && finalize != nil {
 				err = finalize()
 			}
@@ -2879,6 +2945,7 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 			return err
 		}
 		s.mu.Unlock()
+		c.saveMu.Unlock()
 		if !force {
 			return fail(409, "container is running")
 		}

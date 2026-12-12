@@ -188,6 +188,28 @@ func TestOffLockContainerSavesNeverHoldEngineMutex(t *testing.T) {
 	if saves.Load() != 1 {
 		t.Fatalf("saveArchiveRootFS saves=%d, want 1", saves.Load())
 	}
+
+	// 5. failedStart
+	saves.Store(0)
+	_ = s.failedStart(c, errors.New("boom"))
+	if saves.Load() != 1 {
+		t.Fatalf("failedStart saves=%d, want 1", saves.Load())
+	}
+
+	// 6. restartFailed
+	saves.Store(0)
+	s.restartFailed(c, c.Exits, 42)
+	if saves.Load() != 1 || c.Exit != 42 {
+		t.Fatalf("restartFailed saves=%d exit=%d, want 1 and 42", saves.Load(), c.Exit)
+	}
+
+	// 7. beginMachineStop
+	saves.Store(0)
+	c.restartPending = heldRestart()
+	s.beginMachineStop()
+	if saves.Load() != 1 || !c.Interrupted {
+		t.Fatalf("beginMachineStop saves=%d interrupted=%t, want 1 and true", saves.Load(), c.Interrupted)
+	}
 }
 
 type wave2ContentStore struct {
