@@ -32,6 +32,8 @@ public actor SharedFSDaemon: SharedFSClient {
     private var viewWatchers: [ViewID: FSEventsWatcher] = [:]
     private var srcWatchers: [String: FSEventsWatcher] = [:]
     private var liveSync: [ViewID: SharedViewSync] = [:]
+    private var viewPolicies: [ViewID: ShareCachePolicy] = [:]
+    private var viewReadonly: [ViewID: Bool] = [:]
     private var watcherCallbackCounts: [ViewID: Int] = [:]
     private var watcherStartupErrors: [ViewID: String] = [:]
 
@@ -269,6 +271,15 @@ public actor SharedFSDaemon: SharedFSClient {
     // MARK: - SharedFSClient
 
     public func mount(src: URL, readonly: Bool) async throws -> MountInfo {
+        try await mount(src: src, readonly: readonly, policy: .liveSynced)
+    }
+
+    /// Capability-checked mount with an explicit per-share cache policy:
+    /// `.immutable` keeps a frozen APFS snapshot isolated from host edits until
+    /// explicit `refresh(id:)`, `.liveSynced` runs bidirectional FSEvents sync,
+    /// and `.writeThrough` flushes staged writes via `F_FULLFSYNC`.
+    public func mount(src: URL, readonly: Bool, policy: ShareCachePolicy) async throws -> MountInfo {
+        try policy.validate(readonly: readonly)
         // Enforce storage cap before next mount (synchronous indexed-size check, no du)
         _ = await enforceStorageCapIfNeeded()
         let normalized = src.resolvingSymlinksInPath().standardizedFileURL
@@ -276,21 +287,28 @@ public actor SharedFSDaemon: SharedFSClient {
         let viewRoot = viewsRoot.appendingPathComponent(id.value, isDirectory: true)
         try SharedView.build(source: normalized, root: viewRoot)
         let view = SharedView(id: id, source: normalized, root: viewRoot)
-        liveSync[id] = try SharedViewSync(source: normalized, view: viewRoot)
         views[id] = view
-        viewsBySrc[normalized.path, default: []].insert(id)
-        ensureWatchers(for: normalized, view: view)
-        fputs("[sharedfs] mount \(normalized.path) -> \(viewRoot.path) (\(view.size()) bytes)\n", stderr)
+        viewPolicies[id] = policy
+        viewReadonly[id] = readonly
+        if policy != .immutable {
+            liveSync[id] = try SharedViewSync(
+                source: normalized, view: viewRoot, durableWrites: policy == .writeThrough)
+            viewsBySrc[normalized.path, default: []].insert(id)
+            ensureWatchers(for: normalized, view: view)
+        }
+        fputs(
+            "[sharedfs] mount \(normalized.path) -> \(viewRoot.path) (\(view.size()) bytes, \(policy.rawValue))\n",
+            stderr)
         return MountInfo(
             id: id, src: normalized.path, viewPath: viewRoot.path,
-            sizeBytes: view.size(), readonly: readonly, createdAt: view.createdAt)
+            sizeBytes: view.size(), readonly: readonly, createdAt: view.createdAt, cachePolicy: policy)
     }
 
     public func mountShared(src: URL, readonly: Bool) async throws -> MountInfo {
         let view = try await acquireSharedView(src)
         return MountInfo(
             id: view.id, src: view.source.path, viewPath: view.root.path,
-            sizeBytes: view.size(), readonly: readonly, createdAt: view.createdAt)
+            sizeBytes: view.size(), readonly: readonly, createdAt: view.createdAt, cachePolicy: .liveSynced)
     }
 
     public func bindShared(src: URL, readonly: Bool) async throws -> SharedBind {
@@ -335,23 +353,28 @@ public actor SharedFSDaemon: SharedFSClient {
         guard let view = views[id] else {
             throw SharedFSError.daemonUnavailable
         }
+        let policy = viewPolicies[id] ?? .liveSynced
+        let readonly = viewReadonly[id] ?? false
         try SharedView.build(source: view.source, root: view.root)
-        liveSync[id] = try SharedViewSync(source: view.source, view: view.root)
-        // Re-arm the view watcher because `SharedView.build` replaces the root
-        // directory inode.
-        if let sharedKey = sharedViews.first(where: { $0.value.id == id })?.key {
-            sharedWatchers[sharedKey]?.srcWatcher.stop()
-            sharedWatchers[sharedKey]?.viewWatcher.stop()
-            sharedWatchers.removeValue(forKey: sharedKey)
-            startSharedWatchers(src: view.source, view: view)
-        } else {
-            viewWatchers[id]?.stop()
-            viewWatchers.removeValue(forKey: id)
-            ensureWatchers(for: view.source, view: view)
+        if policy != .immutable {
+            liveSync[id] = try SharedViewSync(
+                source: view.source, view: view.root, durableWrites: policy == .writeThrough)
+            // Re-arm the view watcher because `SharedView.build` replaces the root
+            // directory inode.
+            if let sharedKey = sharedViews.first(where: { $0.value.id == id })?.key {
+                sharedWatchers[sharedKey]?.srcWatcher.stop()
+                sharedWatchers[sharedKey]?.viewWatcher.stop()
+                sharedWatchers.removeValue(forKey: sharedKey)
+                startSharedWatchers(src: view.source, view: view)
+            } else {
+                viewWatchers[id]?.stop()
+                viewWatchers.removeValue(forKey: id)
+                ensureWatchers(for: view.source, view: view)
+            }
         }
         return MountInfo(
             id: id, src: view.source.path, viewPath: view.root.path,
-            sizeBytes: view.size(), readonly: false, createdAt: view.createdAt)
+            sizeBytes: view.size(), readonly: readonly, createdAt: view.createdAt, cachePolicy: policy)
     }
 
     public func unmount(id: ViewID) async throws {
@@ -389,6 +412,8 @@ public actor SharedFSDaemon: SharedFSClient {
         }
         try view.destroy()
         views.removeValue(forKey: id)
+        viewPolicies.removeValue(forKey: id)
+        viewReadonly.removeValue(forKey: id)
         liveSync.removeValue(forKey: id)
         watcherCallbackCounts.removeValue(forKey: id)
         watcherStartupErrors.removeValue(forKey: id)
@@ -400,15 +425,22 @@ public actor SharedFSDaemon: SharedFSClient {
         }
         return MountInfo(
             id: id, src: view.source.path, viewPath: view.root.path,
-            sizeBytes: view.size(), readonly: false, createdAt: view.createdAt)
+            sizeBytes: view.size(), readonly: viewReadonly[id] ?? false, createdAt: view.createdAt,
+            cachePolicy: viewPolicies[id] ?? .liveSynced)
     }
 
     public func sync(id: ViewID) async throws -> SyncResult {
         guard let view = views[id] else {
             throw SharedFSError.daemonUnavailable
         }
+        if viewPolicies[id] == .immutable || viewReadonly[id] == true {
+            throw SharedFSError.invalidResponse(
+                "failedPrecondition: cannot sync an immutable or read-only mount back to source")
+        }
         let changed = try SharedView.syncToSource(view: view.root, source: view.source)
-        liveSync[id] = try SharedViewSync(source: view.source, view: view.root)
+        let policy = viewPolicies[id] ?? .liveSynced
+        liveSync[id] = try SharedViewSync(
+            source: view.source, view: view.root, durableWrites: policy == .writeThrough)
         let bytes = changed.reduce(0) { acc, url in
             acc + UInt64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
@@ -419,7 +451,8 @@ public actor SharedFSDaemon: SharedFSClient {
         activeViews.map { view in
             MountInfo(
                 id: view.id, src: view.source.path, viewPath: view.root.path,
-                sizeBytes: view.size(), readonly: false, createdAt: view.createdAt)
+                sizeBytes: view.size(), readonly: viewReadonly[view.id] ?? false, createdAt: view.createdAt,
+                cachePolicy: viewPolicies[view.id] ?? .liveSynced)
         }
     }
 
@@ -469,7 +502,8 @@ public actor SharedFSDaemon: SharedFSClient {
         let mounts = activeViews.map { view in
             MountInfo(
                 id: view.id, src: view.source.path, viewPath: view.root.path,
-                sizeBytes: 0, readonly: false, createdAt: view.createdAt)
+                sizeBytes: 0, readonly: viewReadonly[view.id] ?? false, createdAt: view.createdAt,
+                cachePolicy: viewPolicies[view.id] ?? .liveSynced)
         }.sorted { $0.src < $1.src }
         return SharedCacheSnapshot(
             cacheRoot: cacheRoot.path, measuredAt: Date(), storedBytes: store.indexedSize,

@@ -215,10 +215,11 @@ extension MountInfo {
         let readonly = dictionary["readonly"] as? Bool ?? false
         let createdStr = dictionary["createdAt"] as? String ?? ""
         let createdAt = ISO8601DateFormatter().date(from: createdStr) ?? Date()
+        let cachePolicy = (dictionary["cachePolicy"] as? String).flatMap(ShareCachePolicy.init(rawValue:))
         self.init(
             id: ViewID(rawId), src: src,
             viewPath: viewPath,
-            sizeBytes: sizeBytes, readonly: readonly, createdAt: createdAt)
+            sizeBytes: sizeBytes, readonly: readonly, createdAt: createdAt, cachePolicy: cachePolicy)
     }
 }
 

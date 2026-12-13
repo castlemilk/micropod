@@ -371,11 +371,12 @@ public final class ChunkStore: @unchecked Sendable {
     /// Explicit versioned materialisation distinguishing zero-byte regular
     /// files from deletion tombstones, staging verified bytes to a sibling
     /// temporary file and promoting atomically via `rename(2)`.
-    public func materialise(_ entry: MaterialiseEntry, into target: URL) throws {
+    public func materialise(_ entry: MaterialiseEntry, into target: URL, durable: Bool = false) throws {
         switch entry {
         case .tombstone:
             if FileManager.default.fileExists(atPath: target.path) {
                 try FileManager.default.removeItem(at: target)
+                if durable { syncFileOrDirectory(target.deletingLastPathComponent()) }
             }
         case .regularFile(let hashes, let expectedDigest):
             let parent = target.deletingLastPathComponent()
@@ -399,6 +400,12 @@ public final class ChunkStore: @unchecked Sendable {
                     wholeHasher.update(data: bytes)
                     try handle.write(contentsOf: bytes)
                 }
+                if durable {
+                    let fd = handle.fileDescriptor
+                    guard fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0 else {
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                }
             }
             if let expectedDigest {
                 let actualDigest = ChunkHash(wholeHasher.finalize().map { String(format: "%02x", $0) }.joined())
@@ -409,6 +416,7 @@ public final class ChunkStore: @unchecked Sendable {
             guard rename(staged.path, target.path) == 0 else {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
+            if durable { syncFileOrDirectory(parent) }
             promoted = true
         }
     }
