@@ -51,6 +51,9 @@ final class AppControlServerRetryTests: XCTestCase {
             ComponentProbe.observeSocket(socket) == .accepting
         }
         try await waitUntil { server.lastFailure == nil && AppControlFailure.read(socketPath: socket) == nil }
+        // Failure cleanup happens before the callback, on the listener queue.
+        // Observe callback delivery separately without relaxing the exactly-once check.
+        try await waitUntil { ready.value > 0 }
         XCTAssertEqual(ready.value, 1, "the launch log is let go of once, at the first time the socket is up")
         let reply = try await AppControlClient(socketPath: socket).call("ping")
         XCTAssertEqual(reply["pong"] as? Bool, true)
