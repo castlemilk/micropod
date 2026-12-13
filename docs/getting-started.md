@@ -10,6 +10,16 @@ No Docker Desktop, Homebrew `docker`, `docker-buildx` plugin, `docker-compose` p
 
 Every install method ships the complete signed bundle (`micropod`, `micropod-docker`, `micropod-mcp`, `micropod-api`, `micropod-vmm`, Linux 7.3.5 kernel, initrd, sparse ext4 rootfs, and e2fsprogs) and requires **Apple Silicon (`arm64`) on macOS 26+ (APFS)**.
 
+### Platform Support Boundary (Apple Silicon vs Intel)
+
+| Host Platform | HVF Engine (`hvf`) | Sandboxes & Linux VMs (`sandbox`, `vm`) | Apple Containers (`apple`) | `linux/amd64` Container Images | Status |
+| --- | --- | --- | --- | --- | --- |
+| Apple Silicon (`arm64`), macOS 26+ (APFS) | Supported (default) | Supported | Supported | Supported via bundled QEMU user-mode (`--platform linux/amd64`) | **Supported** |
+| Intel Mac (`x86_64`), any macOS | Unsupported (`arm64`-only `micropod-vmm` & guest kernel) | Unsupported (`arm64`-only guest images) | Unsupported (`Package.swift` / Apple Containerization require Apple Silicon macOS 26+) | N/A | **Unsupported** |
+| Apple Silicon, macOS < 26 | Unsupported | Unsupported | Unsupported | N/A | **Unsupported** |
+
+`scripts/install.sh` checks `uname -s`, `uname -m`, and `sw_vers -productVersion` before fetching `release-manifest.json` or downloading any artifact, failing closed with an explicit diagnostic on Intel Macs or older macOS versions rather than downloading incompatible `arm64` payloads.
+
 ### Shell (`curl`)
 
 ```bash

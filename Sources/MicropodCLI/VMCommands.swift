@@ -12,8 +12,11 @@ enum VMCommands {
         Usage:
           micropod vm create <name> [distro|image] [flags]   create a Linux VM (default: ubuntu:24.04)
           micropod vm ls [--json]                            list all Linux VMs
+          micropod vm status <name> [--json]                 show VM state and resource summary
+          micropod vm inspect <name>                         show full VM config, sockets, mounts and snapshots (JSON)
           micropod vm start <name>                           start a stopped VM
           micropod vm stop <name> [--force]                  gracefully power off a VM
+          micropod vm restart <name> [--force]               stop (if running) and start a VM
           micropod vm shell <name>                           open an interactive login shell (auto-starts)
           micropod vm exec <name> [-it] [-e K=V] [-w dir] -- <cmd…>
           micropod vm snapshot <name> <snap>                 create an instant APFS CoW snapshot
@@ -46,6 +49,12 @@ enum VMCommands {
             case "ls", "list":
                 try list(mgr, rest)
                 return ExitCode.ok
+            case "status":
+                try statusCmd(mgr, rest)
+                return ExitCode.ok
+            case "inspect":
+                try inspectCmd(mgr, rest)
+                return ExitCode.ok
             case "create":
                 try await create(mgr, rest)
                 return ExitCode.ok
@@ -66,6 +75,16 @@ enum VMCommands {
                 }
                 try await mgr.stop(name, force: parsed.has("--force"))
                 print("Stopped VM \(name)")
+                return ExitCode.ok
+            case "restart":
+                let parsed = try parseArgs(
+                    rest, boolFlags: ["--force"], valueFlags: [], aliases: ["-f": "--force"], commandName: "vm restart")
+                guard let name = parsed.positionals.first else {
+                    throw UsageError(message: "vm restart <name> [--force]")
+                }
+                let t0 = ContinuousClock.now
+                try await mgr.restart(name, force: parsed.has("--force"))
+                print("Restarted VM \(name) (\(elapsedMs(since: t0)) ms)")
                 return ExitCode.ok
             case "shell", "ssh":
                 guard let name = rest.first, !name.hasPrefix("-") else {
@@ -163,6 +182,41 @@ enum VMCommands {
             ]
         }
         print(renderTable(headers: ["NAME", "STATE", "IMAGE", "CPUS", "MEMORY", "DISK", "PID"], rows: rows))
+    }
+
+    private static func statusCmd(_ mgr: HVFLinuxVMManager, _ args: [String]) throws {
+        let parsed = try parseArgs(args, boolFlags: ["--json"], valueFlags: [], commandName: "vm status")
+        guard let name = parsed.positionals.first else {
+            throw UsageError(message: "vm status <name> [--json]")
+        }
+        let st = try mgr.status(name)
+        if parsed.has("--json") || MicropodCLI.jsonOutput {
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try enc.encode(st)
+            print(String(decoding: data, as: UTF8.self))
+            return
+        }
+        print("VM:      \(st.name)")
+        print("State:   \(st.state)\(st.pid.map { " (pid \($0))" } ?? "")")
+        print("Image:   \(st.image)")
+        print("CPUs:    \(st.cpus)")
+        print("Memory:  \(st.memoryMiB) MiB")
+        print("Disk:    \(st.diskBytes >> 30) GiB")
+    }
+
+    private static func inspectCmd(_ mgr: HVFLinuxVMManager, _ args: [String]) throws {
+        let parsed = try parseArgs(args, boolFlags: ["--json"], valueFlags: [], commandName: "vm inspect")
+        guard let name = parsed.positionals.first else {
+            throw UsageError(message: "vm inspect <name>")
+        }
+        let report = try mgr.inspect(name)
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try enc.encode(report)
+        print(String(decoding: data, as: UTF8.self))
     }
 
     private static func create(_ mgr: HVFLinuxVMManager, _ args: [String]) async throws {

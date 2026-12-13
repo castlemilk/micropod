@@ -116,5 +116,51 @@ struct HVFLinuxVMTests {
         let listed = mgr.list()
         #expect(listed.count == 1)
         #expect(listed[0].state == "stopped")
+
+        let st = try mgr.status("ubuntu-dev")
+        #expect(st.name == "ubuntu-dev")
+        #expect(st.state == "stopped")
+        #expect(st.pid == nil)
+        #expect(st.cpus == 4)
+        #expect(st.memoryMiB == 4096)
+
+        // Create two mock snapshot directories and inspect full metadata.
+        try FileManager.default.createDirectory(
+            at: mgr.snapshotsDir("ubuntu-dev").appendingPathComponent("snap-b"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: mgr.snapshotsDir("ubuntu-dev").appendingPathComponent("snap-a"), withIntermediateDirectories: true)
+        let inspected = try mgr.inspect("ubuntu-dev")
+        #expect(inspected.name == "ubuntu-dev")
+        #expect(inspected.state == "stopped")
+        #expect(inspected.snapshots == ["snap-a", "snap-b"])
+        #expect(inspected.diskPath == mgr.diskPath("ubuntu-dev").path)
+        #expect(inspected.execSocket == mgr.execSocket("ubuntu-dev").path)
+
+        // Missing or deleted VM IDs fail with structured notFound errors.
+        #expect(throws: Error.self) { _ = try mgr.status("missing-vm") }
+        #expect(throws: Error.self) { _ = try mgr.inspect("missing-vm") }
+    }
+
+    @Test("HVFLinuxVMManager restart rejects missing VMs and cleans stale PID files")
+    func linuxVMRestartMissingAndStalePID() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mp-vms-restart-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mgr = HVFLinuxVMManager(root: dir)
+
+        do {
+            try await mgr.restart("ghost-vm")
+            Issue.record("expected restart of missing VM to throw")
+        } catch {
+            #expect(error.localizedDescription.contains("notFound"))
+        }
+
+        // Persist a VM with a stale (non-existent) PID file; stop cleans it up cleanly.
+        let cfg = HVFLinuxVMManager.Config(name: "stale-vm", image: "alpine:latest")
+        try mgr.saveConfig(cfg)
+        try FileManager.default.createDirectory(at: mgr.runDir("stale-vm"), withIntermediateDirectories: true)
+        try "999999\n".write(to: mgr.pidFile("stale-vm"), atomically: true, encoding: .utf8)
+        #expect(try mgr.status("stale-vm").state == "stopped")
+        try await mgr.stop("stale-vm")
+        #expect(!FileManager.default.fileExists(atPath: mgr.pidFile("stale-vm").path))
     }
 }

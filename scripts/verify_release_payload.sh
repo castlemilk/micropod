@@ -167,7 +167,13 @@ TOOL_EXECUTABLES = [
     "runner/cni/loopback",
 ]
 TOOL_SCRIPTS = ["runner/start.sh", "runner/cni/micropod-bridge"]
-TOOL_FILES = ["runner/buildkitd.toml", "runner/containerd.toml", "runner/manifest.json"]
+TOOL_FILES = [
+    "runner/buildkitd.toml",
+    "runner/containerd.toml",
+    "runner/manifest.json",
+    "runner/emulators/qemu-x86_64.copyright",
+    "runner/emulators/SOURCE",
+]
 
 errors = []
 
@@ -312,6 +318,8 @@ def check_tools(tools):
             problem = "names no engineCommit"
         elif "buildkit" not in (manifest.get("capabilities") or []):
             problem = "does not declare the buildkit capability"
+        elif "platform-linux-amd64" not in (manifest.get("capabilities") or []):
+            problem = "does not declare the platform-linux-amd64 capability"
         elif source_rev and commit != source_rev:
             problem = f"was built from {commit}, not the release source {source_rev}"
         elif source_rev and manifest.get("engineDirty") is not False:

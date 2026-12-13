@@ -29,7 +29,7 @@ claimed_out=
 cleanup() {
     rm -rf "$work"
     if [ -n "$claimed_out" ]; then
-        rm -f "$claimed_out/Image" "$claimed_out/config" "$claimed_out/release" "$claimed_out/SHA256SUMS"
+        rm -f "$claimed_out/Image" "$claimed_out/config" "$claimed_out/release" "$claimed_out/PROVENANCE.json" "$claimed_out/SHA256SUMS"
         rmdir "$claimed_out"
     fi
 }
@@ -116,5 +116,42 @@ fi
 cp arch/arm64/boot/Image "$out/Image"
 cp .config "$out/config"
 make -s kernelrelease >"$out/release"
-(cd "$out" && sha256sum Image config >SHA256SUMS)
+kernel_release=$(cat "$out/release")
+image_sha=$(sha256sum "$out/Image" | awk '{print $1}')
+config_sha=$(sha256sum "$out/config" | awk '{print $1}')
+image_bytes=$(wc -c <"$out/Image" | tr -d ' ')
+config_bytes=$(wc -c <"$out/config" | tr -d ' ')
+cc_ver=$(${CC:-gcc} --version 2>/dev/null | head -n 1 | tr '"' "'" || echo unknown)
+ld_ver=$(${LD:-ld} --version 2>/dev/null | head -n 1 | tr '"' "'" || echo unknown)
+make_ver=$(make --version 2>/dev/null | head -n 1 | tr '"' "'" || echo unknown)
+cat >"$out/PROVENANCE.json" <<EOF
+{
+  "schema": 1,
+  "kernelRelease": "$kernel_release",
+  "profile": "$profile",
+  "localVersion": "$localversion",
+  "license": "GPL-2.0-only",
+  "sourceArchive": {
+    "filename": "$(basename "$archive")",
+    "sha256": "$digest"
+  },
+  "toolchain": {
+    "hostArch": "$(uname -m)",
+    "cc": "$cc_ver",
+    "ld": "$ld_ver",
+    "make": "$make_ver"
+  },
+  "artifacts": {
+    "Image": {
+      "sha256": "$image_sha",
+      "bytes": $image_bytes
+    },
+    "config": {
+      "sha256": "$config_sha",
+      "bytes": $config_bytes
+    }
+  }
+}
+EOF
+(cd "$out" && sha256sum Image config PROVENANCE.json >SHA256SUMS)
 claimed_out=

@@ -183,7 +183,10 @@ extension HVFMachineClient {
             default: return ready
             }
         }
-        guard [.stopped, .failed].contains(ready.status), !stoppedOnRequest else { return ready }
+        guard [.stopped, .failed].contains(ready.status), !stoppedOnRequest,
+            !HVFMachineDrain.isDraining(layout: layout),
+            !HVFFileLock.isHeld(layout.updateLock)
+        else { return ready }
         if let failure = HVFMachineAutostart.lastFailure(root) {
             var failed = ready
             failed.detail = "\(ready.detail); the last start on demand failed: \(failure)"

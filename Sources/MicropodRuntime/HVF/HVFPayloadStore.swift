@@ -298,7 +298,7 @@ public struct HVFClientUpdateMachine: HVFUpdateMachine {
 
     public func stop() async throws { try await client.stop() }
 
-    public func start() async throws { try await client.ensureRunning() }
+    public func start() async throws { try await client.ensureRunning(allowDuringMaintenance: true) }
 }
 
 /// Running containers from the guest's `GET /containers/json` and live
