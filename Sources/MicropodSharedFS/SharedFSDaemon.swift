@@ -32,6 +32,36 @@ public actor SharedFSDaemon: SharedFSClient {
     private var viewWatchers: [ViewID: FSEventsWatcher] = [:]
     private var srcWatchers: [String: FSEventsWatcher] = [:]
     private var liveSync: [ViewID: SharedViewSync] = [:]
+    private var watcherCallbackCounts: [ViewID: Int] = [:]
+    private var watcherStartupErrors: [ViewID: String] = [:]
+
+    public struct WatcherDiagnostics: Sendable, Equatable {
+        public let sourceWatcherRunning: Bool
+        public let viewWatcherRunning: Bool
+        public let callbackCount: Int
+        public let rescanCount: Int
+        public let indexGeneration: UInt64
+        public let lastSourceEventID: UInt64
+        public let lastViewEventID: UInt64
+        public let startupError: String?
+    }
+
+    public func watcherDiagnostics(for id: ViewID) -> WatcherDiagnostics? {
+        guard let view = views[id] else { return nil }
+        let key = view.source.resolvingSymlinksInPath().path
+        let srcWatcher = sharedWatchers[key]?.srcWatcher ?? srcWatchers[key]
+        let viewWatcher = sharedWatchers[key]?.viewWatcher ?? viewWatchers[id]
+        let syncState = liveSync[id]
+        return WatcherDiagnostics(
+            sourceWatcherRunning: srcWatcher?.isRunning ?? false,
+            viewWatcherRunning: viewWatcher?.isRunning ?? false,
+            callbackCount: watcherCallbackCounts[id] ?? 0,
+            rescanCount: syncState?.rescanCount ?? 0,
+            indexGeneration: syncState?.generation ?? 0,
+            lastSourceEventID: srcWatcher?.lastEventID ?? 0,
+            lastViewEventID: viewWatcher?.lastEventID ?? 0,
+            startupError: watcherStartupErrors[id])
+    }
     /// A persistent, whole-cache retention preference. It also protects
     /// future chunks, unlike a UI-only list of currently visible hashes.
     private var cacheKeepEnabled: Bool
@@ -307,6 +337,18 @@ public actor SharedFSDaemon: SharedFSClient {
         }
         try SharedView.build(source: view.source, root: view.root)
         liveSync[id] = try SharedViewSync(source: view.source, view: view.root)
+        // Re-arm the view watcher because `SharedView.build` replaces the root
+        // directory inode.
+        if let sharedKey = sharedViews.first(where: { $0.value.id == id })?.key {
+            sharedWatchers[sharedKey]?.srcWatcher.stop()
+            sharedWatchers[sharedKey]?.viewWatcher.stop()
+            sharedWatchers.removeValue(forKey: sharedKey)
+            startSharedWatchers(src: view.source, view: view)
+        } else {
+            viewWatchers[id]?.stop()
+            viewWatchers.removeValue(forKey: id)
+            ensureWatchers(for: view.source, view: view)
+        }
         return MountInfo(
             id: id, src: view.source.path, viewPath: view.root.path,
             sizeBytes: view.size(), readonly: false, createdAt: view.createdAt)
@@ -325,6 +367,8 @@ public actor SharedFSDaemon: SharedFSClient {
                 sharedRefCounts.removeValue(forKey: sharedKey)
                 views.removeValue(forKey: id)
                 liveSync.removeValue(forKey: id)
+                watcherCallbackCounts.removeValue(forKey: id)
+                watcherStartupErrors.removeValue(forKey: id)
             } else {
                 sharedRefCounts[sharedKey] = remaining
                 // Keep the view alive for other containers; just forget the
@@ -346,6 +390,8 @@ public actor SharedFSDaemon: SharedFSClient {
         try view.destroy()
         views.removeValue(forKey: id)
         liveSync.removeValue(forKey: id)
+        watcherCallbackCounts.removeValue(forKey: id)
+        watcherStartupErrors.removeValue(forKey: id)
     }
 
     public func inspect(id: ViewID) async throws -> MountInfo {
@@ -364,7 +410,7 @@ public actor SharedFSDaemon: SharedFSClient {
         let changed = try SharedView.syncToSource(view: view.root, source: view.source)
         liveSync[id] = try SharedViewSync(source: view.source, view: view.root)
         let bytes = changed.reduce(0) { acc, url in
-            (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { acc + UInt64($0 ?? 0) } ?? acc
+            acc + UInt64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
         return SyncResult(id: id, synced: changed.map { $0.path }, bytesWritten: bytes)
     }
@@ -508,92 +554,125 @@ public actor SharedFSDaemon: SharedFSClient {
         let realSrc = src.resolvingSymlinksInPath()
         let realView = view.root.resolvingSymlinksInPath()
         let key = realSrc.path
+        var errors: [String] = []
         if srcWatchers[key] == nil {
-            let watcher = FSEventsWatcher(path: realSrc) { [weak self] paths in
-                Task { [weak self] in await self?.handleSrcChange(paths: paths, src: realSrc) }
+            do {
+                let watcher = try FSEventsWatcher(path: realSrc) { [weak self] events in
+                    Task { [weak self] in await self?.handleSrcEvents(events: events, src: realSrc) }
+                }
+                try watcher.start()
+                srcWatchers[key] = watcher
+                fputs("[sharedfs] watching src \(key)\n", stderr)
+            } catch {
+                errors.append("src: \(error)")
+                fputs("[sharedfs] ERROR starting src watcher for \(key): \(error)\n", stderr)
             }
-            watcher.start()
-            srcWatchers[key] = watcher
-            fputs("[sharedfs] watching src \(key)\n", stderr)
         }
-        let viewWatcher = FSEventsWatcher(path: realView) { [weak self] paths in
-            Task { [weak self] in await self?.handleViewChange(paths: paths, view: view) }
+        do {
+            let viewWatcher = try FSEventsWatcher(path: realView) { [weak self] events in
+                Task { [weak self] in await self?.handleViewEvents(events: events, view: view) }
+            }
+            try viewWatcher.start()
+            viewWatchers[view.id] = viewWatcher
+            fputs("[sharedfs] watching view \(view.id.value) at \(realView.path)\n", stderr)
+        } catch {
+            errors.append("view: \(error)")
+            fputs("[sharedfs] ERROR starting view watcher for \(view.id.value): \(error)\n", stderr)
         }
-        viewWatcher.start()
-        viewWatchers[view.id] = viewWatcher
-        fputs("[sharedfs] watching view \(view.id.value) at \(realView.path)\n", stderr)
+        watcherStartupErrors[view.id] = errors.isEmpty ? nil : errors.joined(separator: "; ")
     }
 
     private func startSharedWatchers(src: URL, view: SharedView) {
         let realSrc = src.resolvingSymlinksInPath()
         let realView = view.root.resolvingSymlinksInPath()
         let key = realSrc.path
-        let srcWatcher = FSEventsWatcher(path: realSrc) { [weak self] paths in
-            Task { [weak self] in await self?.handleSrcChange(paths: paths, src: realSrc) }
+        do {
+            let srcWatcher = try FSEventsWatcher(path: realSrc) { [weak self] events in
+                Task { [weak self] in await self?.handleSrcEvents(events: events, src: realSrc) }
+            }
+            try srcWatcher.start()
+            let viewWatcher = try FSEventsWatcher(path: realView) { [weak self] events in
+                Task { [weak self] in await self?.handleViewEvents(events: events, view: view) }
+            }
+            try viewWatcher.start()
+            sharedWatchers[key] = (srcWatcher, viewWatcher)
+            watcherStartupErrors[view.id] = nil
+            fputs("[sharedfs] watching shared \(key) <-> \(realView.path)\n", stderr)
+        } catch {
+            watcherStartupErrors[view.id] = "\(error)"
+            fputs("[sharedfs] ERROR starting shared watchers for \(key): \(error)\n", stderr)
         }
-        srcWatcher.start()
-        let viewWatcher = FSEventsWatcher(path: realView) { [weak self] paths in
-            Task { [weak self] in await self?.handleViewChange(paths: paths, view: view) }
-        }
-        viewWatcher.start()
-        sharedWatchers[key] = (srcWatcher, viewWatcher)
-        fputs("[sharedfs] watching shared \(key) <-> \(realView.path)\n", stderr)
     }
 
-    private static func isMacOSMetadataNoise(_ path: String) -> Bool {
-        let name = URL(fileURLWithPath: path).lastPathComponent
-        if name == ".DS_Store" || name.hasPrefix("._")
-            || name == ".Spotlight-V100" || name == ".fseventsd"
-            || name == ".Trashes" || name == ".TemporaryItems"
-        {
-            return true
+    private static func isNoisePath(_ path: String) -> Bool {
+        for component in path.split(separator: "/") {
+            if SharedViewSync.isIgnoredComponent(component) {
+                return true
+            }
         }
-        return path.contains("/.Spotlight-V100/") || path.contains("/.fseventsd/")
-            || path.contains("/.Trashes/") || path.contains("/.TemporaryItems/")
+        return false
     }
 
-    private func handleSrcChange(paths: [String], src: URL) async {
+    private func handleSrcEvents(events: [FSEvent], src: URL) async {
         let key = src.resolvingSymlinksInPath().path
-        // Drop macOS Spotlight/Finder metadata noise and atomic-write temps
-        // before triggering sync walks.
-        let clean = paths.filter { !$0.contains(".sb-") && !Self.isMacOSMetadataNoise($0) }
-        guard !clean.isEmpty else { return }
-        let filtered = clean.filter { !URL(fileURLWithPath: $0).lastPathComponent.hasPrefix(".") }
-        let effective = filtered.isEmpty ? clean : filtered
-        fputs("[sharedfs] src change \(effective.first ?? "?") (\(effective.count) paths)\n", stderr)
         var targetIDs = viewsBySrc[key] ?? []
         if let shared = sharedViews[key] { targetIDs.insert(shared.id) }
         guard !targetIDs.isEmpty else { return }
+
+        let rootRescan = events.first(where: \.requiresRootRescan)
+        let effective: [FSEvent]
+        if let rootRescan {
+            effective = [FSEvent(path: key, flags: rootRescan.flags, eventID: rootRescan.eventID)]
+        } else {
+            effective = events.filter { $0.requiresSubtreeRescan || !Self.isNoisePath($0.path) }
+        }
+        guard !effective.isEmpty else { return }
+
+        fputs("[sharedfs] src change \(effective.first?.path ?? "?") (\(effective.count) events)\n", stderr)
         for viewID in targetIDs {
+            watcherCallbackCounts[viewID, default: 0] += effective.count
             guard let view = views[viewID] ?? sharedViews[key] else { continue }
-            for changed in effective {
-                synchronize(changed, viewID: view.id, fromView: false)
+            for event in effective {
+                synchronize(event, viewID: view.id, fromView: false)
             }
         }
     }
 
-    private func handleViewChange(paths: [String], view: SharedView) async {
+    private func handleViewEvents(events: [FSEvent], view: SharedView) async {
         guard views[view.id] != nil else { return }
-        let effective = paths.filter { !$0.contains(".sb-") && !Self.isMacOSMetadataNoise($0) }
+        let rootPath = view.root.resolvingSymlinksInPath().path
+        let rootRescan = events.first(where: \.requiresRootRescan)
+        let effective: [FSEvent]
+        if let rootRescan {
+            effective = [FSEvent(path: rootPath, flags: rootRescan.flags, eventID: rootRescan.eventID)]
+        } else {
+            effective = events.filter { $0.requiresSubtreeRescan || !Self.isNoisePath($0.path) }
+        }
         guard !effective.isEmpty else { return }
+
+        watcherCallbackCounts[view.id, default: 0] += effective.count
         let key = view.source.resolvingSymlinksInPath().path
         let siblings = (viewsBySrc[key] ?? []).union(sharedViews[key].map { Set([$0.id]) } ?? [])
-        for changed in effective {
-            let propagated = synchronize(changed, viewID: view.id, fromView: true)
+        for event in effective {
+            let propagated = synchronize(event, viewID: view.id, fromView: true)
             // The host remains the hub. Each sibling has its own baseline;
             // applying a write to one view cannot suppress another's update.
             for siblingID in siblings where siblingID != view.id {
                 for relative in propagated {
-                    synchronize(view.source.appendingPathComponent(relative).path, viewID: siblingID, fromView: false)
+                    let siblingEvent = FSEvent(
+                        path: view.source.appendingPathComponent(relative).path,
+                        flags: 0,
+                        eventID: event.eventID)
+                    synchronize(siblingEvent, viewID: siblingID, fromView: false)
                 }
             }
         }
     }
 
     @discardableResult
-    private func synchronize(_ path: String, viewID: ViewID, fromView: Bool) -> [String] {
+    private func synchronize(_ event: FSEvent, viewID: ViewID, fromView: Bool) -> [String] {
         do {
-            return try liveSync[viewID]?.synchronize(changedPath: path, fromView: fromView) ?? []
+            return try liveSync[viewID]?.synchronize(event: event, fromView: fromView) ?? []
         } catch {
             // Leave the baseline unchanged on failure. A later event or an
             // explicit sync can retry; do not treat unreadability as deletion.

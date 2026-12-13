@@ -77,7 +77,7 @@ public final class SharedView: @unchecked Sendable {
         guard
             let enumerator = FileManager.default.enumerator(
                 at: source,
-                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey],
                 options: [],
                 errorHandler: { _, _ in true })
         else {
@@ -85,12 +85,17 @@ public final class SharedView: @unchecked Sendable {
         }
         for case let url as URL in enumerator {
             let values = try url.resourceValues(forKeys: [
-                .isRegularFileKey, .isDirectoryKey,
+                .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey,
             ])
             let relative = relativePath(from: source, to: url)
             if isIgnored(relative, patterns: ignores) { continue }
             let target = staging.appendingPathComponent(relative)
-            if values.isDirectory == true {
+            if values.isSymbolicLink == true {
+                try FileManager.default.createDirectory(
+                    at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let linkDest = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+                try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: linkDest)
+            } else if values.isDirectory == true {
                 try FileManager.default.createDirectory(
                     at: target, withIntermediateDirectories: true)
             } else if values.isRegularFile == true {
