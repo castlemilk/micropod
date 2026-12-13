@@ -36,9 +36,10 @@ public enum DiagnosticRedactor {
             with: "[REDACTED_PRIVATE_KEY]")
 
         // 2. URL userinfo (scheme://user:pass@host, including passwords containing '@').
+        let urlSchemes = "https?|socks(?:4a?|5h?)?|ssh|postgres(?:ql)?|mysql|redis|amqps?|oci|docker|ftp"
         text = replaceRegex(
             in: text,
-            pattern: #"((?:https?|ssh|postgres(?:ql)?|mysql|redis|amqps?|oci|docker|ftp)://)([^\s/'"]+)@"#,
+            pattern: #"((?:"# + urlSchemes + #")://)([^\s/'"]+)@"#,
             with: "$1\(redactedToken)@")
 
         // 3. Sensitive HTTP/gRPC headers (case-insensitive).
