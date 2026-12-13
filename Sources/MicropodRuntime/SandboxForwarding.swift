@@ -129,7 +129,13 @@ public final class SandboxForwarding: @unchecked Sendable {
             defer { listeners = [] }
             return listeners
         }
-        open.forEach { $0.close(promise: nil) }
+        for channel in open {
+            if channel.eventLoop.inEventLoop {
+                channel.close(promise: nil)
+            } else {
+                try? channel.close().wait()
+            }
+        }
     }
 }
 
