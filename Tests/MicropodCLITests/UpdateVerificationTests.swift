@@ -47,4 +47,14 @@ final class UpdateVerificationTests: XCTestCase {
             XCTFail("Missing EOF must not be called a successful stream")
         } catch {}
     }
+
+    func testResolveRuntimeSupportsRootlessHVFAndDedicatedAppleContexts() throws {
+        XCTAssertEqual(try UpdateVerification.resolveRuntime(explicit: nil, desktopRuntimeContext: nil), "hvf")
+        XCTAssertEqual(try UpdateVerification.resolveRuntime(explicit: nil, desktopRuntimeContext: "rootless"), "hvf")
+        XCTAssertEqual(try UpdateVerification.resolveRuntime(explicit: nil, desktopRuntimeContext: "managed"), "apple")
+        XCTAssertEqual(try UpdateVerification.resolveRuntime(explicit: "hvf", desktopRuntimeContext: "managed"), "hvf")
+        XCTAssertEqual(
+            try UpdateVerification.resolveRuntime(explicit: "apple", desktopRuntimeContext: nil), "apple")
+        XCTAssertThrowsError(try UpdateVerification.resolveRuntime(explicit: "docker", desktopRuntimeContext: nil))
+    }
 }

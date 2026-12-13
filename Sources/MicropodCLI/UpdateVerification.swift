@@ -32,20 +32,38 @@ enum UpdateVerification {
         var error: String?
     }
 
+    static func resolveRuntime(
+        explicit: String?, desktopRuntimeContext: String?
+    ) throws -> String {
+        if let explicit {
+            guard ["hvf", "apple"].contains(explicit) else {
+                throw UsageError(message: "--runtime must be 'hvf' or 'apple', got '\(explicit)'")
+            }
+            return explicit
+        }
+        return desktopRuntimeContext == "managed" ? "apple" : "hvf"
+    }
+
     static func run(_ args: [String], json: Bool) async throws -> Int32 {
         let parsed = try parseArgs(
-            args, boolFlags: ["--automatic"], valueFlags: ["--image"], commandName: "update verify")
+            args, boolFlags: ["--automatic"], valueFlags: ["--image", "--runtime"], commandName: "update verify")
         guard parsed.positionals.isEmpty else {
-            throw UsageError(message: "update verify [--automatic] [--image IMAGE]")
+            throw UsageError(message: "update verify [--automatic] [--image IMAGE] [--runtime hvf|apple]")
         }
         let client = AppControlClient()
         let status = try await client.updateStatus()
-        guard status["desktopRuntimeContext"] as? String == "managed",
+        let runtime = try resolveRuntime(
+            explicit: parsed.value("--runtime"),
+            desktopRuntimeContext: status["desktopRuntimeContext"] as? String)
+        let contextReady =
+            runtime == "hvf"
+            || status["desktopRuntimeContext"] as? String == "managed"
+        guard contextReady,
             status["restartGuard"] as? String == "idle",
             !UpdateContinuityStore.standard.requiresRecovery
         else {
             throw MicropodError.message(
-                "Update verification needs a ready dedicated desktop and no retained update transaction")
+                "Update verification needs a ready \(runtime) runtime and no retained update transaction")
         }
         let image = parsed.value("--image") ?? "docker.io/library/alpine:3.23.2"
         let id = UUID()
@@ -66,7 +84,9 @@ enum UpdateVerification {
             for (index, workload) in report.workloads.enumerated() {
                 var volume = Micropod_V1_CreateVolumeRequest()
                 volume.name = workload.volume
-                volume.size = "64m"
+                if runtime == "apple" {
+                    volume.size = "64m"
+                }
                 let _: Micropod_V1_Empty = try await rpc("VolumeService", "CreateVolume", volume)
                 var request = Micropod_V1_RunContainerRequest()
                 request.image = image
@@ -75,7 +95,7 @@ enum UpdateVerification {
                 request.detach = true
                 request.cpus = 1
                 request.memory = "256m"
-                request.runtime = "apple"
+                request.runtime = runtime
                 request.volumes = [workload.volume + ":/evidence"]
                 request.labels = ["micropod.update-verification": id.uuidString]
                 // A bounded lifetime avoids leaving an endless job if the CLI
