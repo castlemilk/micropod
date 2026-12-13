@@ -78,6 +78,12 @@ struct MicropodCLI {
         if args.first == "vm" || args.first == "vms" {
             exit(await VMCommands.main(Array(args.dropFirst())))
         }
+        if args.first == "domain" || args.first == "domains" {
+            exit(await LocalNetworkingCommands.mainDomain(Array(args.dropFirst())))
+        }
+        if args.first == "https" {
+            exit(await LocalNetworkingCommands.mainHTTPS(Array(args.dropFirst())))
+        }
         // Global flags may come before the command (`micropod --json machine status`).
         if let cache = CacheCommands.route(args) {
             exit(await CacheCommands.main(cache.args, json: cache.json))
@@ -300,6 +306,10 @@ struct MicropodCLI {
                                              `micropod kind help`)
           k8s enable|up|down|status          lightweight Kubernetes (opt-in; k3s micro-VM + MetalLB)
           k8s load <ref|file.tar>|images     push images into the cluster via the host puller
+          domain status|ls|install-resolver|uninstall-resolver
+                                             lifecycle local domains (*.micropod.test) and scoped
+                                             macOS /etc/resolver integration
+          https status|init|rotate|uninstall opt-in local development HTTPS CA (disabled by default)
           system start|stop|logs             daemon control + log access
           update [status|check|apply|cli]    keep the app and this CLI current
           storage [show|volumes|set <dir>]  where runtime data lives; move it to another volume
