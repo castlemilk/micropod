@@ -25,7 +25,9 @@ enum K8sCommands {
             var config = service.loadConfig() ?? .defaults
             config.enabled = false
             try service.saveConfig(config)
-            print("k8s engine disabled (existing cluster left running — `micropod k8s down` to remove it)")
+            print(
+                "k8s engine disabled (cluster state preserved — `micropod k8s stop` to pause or `micropod k8s reset` to delete)"
+            )
 
         case "up":
             try requireEnabled(service)
@@ -34,12 +36,27 @@ enum K8sCommands {
             let status = try await service.up(config) { print("  ▸ \($0)") }
             printSummary(config, status)
 
+        case "stop":
+            try requireEnabled(service)
+            let config = service.loadConfig() ?? .defaults
+            try await service.stop(config)
+            print("cluster \(config.clusterName) stopped (datastore, PVCs, and kubeconfig preserved)")
+            print("run `micropod k8s up` to resume, or `micropod k8s reset` to delete cluster data")
+
+        case "reset":
+            try requireEnabled(service)
+            let config = service.loadConfig() ?? .defaults
+            let receipt = try await service.reset(config)
+            print("cluster \(receipt.clusterName) reset (container removed: \(receipt.removedContainer))")
+            if let vol = receipt.removedDataVolume { print("  removed volume:     \(vol)") }
+            if let cfg = receipt.removedKubeconfig { print("  removed kubeconfig: \(cfg)") }
+
         case "down":
             try requireEnabled(service)
             let config = service.loadConfig() ?? .defaults
-            try await service.down(config)
-            print("cluster \(config.clusterName) removed")
-            print("kubeconfig kept at \(service.kubeconfigURL.path) — delete it manually if unwanted")
+            let receipt = try await service.reset(config)
+            print("cluster \(receipt.clusterName) removed (use `micropod k8s stop` to preserve data next time)")
+            if let cfg = receipt.removedKubeconfig { print("  removed kubeconfig: \(cfg)") }
 
         case "status":
             let config = service.loadConfig() ?? .defaults
@@ -51,9 +68,12 @@ enum K8sCommands {
                 print("no cluster — `micropod k8s up` to create one")
             } else {
                 print("cluster:  \(config.clusterName)")
-                print("state:    \(status.running ? "running" : "stopped")")
-                if let ip = status.address { print("api:      https://\(ip):6443") }
+                print("state:    \(status.running ? "running" : "stopped") (phase: \(status.phase.rawValue))")
+                if let ip = status.address {
+                    print("api:      https://\(ip):6443 (\(status.apiReady ? "ready" : "not ready"))")
+                }
                 print("node:     \(status.nodeReady ? "ready" : "not ready")")
+                print("storage:  \(status.storageReady ? "ready" : "not ready")")
                 print("config:   \(service.kubeconfigURL.path)")
             }
 
@@ -118,7 +138,7 @@ enum K8sCommands {
         default:
             throw UsageError(
                 message:
-                    "unknown k8s command '\(sub)' — expected enable|disable|up|down|status|kubeconfig|load|push|registry|images"
+                    "unknown k8s command '\(sub)' — expected enable|disable|up|stop|reset|down|status|kubeconfig|load|push|registry|images"
             )
         }
     }
@@ -154,6 +174,7 @@ enum K8sCommands {
             case "--no-ingress": config.ingress = false
             case "--lb-pool": config.lbPool = try value()
             case "--name": config.clusterName = try value()
+            case "--data-volume": config.dataVolume = try value()
             default:
                 throw UsageError(message: "unknown k8s flag '\(arg)'")
             }

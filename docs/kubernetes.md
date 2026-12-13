@@ -59,11 +59,16 @@ It's an **opt-in** feature:
 
 ```bash
 micropod k8s enable          # writes ~/Library/Application Support/micropod/k8s.json
-micropod k8s up              # create the VM, wait for API, write kubeconfig
-micropod k8s status
-micropod k8s down            # remove the VM (state goes with it)
+micropod k8s up              # create or resume the VM, wait for API, write kubeconfig
+micropod k8s status          # phase, API /readyz, node Ready, and StorageClass health
+micropod k8s stop            # stop the VM while preserving datastore, PVCs, and kubeconfig
+micropod k8s reset           # destructive: remove the cluster VM, its data volume, and its kubeconfig
+micropod k8s down            # alias for `micropod k8s reset`
 micropod k8s kubeconfig      # print the kubeconfig path
 ```
+
+- **`disable` vs `stop` vs `reset`**: `micropod k8s disable` only disables the opt-in toggle and retains existing cluster state; `micropod k8s stop` pauses the VM without deleting etcd/SQLite state or PVCs; only `micropod k8s reset` (or `down`) deletes the cluster VM, its optional `--data-volume`, and its dedicated kubeconfig (leaving unrelated kubeconfigs untouched).
+- **Datastore version guard**: `micropod k8s up` records the cluster's k3s version in `k8s-state.json` and refuses silent downgrades unless you explicitly run `micropod k8s reset` first.
 
 CI can skip the toggle with `MICROPOD_K8S=1`.
 
