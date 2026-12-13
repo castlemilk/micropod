@@ -39,3 +39,28 @@ Running many concurrent Linux distributions (Ubuntu, Debian, Arch, Alpine) as in
 
 - Measurements distinguish **guest accounting scope** (`cgroup-v2-leaf`: CPU throttles, `memory.current`, `memory.high` events, OOM kills, `pids.current`/rejections) from **host accounting scope** (`shared-vm-rss` / `isolated-vm-rss`).
 - Configured limits persist across `UpdateLimits` and supervisor restarts, and a noisy distro exhausting CPU, memory, or PIDs is contained within its own cgroup leaf without stalling the supervisor or unrelated distributions.
+
+---
+
+## 4. Curated Distribution Profiles & Compatibility Matrix (#155, #156)
+
+`CuratedDistroCatalog()` ([guest/runner/distro_profiles.go](../guest/runner/distro_profiles.go)) pins rootfs provenance URLs, SHA-256 digests per architecture (`arm64`, `amd64`), license metadata, package managers, and init targets before import (`DistroImporter.VerifyAndImport` with atomic recovery from interrupted import or first boot):
+
+| Profile | Init System / Target | Package Manager | Shared-Kernel | Isolated-VM | Notes / Update Contract |
+| --- | --- | --- | --- | --- | --- |
+| `ubuntu-24.04` | `systemd` / `multi-user.target` | `apt` | Supported | Supported | Full systemd PID 1 + logind user manager (`linger=false` default) |
+| `debian-12` | `systemd` / `multi-user.target` | `apt` | Supported | Supported | DFSG-compliant Bookworm rootfs + systemd PID 1 |
+| `arch-rolling` | `systemd` / `multi-user.target` | `pacman` | Supported | Supported | Rolling release: full `pacman -Syu` + pre-upgrade snapshot required; partial upgrades refused |
+| `alpine-3.21` | `openrc` / `default` | `apk` | Supported | Supported | OpenRC `openrc-init`, musl/BusyBox lightweight profile |
+| `fedora-41` | `systemd` / `multi-user.target` | `dnf5` | Isolated-VM only | Supported | Enforcing SELinux policies require `isolated-vm`; shared-kernel enforcing SELinux is deferred |
+| `void-runit` | `runit` / `runit-stage-2` | `xbps` | Deferred | Deferred | Explicitly deferred (no standard cgroup v2 `logind` user-manager contract) |
+
+`ValidateCompleteSystemDistro` requires `InitPID == 1`, matching `InitSystem` and `InitTarget`, verified package manager, non-root user + home directory, and working DNS — rejecting bare `/bin/sh` OCI shells (`ErrIncompleteSystemDistro`).
+
+---
+
+## 5. System & User Services, Linger Policy & Guest Reboot Containment (#159)
+
+- **System & user services (`DistroServiceController`)**: supports multi-user startup, service logs, `SIGHUP`/`SIGTERM` signaling, and clean shutdown on `systemd` and `OpenRC`.
+- **User-manager & linger defaults**: matches `systemd-logind` (`DefaultLinger: false`). User services stop cleanly on logout unless linger is explicitly enabled (`linger=true`), in which case persistent user services survive logout.
+- **Contained guest reboots & recovery**: `HandleGuestRebootRequest` restarts only the requesting distribution inside `SharedKernelDistroSupervisor` (`BootCount++`), never rebooting or controlling the global supervisor or sibling distributions. Failed units record structured `ServiceFailureDiagnosis` logs and recovery hints for CLI/API remediation.
