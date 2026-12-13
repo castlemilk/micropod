@@ -6,6 +6,14 @@ import MicropodCore
 /// exposed on a host Unix domain socket by `micropod-vmm --vsock-expose <sock>:2380`.
 public enum HVFVsockExecClient {
     public static let guestPort: UInt16 = 2380
+    /// Hard ceiling on a single framed message payload (4 MiB) to bound guest-to-host memory.
+    public static let maxFramePayloadBytes: UInt32 = 4 * 1024 * 1024
+
+    public enum FrameReadResult: Equatable, Sendable {
+        case frame(UInt8, Data)
+        case eof
+        case oversized(UInt32)
+    }
 
     private static let frameExecReq: UInt8 = 0x01
     private static let frameStdin: UInt8 = 0x02
@@ -136,6 +144,7 @@ public enum HVFVsockExecClient {
         let pingFrame = encodeFrame(type: framePing)
         var attempts = 0
         while true {
+            try Task.checkCancellation()
             if let isVMAlive, !isVMAlive() {
                 throw MicropodError.message("guest VM exited before exec daemon became ready")
             }
@@ -151,6 +160,7 @@ public enum HVFVsockExecClient {
             defer { Darwin.close(fd) }
             if writeAll(fd: fd, data: pingFrame) {
                 while ContinuousClock.now < deadline {
+                    try Task.checkCancellation()
                     if let isVMAlive, !isVMAlive() {
                         throw MicropodError.message("guest VM exited before exec daemon became ready")
                     }
@@ -158,18 +168,27 @@ public enum HVFVsockExecClient {
                     let prc = Darwin.poll(&pfd, 1, 20)
                     if prc < 0 && errno == EINTR { continue }
                     if prc == 0 { continue }
-                    if (pfd.revents & Int16(POLLIN)) != 0, let frame = readFrame(fd: fd) {
-                        if frame.0 == framePong {
-                            return
-                        }
-                        // Backwards-compatibility with older initrds that predate framePing (0x06):
-                        // receiving `expected EXEC_REQ` proves port 2380 is already bound & ready.
-                        if frame.0 == frameError {
-                            let msg = String(decoding: frame.1, as: UTF8.self)
-                            if msg.contains("expected EXEC_REQ") {
+                    if (pfd.revents & Int16(POLLIN)) != 0 {
+                        switch readFrameResult(fd: fd) {
+                        case .frame(let type, let payload):
+                            if type == framePong {
                                 return
                             }
-                            throw MicropodError.message("guest exec ping: \(msg)")
+                            // Backwards-compatibility with older initrds that predate framePing (0x06):
+                            // receiving `expected EXEC_REQ` proves port 2380 is already bound & ready.
+                            if type == frameError {
+                                let msg = String(decoding: payload, as: UTF8.self)
+                                if msg.contains("expected EXEC_REQ") {
+                                    return
+                                }
+                                throw MicropodError.message("guest exec ping: \(msg)")
+                            }
+                        case .oversized(let len):
+                            throw MicropodError.message(
+                                "protocolError: guest exec frame payload (\(len) bytes) exceeds maximum "
+                                    + "\(maxFramePayloadBytes) bytes")
+                        case .eof:
+                            break
                         }
                     }
                     break
@@ -212,6 +231,7 @@ public enum HVFVsockExecClient {
         var firstFrame: (UInt8, Data)?
         var connectAttempts = 0
         while true {
+            try Task.checkCancellation()
             if let isVMAlive, !isVMAlive() {
                 throw MicropodError.message("guest VM exited before exec daemon became ready")
             }
@@ -231,6 +251,7 @@ public enum HVFVsockExecClient {
                 // kernel resets port 2380 before guest-init binds it.
                 var accepted = false
                 while ContinuousClock.now < deadline {
+                    try Task.checkCancellation()
                     if let isVMAlive, !isVMAlive() {
                         Darwin.close(fd)
                         throw MicropodError.message("guest VM exited before exec daemon became ready")
@@ -240,12 +261,20 @@ public enum HVFVsockExecClient {
                     if prc < 0 && errno == EINTR { continue }
                     if prc == 0 { continue }
                     if (pfd.revents & Int16(POLLIN)) != 0 {
-                        if let frame = readFrame(fd: fd) {
+                        switch readFrameResult(fd: fd) {
+                        case .frame(let type, let payload):
                             sockFD = fd
-                            if frame.0 != frameExecAck {
-                                firstFrame = frame
+                            if type != frameExecAck {
+                                firstFrame = (type, payload)
                             }
                             accepted = true
+                        case .oversized(let len):
+                            Darwin.close(fd)
+                            throw MicropodError.message(
+                                "protocolError: guest exec frame payload (\(len) bytes) exceeds maximum "
+                                    + "\(maxFramePayloadBytes) bytes")
+                        case .eof:
+                            break
                         }
                     }
                     break
@@ -392,13 +421,21 @@ public enum HVFVsockExecClient {
             return timedOut.isSet ? 124 : code
         }
 
-        while let (type, payload) = readFrame(fd: connectedFD) {
-            if let code = try handleFrame(type, payload) {
-                return timedOut.isSet ? 124 : code
+        while true {
+            switch readFrameResult(fd: connectedFD) {
+            case .frame(let type, let payload):
+                if let code = try handleFrame(type, payload) {
+                    return timedOut.isSet ? 124 : code
+                }
+            case .oversized(let len):
+                throw MicropodError.message(
+                    "protocolError: guest exec frame payload (\(len) bytes) exceeds maximum "
+                        + "\(maxFramePayloadBytes) bytes")
+            case .eof:
+                if timedOut.isSet { return 124 }
+                throw MicropodError.message("guest exec connection closed before exit status was received")
             }
         }
-        if timedOut.isSet { return 124 }
-        throw MicropodError.message("guest exec connection closed before exit status was received")
     }
 
     private static func writeAll(fd: Int32, data: Data) -> Bool {
@@ -440,8 +477,8 @@ public enum HVFVsockExecClient {
         return ok ? buf : nil
     }
 
-    private static func readFrame(fd: Int32) -> (UInt8, Data)? {
-        guard let hdr = readExact(fd: fd, count: 5) else { return nil }
+    static func readFrameResult(fd: Int32) -> FrameReadResult {
+        guard let hdr = readExact(fd: fd, count: 5) else { return .eof }
         let type = hdr[0]
         let len = hdr.withUnsafeBytes { ptr -> UInt32 in
             var val: UInt32 = 0
@@ -450,9 +487,9 @@ public enum HVFVsockExecClient {
             }
             return val.bigEndian
         }
-        guard len <= 4 * 1024 * 1024 else { return nil }
-        guard let payload = readExact(fd: fd, count: Int(len)) else { return nil }
-        return (type, payload)
+        guard len <= maxFramePayloadBytes else { return .oversized(len) }
+        guard let payload = readExact(fd: fd, count: Int(len)) else { return .eof }
+        return .frame(type, payload)
     }
 }
 

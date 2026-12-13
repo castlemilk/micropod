@@ -329,17 +329,17 @@ public enum HVFSandboxVM {
         return exitCode
     }
 
-    private struct ParsedShare {
+    struct ParsedShare: Equatable {
         let hostPath: String
         let guestPath: String
         let readOnly: Bool
     }
 
-    private static func parseMountSpec(_ spec: String, runDir: URL, index: Int) throws -> ParsedShare {
+    static func parseMountSpec(_ spec: String, runDir: URL, index: Int) throws -> ParsedShare {
         let parts = spec.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2 || (parts.count == 3 && ["ro", "rw", "overlay"].contains(parts[2])),
-            !parts[0].isEmpty, parts[1].hasPrefix("/")
-        else { throw MicropodError.message("mount '\(spec)' — want host:/guest[:ro|rw|overlay]") }
+            !parts[0].isEmpty, parts[1].hasPrefix("/"), parts[1] != "/"
+        else { throw MicropodError.message("mount '\(spec)' — want host:/guest[:ro|rw|overlay] (guest cannot be /)") }
         let expandedHost = (parts[0] as NSString).expandingTildeInPath
         let host = URL(fileURLWithPath: expandedHost).standardizedFileURL.path
         guard FileManager.default.fileExists(atPath: host) else {

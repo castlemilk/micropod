@@ -327,9 +327,28 @@ public struct HVFMachineLayout: Sendable, Equatable {
     /// `realpath(3)`, or the standardized path when it does not resolve:
     /// the kernel reports `/private/tmp/...` for a root spelled `/tmp/...`.
     public static func canonicalPath(_ path: String) -> String {
-        guard let resolved = realpath(path, nil) else { return URL(fileURLWithPath: path).standardizedFileURL.path }
-        defer { free(resolved) }
-        return String(cString: resolved)
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL
+        if let resolved = realpath(standardized.path, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        // Resolve the deepest existing ancestor so symlinked prefixes (e.g. /tmp -> /private/tmp
+        // or a symlinked ~/.micropod/hvf) stay canonical even when the leaf does not exist yet.
+        var cursor = standardized
+        var tail: [String] = []
+        while cursor.path != "/" {
+            tail.append(cursor.lastPathComponent)
+            cursor = cursor.deletingLastPathComponent()
+            if let resolved = realpath(cursor.path, nil) {
+                defer { free(resolved) }
+                var base = URL(fileURLWithPath: String(cString: resolved))
+                for part in tail.reversed() {
+                    base.appendPathComponent(part)
+                }
+                return base.standardizedFileURL.path
+            }
+        }
+        return standardized.path
     }
 }
 

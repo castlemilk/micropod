@@ -111,6 +111,44 @@ public struct HVFLinuxVMManager: Sendable {
         }
     }
 
+    public struct ParsedMount: Sendable, Equatable {
+        public var hostPath: String
+        public var guestPath: String
+        public var readOnly: Bool
+    }
+
+    /// Parse and validate a `host:/guest[:ro|rw]` Virtio-FS mount specification.
+    /// Rejects unknown modes (never silently downgrading typos to `rw`), reserved
+    /// guest mountpoints, missing host paths, and paths overlapping `~/.micropod/hvf`.
+    public static func parseMountSpec(
+        _ raw: String,
+        machineRoot: URL = HVFMachineLayout().root,
+        requireExistingHost: Bool = false
+    ) throws -> ParsedMount {
+        let parts = raw.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2 || (parts.count == 3 && ["ro", "rw"].contains(parts[2])),
+            !parts[0].isEmpty, parts[1].hasPrefix("/"), parts[1] != "/"
+        else {
+            throw MicropodError.message("invalidArgument: invalid mount '\(raw)' (want host:/guest[:ro|rw])")
+        }
+        let guestPath = URL(fileURLWithPath: parts[1]).standardizedFileURL.path
+        if guestPath == "/" || HVFMachineShare.isReservedGuestPath(guestPath) {
+            throw MicropodError.message(
+                "invalidArgument: mount guest path '\(guestPath)' collides with a reserved VM path")
+        }
+        let host = URL(fileURLWithPath: (parts[0] as NSString).expandingTildeInPath).standardizedFileURL.path
+        if requireExistingHost && !FileManager.default.fileExists(atPath: host) {
+            throw MicropodError.message("invalidArgument: mount host path '\(host)' does not exist")
+        }
+        let hvfRoot = HVFMachineLayout.canonicalPath(machineRoot.path)
+        let canonicalHost = HVFMachineLayout.canonicalPath(host)
+        if canonicalHost == hvfRoot || canonicalHost.hasPrefix(hvfRoot + "/") {
+            throw MicropodError.message(
+                "invalidArgument: mount host path '\(host)' must not expose the HVF machine directory '\(hvfRoot)'")
+        }
+        return ParsedMount(hostPath: host, guestPath: guestPath, readOnly: parts.count == 3 && parts[2] == "ro")
+    }
+
     public func vmDir(_ name: String) -> URL { root.appendingPathComponent(name) }
     public func configPath(_ name: String) -> URL { vmDir(name).appendingPathComponent("vm.json") }
     public func diskPath(_ name: String) -> URL { vmDir(name).appendingPathComponent("disk.ext4") }
@@ -285,15 +323,10 @@ public struct HVFLinuxVMManager: Sendable {
             specShares.append(.init(tag: "mac-home", target: home, readOnly: false))
         }
         for (i, raw) in cfg.mounts.enumerated() {
-            let parts = raw.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 2 || parts.count == 3, parts[1].hasPrefix("/") else {
-                throw MicropodError.message("invalid mount '\(raw)' (want host:/guest[:ro|rw])")
-            }
-            let host = URL(fileURLWithPath: (parts[0] as NSString).expandingTildeInPath).standardizedFileURL.path
-            let ro = parts.count == 3 && parts[2] == "ro"
+            let parsed = try Self.parseMountSpec(raw)
             let tag = "vm-m\(i)"
-            vmmShareArgs += ["--share", ro ? "\(tag):\(host):ro" : "\(tag):\(host)"]
-            specShares.append(.init(tag: tag, target: parts[1], readOnly: ro))
+            vmmShareArgs += ["--share", parsed.readOnly ? "\(tag):\(parsed.hostPath):ro" : "\(tag):\(parsed.hostPath)"]
+            specShares.append(.init(tag: tag, target: parsed.guestPath, readOnly: parsed.readOnly))
         }
 
         let spec = HVFSandboxVM.SpecPayload(
