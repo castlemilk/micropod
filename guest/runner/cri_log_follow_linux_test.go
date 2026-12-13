@@ -15,6 +15,7 @@ import (
 )
 
 func TestCRIFollowLogNotificationsAndFinalDrain(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "job.log")
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -91,6 +92,7 @@ func TestCRIFollowLogNotificationsAndFinalDrain(t *testing.T) {
 }
 
 func TestCRIFollowLogNotificationsFallBackToPolling(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "job.log")
 	if err := os.WriteFile(path, []byte("t stdout F before watch\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -146,6 +148,7 @@ func TestCRIFollowLogNotificationsFallBackToPolling(t *testing.T) {
 }
 
 func TestCRIFollowLogNotificationsDoNotPostponeStatusPolling(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "job.log")
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())

@@ -3,6 +3,7 @@ import ContainerizationError
 import ContainerizationExtras
 import ContainerizationOCI
 import ContainerizationOS
+import CryptoKit
 import Foundation
 import MicropodCore
 import Virtualization
@@ -167,8 +168,26 @@ public enum SandboxVM {
         }
     }
 
+    /// Explicit capture scope for sandbox checkpoints.
+    ///
+    /// Sandbox checkpoints capture the ext4 root filesystem disk only; they do
+    /// NOT capture live VM RAM or device state.
+    public enum CheckpointScope: String, Codable, Sendable, Equatable {
+        case diskOnly = "disk-only"
+    }
+
     /// Base disk + the image whose config (env, cwd, entrypoint) applies.
+    /// Version 2 carries a generation-stamped disk filename, file size and
+    /// SHA-256 checksum so interruption cannot silently pair mismatched disk
+    /// and metadata files. Legacy v1 files remain readable via `<name>.ext4`.
     struct Checkpoint: Codable {
+        static let currentVersion = 2
+        var version: Int?
+        var scope: CheckpointScope?
+        var generation: String?
+        var diskFilename: String?
+        var diskSHA256: String?
+        var diskFileSizeBytes: UInt64?
         var image: String
         var diskBytes: UInt64
         var created: Date
@@ -756,56 +775,255 @@ public enum SandboxVM {
         public let image: String
         public let sizeBytes: Int64
         public let created: Date
+        public let scope: CheckpointScope
+        public let generation: String?
+        public let diskSHA256: String?
+
+        public init(
+            name: String, image: String, sizeBytes: Int64, created: Date,
+            scope: CheckpointScope = .diskOnly, generation: String? = nil,
+            diskSHA256: String? = nil
+        ) {
+            self.name = name
+            self.image = image
+            self.sizeBytes = sizeBytes
+            self.created = created
+            self.scope = scope
+            self.generation = generation
+            self.diskSHA256 = diskSHA256
+        }
     }
 
     public static func listCheckpoints() -> [CheckpointInfo] {
+        listCheckpoints(in: checkpointsDir)
+    }
+
+    static func listCheckpoints(in directory: URL) -> [CheckpointInfo] {
         let fm = FileManager.default
-        let names = (try? fm.contentsOfDirectory(atPath: checkpointsDir.path)) ?? []
-        return names.filter { $0.hasSuffix(".json") }.sorted().compactMap { file in
+        let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.filter { !$0.hasPrefix(".") && $0.hasSuffix(".json") }.sorted().compactMap { file in
             let name = String(file.dropLast(5))
-            guard let meta = try? loadCheckpoint(name) else { return nil }
-            let disk = checkpointsDir.appendingPathComponent("\(name).ext4")
+            guard let loaded = try? loadCheckpoint(name, in: directory, verifyChecksum: false) else {
+                return nil
+            }
             let size =
-                (try? disk.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?
+                (try? loaded.diskURL.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?
                 .totalFileAllocatedSize ?? 0
             return CheckpointInfo(
-                name: name, image: meta.image, sizeBytes: Int64(size), created: meta.created)
+                name: name, image: loaded.meta.image, sizeBytes: Int64(size),
+                created: loaded.meta.created,
+                scope: loaded.meta.scope ?? .diskOnly,
+                generation: loaded.meta.generation,
+                diskSHA256: loaded.meta.diskSHA256)
         }
     }
 
     public static func deleteCheckpoint(_ name: String) throws {
-        guard (try? loadCheckpoint(name)) != nil else {
+        try deleteCheckpoint(name, in: checkpointsDir)
+    }
+
+    static func deleteCheckpoint(_ name: String, in directory: URL) throws {
+        try validateCheckpointName(name)
+        let metaURL = directory.appendingPathComponent("\(name).json")
+        guard let loaded = try? decodeCheckpointMetadata(at: metaURL) else {
             throw MicropodError.message("no checkpoint '\(name)'")
         }
-        for ext in ["ext4", "json"] {
-            try? FileManager.default.removeItem(
-                at: checkpointsDir.appendingPathComponent("\(name).\(ext)"))
+        let diskURL = try? checkpointDiskURL(name: name, meta: loaded, in: directory)
+        let legacyDiskURL = directory.appendingPathComponent("\(name).ext4")
+
+        // Delete the metadata pointer BEFORE the disk blob so a crash mid-delete
+        // can never leave a live pointer referencing a missing disk.
+        try FileManager.default.removeItem(at: metaURL)
+        fsyncPath(directory.path, isDirectory: true)
+
+        var toRemove: [URL] = []
+        if let diskURL { toRemove.append(diskURL) }
+        if !toRemove.contains(legacyDiskURL) { toRemove.append(legacyDiskURL) }
+        for url in toRemove {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch let error as NSError
+                where error.domain == NSCocoaErrorDomain && error.code == NSFileNoSuchFileError
+            {
+                continue
+            }
         }
+        fsyncPath(directory.path, isDirectory: true)
     }
 
     static func loadCheckpoint(_ name: String) throws -> Checkpoint {
-        let url = checkpointsDir.appendingPathComponent("\(name).json")
+        try loadCheckpoint(name, in: checkpointsDir, verifyChecksum: false).meta
+    }
+
+    /// Loads checkpoint metadata and resolves its generation-stamped (or legacy
+    /// v1) disk image, verifying existence, file size and — when requested —
+    /// streaming SHA-256 integrity so mismatched or corrupted pairs are rejected.
+    static func loadCheckpoint(
+        _ name: String, in directory: URL, verifyChecksum: Bool = true
+    ) throws -> (meta: Checkpoint, diskURL: URL) {
+        try validateCheckpointName(name)
+        let metaURL = directory.appendingPathComponent("\(name).json")
+        let meta = try decodeCheckpointMetadata(at: metaURL)
+        let diskURL = try checkpointDiskURL(name: name, meta: meta, in: directory)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: diskURL.path, isDirectory: &isDir),
+            !isDir.boolValue
+        else {
+            throw MicropodError.message(
+                "checkpoint '\(name)' is missing its disk blob '\(diskURL.lastPathComponent)'")
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: diskURL.path)
+        let actualSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        if let expectedSize = meta.diskFileSizeBytes, actualSize != expectedSize {
+            throw MicropodError.message(
+                "checkpoint '\(name)' disk size mismatch: expected \(expectedSize) bytes, found \(actualSize)")
+        }
+        if verifyChecksum, let expectedSHA = meta.diskSHA256 {
+            let (actualSHA, _) = try fileSHA256AndSize(at: diskURL)
+            guard actualSHA == expectedSHA else {
+                throw MicropodError.message(
+                    "checkpoint '\(name)' disk checksum mismatch: "
+                        + "expected \(expectedSHA.prefix(12)), found \(actualSHA.prefix(12))")
+            }
+        }
+        return (meta, diskURL)
+    }
+
+    static func saveCheckpoint(
+        name: String, disk: URL, image: String, diskBytes: UInt64,
+        in directory: URL = checkpointsDir,
+        writeMetadata: ((Data, URL) throws -> Void)? = nil
+    ) throws {
+        try validateCheckpointName(name)
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let metaURL = directory.appendingPathComponent("\(name).json")
+        let previousDiskURL: URL? = {
+            guard let existing = try? decodeCheckpointMetadata(at: metaURL) else { return nil }
+            return try? checkpointDiskURL(name: name, meta: existing, in: directory)
+        }()
+
+        let (sha256, actualSize) = try fileSHA256AndSize(at: disk)
+        let generation = UUID().uuidString.lowercased()
+        let diskFilename = "\(name).\(generation).ext4"
+        let genDiskURL = directory.appendingPathComponent(diskFilename)
+
+        // Promote into a generation-unique path so the prior generation's disk
+        // remains intact until the metadata pointer atomically flips.
+        guard rename(disk.path, genDiskURL.path) == 0 else {
+            throw MicropodError.message("saving checkpoint: \(String(cString: strerror(errno)))")
+        }
+        fsyncPath(genDiskURL.path)
+
+        let checkpoint = Checkpoint(
+            version: Checkpoint.currentVersion,
+            scope: .diskOnly,
+            generation: generation,
+            diskFilename: diskFilename,
+            diskSHA256: sha256,
+            diskFileSizeBytes: actualSize,
+            image: image,
+            diskBytes: diskBytes,
+            created: Date())
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let encoded = try encoder.encode(checkpoint)
+
+        do {
+            if let writeMetadata {
+                try writeMetadata(encoded, metaURL)
+            } else {
+                let tmpMeta = directory.appendingPathComponent(".\(name).\(generation).json.tmp")
+                try encoded.write(to: tmpMeta)
+                fsyncPath(tmpMeta.path)
+                guard rename(tmpMeta.path, metaURL.path) == 0 else {
+                    let err = String(cString: strerror(errno))
+                    try? fm.removeItem(at: tmpMeta)
+                    throw MicropodError.message("publishing checkpoint metadata: \(err)")
+                }
+                fsyncPath(directory.path, isDirectory: true)
+            }
+        } catch {
+            // Roll back the unpublished disk blob so the prior generation stays whole.
+            try? fm.removeItem(at: genDiskURL)
+            throw error
+        }
+
+        // Best-effort cleanup of the superseded disk blob now that the pointer has flipped.
+        if let previousDiskURL, previousDiskURL != genDiskURL {
+            try? fm.removeItem(at: previousDiskURL)
+        }
+        let legacyDiskURL = directory.appendingPathComponent("\(name).ext4")
+        if legacyDiskURL != genDiskURL {
+            try? fm.removeItem(at: legacyDiskURL)
+        }
+    }
+
+    private static func validateCheckpointName(_ name: String) throws {
+        guard name.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#, options: .regularExpression) != nil
+        else { throw MicropodError.message("invalid checkpoint name '\(name)'") }
+    }
+
+    private static func decodeCheckpointMetadata(at url: URL) throws -> Checkpoint {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(Checkpoint.self, from: Data(contentsOf: url))
     }
 
-    static func saveCheckpoint(name: String, disk: URL, image: String, diskBytes: UInt64) throws {
-        guard name.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*$"#, options: .regularExpression) != nil
-        else { throw MicropodError.message("invalid checkpoint name '\(name)'") }
-        let fm = FileManager.default
-        try fm.createDirectory(at: checkpointsDir, withIntermediateDirectories: true)
-        let dest = checkpointsDir.appendingPathComponent("\(name).ext4")
-        // rename(2) replaces atomically — concurrent runs cloning the old
-        // checkpoint keep their already-cloned copy.
-        guard rename(disk.path, dest.path) == 0 else {
-            throw MicropodError.message("saving checkpoint: \(String(cString: strerror(errno)))")
+    private static func checkpointDiskURL(
+        name: String, meta: Checkpoint, in directory: URL
+    ) throws -> URL {
+        if let filename = meta.diskFilename, !filename.isEmpty {
+            guard !filename.contains("/"), !filename.contains(".."), !filename.hasPrefix(".") else {
+                throw MicropodError.message("invalid checkpoint disk filename '\(filename)'")
+            }
+            return directory.appendingPathComponent(filename)
         }
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(Checkpoint(image: image, diskBytes: diskBytes, created: Date()))
-            .write(to: checkpointsDir.appendingPathComponent("\(name).json"), options: .atomic)
+        return directory.appendingPathComponent("\(name).ext4")
+    }
+
+    private static func fileSHA256AndSize(at url: URL) throws -> (sha256: String, sizeBytes: UInt64) {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var total: UInt64 = 0
+        let chunkSize = 256 * 1024
+        while true {
+            let chunk = try handle.read(upToCount: chunkSize) ?? Data()
+            if chunk.isEmpty { break }
+            hasher.update(data: chunk)
+            total &+= UInt64(chunk.count)
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (digest, total)
+    }
+
+    private static func fsyncPath(_ path: String, isDirectory: Bool = false) {
+        let flags = O_RDONLY | (isDirectory ? O_DIRECTORY : 0)
+        let fd = Darwin.open(path, flags)
+        guard fd >= 0 else { return }
+        defer { _ = Darwin.close(fd) }
+        if Darwin.fcntl(fd, F_FULLFSYNC) == -1 {
+            _ = Darwin.fsync(fd)
+        }
+    }
+
+    /// Exact-byte cache filename for unpacked image base disks. Preserves
+    /// human-readable `g`/`m` suffixes when exact and uses exact byte counts
+    /// (`b`) for non-MiB sizes so distinct capacities never collide.
+    static func baseDiskCacheKey(digest: String, diskBytes: UInt64) -> String {
+        let key = digest.replacingOccurrences(of: ":", with: "-")
+        let size: String
+        if diskBytes % (1 << 30) == 0 {
+            size = "\(diskBytes >> 30)g"
+        } else if diskBytes % (1 << 20) == 0 {
+            size = "\(diskBytes >> 20)m"
+        } else {
+            size = "\(diskBytes)b"
+        }
+        return "\(key)-\(size).ext4"
     }
 
     // MARK: - Base disks
@@ -816,16 +1034,13 @@ public enum SandboxVM {
     ) async throws -> (URL, String, UInt64, Containerization.Image?) {
         switch options.base {
         case .checkpoint(let name):
-            let meta = try loadCheckpoint(name)
-            return (checkpointsDir.appendingPathComponent("\(name).ext4"), meta.image, meta.diskBytes, nil)
+            let loaded = try loadCheckpoint(name, in: checkpointsDir, verifyChecksum: true)
+            return (loaded.diskURL, loaded.meta.image, loaded.meta.diskBytes, nil)
         case .image(let raw):
             let ref = try normalize(raw)
             let image = try await store.get(reference: ref, pull: true)
-            let key = image.digest.replacingOccurrences(of: ":", with: "-")
-            // Keyed by exact size: a cached disk of another size is a different base.
-            let size =
-                options.diskBytes % (1 << 30) == 0 ? "\(options.diskBytes >> 30)g" : "\(options.diskBytes >> 20)m"
-            let base = imagesDir.appendingPathComponent("\(key)-\(size).ext4")
+            let base = imagesDir.appendingPathComponent(
+                baseDiskCacheKey(digest: image.digest, diskBytes: options.diskBytes))
             try await SandboxDiskCache(root: root).materialize(at: base) { tmp in
                 progress("unpacking \(ref) (first run for this digest)")
                 _ = try await EXT4Unpacker(capacityInBytes: options.diskBytes)

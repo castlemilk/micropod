@@ -31,6 +31,7 @@ import (
 )
 
 func TestDockerHealthcheckConfig(t *testing.T) {
+	t.Parallel()
 	for _, input := range []string{
 		`{}`, `{"Healthcheck":null}`, `{"Healthcheck":{"Test":[]}}`,
 		`{"Healthcheck":{"Test":["NONE"]}}`,
@@ -114,6 +115,7 @@ func healthConfigDigest(data []byte) string {
 }
 
 func TestDockerHealthImageConfigUsesVerifiedSelectedConfig(t *testing.T) {
+	t.Parallel()
 	scratch := t.TempDir()
 	large := []byte(`{"config":{"OnBuild":["`)
 	large = append(large, bytes.Repeat([]byte("x"), verifiedImageBlobLimit+10)...)
@@ -172,6 +174,7 @@ func (f dockerHealthTestImages) ImageStatus(_ context.Context, _ *cri.ImageStatu
 }
 
 func TestDockerHealthImageReadErrorsFailCreateAndCanRetry(t *testing.T) {
+	t.Parallel()
 	data := []byte("{}")
 	malformed := []byte("{")
 	malformedID := healthConfigDigest(malformed)
@@ -224,6 +227,7 @@ func apiErrorCodeForHealthTest(err error) int {
 }
 
 func TestDockerHealthImageCacheSharesLookupsAndEvictsOneEntry(t *testing.T) {
+	t.Parallel()
 	first := []byte(`{"config":{},"v":0}`)
 	firstID := healthConfigDigest(first)
 	var firstReads atomic.Int32
@@ -265,6 +269,7 @@ func TestDockerHealthImageCacheSharesLookupsAndEvictsOneEntry(t *testing.T) {
 }
 
 func TestDockerHealthGraceThresholdHistoryAndEvents(t *testing.T) {
+	t.Parallel()
 	begin := time.Now()
 	cfg := &dockerHealthConfig{StartPeriod: 20 * time.Second, Interval: time.Second, StartInterval: time.Millisecond, Retries: 2}
 	monitor := &dockerHealthMonitor{target: "generation-a", started: begin}
@@ -354,6 +359,7 @@ func (f *dockerHealthExecFixture) Kill(ctx context.Context, req *tasks.KillReque
 }
 
 func TestDockerHealthExecTimeoutKillsAndReapsOnlyProbe(t *testing.T) {
+	t.Parallel()
 	engine, exec := testNativeExecEngine(t)
 	f := &dockerHealthExecFixture{nativeExecFixture: exec, waiting: make(chan struct{})}
 	exec.start = func(*tasks.ExecProcessRequest) error {
@@ -387,6 +393,7 @@ func TestDockerHealthExecTimeoutKillsAndReapsOnlyProbe(t *testing.T) {
 }
 
 func TestDockerHealthExecKeepsIdentityAndBoundsOutput(t *testing.T) {
+	t.Parallel()
 	engine, f := testNativeExecEngine(t)
 	writeErr := make(chan error, 1)
 	f.start = func(req *tasks.ExecProcessRequest) error {
@@ -428,6 +435,7 @@ func TestDockerHealthExecKeepsIdentityAndBoundsOutput(t *testing.T) {
 }
 
 func TestDockerHealthStopJoinsAndRestartKeepsRecentResults(t *testing.T) {
+	t.Parallel()
 	engine, f := testNativeExecEngine(t)
 	began := make(chan struct{})
 	f.start = func(_ *tasks.ExecProcessRequest) error {
@@ -487,6 +495,7 @@ func TestDockerHealthStopJoinsAndRestartKeepsRecentResults(t *testing.T) {
 }
 
 func TestDockerHealthImageCacheSurvivesCanceledLeader(t *testing.T) {
+	t.Parallel()
 	data := []byte("{}")
 	id := healthConfigDigest(data)
 	var reads atomic.Int32
@@ -526,6 +535,7 @@ func TestDockerHealthImageCacheSurvivesCanceledLeader(t *testing.T) {
 }
 
 func TestDockerHealthImageInspectKeepsDeclaredShellWithoutInheritingIt(t *testing.T) {
+	t.Parallel()
 	const ref = "micropod-qa/probe:fixture"
 	data := []byte(`{"config":{"Healthcheck":{"Test":["CMD-SHELL","exit 0"],"Retries":2},"Shell":["/bin/bash","-lc"]}}`)
 	id := healthConfigDigest(data)
@@ -576,6 +586,7 @@ func TestDockerHealthImageInspectKeepsDeclaredShellWithoutInheritingIt(t *testin
 }
 
 func TestDockerHealthQuickExitHasEmptyUnhealthyHistory(t *testing.T) {
+	t.Parallel()
 	engine := &dockerEngine{}
 	c := &dockerContainer{dockerRecord: dockerRecord{Phase: "running", RuntimeID: "quick-job",
 		Config: dockerConfig{Healthcheck: &dockerHealthConfig{

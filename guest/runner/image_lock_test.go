@@ -95,6 +95,7 @@ func waitingDrop(t *testing.T, l *imageLock, phase dropPhase) {
 // keeps the door open: other jobs' creates, inspects and pulls go on, and
 // the drop runs once the transfer is over.
 func TestADropWaitingForAPullHoldsUpNoCreateOrOtherPull(t *testing.T) {
+	t.Parallel()
 	var l imageLock
 	ctx := context.Background()
 	pull, err := l.transfer(ctx, "pull gcr.io/big:1", "job aaaaaaaaaaaa")
@@ -129,6 +130,7 @@ func TestADropWaitingForAPullHoldsUpNoCreateOrOtherPull(t *testing.T) {
 // Once no transfer runs, a drop shuts the door: it waits only for the uses
 // in flight, and nothing starts until it has run.
 func TestADropShutsTheDoorOnlyOnceNoTransferRuns(t *testing.T) {
+	t.Parallel()
 	var l imageLock
 	ctx := context.Background()
 	pull, _ := l.transfer(ctx, "pull a:1", "job a")
@@ -189,6 +191,7 @@ func TestAPatientDropStopsNewTransfersButNotUses(t *testing.T) {
 // the next drop shuts the door, however the waiters wake: here the next drop
 // checks first, the order that let it shut the door at once.
 func TestTheHoldsADropKeptWaitingGoBeforeTheNextDrop(t *testing.T) {
+	t.Parallel()
 	var l imageLock
 	l.mu.Lock()
 	l.holds = map[*imageHold]struct{}{}
@@ -239,6 +242,7 @@ func TestTheHoldsADropKeptWaitingGoBeforeTheNextDrop(t *testing.T) {
 // while another job creates: each create waits for one drop at most, never
 // for the burst.
 func TestABurstOfDropsHoldsEachCreateUpForOneDropAtMost(t *testing.T) {
+	t.Parallel()
 	const drops, creates, hold = 10, 6, 30 * time.Millisecond
 	var l imageLock
 	ctx := context.Background()
@@ -445,6 +449,7 @@ func TestASlowWaitIsLoggedWithItsHolderAndCounted(t *testing.T) {
 // A wait ends with its request, and a drop that gives up opens the door it
 // had shut.
 func TestAWaitEndsWithItsRequest(t *testing.T) {
+	t.Parallel()
 	var l imageLock
 	create, _ := l.use(context.Background(), "create a:1", "job a")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -477,6 +482,7 @@ func TestAWaitEndsWithItsRequest(t *testing.T) {
 
 // tryDrop takes the lock only when nothing holds it.
 func TestTryDropTakesOnlyAFreeLock(t *testing.T) {
+	t.Parallel()
 	var l imageLock
 	use, _ := l.use(context.Background(), "inspect a:1", "")
 	if _, ok := l.tryDrop("test"); ok {
