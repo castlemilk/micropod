@@ -132,25 +132,42 @@ enum NativeConfigBuilder {
         for file in request.envFiles {
             combined.append(contentsOf: try parseEnvFile(path: file))
         }
-        combined.append(contentsOf: resolveEnvList(request.env))
         var seen: [String: String] = [:]
-        for entry in combined {
+        var orderedKeys: [String] = []
+        func recordEnv(_ entry: String) {
             let key = String(entry.split(separator: "=", maxSplits: 1).first ?? Substring(entry))
+            if seen[key] == nil { orderedKeys.append(key) }
             seen[key] = entry
         }
-        let envvars = combined.compactMap { entry -> String? in
-            let key = String(entry.split(separator: "=", maxSplits: 1).first ?? Substring(entry))
-            return seen[key] == entry ? entry : nil
+        for entry in combined {
+            recordEnv(entry)
         }
+        // Request env entries: `K=V` sets/overrides; bare `NAME` inherits from
+        // host environment when present, or unsets any inherited image ENV key
+        // when absent from the host environment (Docker Engine API semantics).
+        let hostEnv = ProcessInfo.processInfo.environment
+        for entry in request.env {
+            if entry.contains("=") {
+                recordEnv(entry)
+            } else if let value = hostEnv[entry] {
+                recordEnv("\(entry)=\(value)")
+            } else {
+                seen.removeValue(forKey: entry)
+            }
+        }
+        let envvars = orderedKeys.compactMap { seen[$0] }
 
         let workingDir = request.workdir ?? imageConfig?.workingDir.flatMap { $0.isEmpty ? nil : $0 } ?? "/"
 
-        // Command resolution: --entrypoint overrides; explicit arguments
-        // override image Cmd; image Entrypoint prepends.
+        // Command resolution: --entrypoint overrides (or clearEntrypoint clears
+        // image ENTRYPOINT); explicit arguments override image Cmd; image
+        // Entrypoint prepends when not cleared/overridden.
         var argv: [String] = []
         var entrypointOverridden = false
         if let entrypoint = request.entrypoint, !entrypoint.isEmpty {
             argv = [entrypoint]
+            entrypointOverridden = true
+        } else if request.clearEntrypoint {
             entrypointOverridden = true
         } else if let entrypoint = imageConfig?.entrypoint, !entrypoint.isEmpty, entrypoint != [""] {
             argv = entrypoint
@@ -178,17 +195,6 @@ enum NativeConfigBuilder {
             "rlimits": .array(rlimits),
         ]
         return .object(process)
-    }
-
-    /// `--env` entries: bare `NAME` inherits the host environment when
-    /// set (and is dropped otherwise); `NAME=` sets an explicit empty.
-    private static func resolveEnvList(_ envs: [String]) -> [String] {
-        let host = ProcessInfo.processInfo.environment
-        return envs.compactMap { env in
-            if env.contains("=") { return env }
-            guard let value = host[env] else { return nil }
-            return "\(env)=\(value)"
-        }
     }
 
     /// Moby-style env-file parsing: `K=V` lines, `#` comments, optional

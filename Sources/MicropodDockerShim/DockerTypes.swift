@@ -97,6 +97,7 @@ extension DockerCreateRequest {
 
 struct DockerHostConfig: Codable {
     var Binds: [String]?
+    var Mounts: [DockerHostMount]?
     var NetworkMode: String?
     var PortBindings: [String: [DockerPortBinding]]?
     var AutoRemove: Bool?
@@ -112,12 +113,42 @@ struct DockerHostConfig: Codable {
     /// CPU quota in billionths of a CPU (Docker NanoCpus). Missing/zero =
     /// no limit (Apple default applies).
     var NanoCpus: Int64?
+    /// Legacy CFS CPU quota/period (microseconds). Translated to `cpus` when
+    /// `NanoCpus` is unset; rejected if negative.
+    var CpuQuota: Int64?
+    var CpuPeriod: Int64?
+    var CpuShares: Int64?
+    var CpusetCpus: String?
     /// tmpfs mounts path → options (Docker map form), forwarded as
     /// `<path>:<options>` when options are non-empty.
     var Tmpfs: [String: String]?
     var Dns: [String]?
     var DnsSearch: [String]?
     var Ulimits: [DockerUlimit]?
+    // Parsed explicitly so unsupported isolation/device knobs fail closed (400)
+    // instead of being silently ignored (#201).
+    var SecurityOpt: [String]?
+    var Devices: [DockerDeviceMapping]?
+    var Sysctls: [String: String]?
+    var PidMode: String?
+    var IpcMode: String?
+    var UTSMode: String?
+    var CgroupnsMode: String?
+    var OomKillDisable: Bool?
+    var PidsLimit: Int64?
+}
+
+struct DockerDeviceMapping: Codable {
+    var PathOnHost: String?
+    var PathInContainer: String?
+    var CgroupPermissions: String?
+}
+
+struct DockerHostMount: Codable {
+    var `Type`: String?
+    var Source: String?
+    var Target: String?
+    var ReadOnly: Bool?
 }
 
 /// One Docker ulimit entry (HostConfig.Ulimits[]): mapped to Apple's

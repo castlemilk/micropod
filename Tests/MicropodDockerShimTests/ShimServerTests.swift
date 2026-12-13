@@ -342,7 +342,46 @@ final class ShimServerTests: XCTestCase {
         }
         let stats = await shim.buildCache.stats()
         XCTAssertEqual(stats.entries, 1, "identical contexts must share one cache entry")
-        XCTAssertEqual(try client.request("GET", "/images/bctx:test1/json").status, 200)
+
+        // Verify POST /build emits the immutable image digest in aux.ID (#199).
+        let buildResp = try client.request(
+            "POST", "/build?t=bctx:test1", body: tar,
+            headers: [("Content-Type", "application/x-tar")])
+        let inspectResp = try client.request("GET", "/images/bctx:test1/json")
+        XCTAssertEqual(inspectResp.status, 200)
+        let inspected = try JSONSerialization.jsonObject(with: inspectResp.body) as! [String: Any]
+        let expectedImageID = try XCTUnwrap(inspected["Id"] as? String)
+        XCTAssertTrue(expectedImageID.hasPrefix("sha256:"), "expected sha256 image ID, got \(expectedImageID)")
+        XCTAssertFalse(expectedImageID.hasPrefix("sha256:sha256:"), "must not double-prefix sha256: \(expectedImageID)")
+        let auxLines = String(decoding: buildResp.body, as: UTF8.self)
+            .split(separator: "\n")
+            .compactMap { line -> [String: Any]? in
+                guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                    let aux = obj["aux"] as? [String: Any]
+                else { return nil }
+                return aux
+            }
+        XCTAssertEqual(auxLines.last?["ID"] as? String, expectedImageID)
+
+        // Verify GET /system/df populates BuildCache entries (#200).
+        let dfResp = try client.request("GET", "/system/df")
+        XCTAssertEqual(dfResp.status, 200)
+        let dfJSON = try JSONSerialization.jsonObject(with: dfResp.body) as! [String: Any]
+        let buildCacheItems = try XCTUnwrap(dfJSON["BuildCache"] as? [[String: Any]])
+        XCTAssertEqual(buildCacheItems.count, 1)
+        XCTAssertEqual(buildCacheItems[0]["Type"] as? String, "source.local")
+        XCTAssertGreaterThan(buildCacheItems[0]["Size"] as? Int ?? 0, 0)
+
+        // Verify POST /build/prune rejects bad params and reclaims real bytes (#200).
+        XCTAssertEqual(try client.request("POST", "/build/prune?keep-storage=notanumber").status, 400)
+        let pruneResp = try client.request("POST", "/build/prune?all=1")
+        XCTAssertEqual(pruneResp.status, 200)
+        let pruneJSON = try JSONSerialization.jsonObject(with: pruneResp.body) as! [String: Any]
+        let deleted = try XCTUnwrap(pruneJSON["CachesDeleted"] as? [String])
+        XCTAssertEqual(deleted.count, 1)
+        XCTAssertGreaterThan(pruneJSON["SpaceReclaimed"] as? Int ?? 0, 0)
+        let statsAfter = await shim.buildCache.stats()
+        XCTAssertEqual(statsAfter.entries, 0)
     }
 
     func testBuildRejectsTraversalTarAndHostDockerfileAndCachesGzip() async throws {

@@ -437,8 +437,9 @@ enum DockerMapper {
         let variantConfig = ((preferred?["config"] as? [String: Any])?["config"] as? [String: Any]) ?? [:]
         let size = preferred?["size"] as? Int64 ?? 0
 
+        let normalizedID = id.hasPrefix("sha256:") ? id : "sha256:\(id)"
         var inspect: [String: Any] = [
-            "Id": "sha256:\(id)",
+            "Id": normalizedID,
             "RepoTags": [name],
             "RepoDigests": manifestDigest.isEmpty ? [] : ["\(baseRepository(of: name))@\(manifestDigest)"],
             "Created": createdAt,

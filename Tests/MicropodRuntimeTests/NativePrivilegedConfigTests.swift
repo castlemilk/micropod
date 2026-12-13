@@ -1,3 +1,5 @@
+import ContainerizationOCI
+import Foundation
 import MicropodCore
 import XCTest
 
@@ -65,5 +67,41 @@ final class NativePrivilegedConfigTests: XCTestCase {
         } else {
             XCTFail("expected rlimit object for memlock")
         }
+    }
+
+    func testClearEntrypointAndBareEnvUnsetMatchDockerSemantics() throws {
+        let rawConfig = """
+            {
+              "Env": ["KEEP=1", "DROP_ME=from-image", "OVERRIDE=old"],
+              "Entrypoint": ["/bin/image-ep", "--flag"],
+              "Cmd": ["default-arg"],
+              "WorkingDir": "/app"
+            }
+            """
+        let imageConfig = try JSONDecoder().decode(ImageConfig.self, from: Data(rawConfig.utf8))
+
+        // Entrypoint: [""] clears image ENTRYPOINT and bare env name unsets inherited image key.
+        let request = ContainerRunRequest(
+            image: "alpine:3.20",
+            env: ["DROP_ME", "OVERRIDE=new", "ADDED=yes"],
+            clearEntrypoint: true,
+            arguments: ["/bin/echo", "hello"])
+        let process = try NativeConfigBuilder.initProcess(request: request, imageConfig: imageConfig)
+        guard case .object(let fields) = process else {
+            return XCTFail("expected process object")
+        }
+        XCTAssertEqual(fields["executable"], JSONValue.string("/bin/echo"))
+        XCTAssertEqual(fields["arguments"], JSONValue.array([.string("hello")]))
+        guard case .array(let envValues)? = fields["environment"] else {
+            return XCTFail("expected environment array")
+        }
+        let envStrings = envValues.compactMap { value -> String? in
+            if case .string(let s) = value { return s }
+            return nil
+        }
+        XCTAssertTrue(envStrings.contains("KEEP=1"))
+        XCTAssertTrue(envStrings.contains("OVERRIDE=new"))
+        XCTAssertTrue(envStrings.contains("ADDED=yes"))
+        XCTAssertFalse(envStrings.contains { $0.hasPrefix("DROP_ME=") })
     }
 }

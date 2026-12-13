@@ -838,13 +838,23 @@ final class Router: @unchecked Sendable {
                         cont.yield(data + Data("\n".utf8))
                     }
                 }
-                // Final aux with image ID if we can resolve it (best-effort)
-                let aux: String? = {
-                    if let tag = tags.first, !tag.isEmpty { return tag }
-                    return nil
-                }()
-                if let aux {
-                    let tail = BuildAuxLine(aux: ["ID": aux])
+                // Final aux with immutable image digest resolved via inspect
+                // (#199), falling back to tag only when inspect returns none.
+                var auxID: String?
+                if let tag = tags.first, !tag.isEmpty {
+                    if let raw = try? await self.images.inspect(tag),
+                        let mapped = DockerMapper.dockerImageInspect(fromRaw: raw, reference: tag),
+                        let parsed = try? JSONSerialization.jsonObject(with: mapped) as? [String: Any],
+                        let resolvedID = parsed["Id"] as? String,
+                        !resolvedID.isEmpty
+                    {
+                        auxID = resolvedID
+                    } else {
+                        auxID = tag
+                    }
+                }
+                if let auxID {
+                    let tail = BuildAuxLine(aux: ["ID": auxID])
                     if let data = try? JSONEncoder().encode(tail) {
                         cont.yield(data + Data("\n".utf8))
                     }
@@ -964,12 +974,28 @@ final class Router: @unchecked Sendable {
     }
 
     private func buildPrune(_ request: ShimRequest) async throws -> ShimResponse {
-        _ = request
-        struct Prune: Encodable {
-            var ImagesDeleted: [String] = []
-            var SpaceReclaimed: Int = 0
+        let allRaw = request.q("all").lowercased()
+        let all = allRaw == "1" || allRaw == "true"
+        let keepStorage: UInt64?
+        let keepRaw = request.q("keep-storage").trimmingCharacters(in: .whitespacesAndNewlines)
+        if keepRaw.isEmpty {
+            keepStorage = nil
+        } else {
+            guard let parsed = UInt64(keepRaw) else {
+                throw ShimError.badRequest("invalid keep-storage value: \(keepRaw)")
+            }
+            keepStorage = parsed
         }
-        return Self.encode(Prune())
+        let filters = try PruneFilters(json: request.query["filters"], accepted: ["until"])
+        let result = await buildCache.prune(all: all, keepStorage: keepStorage, until: filters.until)
+        struct BuildPruneResponse: Encodable {
+            var CachesDeleted: [String]
+            var SpaceReclaimed: UInt64
+        }
+        return Self.encode(
+            BuildPruneResponse(
+                CachesDeleted: result.cachesDeleted,
+                SpaceReclaimed: result.spaceReclaimed))
     }
 
     private func imageInspect(_ reference: String) async throws -> ShimResponse {
@@ -1213,6 +1239,20 @@ final class Router: @unchecked Sendable {
             summary.SizeRw = 0
             dfContainers.append(summary)
         }
+        let iso = ISO8601DateFormatter()
+        let cacheEntries = await buildCache.listEntries().map { entry in
+            DockerBuildCacheItem(
+                ID: entry.id,
+                Parent: "",
+                Type: "source.local",
+                Description: "content-addressed build context",
+                InUse: entry.inUse,
+                Shared: entry.shared,
+                Size: Int64(min(entry.sizeBytes, UInt64(Int64.max))),
+                CreatedAt: iso.string(from: entry.createdAt),
+                LastUsedAt: iso.string(from: entry.lastUsedAt),
+                UsageCount: entry.inUse ? 1 : 0)
+        }
         let df = DockerSystemDF(
             LayersSize: 0,
             Images: report.images.map { usage in
@@ -1228,8 +1268,21 @@ final class Router: @unchecked Sendable {
                     RefCount: Int64(usage.usedByContainerIDs.count))
                 return resource
             },
-            BuildCache: [])
+            BuildCache: cacheEntries)
         return Self.encode(df)
+    }
+
+    struct DockerBuildCacheItem: Encodable {
+        var ID: String
+        var Parent: String
+        var `Type`: String
+        var Description: String
+        var InUse: Bool
+        var Shared: Bool
+        var Size: Int64
+        var CreatedAt: String
+        var LastUsedAt: String
+        var UsageCount: Int
     }
 
     struct DockerSystemDF: Encodable {
@@ -1237,7 +1290,7 @@ final class Router: @unchecked Sendable {
         var Images: [DockerImageSummary]
         var Containers: [DockerContainerSummary]
         var Volumes: [DockerVolume]
-        var BuildCache: [String]
+        var BuildCache: [DockerBuildCacheItem]
     }
 
     /// POST /system/prune — stopped containers + dangling (or, with all=1,
@@ -1588,12 +1641,67 @@ final class Router: @unchecked Sendable {
 
         let attachNetworks = body.attachedNetworks
 
+        // Fail closed on unsupported HostConfig isolation/device knobs instead
+        // of silently dropping them (#201).
+        if let hc = body.HostConfig {
+            if let devices = hc.Devices, !devices.isEmpty {
+                throw ShimError.badRequest("HostConfig.Devices is not supported by the Apple container shim")
+            }
+            if let sec = hc.SecurityOpt?.filter({ !$0.isEmpty }), !sec.isEmpty {
+                throw ShimError.badRequest("HostConfig.SecurityOpt is not supported: \(sec.joined(separator: ", "))")
+            }
+            if let sysctls = hc.Sysctls, !sysctls.isEmpty {
+                throw ShimError.badRequest(
+                    "HostConfig.Sysctls is not supported: \(sysctls.keys.sorted().joined(separator: ", "))")
+            }
+            if let pid = hc.PidMode, !pid.isEmpty, pid != "private" {
+                throw ShimError.badRequest("HostConfig.PidMode '\(pid)' is not supported")
+            }
+            if let ipc = hc.IpcMode, !ipc.isEmpty, ipc != "private", ipc != "shareable" {
+                throw ShimError.badRequest("HostConfig.IpcMode '\(ipc)' is not supported")
+            }
+            if let uts = hc.UTSMode, !uts.isEmpty, uts != "private" {
+                throw ShimError.badRequest("HostConfig.UTSMode '\(uts)' is not supported")
+            }
+            if let cgroupns = hc.CgroupnsMode, !cgroupns.isEmpty, cgroupns != "private" {
+                throw ShimError.badRequest("HostConfig.CgroupnsMode '\(cgroupns)' is not supported")
+            }
+            if hc.OomKillDisable == true {
+                throw ShimError.badRequest("HostConfig.OomKillDisable is not supported")
+            }
+            if let pids = hc.PidsLimit, pids > 0 {
+                throw ShimError.badRequest("HostConfig.PidsLimit is not supported")
+            }
+            if let cpuset = hc.CpusetCpus, !cpuset.isEmpty {
+                throw ShimError.badRequest("HostConfig.CpusetCpus is not supported")
+            }
+        }
+
         // Managed /etc/hosts (name DNS for custom networks, which serve no
         // container-name records): bind each attached network's hosts file
         // read-only unless the client already binds /etc/hosts itself.
         // Files are ensured beforehand (containerCreate) and refreshed by
         // the events loop as membership changes.
         var binds = body.HostConfig?.Binds ?? []
+        var mountTmpfs: [String] = []
+        for mount in body.HostConfig?.Mounts ?? [] {
+            let kind = (mount.Type ?? "").lowercased()
+            let target = mount.Target ?? ""
+            guard !target.isEmpty else {
+                throw ShimError.badRequest("HostConfig.Mounts entry missing Target")
+            }
+            switch kind {
+            case "bind", "volume":
+                guard let source = mount.Source, !source.isEmpty else {
+                    throw ShimError.badRequest("HostConfig.Mounts '\(kind)' entry missing Source")
+                }
+                binds.append(mount.ReadOnly == true ? "\(source):\(target):ro" : "\(source):\(target)")
+            case "tmpfs":
+                mountTmpfs.append(target)
+            default:
+                throw ShimError.badRequest("HostConfig.Mounts type '\(mount.Type ?? "")' is not supported")
+            }
+        }
         let bindsEtcHosts = binds.contains { bind in
             bind.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
                 .dropFirst().first == "/etc/hosts"
@@ -1612,12 +1720,20 @@ final class Router: @unchecked Sendable {
             memory = nil
         }
 
-        // CPU quota: Docker NanoCpus (billionths) → float CPU count.
-        // Negative values are rejected explicitly instead of dropped.
+        // CPU quota: Docker NanoCpus (billionths) → float CPU count, falling
+        // back to legacy CpuQuota/CpuPeriod. Negative values fail closed.
         let cpus: Double? = try {
-            guard let nano = body.HostConfig?.NanoCpus, nano != 0 else { return nil }
-            guard nano > 0 else { throw ShimError.badRequest("invalid NanoCpus: \(nano)") }
-            return Double(nano) / 1_000_000_000
+            if let nano = body.HostConfig?.NanoCpus, nano != 0 {
+                guard nano > 0 else { throw ShimError.badRequest("invalid NanoCpus: \(nano)") }
+                return Double(nano) / 1_000_000_000
+            }
+            if let quota = body.HostConfig?.CpuQuota, quota != 0 {
+                guard quota > 0 else { throw ShimError.badRequest("invalid CpuQuota: \(quota)") }
+                let period = body.HostConfig?.CpuPeriod ?? 100_000
+                guard period > 0 else { throw ShimError.badRequest("invalid CpuPeriod: \(period)") }
+                return Double(quota) / Double(period)
+            }
+            return nil
         }()
 
         // Shared memory: Docker bytes → Apple size string. Previously
@@ -1629,11 +1745,13 @@ final class Router: @unchecked Sendable {
 
         // tmpfs: preserve non-empty mount options in `<path>:<opts>` form
         // (parsed by NativeConfigBuilder.parseMounts) and sort by destination.
-        let tmpfs: [String] = (body.HostConfig?.Tmpfs ?? [:]).compactMap { path, options in
+        var tmpfs: [String] = (body.HostConfig?.Tmpfs ?? [:]).compactMap { path, options in
             guard !path.isEmpty else { return nil }
             let trimmed = options.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? path : "\(path):\(trimmed)"
-        }.sorted()
+        }
+        tmpfs.append(contentsOf: mountTmpfs)
+        tmpfs.sort()
 
         let dns = (body.HostConfig?.Dns ?? []).filter { !$0.isEmpty }
         let dnsSearch = (body.HostConfig?.DnsSearch ?? []).filter { !$0.isEmpty }
@@ -1662,7 +1780,8 @@ final class Router: @unchecked Sendable {
         // target executable 'sh -c ...'" — Apple never splits or shells it,
         // verified 2026-09-09): split head from tail instead.
         let entryParts = body.Entrypoint ?? []
-        let hasEntrypoint = !entryParts.isEmpty && !(entryParts.count == 1 && entryParts[0].isEmpty)
+        let clearEntrypoint = entryParts.count == 1 && entryParts[0].isEmpty
+        let hasEntrypoint = !entryParts.isEmpty && !clearEntrypoint
         let entrypoint: String? = hasEntrypoint ? entryParts[0] : nil
         var arguments = hasEntrypoint ? Array(entryParts.dropFirst()) : []
         arguments += body.Cmd ?? []
@@ -1697,6 +1816,7 @@ final class Router: @unchecked Sendable {
             platform: (platform?.isEmpty == false) ? platform : nil,
             workdir: (body.WorkingDir?.isEmpty == false) ? body.WorkingDir : nil,
             entrypoint: entrypoint,
+            clearEntrypoint: clearEntrypoint,
             arguments: arguments,
             // HostConfig.Privileged (dind, testcontainers' DockerComposeContainer
             // and friends): all capabilities + writable /proc/sys and cgroups

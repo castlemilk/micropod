@@ -133,4 +133,66 @@ final class CreateKnobsTests: XCTestCase {
         XCTAssertEqual(runArgs[runArgs.firstIndex(of: "--masked-path")! + 1], "NONE")
         XCTAssertFalse(try Self.request().privileged, "absent Privileged stays unprivileged")
     }
+
+    func testEntrypointEmptyStringMarksClearEntrypointAndEmitsEmptyFlag() throws {
+        let cleared = try Self.request(entrypoint: [""], cmd: ["echo", "direct"])
+        XCTAssertNil(cleared.entrypoint)
+        XCTAssertTrue(cleared.clearEntrypoint)
+        XCTAssertEqual(cleared.arguments, ["echo", "direct"])
+        let args = ContainerCommandFactory.run(cleared).arguments
+        let idx = try XCTUnwrap(args.firstIndex(of: "--entrypoint"))
+        XCTAssertEqual(args[idx + 1], "")
+
+        let omitted = try Self.request(cmd: ["echo", "hi"])
+        XCTAssertFalse(omitted.clearEntrypoint)
+    }
+
+    func testHostConfigUnsupportedKnobsFailClosedAndMountsCpuQuotaTranslate() throws {
+        func makeReq(_ configure: (inout DockerHostConfig) -> Void) throws -> ContainerRunRequest {
+            var body = DockerCreateRequest(Image: "alpine:3.22")
+            var hc = DockerHostConfig()
+            configure(&hc)
+            body.HostConfig = hc
+            return try Router.buildRunRequest(from: body, name: nil)
+        }
+
+        // Unsupported isolation/device fields fail closed instead of being dropped (#201).
+        XCTAssertThrowsError(try makeReq { $0.Devices = [DockerDeviceMapping(PathOnHost: "/dev/fuse")] })
+        XCTAssertThrowsError(try makeReq { $0.SecurityOpt = ["seccomp=unconfined"] })
+        XCTAssertThrowsError(try makeReq { $0.Sysctls = ["net.ipv4.ip_forward": "1"] })
+        XCTAssertThrowsError(try makeReq { $0.PidMode = "host" })
+        XCTAssertThrowsError(try makeReq { $0.IpcMode = "host" })
+        XCTAssertThrowsError(try makeReq { $0.UTSMode = "host" })
+        XCTAssertThrowsError(try makeReq { $0.CgroupnsMode = "host" })
+        XCTAssertThrowsError(try makeReq { $0.OomKillDisable = true })
+        XCTAssertThrowsError(try makeReq { $0.PidsLimit = 128 })
+        XCTAssertThrowsError(try makeReq { $0.CpusetCpus = "0-1" })
+        XCTAssertThrowsError(try makeReq { $0.Mounts = [DockerHostMount(Type: "npipe", Source: "x", Target: "/x")] })
+
+        // Benign Docker defaults pass through cleanly.
+        let benign = try makeReq {
+            $0.PidMode = "private"
+            $0.IpcMode = "shareable"
+            $0.UTSMode = "private"
+            $0.CgroupnsMode = "private"
+            $0.OomKillDisable = false
+            $0.PidsLimit = 0
+        }
+        XCTAssertEqual(benign.image, "alpine:3.22")
+
+        // Structured Mounts and legacy CpuQuota/CpuPeriod translate accurately.
+        let translated = try makeReq {
+            $0.CpuQuota = 150_000
+            $0.CpuPeriod = 100_000
+            $0.Mounts = [
+                DockerHostMount(Type: "bind", Source: "/work/src", Target: "/src", ReadOnly: true),
+                DockerHostMount(Type: "volume", Source: "data-vol", Target: "/data", ReadOnly: false),
+                DockerHostMount(Type: "tmpfs", Target: "/run/tmp"),
+            ]
+        }
+        XCTAssertEqual(translated.cpus, 1.5)
+        XCTAssertTrue(translated.volumes.contains("/work/src:/src:ro"))
+        XCTAssertTrue(translated.volumes.contains("data-vol:/data"))
+        XCTAssertTrue(translated.tmpfs.contains("/run/tmp"))
+    }
 }
