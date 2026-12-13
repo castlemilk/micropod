@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { mcpCatalogueTools } from "./mcp-catalogue.mjs";
+import { mcpCatalogueTools } from "../web/src/lib/mcp-catalogue.mjs";
 
 const manifest = JSON.parse(
-  readFileSync(new URL("../../../landing/api/mcp-tools.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../landing/api/mcp-tools.json", import.meta.url), "utf8"),
 );
 
 test("reads all tools from the exact committed inventory", () => {
