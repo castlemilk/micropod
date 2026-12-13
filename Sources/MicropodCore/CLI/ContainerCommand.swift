@@ -248,7 +248,11 @@ public enum ContainerCommandFactory {
         for network in request.networks { args += ["--network", network] }
         if let platform = request.platform { args += ["--platform", platform] }
         if let workdir = request.workdir { args += ["--workdir", workdir] }
-        if let entrypoint = request.entrypoint { args += ["--entrypoint", entrypoint] }
+        if let entrypoint = request.entrypoint {
+            args += ["--entrypoint", entrypoint]
+        } else if request.clearEntrypoint {
+            args += ["--entrypoint", ""]
+        }
         args.append(request.image)
         args += request.arguments
         return .init(arguments: args)
@@ -515,6 +519,9 @@ public struct ContainerRunRequest: Sendable, Equatable {
     public var platform: String?
     public var workdir: String?
     public var entrypoint: String?
+    /// Explicit Docker `Entrypoint: [""]` clears the image's ENTRYPOINT so
+    /// `arguments` (`Cmd`) runs directly instead of inheriting the image entrypoint.
+    public var clearEntrypoint: Bool
     public var arguments: [String]
     /// Refuse instead of pulling when the image is not present locally
     /// (`RunContainerRequest.no_pull`). The `container` CLI pulls implicitly
@@ -575,6 +582,7 @@ public struct ContainerRunRequest: Sendable, Equatable {
         platform: String? = nil,
         workdir: String? = nil,
         entrypoint: String? = nil,
+        clearEntrypoint: Bool = false,
         arguments: [String] = [],
         noPull: Bool = false,
         privileged: Bool = false,
@@ -611,6 +619,7 @@ public struct ContainerRunRequest: Sendable, Equatable {
         self.platform = platform
         self.workdir = workdir
         self.entrypoint = entrypoint
+        self.clearEntrypoint = clearEntrypoint
         self.arguments = arguments
         self.noPull = noPull
         self.runtime = runtime

@@ -1,4 +1,5 @@
 import Compression
+import Darwin
 import Foundation
 import MicropodSharedFS
 
@@ -508,6 +509,22 @@ struct DefaultBuildContextCacheDriver: BuildContextCacheDriver {
     }
 }
 
+/// Per-entry metadata surfaced to `GET /system/df` (`BuildCache`).
+struct BuildContextCacheEntryInfo: Sendable {
+    let id: String
+    let sizeBytes: UInt64
+    let createdAt: Date
+    let lastUsedAt: Date
+    let inUse: Bool
+    let shared: Bool
+}
+
+/// Honest result of `POST /build/prune` against `BuildContextCache`.
+struct BuildContextPruneResult: Sendable {
+    let cachesDeleted: [String]
+    let spaceReclaimed: UInt64
+}
+
 /// Generation-consistent producer snapshot of `BuildContextCache` state.
 struct BuildContextCacheSnapshot: Sendable {
     let generation: UInt64
@@ -540,10 +557,15 @@ actor BuildContextCache {
     }
 
     let root: URL
+    private let leasesDir: URL
     private let maxBytes: UInt64
     private let disabled: Bool
     private let driver: any BuildContextCacheDriver
     private var inUse: [String: Int] = [:]
+    /// Open shared `flock(LOCK_SH)` file descriptors per checked-out treeHash so
+    /// sibling processes and concurrent evictors/pruners observe active leases
+    /// across process boundaries and kernel-release automatically on crash (#212).
+    private var leaseFDs: [String: Int32] = [:]
     private var entrySizes: [String: UInt64] = [:]
     private var generation: UInt64 = 0
     private var reclaimedLogicalBytes: UInt64 = 0
@@ -557,19 +579,29 @@ actor BuildContextCache {
         driver: any BuildContextCacheDriver = DefaultBuildContextCacheDriver()
     ) {
         self.root = root
+        self.leasesDir = root.appendingPathComponent(".leases", isDirectory: true)
         self.maxBytes = maxBytes
         self.disabled = disabled
         self.driver = driver
         try? driver.createDirectory(at: root)
+        try? driver.createDirectory(at: leasesDir)
+        Self.cleanupOrphanedStagingDirs(root: root)
         self.entrySizes = Self.scanEntrySizes(root: root)
+    }
+
+    deinit {
+        for fd in leaseFDs.values {
+            _ = Darwin.close(fd)
+        }
     }
 
     var isDisabled: Bool { disabled }
 
     /// Clone the cached entry to `dest` (which must not contain live data —
-    /// an empty dir is removed first) and pin it. Returns false on any miss
-    /// or clone failure; the caller then takes the stage-from-scratch path.
-    /// Every `true` return must be paired with `release(_:)`.
+    /// an empty dir is removed first) and pin it (in-process + advisory flock
+    /// lease). Returns false on any miss or clone failure; the caller then
+    /// takes the stage-from-scratch path. Every `true` return must be paired
+    /// with `release(_:)`.
     func checkout(treeHash: String, dest: URL) -> Bool {
         guard !disabled, isHexDigest(treeHash) else { return false }
         let entry = root.appendingPathComponent(treeHash, isDirectory: true)
@@ -578,11 +610,36 @@ actor BuildContextCache {
         guard FileManager.default.fileExists(atPath: context.path, isDirectory: &isDir),
             isDir.boolValue
         else { return false }
+        // Acquire a shared cross-process flock lease BEFORE cloning so a
+        // sibling process cannot evict/prune this entry mid-clone.
+        let acquiredNewFD: Int32?
+        if leaseFDs[treeHash] == nil {
+            guard let fd = Self.acquireSharedLease(leasesDir: leasesDir, treeHash: treeHash) else {
+                return false
+            }
+            acquiredNewFD = fd
+        } else {
+            acquiredNewFD = nil
+        }
+        // Re-verify context still exists after taking the lease (guards race
+        // with a concurrent pruner that finished just before LOCK_SH succeeded).
+        guard FileManager.default.fileExists(atPath: context.path, isDirectory: &isDir),
+            isDir.boolValue
+        else {
+            if let fd = acquiredNewFD { _ = Darwin.close(fd) }
+            return false
+        }
         if FileManager.default.fileExists(atPath: dest.path) {
             try? driver.removeItem(at: dest)
         }
         try? driver.createDirectory(at: dest.deletingLastPathComponent())
-        guard driver.cloneDirectory(from: context, to: dest) else { return false }
+        guard driver.cloneDirectory(from: context, to: dest) else {
+            if let fd = acquiredNewFD { _ = Darwin.close(fd) }
+            return false
+        }
+        if let fd = acquiredNewFD {
+            leaseFDs[treeHash] = fd
+        }
         inUse[treeHash, default: 0] += 1
         driver.touch(entry: entry)
         return true
@@ -592,6 +649,9 @@ actor BuildContextCache {
         guard let count = inUse[treeHash] else { return }
         if count <= 1 {
             inUse.removeValue(forKey: treeHash)
+            if let fd = leaseFDs.removeValue(forKey: treeHash) {
+                _ = Darwin.close(fd)
+            }
         } else {
             inUse[treeHash] = count - 1
         }
@@ -717,6 +777,83 @@ actor BuildContextCache {
             entryLogicalBytes: entrySizes)
     }
 
+    /// List retained cache entries with size, timestamps, and live lease status
+    /// for `GET /system/df` (`BuildCache`).
+    func listEntries() -> [BuildContextCacheEntryInfo] {
+        guard !disabled else { return [] }
+        let contents =
+            (try? FileManager.default.contentsOfDirectory(
+                at: root,
+                includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
+                options: .skipsHiddenFiles)) ?? []
+        var result: [BuildContextCacheEntryInfo] = []
+        for url in contents {
+            let hash = url.lastPathComponent
+            guard !hash.hasPrefix("."), isHexDigest(hash) else { continue }
+            let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            let mtime = values?.contentModificationDate ?? Date()
+            let ctime = values?.creationDate ?? mtime
+            let bytes = entrySizes[hash] ?? BuildCacheStore.capBasisBytes(entry: url)
+            let leased = (inUse[hash] ?? 0) > 0 || Self.isExternallyLeased(leasesDir: leasesDir, treeHash: hash)
+            result.append(
+                BuildContextCacheEntryInfo(
+                    id: hash, sizeBytes: bytes, createdAt: ctime, lastUsedAt: mtime,
+                    inUse: leased, shared: false))
+        }
+        return result.sorted { $0.lastUsedAt > $1.lastUsedAt }
+    }
+
+    /// Reclaim unpinned build-context cache entries (honoring `keepStorage`,
+    /// `until`, and cross-process advisory `flock` leases).
+    func prune(all: Bool = true, keepStorage: UInt64? = nil, until: Date? = nil) -> BuildContextPruneResult {
+        _ = all
+        guard !disabled else { return BuildContextPruneResult(cachesDeleted: [], spaceReclaimed: 0) }
+        // Refresh in-memory map against disk so entries written by sibling processes are visible.
+        entrySizes = Self.scanEntrySizes(root: root)
+        let targetBytes = keepStorage ?? 0
+        let contents =
+            (try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.contentModificationDateKey],
+                options: .skipsHiddenFiles)) ?? []
+        let entries =
+            contents
+            .compactMap { url -> (URL, Date)? in
+                let name = url.lastPathComponent
+                guard !name.hasPrefix("."), isHexDigest(name) else { return nil }
+                let date =
+                    (try? url.resourceValues(forKeys: [.contentModificationDateKey]))
+                    .flatMap { $0.contentModificationDate } ?? .distantPast
+                return (url, date)
+            }
+            .sorted { $0.1 < $1.1 }
+
+        var deleted: [String] = []
+        var reclaimed: UInt64 = 0
+        for (url, mtime) in entries {
+            if keepStorage != nil, indexedBytes <= targetBytes { break }
+            if let until, mtime >= until { continue }
+            let hash = url.lastPathComponent
+            if (inUse[hash] ?? 0) > 0 { continue }
+            guard let lockFD = Self.tryAcquireExclusiveLease(leasesDir: leasesDir, treeHash: hash) else {
+                continue
+            }
+            defer { _ = Darwin.close(lockFD) }
+            let bytes = entrySizes[hash] ?? BuildCacheStore.capBasisBytes(entry: url)
+            do {
+                try driver.removeItem(at: url)
+                try? FileManager.default.removeItem(at: Self.leasePath(leasesDir: leasesDir, treeHash: hash))
+                entrySizes.removeValue(forKey: hash)
+                reclaimed &+= bytes
+                reclaimedLogicalBytes &+= bytes
+                generation &+= 1
+                deleted.append(hash)
+            } catch {
+                fputs("[shim] build context prune failed for \(hash.prefix(12)): \(error)\n", stderr)
+            }
+        }
+        return BuildContextPruneResult(cachesDeleted: deleted, spaceReclaimed: reclaimed)
+    }
+
     // MARK: - Private
 
     private func evictIfNeeded() {
@@ -740,9 +877,14 @@ actor BuildContextCache {
             if indexedBytes <= maxBytes { break }
             let hash = url.lastPathComponent
             if (inUse[hash] ?? 0) > 0 { continue }
+            guard let lockFD = Self.tryAcquireExclusiveLease(leasesDir: leasesDir, treeHash: hash) else {
+                continue
+            }
+            defer { _ = Darwin.close(lockFD) }
             let bytes = entrySizes[hash] ?? BuildCacheStore.capBasisBytes(entry: url)
             do {
                 try driver.removeItem(at: url)
+                try? FileManager.default.removeItem(at: Self.leasePath(leasesDir: leasesDir, treeHash: hash))
                 entrySizes.removeValue(forKey: hash)
                 reclaimedLogicalBytes &+= bytes
                 generation &+= 1
@@ -759,6 +901,58 @@ actor BuildContextCache {
             fputs(
                 "[shim] build context cache over cap (\(indexedBytes) > \(maxBytes)): remaining entries pinned or could not be removed\n",
                 stderr)
+        }
+    }
+
+    private static func leasePath(leasesDir: URL, treeHash: String) -> URL {
+        leasesDir.appendingPathComponent("\(treeHash).lock")
+    }
+
+    private static func acquireSharedLease(leasesDir: URL, treeHash: String) -> Int32? {
+        try? FileManager.default.createDirectory(at: leasesDir, withIntermediateDirectories: true)
+        let path = leasePath(leasesDir: leasesDir, treeHash: treeHash).path
+        let fd = Darwin.open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        if flock(fd, LOCK_SH | LOCK_NB) == 0 {
+            return fd
+        }
+        _ = Darwin.close(fd)
+        return nil
+    }
+
+    private static func tryAcquireExclusiveLease(leasesDir: URL, treeHash: String) -> Int32? {
+        try? FileManager.default.createDirectory(at: leasesDir, withIntermediateDirectories: true)
+        let path = leasePath(leasesDir: leasesDir, treeHash: treeHash).path
+        let fd = Darwin.open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+            return fd
+        }
+        _ = Darwin.close(fd)
+        return nil
+    }
+
+    private static func isExternallyLeased(leasesDir: URL, treeHash: String) -> Bool {
+        let path = leasePath(leasesDir: leasesDir, treeHash: treeHash).path
+        guard FileManager.default.fileExists(atPath: path) else { return false }
+        let fd = Darwin.open(path, O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        defer { _ = Darwin.close(fd) }
+        return flock(fd, LOCK_EX | LOCK_NB) != 0
+    }
+
+    /// Remove `.staging-*` and `.replacing-*` directories abandoned by a prior
+    /// process crash (startup recovery for #212).
+    private static func cleanupOrphanedStagingDirs(root: URL) {
+        guard
+            let contents = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: [])
+        else { return }
+        for url in contents {
+            let name = url.lastPathComponent
+            if name.hasPrefix(".staging-") || name.hasPrefix(".replacing-") {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
     }
 

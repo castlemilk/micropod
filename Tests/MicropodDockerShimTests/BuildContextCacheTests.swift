@@ -693,4 +693,68 @@ final class BuildContextCacheTests: XCTestCase {
         XCTAssertTrue(args.contains("--pull"), "args were \(args)")
         XCTAssertEqual(args.last, "/tmp/ctx", "context stays the final argv")
     }
+
+    // MARK: - Cross-process advisory flock leases, crash cleanup, and prune (#200, #212)
+
+    func testCrossProcessFlockLeasesProtectCheckoutFromSiblingEvictionAndPrune() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "bctx-lease-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cacheRoot = dir.appendingPathComponent("cache", isDirectory: true)
+        // Plant orphaned staging/replacing dirs to verify startup crash cleanup (#212).
+        try FileManager.default.createDirectory(
+            at: cacheRoot.appendingPathComponent(".staging-orphan-1", isDirectory: true),
+            withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: cacheRoot.appendingPathComponent(".replacing-orphan-2", isDirectory: true),
+            withIntermediateDirectories: true)
+
+        let payloadA = String(repeating: "a", count: 500)
+        let payloadB = String(repeating: "b", count: 500)
+        let tarA = TarBuilder.archive(TarBuilder.file(name: "a.txt", content: Data(payloadA.utf8)))
+        let tarB = TarBuilder.archive(TarBuilder.file(name: "b.txt", content: Data(payloadB.utf8)))
+        let manifestA = try BuildContextHasher.treeManifest(tarData: tarA)
+        let manifestB = try BuildContextHasher.treeManifest(tarData: tarB)
+        let ctxA = try contextFixture(dir.appendingPathComponent("ctx-a"), files: ["a.txt": payloadA])
+        let ctxB = try contextFixture(dir.appendingPathComponent("ctx-b"), files: ["b.txt": payloadB])
+
+        let instanceA = BuildContextCache(root: cacheRoot, maxBytes: 10_000)
+        // Startup must clean orphaned staging/replacing directories.
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: cacheRoot.appendingPathComponent(".staging-orphan-1").path))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: cacheRoot.appendingPathComponent(".replacing-orphan-2").path))
+
+        await instanceA.store(treeHash: manifestA.treeHash, contextDir: ctxA, tarBytes: 512, files: manifestA.files)
+        await instanceA.store(treeHash: manifestB.treeHash, contextDir: ctxB, tarBytes: 512, files: manifestB.files)
+
+        // Instance A checks out entry A (acquiring advisory LOCK_SH lease on disk).
+        let checkoutDest = dir.appendingPathComponent("co-a")
+        let hit = await instanceA.checkout(treeHash: manifestA.treeHash, dest: checkoutDest)
+        XCTAssertTrue(hit)
+
+        // Sibling instance B (separate actor with zero in-memory pins) sees A as leased
+        // and must NOT prune A, while pruning unleased B accurately.
+        let instanceB = BuildContextCache(root: cacheRoot, maxBytes: 10_000)
+        let entriesBefore = await instanceB.listEntries()
+        let entryAInfo = try XCTUnwrap(entriesBefore.first { $0.id == manifestA.treeHash })
+        let entryBInfo = try XCTUnwrap(entriesBefore.first { $0.id == manifestB.treeHash })
+        XCTAssertTrue(entryAInfo.inUse, "sibling process must observe flock lease on entry A")
+        XCTAssertFalse(entryBInfo.inUse)
+
+        let pruneWhileLeased = await instanceB.prune(all: true)
+        XCTAssertEqual(pruneWhileLeased.cachesDeleted, [manifestB.treeHash])
+        XCTAssertEqual(pruneWhileLeased.spaceReclaimed, 500)
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: cacheRoot.appendingPathComponent(manifestA.treeHash).path))
+
+        // Once instance A releases its lease, instance B can prune entry A cleanly.
+        await instanceA.release(manifestA.treeHash)
+        let pruneAfterRelease = await instanceB.prune(all: true)
+        XCTAssertEqual(pruneAfterRelease.cachesDeleted, [manifestA.treeHash])
+        XCTAssertEqual(pruneAfterRelease.spaceReclaimed, 500)
+    }
 }
