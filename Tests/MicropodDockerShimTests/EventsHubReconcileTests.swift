@@ -428,4 +428,33 @@ final class EventsHubReconcileTests: XCTestCase {
         XCTAssertEqual(dieEvent?.Actor.Attributes["exitCode"], "3")
         await hub.unsubscribe(subscription)
     }
+
+    func testHandleExitWithoutEvidenceRecordsUnknownInsteadOfFabricatingZero() async throws {
+        let id = "no-exit-evidence"
+        let serving = ScriptedContainers([[]])
+        let hub = EventsHub(containers: serving)
+        let state = ShimState()
+        let (subscription, stream) = await hub.subscribe(filters: [:], state: state)
+        await hub.reconcile([container(id, state: "running")], observedAt: Date(), state: state)
+        await hub.reconcile([container(id, state: "stopped")], observedAt: Date(), state: state)
+
+        let recordedCode = await state.exitCode(for: id)
+        let recordedOutcome = await state.exitRecord(for: id)
+        XCTAssertNil(recordedCode, "missing exit evidence must never fabricate exit code 0")
+        XCTAssertEqual(recordedOutcome?.kind, .unknown)
+
+        var iterator = stream.makeAsyncIterator()
+        var dieEvent: DockerEvent?
+        for _ in 0..<3 {
+            if let data = await iterator.next(),
+                let decoded = try? JSONDecoder().decode(DockerEvent.self, from: data),
+                decoded.Action == "die"
+            {
+                dieEvent = decoded
+                break
+            }
+        }
+        XCTAssertEqual(dieEvent?.Actor.Attributes["exitCode"], "unknown")
+        await hub.unsubscribe(subscription)
+    }
 }

@@ -231,7 +231,7 @@ actor EventsHub {
     /// Docker-style restart-policy supervision (the Apple runtime has none).
     /// Honors always / unless-stopped / on-failure with exponential backoff
     /// that resets after 10s of stable running, and MaximumRetryCount.
-    private func superviseRestart(id: String, exitCode: Int, state: ShimState) async {
+    private func superviseRestart(id: String, exitCode: Int?, state: ShimState) async {
         guard let create = await state.createRequest(for: id),
             let policy = create.HostConfig?.RestartPolicy,
             let name = policy.Name?.lowercased(),
@@ -245,6 +245,8 @@ actor EventsHub {
         case "unless-stopped":
             if intentional { return }
         case "on-failure":
+            // Only an authoritative exit code 0 suppresses on-failure restart;
+            // an unknown exit is never fabricated into success.
             guard exitCode != 0 else { return }
             if let maxRetries = policy.MaximumRetryCount,
                 await state.restartAttemptCount(id) >= maxRetries
@@ -496,10 +498,18 @@ actor EventsHub {
         // Every settled start so far is accounted for by this exit.
         handledStarts[id] = await state.settledStartCount(id: id)
         let code = await resolveExitCode(for: entry, state: state)
-        await state.noteExit(id: id, code: code)
-        await emit(
-            "container", "die", observation, id: id,
-            extraAttributes: ["exitCode": "\(code)"])
+        if let code {
+            await state.noteExit(id: id, code: code)
+            await emit(
+                "container", "die", observation, id: id,
+                extraAttributes: ["exitCode": "\(code)"])
+        } else {
+            // Never fabricate exit code 0 when no backend surface reported one.
+            await state.noteExitOutcome(id: id, code: nil, kind: .unknown, signal: nil)
+            await emit(
+                "container", "die", observation, id: id,
+                extraAttributes: ["exitCode": "unknown"])
+        }
         await superviseRestart(id: id, exitCode: code, state: state)
         if let create = await state.createRequest(for: id),
             create.HostConfig?.AutoRemove == true,
@@ -525,7 +535,7 @@ actor EventsHub {
 
     private func resolveExitCode(
         for entry: Micropod_V1_Container, state: ShimState
-    ) async -> Int {
+    ) async -> Int? {
         if let parsed = Int(entry.exitCode) { return parsed }
         if let exitCodes {
             var snapshot = await exitCodes.snapshot(for: entry.id)
@@ -540,7 +550,7 @@ actor EventsHub {
                 return Int(code)
             }
         }
-        return await state.exitCode(for: entry.id) ?? 0
+        return await state.exitCode(for: entry.id)
     }
 
     private func emit(

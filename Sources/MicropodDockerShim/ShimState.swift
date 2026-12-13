@@ -6,17 +6,65 @@ import MicropodSharedFS
 /// render inspect/list faithfully and to honor AutoRemove), exec records,
 /// and exit codes captured at die time for `wait` conditions.
 actor ShimState {
-    struct ExecRecord {
+    struct ExecRecord: Codable, Sendable, Equatable {
         var id: String
         var containerID: String
         var cmd: [String]
+        var user: String?
+        var workingDir: String?
+        var env: [String]
+        var attachStdin: Bool
+        var attachStdout: Bool
+        var attachStderr: Bool
+        var tty: Bool
+        var privileged: Bool
+        var detachKeys: String
         var running: Bool
         var exitCode: Int?
+
+        init(
+            id: String, containerID: String, cmd: [String],
+            user: String? = nil, workingDir: String? = nil, env: [String] = [],
+            attachStdin: Bool = false, attachStdout: Bool = true, attachStderr: Bool = true,
+            tty: Bool = false, privileged: Bool = false, detachKeys: String = "",
+            running: Bool, exitCode: Int?
+        ) {
+            self.id = id
+            self.containerID = containerID
+            self.cmd = cmd
+            self.user = user
+            self.workingDir = workingDir
+            self.env = env
+            self.attachStdin = attachStdin
+            self.attachStdout = attachStdout
+            self.attachStderr = attachStderr
+            self.tty = tty
+            self.privileged = privileged
+            self.detachKeys = detachKeys
+            self.running = running
+            self.exitCode = exitCode
+        }
+    }
+
+    enum ExitOutcomeKind: String, Codable, Sendable {
+        case exited
+        case signaled
+        case oomKilled
+        case unknown
+    }
+
+    struct ExitRecord: Codable, Sendable, Equatable {
+        var code: Int?
+        var kind: ExitOutcomeKind
+        var signal: Int?
+        var recordedAt: Date
     }
 
     private(set) var creates: [String: DockerCreateRequest] = [:]
     private(set) var execs: [String: ExecRecord] = [:]
+    private var execOrder: [String] = []
     private(set) var lastExitCodes: [String: Int] = [:]
+    private(set) var exitRecords: [String: ExitRecord] = [:]
     private var nameToID: [String: String] = [:]
     /// Reverse mirror of `nameToID` so snapshot/forget stay O(N) instead of
     /// scanning all names per container (long-lived shims track hundreds).
@@ -148,8 +196,18 @@ actor ShimState {
         snapshot()
     }
 
+    private static let execHistoryLimit = 512
+
     func registerExec(_ record: ExecRecord) {
+        if execs[record.id] == nil {
+            execOrder.append(record.id)
+            if execOrder.count > Self.execHistoryLimit {
+                let evicted = execOrder.removeFirst()
+                execs.removeValue(forKey: evicted)
+            }
+        }
         execs[record.id] = record
+        snapshot()
     }
 
     func finishExec(id: String, exitCode: Int) {
@@ -157,6 +215,7 @@ actor ShimState {
         record.running = false
         record.exitCode = exitCode
         execs[id] = record
+        snapshot()
     }
 
     func exec(_ id: String) -> ExecRecord? {
@@ -307,23 +366,51 @@ actor ShimState {
     private var exitCodeOrder: [String] = []
 
     func noteExit(id: String, code: Int) {
-        if lastExitCodes[id] == nil {
+        let isSignal = code > 128 && code <= 192
+        noteExitOutcome(
+            id: id, code: code,
+            kind: isSignal ? .signaled : .exited,
+            signal: isSignal ? code - 128 : nil)
+    }
+
+    /// Persists an authoritative terminal exit outcome. When `code` is nil
+    /// (`.unknown`), records the unknown outcome without fabricating a zero
+    /// exit code into `lastExitCodes`.
+    func noteExitOutcome(
+        id: String, code: Int?, kind: ExitOutcomeKind, signal: Int? = nil,
+        recordedAt: Date = Date()
+    ) {
+        if exitRecords[id] == nil {
             exitCodeOrder.append(id)
             if exitCodeOrder.count > Self.exitCodeHistoryLimit {
                 let evicted = exitCodeOrder.removeFirst()
                 lastExitCodes.removeValue(forKey: evicted)
+                exitRecords.removeValue(forKey: evicted)
             }
         }
-        lastExitCodes[id] = code
+        if let code {
+            lastExitCodes[id] = code
+        } else {
+            lastExitCodes.removeValue(forKey: id)
+        }
+        exitRecords[id] = ExitRecord(code: code, kind: kind, signal: signal, recordedAt: recordedAt)
+        snapshot()
     }
 
     func exitCode(for id: String) -> Int? {
         lastExitCodes[id]
     }
 
+    func exitRecord(for id: String) -> ExitRecord? {
+        exitRecords[id]
+    }
+
     func clearExitCode(for id: String) {
-        if lastExitCodes.removeValue(forKey: id) != nil {
+        let removedCode = lastExitCodes.removeValue(forKey: id) != nil
+        let removedRecord = exitRecords.removeValue(forKey: id) != nil
+        if removedCode || removedRecord {
             exitCodeOrder.removeAll { $0 == id }
+            snapshot()
         }
     }
 
@@ -599,9 +686,14 @@ actor ShimState {
     // MARK: - Restart persistence
 
     private struct PersistedState: Codable {
-        var version = 1
+        var version = 2
         var creates: [String: StoredCreate] = [:]
         var sharedViews: [String: [ViewID]] = [:]
+        var lastExitCodes: [String: Int]?
+        var exitRecords: [String: ExitRecord]?
+        var exitCodeOrder: [String]?
+        var execs: [String: ExecRecord]?
+        var execOrder: [String]?
     }
 
     private struct StoredCreate: Codable {
@@ -617,6 +709,11 @@ actor ShimState {
         names: [String: String] = [:],
         autoRemove: Set<String> = [],
         sharedViews: [String: [ViewID]] = [:],
+        lastExitCodes: [String: Int] = [:],
+        exitRecords: [String: ExitRecord] = [:],
+        exitCodeOrder: [String] = [],
+        execs: [String: ExecRecord] = [:],
+        execOrder: [String] = [],
         persistenceURL: URL? = nil
     ) {
         self.creates = creates
@@ -631,6 +728,11 @@ actor ShimState {
         self.idToName = mirror
         self.autoRemoveIDs = autoRemove
         self.sharedViews = sharedViews
+        self.lastExitCodes = lastExitCodes
+        self.exitRecords = exitRecords
+        self.exitCodeOrder = exitCodeOrder.isEmpty ? Array(exitRecords.keys) : exitCodeOrder
+        self.execs = execs
+        self.execOrder = execOrder.isEmpty ? Array(execs.keys) : execOrder
         self.persistenceURL = persistenceURL
         // Health specs ride on the remembered create bodies (persisted), so
         // supervision re-derives for every construction path, including
@@ -649,8 +751,8 @@ actor ShimState {
     }
 
     /// Enables crash/restart-safe memory: every mutation is snapshotted to
-    /// `url` so a relaunched shim still knows ports, env, labels, names and
-    /// AutoRemove flags of containers it created.
+    /// `url` so a relaunched shim still knows ports, env, labels, names,
+    /// AutoRemove flags, exit outcomes and exec records.
     func enablePersistence(at url: URL) {
         persistenceURL = url
         snapshot()
@@ -672,9 +774,32 @@ actor ShimState {
                 seededAutoRemove.insert(id)
             }
         }
+        // Reconcile persisted execs on shim restart: any exec that was marked
+        // running when the prior shim exited cannot still be attached to a
+        // live child, so clear running without fabricating exit code 0.
+        var reconciledExecs: [String: ExecRecord] = [:]
+        for (id, var record) in persisted.execs ?? [:] {
+            if record.running {
+                record.running = false
+            }
+            reconciledExecs[id] = record
+        }
+        let seededCodes = persisted.lastExitCodes ?? [:]
+        var seededRecords = persisted.exitRecords ?? [:]
+        for (id, code) in seededCodes where seededRecords[id] == nil {
+            let isSignal = code > 128 && code <= 192
+            seededRecords[id] = ExitRecord(
+                code: code, kind: isSignal ? .signaled : .exited,
+                signal: isSignal ? code - 128 : nil, recordedAt: .distantPast)
+        }
         return ShimState(
             creates: seededCreates, names: seededNames, autoRemove: seededAutoRemove,
             sharedViews: persisted.sharedViews,
+            lastExitCodes: seededCodes,
+            exitRecords: seededRecords,
+            exitCodeOrder: persisted.exitCodeOrder ?? [],
+            execs: reconciledExecs,
+            execOrder: persisted.execOrder ?? [],
             persistenceURL: url)
     }
 
@@ -684,7 +809,14 @@ actor ShimState {
         for id in stale {
             creates.removeValue(forKey: id)
             lastExitCodes.removeValue(forKey: id)
+            exitRecords.removeValue(forKey: id)
         }
+        exitCodeOrder.removeAll { stale.contains($0) }
+        let staleExecs = Set(execs.values.filter { !ids.contains($0.containerID) }.map(\.id))
+        for execID in staleExecs {
+            execs.removeValue(forKey: execID)
+        }
+        execOrder.removeAll { staleExecs.contains($0) }
         nameToID = nameToID.filter { ids.contains($0.value) }
         for id in stale {
             idToName.removeValue(forKey: id)
@@ -720,6 +852,11 @@ actor ShimState {
             persisted.creates[id] = StoredCreate(name: idToName[id], request: request)
         }
         persisted.sharedViews = sharedViews
+        persisted.lastExitCodes = lastExitCodes
+        persisted.exitRecords = exitRecords
+        persisted.exitCodeOrder = exitCodeOrder
+        persisted.execs = execs
+        persisted.execOrder = execOrder
         guard let data = try? JSONEncoder().encode(persisted) else { return }
         try? data.write(to: persistenceURL, options: .atomic)
     }

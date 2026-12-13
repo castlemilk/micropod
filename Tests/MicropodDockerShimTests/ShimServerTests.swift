@@ -834,4 +834,50 @@ final class ShimServerTests: XCTestCase {
         XCTAssertTrue(volumes.contains { $0["Name"] as? String == "shim-vol" })
         XCTAssertEqual(try client.request("DELETE", "/volumes/shim-vol").status, 204)
     }
+
+    func testExecCreateInspectAndKillSignalValidation() throws {
+        let id = try createContainer("exec-kill-parity")
+        let client = shim.raw()
+        XCTAssertEqual(try client.request("POST", "/containers/\(id)/start").status, 204)
+
+        // Standard Docker string User + options survive into /exec/{id}/json.
+        let execCreateResp = try client.request(
+            "POST", "/containers/\(id)/exec",
+            body: ShimTestSupport.jsonBody([
+                "Cmd": ["id"],
+                "User": "1000:1000",
+                "WorkingDir": "/app",
+                "Env": ["FOO=bar"],
+                "AttachStdin": true,
+                "Tty": true,
+                "Privileged": true,
+            ]),
+            headers: [("Content-Type", "application/json")])
+        XCTAssertEqual(execCreateResp.status, 201)
+        let created = try JSONSerialization.jsonObject(with: execCreateResp.body) as! [String: Any]
+        let execID = try XCTUnwrap(created["Id"] as? String)
+
+        let inspectResp = try client.request("GET", "/exec/\(execID)/json")
+        XCTAssertEqual(inspectResp.status, 200)
+        let inspected = try JSONSerialization.jsonObject(with: inspectResp.body) as! [String: Any]
+        XCTAssertEqual(inspected["OpenStdin"] as? Bool, true)
+        let processConfig = inspected["ProcessConfig"] as? [String: Any]
+        XCTAssertEqual(processConfig?["user"] as? String, "1000:1000")
+        XCTAssertEqual(processConfig?["tty"] as? Bool, true)
+        XCTAssertEqual(processConfig?["privileged"] as? Bool, true)
+
+        // Malformed User field fails visibly with HTTP 400.
+        let badExecResp = try client.request(
+            "POST", "/containers/\(id)/exec",
+            body: ShimTestSupport.jsonBody(["Cmd": ["id"], "User": 12345]),
+            headers: [("Content-Type", "application/json")])
+        XCTAssertEqual(badExecResp.status, 400)
+
+        // Invalid kill signal fails visibly with HTTP 400; valid signal succeeds.
+        XCTAssertEqual(
+            try client.request("POST", "/containers/\(id)/kill?signal=BOGUS").status, 400)
+        XCTAssertEqual(
+            try client.request("POST", "/containers/\(id)/kill?signal=SIGTERM").status, 204)
+        XCTAssertEqual(try client.request("DELETE", "/containers/\(id)?force=true").status, 204)
+    }
 }

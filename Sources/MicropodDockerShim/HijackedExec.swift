@@ -17,23 +17,39 @@ struct DockerExecCreate: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        AttachStdin = try? c.decodeIfPresent(Bool.self, forKey: .AttachStdin)
-        AttachStdout = try? c.decodeIfPresent(Bool.self, forKey: .AttachStdout)
-        AttachStderr = try? c.decodeIfPresent(Bool.self, forKey: .AttachStderr)
-        DetachKeys = try? c.decodeIfPresent(String.self, forKey: .DetachKeys)
-        Tty = try? c.decodeIfPresent(Bool.self, forKey: .Tty)
-        Env = try? c.decodeIfPresent([String].self, forKey: .Env)
-        Cmd = try? c.decodeIfPresent([String].self, forKey: .Cmd)
-        Privileged = try? c.decodeIfPresent(Bool.self, forKey: .Privileged)
-        if let userObject = try? c.nestedContainer(keyedBy: UserKeys.self, forKey: .User) {
-            let username = try? userObject.decodeIfPresent(String.self, forKey: .username)
-            if let mode = (try? userObject.decodeIfPresent(String.self, forKey: .mode)) ?? nil {
-                User = "\(mode):\(username ?? "")"
+        AttachStdin = try c.decodeIfPresent(Bool.self, forKey: .AttachStdin)
+        AttachStdout = try c.decodeIfPresent(Bool.self, forKey: .AttachStdout)
+        AttachStderr = try c.decodeIfPresent(Bool.self, forKey: .AttachStderr)
+        DetachKeys = try c.decodeIfPresent(String.self, forKey: .DetachKeys)
+        Tty = try c.decodeIfPresent(Bool.self, forKey: .Tty)
+        Env = try c.decodeIfPresent([String].self, forKey: .Env)
+        Cmd = try c.decodeIfPresent([String].self, forKey: .Cmd)
+        Privileged = try c.decodeIfPresent(Bool.self, forKey: .Privileged)
+        if c.contains(.User) {
+            if try c.decodeNil(forKey: .User) {
+                User = nil
+            } else if let userString = try? c.decode(String.self, forKey: .User) {
+                guard !userString.contains("\0") else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .User, in: c, debugDescription: "User must not contain NUL byte")
+                }
+                User = userString
+            } else if let userObject = try? c.nestedContainer(keyedBy: UserKeys.self, forKey: .User) {
+                let username = try userObject.decodeIfPresent(String.self, forKey: .username)
+                if let mode = try userObject.decodeIfPresent(String.self, forKey: .mode) {
+                    User = "\(mode):\(username ?? "")"
+                } else {
+                    User = username
+                }
             } else {
-                User = username
+                throw DecodingError.typeMismatch(
+                    String.self,
+                    DecodingError.Context(
+                        codingPath: c.codingPath + [CodingKeys.User],
+                        debugDescription: "User must be a Docker string (e.g. '1000:1000' or 'nobody')"))
             }
         }
-        WorkingDir = try? c.decodeIfPresent(String.self, forKey: .WorkingDir)
+        WorkingDir = try c.decodeIfPresent(String.self, forKey: .WorkingDir)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -121,6 +137,7 @@ final class ExecSession: @unchecked Sendable {
         self.state = state
         process.executableURL = URL(fileURLWithPath: cliPath)
         var arguments = ["exec"]
+        if attachStdin { arguments.append("--interactive") }
         if tty { arguments.append("--tty") }
         if let user = request.User, !user.isEmpty { arguments += ["--user", user] }
         if let workdir = request.WorkingDir, !workdir.isEmpty { arguments += ["--workdir", workdir] }

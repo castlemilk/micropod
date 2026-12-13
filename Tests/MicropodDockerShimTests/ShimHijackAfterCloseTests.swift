@@ -211,7 +211,7 @@ final class ShimHijackAfterCloseTests: XCTestCase {
         var parked: ShimConnection?
         let parkedBy = Date().addingTimeInterval(30)
         while parked == nil, Date() < parkedBy {
-            parked = AttachRegistry.shared.claim(containerID: containerID)
+            parked = AttachRegistry.shared.claim(containerID: containerID)?.connection
             if parked == nil { try await Task.sleep(for: .milliseconds(20)) }
         }
         let attach = try XCTUnwrap(parked, "the attach was never parked")
