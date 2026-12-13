@@ -9,6 +9,7 @@
   <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
   <link rel="icon" type="image/png" href="../../icon.png" />
   <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/blog/hvf-everyday-docker-and-wave2-engine/" />
   <meta property="og:title" content="Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths: Micropod" />
   <meta property="og:description" content="Live M5 Max measurements across Micropod v0.23.0 to v0.23.3: everyday alpine:3.20 Docker lifecycle, ext4 journal group commit, off-lock record saves, parallel /system/df upperdir walks, iptables-restore batching, and 7 lock-free sync.Map hot paths." />
   <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/thumb-vs-docker.jpg" />
@@ -973,7 +974,7 @@
       </div>
       <h1>Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths</h1>
       <p class="standfirst">Our September 2026 Docker comparison measured Micropod's old per-container Apple-VM shim (529 ms start, 6.5 to 9 s for 10x concurrent lifecycles). After shipping our native Rust HVF engine and two telemetry-driven guest-runner optimization waves in v0.23.2 and v0.23.3, everyday Docker operations now beat Docker Desktop across every phase — create in 2.0 ms, start in 28 to 54 ms, exec in 4.6 ms, logs in 0.58 ms, rm in 2.3 ms, and 10x concurrent lifecycles in 635.5 ms — while cutting /system/df 13.4x and volume df 217x.</p>
-      <div class="post-hero"><img src="../assets/thumb-vs-docker.jpg" alt="Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths" /></div>
+      <div class="post-hero"><img src="../assets/thumb-vs-docker.jpg" alt="Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217x faster volume df, and lock-free sync.Map hot paths" width="1200" height="685" decoding="async" /></div>
       <div class="article-body">
 <h2>Why we re-measured everyday Docker operations</h2>
 <p>In September 2026 we published <a href="/micropod/blog/micropod-vs-docker-measured/">Micropod vs Docker Desktop, measured on the same Mac</a>. At the time, Micropod sat as a Docker API shim in front of Apple&#x27;s per-container micro-VM CLI: API reads were fast, but every container <code>start</code> booted a fresh micro-VM (<code>529 ms</code>), every <code>exec</code> or <code>rm</code> spawned a CLI subprocess (<code>73 ms</code> / <code>70 ms</code>), and <code>10x</code> concurrent lifecycles took <code>6.5 to 9.0 s</code>.</p>

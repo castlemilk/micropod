@@ -226,10 +226,16 @@ actor MCPServer {
 
         switch request.method {
         case "initialize":
+            let requestedVersion: String
+            if case .string(let v)? = request.params?["protocolVersion"], v == "2024-11-05" {
+                requestedVersion = "2024-11-05"
+            } else {
+                requestedVersion = "2025-03-26"
+            }
             return respond(
                 id: id,
                 result: .object([
-                    "protocolVersion": .string("2024-11-05"),
+                    "protocolVersion": .string(requestedVersion),
                     "capabilities": .object([
                         "tools": .object([:])
                     ]),

@@ -26,6 +26,10 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://castlemilk.github.io/micropod/docs/index.md</loc>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://castlemilk.github.io/micropod/docs/getting-started.md</loc>
     <priority>0.8</priority>
   </url>
@@ -45,6 +49,18 @@
     <loc>https://castlemilk.github.io/micropod/api/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://castlemilk.github.io/micropod/api/openapi.html</loc>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://castlemilk.github.io/micropod/api/openapi.json</loc>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://castlemilk.github.io/micropod/api/mcp-tools.json</loc>
+    <priority>0.7</priority>
   </url>
   <url>
     <loc>https://castlemilk.github.io/micropod/blog/</loc>

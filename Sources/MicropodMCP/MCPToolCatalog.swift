@@ -52,24 +52,37 @@ enum MCPToolCatalog {
                 .choice(
                     "action", ["install", "repair", "start", "stop", "restart", "operation", "cancel", "recover"],
                     "What to do.", required: true, noun: "runtime action")
-            ]),
+            ],
+            annotations: .destructive()),
         MCPTool(
             name: "status",
             description:
                 "The Apple runtime's state (running or stopped) and its CLI and apiserver versions. For the shared "
-                + "HVF machine use machine_status; for the whole rig, rig_health."),
+                + "HVF machine use machine_status; for the whole rig, rig_health.",
+            annotations: .readOnly()),
         MCPTool(
             name: "runtime_status",
             description:
-                "Apple container dependency state, detected CLI version and setup/recovery action. Read-only; native readiness is unconfirmed without the native API probe."
-        ),
+                "Apple container dependency state, detected CLI version and setup/recovery action. Read-only; native readiness is unconfirmed without the native API probe.",
+            annotations: .readOnly()),
         MCPTool(
-            name: "list_containers", description: "List all containers (id, state, image, IP) as tab-separated lines."),
-        MCPTool(name: "start", description: "Start a container.", parameters: [containerID]),
-        MCPTool(name: "stop", description: "Stop a container.", parameters: [containerID]),
-        MCPTool(name: "restart", description: "Restart a container (stop then start).", parameters: [containerID]),
-        MCPTool(name: "kill", description: "Kill a container.", parameters: [containerID]),
-        MCPTool(name: "delete", description: "Force-delete a container.", parameters: [containerID]),
+            name: "list_containers", description: "List all containers (id, state, image, IP) as tab-separated lines.",
+            annotations: .readOnly()),
+        MCPTool(
+            name: "start", description: "Start a container.", parameters: [containerID],
+            annotations: .mutating(idempotent: true)),
+        MCPTool(
+            name: "stop", description: "Stop a container.", parameters: [containerID],
+            annotations: .destructive(idempotent: true)),
+        MCPTool(
+            name: "restart", description: "Restart a container (stop then start).", parameters: [containerID],
+            annotations: .destructive()),
+        MCPTool(
+            name: "kill", description: "Kill a container.", parameters: [containerID],
+            annotations: .destructive(idempotent: true)),
+        MCPTool(
+            name: "delete", description: "Force-delete a container.", parameters: [containerID],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "run",
             description: "Run a container (detached).",
@@ -86,17 +99,19 @@ enum MCPToolCatalog {
                     "apple | docker | sandbox | ci | hvf; ci is this account's persistent Linux CI worker "
                         + "(`micropod ci start`), hvf is the shared Linux machine, started on first run once "
                         + "set up with `micropod setup`."),
-            ]),
+            ],
+            annotations: .mutating(openWorld: true)),
         MCPTool(
             name: "runtimes",
             description:
                 "Execution engines micropod can drive (apple VMs, docker, sandbox micro-VMs, the CI worker, "
-                + "the shared hvf machine): availability, enabled, default, capabilities. Needs the Micropod API daemon."
-        ),
+                + "the shared hvf machine): availability, enabled, default, capabilities. Needs the Micropod API daemon.",
+            annotations: .readOnly()),
         MCPTool(
             name: "runtime_set_default",
             description: "Set the default engine for new containers.",
-            parameters: [.string("name", "apple | docker | sandbox | ci | hvf.", required: true)]),
+            parameters: [.string("name", "apple | docker | sandbox | ci | hvf.", required: true)],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "runtime_update",
             description: "Enable/disable an engine or change its endpoint.",
@@ -104,21 +119,28 @@ enum MCPToolCatalog {
                 .string("name", "Engine name.", required: true),
                 .boolean("enabled", "Enable or disable the engine."),
                 .string("endpoint", "Docker only: unix:///path or tcp://host:port."),
-            ]),
+            ],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "exec",
             description: "Run a command in a running container.",
-            parameters: [containerID, .string("command", "Shell command, run by /bin/sh -c.", required: true)]),
+            parameters: [containerID, .string("command", "Shell command, run by /bin/sh -c.", required: true)],
+            annotations: .destructive(openWorld: true)),
         MCPTool(
             name: "logs",
             description: "The last log lines of a container.",
-            parameters: [containerID, .integer("lines", "How many lines (default 100).", in: 1...10_000)]),
-        MCPTool(name: "stats", description: "Resource usage for all running containers (memory/CPU/net)."),
-        MCPTool(name: "inspect", description: "Pretty-printed container inspect JSON.", parameters: [containerID]),
+            parameters: [containerID, .integer("lines", "How many lines (default 100).", in: 1...10_000)],
+            annotations: .readOnly()),
+        MCPTool(
+            name: "stats", description: "Resource usage for all running containers (memory/CPU/net).",
+            annotations: .readOnly()),
+        MCPTool(
+            name: "inspect", description: "Pretty-printed container inspect JSON.", parameters: [containerID],
+            annotations: .readOnly()),
         MCPTool(
             name: "list_machines",
-            description: "List container machines — persistent VMs (e.g. keep-alive CI): id, state, IP, CPUs, memory."
-        ),
+            description: "List container machines — persistent VMs (e.g. keep-alive CI): id, state, IP, CPUs, memory.",
+            annotations: .readOnly()),
         MCPTool(
             name: "metrics_history",
             description: """
@@ -130,14 +152,16 @@ enum MCPToolCatalog {
                 .choice(
                     "kind", ["system", "container", "machine"], "What id names (default container when id is set)."),
                 .string("range", "e.g. 15m, 1h, 24h, 7d (default 1h)."),
-            ]),
+            ],
+            annotations: .readOnly()),
         MCPTool(
             name: "machine_stats",
             description: """
                 Resource usage for running machines (CPU % of one core, memory, net, block I/O, pids) from \
                 each machine's backing container — never execs in the guest.
                 """,
-            parameters: [.string("id", "Machine name (default all running).")]),
+            parameters: [.string("id", "Machine name (default all running).")],
+            annotations: .readOnly()),
         MCPTool(
             name: "machine_logs",
             description: "Tail a machine's stdio log.",
@@ -145,15 +169,19 @@ enum MCPToolCatalog {
                 .string("id", "Machine name.", required: true),
                 .integer("lines", "How many lines (default 100).", in: 1...100_000),
                 .boolean("boot", "The vminitd/kernel boot log instead."),
-            ]),
+            ],
+            annotations: .readOnly()),
         MCPTool(
             name: "sandbox_run",
             description: """
                 Run a command in a fresh, disposable micro-VM (rootfs discarded on exit) and return its output \
                 and exit code. Offline unless allow_net.
                 """,
-            parameters: [.string("command", "Shell command, run by /bin/sh -c.", required: true)] + sandboxOptions),
-        MCPTool(name: "sandbox_checkpoints", description: "List sandbox checkpoints (saved disks to boot from)."),
+            parameters: [.string("command", "Shell command, run by /bin/sh -c.", required: true)] + sandboxOptions,
+            annotations: .mutating(openWorld: true)),
+        MCPTool(
+            name: "sandbox_checkpoints", description: "List sandbox checkpoints (saved disks to boot from).",
+            annotations: .readOnly()),
         MCPTool(
             name: "sandbox_checkpoint_create",
             description:
@@ -161,24 +189,29 @@ enum MCPToolCatalog {
             parameters: [
                 .string("name", "Checkpoint name.", required: true),
                 .string("command", "Setup command, run by /bin/sh -c.", required: true),
-            ] + sandboxOptions),
+            ] + sandboxOptions,
+            annotations: .mutating(openWorld: true)),
         MCPTool(
             name: "sandbox_checkpoint_delete",
             description: "Delete a sandbox checkpoint.",
-            parameters: [.string("name", "Checkpoint name.", required: true)]),
+            parameters: [.string("name", "Checkpoint name.", required: true)],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "list_images",
             description:
                 "List local images (name, size, id). Images on other enabled engines (docker, the hvf machine) "
-                + "follow, tagged [runtime], when the Micropod API daemon runs."),
+                + "follow, tagged [runtime], when the Micropod API daemon runs.",
+            annotations: .readOnly()),
         MCPTool(
             name: "list_volumes",
             description:
                 "List volumes (name, size, driver). Volumes on other enabled engines follow, tagged [runtime], "
-                + "when the Micropod API daemon runs."),
+                + "when the Micropod API daemon runs.",
+            annotations: .readOnly()),
         MCPTool(
             name: "volume_policy",
-            description: "Show the shared volume-mount policy (clone mode, golden volumes, sync/cache modes)."),
+            description: "Show the shared volume-mount policy (clone mode, golden volumes, sync/cache modes).",
+            annotations: .readOnly()),
         MCPTool(
             name: "volume_policy_set",
             description: "Update the volume-mount policy. Only provided fields change.",
@@ -188,8 +221,11 @@ enum MCPToolCatalog {
                 .boolean("jobsOnly", "Clone only for CI job containers."),
                 .choice("sync", ["full", "fsync", "nosync", "default"], "Volume sync mode."),
                 .choice("cache", ["on", "off", "auto"], "Volume cache mode."),
-            ]),
-        MCPTool(name: "list_networks", description: "List networks (name, mode, subnet)."),
+            ],
+            annotations: .destructive(idempotent: true)),
+        MCPTool(
+            name: "list_networks", description: "List networks (name, mode, subnet).",
+            annotations: .readOnly()),
         MCPTool(
             name: "pull",
             description: "Pull an image.",
@@ -198,26 +234,33 @@ enum MCPToolCatalog {
                 .string(
                     "runtime",
                     "apple | docker | ci | hvf; a non-apple runtime pulls through the Micropod API daemon."),
-            ]),
+            ],
+            annotations: .mutating(idempotent: true, openWorld: true)),
         MCPTool(
             name: "push", description: "Push an image.",
-            parameters: [.string("reference", "Image reference.", required: true)]),
-        MCPTool(name: "df", description: "Disk usage: containers/images/volumes sizes + reclaimable bytes."),
+            parameters: [.string("reference", "Image reference.", required: true)],
+            annotations: .mutating(openWorld: true)),
+        MCPTool(
+            name: "df", description: "Disk usage: containers/images/volumes sizes + reclaimable bytes.",
+            annotations: .readOnly()),
         MCPTool(
             name: "compose_up",
             description: "Parse + run a docker-compose.yml.",
             parameters: [
                 .string("path", "Path to the compose file.", required: true),
                 .list("profiles", "Profiles to enable."),
-            ]),
+            ],
+            annotations: .mutating(idempotent: true, openWorld: true)),
         MCPTool(
             name: "compose_down",
             description: "Tear down a compose stack by its compose name.",
-            parameters: [.string("name", "Compose project name.", required: true)]),
+            parameters: [.string("name", "Compose project name.", required: true)],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "compose_ps",
             description: "List containers belonging to a compose stack.",
-            parameters: [.string("name", "Compose project name.", required: true)]),
+            parameters: [.string("name", "Compose project name.", required: true)],
+            annotations: .readOnly()),
         MCPTool(
             name: "share_mount",
             description: "Expose a host directory as a synchronized file share.",
@@ -226,30 +269,38 @@ enum MCPToolCatalog {
                 .boolean("readonly", "Read-only share."),
                 .boolean("ro", "Alias of readonly."),
                 .boolean("shared", "A live shared view instead of a copy."),
-            ]),
+            ],
+            annotations: .mutating()),
         MCPTool(
             name: "share_unmount", description: "Remove a shared view.",
-            parameters: [.string("id", "Share id.", required: true)]),
-        MCPTool(name: "share_list", description: "List active synchronized file shares."),
+            parameters: [.string("id", "Share id.", required: true)],
+            annotations: .destructive(idempotent: true)),
+        MCPTool(
+            name: "share_list", description: "List active synchronized file shares.",
+            annotations: .readOnly()),
         MCPTool(
             name: "share_sync", description: "Flush a shared view's writes back to its source.",
-            parameters: [.string("id", "Share id.", required: true)]),
-        MCPTool(name: "share_gc", description: "Remove unreferenced chunks from the shared cache."),
+            parameters: [.string("id", "Share id.", required: true)],
+            annotations: .mutating(idempotent: true)),
+        MCPTool(
+            name: "share_gc", description: "Remove unreferenced chunks from the shared cache.",
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "build_cache_stats",
             description: "Content-addressed build contexts: entries, bytes, shared bytes, cap.",
-            parameters: [.string("path", "Cache root (default the standard one).")]),
+            parameters: [.string("path", "Cache root (default the standard one).")],
+            annotations: .readOnly()),
         MCPTool(
             name: "update_check",
             description:
-                "Ask the Micropod app's updater (Sparkle) to check for a newer version now. Needs the app running."
-        ),
+                "Ask the Micropod app's updater (Sparkle) to check for a newer version now. Needs the app running.",
+            annotations: .readOnly(openWorld: true)),
         MCPTool(
             name: "update_status",
             description:
                 "The Micropod app's last-known update state (checking, upToDate, updateAvailable, readyToInstall, "
-                + "installing, error). Needs the app running. The HVF payload's state is update_hvf_status."
-        ),
+                + "installing, error). Needs the app running. The HVF payload's state is update_hvf_status.",
+            annotations: .readOnly()),
         MCPTool(
             name: "update_apply",
             description:
@@ -257,25 +308,33 @@ enum MCPToolCatalog {
                 + "replaces it and the app relaunches. Needs the app running. It neither restarts launchd-owned "
                 + "services nor activates a new HVF payload (update_hvf_apply). A rig whose update policy is "
                 + "disruptive takes releases with `micropod update apply --disruptive` (a Cuttlefish rig: "
-                + "`cuttle micropod upgrade`), which no tool runs."
-        ),
+                + "`cuttle micropod upgrade`), which no tool runs.",
+            annotations: .destructive()),
         MCPTool(
             name: "k8s_status",
-            description: "Kubernetes engine state: enabled, cluster VM state, node Ready, kubeconfig path."
-        ),
+            description: "Kubernetes engine state: enabled, cluster VM state, node Ready, kubeconfig path.",
+            annotations: .readOnly()),
         MCPTool(
             name: "k8s_enable", description: "Enable the lightweight Kubernetes engine (opt-in).",
-            parameters: k8sOptions),
-        MCPTool(name: "k8s_disable", description: "Disable the Kubernetes engine (a running cluster is left up)."),
+            parameters: k8sOptions,
+            annotations: .mutating(idempotent: true)),
+        MCPTool(
+            name: "k8s_disable", description: "Disable the Kubernetes engine (a running cluster is left up).",
+            annotations: .mutating(idempotent: true)),
         MCPTool(
             name: "k8s_up",
             description: """
                 Create or resume the k3s cluster VM and wait for Ready. Streams progress; \
                 writes ~/.micropod/k8s/kubeconfig.
                 """,
-            parameters: k8sOptions),
-        MCPTool(name: "k8s_down", description: "Remove the cluster VM and its state."),
-        MCPTool(name: "k8s_kubeconfig", description: "Return the host kubeconfig contents for the cluster."),
+            parameters: k8sOptions,
+            annotations: .mutating(idempotent: true, openWorld: true)),
+        MCPTool(
+            name: "k8s_down", description: "Remove the cluster VM and its state.",
+            annotations: .destructive(idempotent: true)),
+        MCPTool(
+            name: "k8s_kubeconfig", description: "Return the host kubeconfig contents for the cluster.",
+            annotations: .readOnly()),
         MCPTool(
             name: "k8s_load_image",
             description: """
@@ -285,14 +344,16 @@ enum MCPToolCatalog {
             parameters: [
                 .string("ref", "Registry ref; uses the local image store first, pulls on miss."),
                 .string("path", "Local image-save tarball (no registry at all)."),
-            ]),
+            ],
+            annotations: .mutating(idempotent: true, openWorld: true)),
         MCPTool(
-            name: "k8s_images", description: "List image refs present in the cluster's containerd (k8s.io namespace)."),
+            name: "k8s_images", description: "List image refs present in the cluster's containerd (k8s.io namespace).",
+            annotations: .readOnly()),
         MCPTool(
             name: "cache_status",
             description:
-                "Live HVF guest dependency cache inventory: total/L0/L1 usage, per-unit sizes, lock state, budget & eviction counts."
-        ),
+                "Live HVF guest dependency cache inventory: total/L0/L1 usage, per-unit sizes, lock state, budget & eviction counts.",
+            annotations: .readOnly()),
         MCPTool(
             name: "cache_explain",
             description: """
@@ -302,7 +363,8 @@ enum MCPToolCatalog {
                 """,
             parameters: [
                 MCPParameter.string("id", "Container id or name, or scope/unit for a cache unit.", required: true)
-            ]),
+            ],
+            annotations: .readOnly()),
         MCPTool(
             name: "cache_pressure",
             description: """
@@ -311,11 +373,13 @@ enum MCPToolCatalog {
                 could free now and what is pinned and why (in-use, in-use-recent, recent, dirty, protected); stuck says \
                 nothing reclaimable covers what is needed. Cheap: the disk is read now, the stores as last measured.
                 """,
-            parameters: [.boolean("measure", "Measure every store now (a walk) rather than use the last measurement.")]),
+            parameters: [.boolean("measure", "Measure every store now (a walk) rather than use the last measurement.")],
+            annotations: .readOnly()),
         MCPTool(
             name: "cache_dedupe",
             description: "Sample cross-scope Go build-cache duplication to quantify reclaimable bytes.",
-            parameters: [.integer("buckets", "Buckets to sample (default 16).", in: 1...256)]),
+            parameters: [.integer("buckets", "Buckets to sample (default 16).", in: 1...256)],
+            annotations: .readOnly()),
         MCPTool(
             name: "cache_prune",
             description: """
@@ -332,7 +396,8 @@ enum MCPToolCatalog {
                 .size("max_bytes", "Evict least recently used units until the total is at most this size."),
                 .duration("older_than_secs", "Evict units idle for longer than this (seconds, or e.g. 14d)."),
                 .boolean("partial_go_build", "Evict old Go build-cache files instead of whole units."),
-            ]),
+            ],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "cache_trim",
             description: """
@@ -350,7 +415,8 @@ enum MCPToolCatalog {
                 .string("tool", "Only this tool's caches (e.g. go, gobuild, npm)."),
                 .string("unit", "Only this unit (gobuild, pip.u1000), of scope or of every scope."),
                 .boolean("live", "false keeps in-use units whole (a request can never turn live trim on)."),
-            ]),
+            ],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "cache_reclaim",
             description: """
@@ -358,8 +424,8 @@ enum MCPToolCatalog {
                 disk's with system), so the machine's sparse disk images drop the blocks the guest holds free. Safe: \
                 only blocks the filesystem reports free are discarded, and no cache is evicted. Runs for at most \
                 its budget; a disk it does not finish is resumed by the next reclaim. Only over the owner's API \
-                socket. The janitor does it on its own only when the machine opts in (kernel argument \
-                mp.cache_reclaim=auto). Needs an engine that names the cache-reclaim feature.
+                socket. The janitor runs bounded FITRIM automatically by default (pass kernel argument \
+                mp.cache_reclaim=off to opt out). Needs an engine that names the cache-reclaim feature.
                 """,
             parameters: [
                 .boolean("system", "Also the OS disk (what images, containers and their writes freed there)."),
@@ -367,12 +433,13 @@ enum MCPToolCatalog {
                     "budget_seconds",
                     "How long it may run (seconds, or e.g. 90s); the default and the most is the janitor's pass "
                         + "budget."),
-            ]),
+            ],
+            annotations: .mutating(idempotent: true)),
         MCPTool(
             name: "cache_policy",
             description:
-                "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, imageNames, sharedL0, goProxy, npmRegistry, tools, budget)."
-        ),
+                "Show the active HVF machine dependency cache policy (defaultTrust, dockerSocket, imageNames, sharedL0, goProxy, npmRegistry, tools, budget).",
+            annotations: .readOnly()),
         MCPTool(
             name: "cache_policy_set",
             description:
@@ -448,21 +515,24 @@ enum MCPToolCatalog {
                 .list(
                     "eviction_defaults",
                     "Eviction settings to restore to their defaults, by these argument names (e.g. unit_cap)."),
-            ]),
+            ],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "runtime_mode",
             description:
                 "Show or switch Micropod execution mode: 'container' (fast shared HVF microVM) vs 'sandbox' (isolated 1-microVM-per-workload).",
-            parameters: [.choice("mode", ["container", "sandbox"], "Switch to this mode (omit to show).")]),
+            parameters: [.choice("mode", ["container", "sandbox"], "Switch to this mode (omit to show).")],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "rig_health",
             description:
-                "Combined rootless rig health: active mode, HVF machine status, cache disk & policy, staged payload updates, and local depproxy health."
-        ),
+                "Combined rootless rig health: active mode, HVF machine status, cache disk & policy, staged payload updates, and local depproxy health.",
+            annotations: .readOnly()),
         MCPTool(
             name: "update_hvf_status",
             description:
-                "Show active vs staged versioned HVF VMM/kernel/initrd/tools payload status and rollback history."),
+                "Show active vs staged versioned HVF VMM/kernel/initrd/tools payload status and rollback history.",
+            annotations: .readOnly()),
         MCPTool(
             name: "update_hvf_rollback",
             description:
@@ -472,10 +542,12 @@ enum MCPToolCatalog {
                 + "containers run or idleness cannot be confirmed, unless force is true.",
             parameters: [
                 .boolean("force", "Restart onto known-good even while containers run (interrupts them).")
-            ]),
+            ],
+            annotations: .destructive()),
         MCPTool(
             name: "sandbox_status",
-            description: "Show standalone sandbox VM readiness (cached vminitd/kernel without Apple container CLI)."),
+            description: "Show standalone sandbox VM readiness (cached vminitd/kernel without Apple container CLI).",
+            annotations: .readOnly()),
         MCPTool(
             name: "cache_ls",
             description:
@@ -485,12 +557,14 @@ enum MCPToolCatalog {
                 .string("scope", "Only this cache scope."),
                 .choice("layer", ["L0", "L1"], "Only this layer: L0 (fleet-shareable stores) or L1 (build caches)."),
                 .string("tool", "Only this tool's units: a kind (gomod, npm, ...) or go for gomod and gobuild."),
-            ]),
+            ],
+            annotations: .readOnly()),
         MCPTool(
             name: "machine_status",
             description:
                 "The shared HVF machine as every process sees it: installed assets, supervisor, phase, VMM pid, "
-                + "restarts, last exit and whether its last stop was asked for. Never boots it."),
+                + "restarts, last exit and whether its last stop was asked for. Never boots it.",
+            annotations: .readOnly()),
         MCPTool(
             name: "engine_stats",
             description:
@@ -512,7 +586,8 @@ enum MCPToolCatalog {
                 .choice("state", ["running", "exited", "all"], "Only running or stopped containers (default all)."),
                 .string("family", "Only this family's containers."),
                 .choice("labels", ["default", "all", "none"], "Which labels each container carries."),
-            ]),
+            ],
+            annotations: .readOnly()),
         MCPTool(
             name: "machine_control",
             description:
@@ -522,7 +597,8 @@ enum MCPToolCatalog {
             parameters: [
                 .choice("action", ["start", "stop", "restart"], "What to do.", required: true, noun: "machine action"),
                 .boolean("force", "Stop or restart even while containers run (interrupts them)."),
-            ]),
+            ],
+            annotations: .destructive()),
         MCPTool(
             name: "rig_drain",
             description:
@@ -539,13 +615,14 @@ enum MCPToolCatalog {
                     "timeout_seconds", "drain: wait up to N seconds for running workloads to finish.", in: 0...86_400),
                 .boolean("stop_containers", "drain: stop remaining running containers once timeout_seconds elapses."),
                 .integer("ttl_seconds", "drain: optional auto-expiry in seconds.", in: 0...86_400),
-            ]),
+            ],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "machine_volumes",
             description:
                 "List extra macOS host Virtio-FS shares (with live mounted/pending-restart status and counters) "
-                + "and per-project / per-GitHub-runner volume grants configured on the shared HVF machine."
-        ),
+                + "and per-project / per-GitHub-runner volume grants configured on the shared HVF machine.",
+            annotations: .readOnly()),
         MCPTool(
             name: "machine_volume_share",
             description:
@@ -564,7 +641,8 @@ enum MCPToolCatalog {
                 .boolean(
                     "required", "add: fail VM boot if host_path is missing (default false skips unplugged drives)."),
                 .boolean("force", "remove: also revoke any volume grants referencing this share."),
-            ]),
+            ],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "machine_volume_grant",
             description:
@@ -600,13 +678,15 @@ enum MCPToolCatalog {
                 .list("labels", "KEY=PATTERN container label selectors (all must match)."),
                 .list("names", "Glob patterns matched against the container name."),
                 .list("env", "KEY=VALUE environment variables injected when auto_mount attaches this grant."),
-            ]),
+            ],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "machine_volume_revoke",
             description:
                 "Revoke a per-project / per-GitHub-runner volume grant on the shared HVF machine. Hot-reloads "
                 + "live within ~2 s without restarting the VM.",
-            parameters: [.string("id", "Grant identifier to revoke.", required: true)]),
+            parameters: [.string("id", "Grant identifier to revoke.", required: true)],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "machine_volume_explain",
             description:
@@ -619,14 +699,16 @@ enum MCPToolCatalog {
                 .list("labels", "KEY=VALUE container labels (e.g. cuttle.owner=...)."),
                 .string("name", "Container name."),
                 .choice("trust", ["untrusted", "trusted"], "Trust tier to simulate (default untrusted)."),
-            ]),
+            ],
+            annotations: .readOnly()),
         MCPTool(
             name: "update_hvf_apply",
             description:
                 "Activate the staged HVF payload: restart the machine onto it, probe it, and return to known-good if "
                 + "it fails. A no-op with nothing staged; deferred, as a tool error, while containers run or "
                 + "idleness cannot be confirmed, unless force is true.",
-            parameters: [.boolean("force", "Restart even while containers run (interrupts them).")]),
+            parameters: [.boolean("force", "Restart even while containers run (interrupts them).")],
+            annotations: .destructive()),
         MCPTool(
             name: "sandbox_exec",
             description:
@@ -637,7 +719,8 @@ enum MCPToolCatalog {
                 .string("workdir", "Working directory in the guest."),
                 .list("env", "KEY=VAL environment entries."),
                 .duration("timeout", "Kill the process after this long (seconds, or e.g. 10m); it then exits 124."),
-            ]),
+            ],
+            annotations: .mutating(openWorld: true)),
         MCPTool(
             name: "sandbox_files",
             description:
@@ -648,7 +731,8 @@ enum MCPToolCatalog {
                 .string("path", "Absolute path in the guest.", required: true),
                 .string("content", "write: the text to write."),
                 .boolean("append", "write: append instead of replacing."),
-            ]),
+            ],
+            annotations: .destructive()),
         MCPTool(
             name: "sandbox_checkpoint",
             description:
@@ -659,22 +743,26 @@ enum MCPToolCatalog {
                     "action", ["create", "list", "delete"], "What to do.", required: true, noun: "checkpoint action"),
                 .string("name", "Checkpoint name (create, delete)."),
                 .string("command", "create: setup command, run by /bin/sh -c."),
-            ] + sandboxOptions),
+            ] + sandboxOptions,
+            annotations: .destructive(openWorld: true)),
         MCPTool(
             name: "telemetry_health",
             description:
                 "Health verdict (healthy, degraded or unhealthy) with its warnings, engine, workloads and cache "
                 + "totals, from the Linux CI worker when one is set up, else the shared HVF machine. A tool error "
-                + "when neither answers."),
+                + "when neither answers.",
+            annotations: .readOnly()),
         MCPTool(
             name: "telemetry_issues",
             description:
                 "Recent request issues (slow or failed guest API calls) and warnings, from the CI worker when one "
-                + "is set up, else the shared HVF machine."),
+                + "is set up, else the shared HVF machine.",
+            annotations: .readOnly()),
         MCPTool(
             name: "telemetry_traces",
             description:
                 "Traces as OTLP/JSON (resourceSpans from the VMM and the guest), from the CI worker when one is set "
-                + "up, else the shared HVF machine."),
+                + "up, else the shared HVF machine.",
+            annotations: .readOnly()),
     ]
 }

@@ -21,7 +21,8 @@ final class MCPArgumentsTests: XCTestCase {
             .number("cpus", ""),
             .string("name", ""),
             .string("id", "", required: true),
-        ])
+        ],
+        annotations: .readOnly())
 
     private func read(_ raw: [String: JSONValue]) throws -> MCPArguments {
         var arguments = raw
@@ -126,7 +127,7 @@ final class MCPArgumentsTests: XCTestCase {
         XCTAssertThrowsError(try MCPArguments(["id": .string("")], for: tool)) { error in
             XCTAssertEqual(error.localizedDescription, "probe requires id")
         }
-        let bare = MCPTool(name: "bare", description: "")
+        let bare = MCPTool(name: "bare", description: "", annotations: .readOnly())
         XCTAssertThrowsError(try MCPArguments(["x": .bool(true)], for: bare)) { error in
             XCTAssertEqual(error.localizedDescription, "bare: unknown argument 'x' — it takes no arguments")
         }
@@ -194,5 +195,77 @@ final class MCPArgumentsTests: XCTestCase {
         XCTAssertEqual(
             property("cache_reclaim", "budget_seconds")["type"], .array([.string("integer"), .string("string")]))
         XCTAssertEqual(property("runtime_mode", "mode")["enum"], .array([.string("container"), .string("sandbox")]))
+    }
+
+    func testEveryToolDeclaresConsistentReadOnlyAndDestructiveAnnotations() throws {
+        for tool in MCPToolCatalog.tools {
+            guard case .object(let listing) = tool.listing,
+                case .object(let annotations)? = listing["annotations"],
+                case .bool(let readOnly)? = annotations["readOnlyHint"],
+                case .bool(let destructive)? = annotations["destructiveHint"],
+                case .bool? = annotations["idempotentHint"],
+                case .bool? = annotations["openWorldHint"]
+            else {
+                return XCTFail("\(tool.name): missing complete MCP tool annotations")
+            }
+            XCTAssertFalse(
+                readOnly && destructive,
+                "\(tool.name): a tool cannot be both readOnlyHint and destructiveHint")
+        }
+
+        let readOnlyTools = [
+            "status", "runtime_status", "list_containers", "runtimes", "logs", "stats", "inspect",
+            "list_machines", "metrics_history", "machine_stats", "machine_logs", "sandbox_checkpoints",
+            "list_images", "list_volumes", "volume_policy", "list_networks", "df", "compose_ps",
+            "share_list", "build_cache_stats", "update_check", "update_status", "k8s_status",
+            "k8s_kubeconfig", "k8s_images", "cache_status", "cache_explain", "cache_pressure",
+            "cache_dedupe", "cache_policy", "rig_health", "update_hvf_status", "sandbox_status",
+            "cache_ls", "machine_status", "engine_stats", "machine_volumes", "machine_volume_explain",
+            "telemetry_health", "telemetry_issues", "telemetry_traces",
+        ]
+        for name in readOnlyTools {
+            let tool = try XCTUnwrap(MCPToolCatalog.tool(named: name), "missing tool \(name)")
+            XCTAssertTrue(tool.annotations.readOnlyHint, "\(name) must be readOnlyHint")
+            XCTAssertFalse(tool.annotations.destructiveHint, "\(name) must not be destructiveHint")
+        }
+
+        // Owner-approval and disruptive tools documented in AGENTS.md must carry destructiveHint.
+        let destructiveTools = [
+            "machine_control", "rig_drain", "update_apply", "update_hvf_apply", "update_hvf_rollback",
+            "delete", "cache_prune", "cache_trim", "cache_policy_set", "runtime_mode",
+            "runtime_set_default", "runtime_update", "machine_volume_share", "machine_volume_grant",
+            "machine_volume_revoke", "volume_policy_set", "k8s_down", "compose_down",
+            "sandbox_checkpoint_delete", "share_unmount", "share_gc", "runtime_manage",
+        ]
+        for name in destructiveTools {
+            let tool = try XCTUnwrap(MCPToolCatalog.tool(named: name), "missing tool \(name)")
+            XCTAssertFalse(tool.annotations.readOnlyHint, "\(name) must not be readOnlyHint")
+            XCTAssertTrue(tool.annotations.destructiveHint, "\(name) must be destructiveHint")
+        }
+    }
+
+    func testInitializeAndToolsListExposeProtocolVersionAndAnnotations() async throws {
+        let server = MCPTestServer.make(socketPath: "/tmp/nonexistent-mcp-\(UUID().uuidString).sock")
+        let initReq = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#
+        let initRaw = await server.handle(line: initReq)
+        let initData = try XCTUnwrap(initRaw)
+        let initJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: initData) as? [String: Any])
+        let initResult = try XCTUnwrap(initJSON["result"] as? [String: Any])
+        XCTAssertEqual(initResult["protocolVersion"] as? String, "2025-03-26")
+
+        let legacyReq = #"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#
+        let legacyRaw = await server.handle(line: legacyReq)
+        let legacyData = try XCTUnwrap(legacyRaw)
+        let legacyJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: legacyData) as? [String: Any])
+        let legacyResult = try XCTUnwrap(legacyJSON["result"] as? [String: Any])
+        XCTAssertEqual(legacyResult["protocolVersion"] as? String, "2024-11-05")
+
+        let listRaw = await server.handle(line: #"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#)
+        let listData = try XCTUnwrap(listRaw)
+        let listJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: listData) as? [String: Any])
+        let listResult = try XCTUnwrap(listJSON["result"] as? [String: Any])
+        let tools = try XCTUnwrap(listResult["tools"] as? [[String: Any]])
+        XCTAssertEqual(tools.count, MCPToolCatalog.tools.count)
+        XCTAssertTrue(tools.allSatisfy { ($0["annotations"] as? [String: Any])?["readOnlyHint"] is Bool })
     }
 }

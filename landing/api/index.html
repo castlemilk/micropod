@@ -4,10 +4,16 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>API Reference: Micropod</title>
-  <meta name="description" content="Micropod API reference: /v1 REST endpoints, 12 micropod.v1 Connect/gRPC services (OpenAPI and protobuf), and the 74-tool MCP server." />
+  <meta name="description" content="Micropod API reference: /v1 REST endpoints (OpenAPI 3.1), 12 micropod.v1 Connect/gRPC services (OpenAPI and protobuf), and the 84-tool MCP server with read-only vs destructive annotations." />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://castlemilk.github.io/micropod/api/" />
   <link rel="icon" type="image/png" href="../icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/api/" />
+  <meta property="og:title" content="API Reference: Micropod" />
+  <meta property="og:description" content="Micropod API reference: /v1 REST endpoints (OpenAPI 3.1), 12 micropod.v1 Connect/gRPC services, and the 84-tool MCP server with read-only vs destructive annotations." />
+  <meta property="og:image" content="https://castlemilk.github.io/micropod/icon.png" />
+  <meta name="twitter:card" content="summary" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -54,6 +60,8 @@
 
         <div class="hero-actions">
           <a class="key key--primary" href="./openapi.html">Interactive OpenAPI explorer</a>
+          <a class="key" href="./openapi.json">REST OpenAPI 3.1 JSON</a>
+          <a class="key" href="./mcp-tools.json">MCP tools JSON</a>
           <a class="key" href="./proto-reference.html">Protobuf reference</a>
           <a class="key" href="./micropod/v1/cache.openapi.json">CacheService spec</a>
           <a class="key" href="./micropod/v1/rig.openapi.json">RigService spec</a>
@@ -91,18 +99,19 @@
       <div class="container">
         <div class="band-head">
           <h2>MCP tools (micropod-mcp)</h2>
-          <p>Stdio JSON-RPC catalogue captured from a live <code>tools/list</code> response for Claude Code and other MCP-compatible agents.</p>
+          <p>Versioned stdio JSON-RPC catalogue captured from a live <code>tools/list</code> response (MCP <code>2025-03-26</code>) with explicit <code>readOnlyHint</code> / <code>destructiveHint</code> annotations for Claude Code and other MCP agents.</p>
         </div>
         <div class="table-wrap">
           <table class="ruled-table" id="mcp-table">
             <thead>
               <tr>
                 <th>Tool</th>
+                <th>Safety</th>
                 <th>Description</th>
               </tr>
             </thead>
             <tbody>
-              <tr><td colspan="2" class="muted">Loading MCP tool catalogue…</td></tr>
+              <tr><td colspan="3" class="muted">Loading MCP tool catalogue…</td></tr>
             </tbody>
           </table>
         </div>
@@ -155,15 +164,26 @@
             }).join('')
           : '<tr><td colspan="3" class="muted">No matching REST routes.</td></tr>';
 
+        function safetyLabel(t) {
+          var a = t.annotations || {};
+          if (a.readOnlyHint) return { text: 'read-only', cls: 'http-get' };
+          if (a.destructiveHint) return { text: 'destructive', cls: 'http-delete' };
+          return { text: 'mutating', cls: 'http-post' };
+        }
+
         var tools = allTools.filter(function (t) {
           if (!needle) return true;
-          return (t.name + ' ' + t.description).toLowerCase().indexOf(needle) !== -1;
+          var s = safetyLabel(t).text;
+          return (t.name + ' ' + s + ' ' + t.description).toLowerCase().indexOf(needle) !== -1;
         });
         mcpBody.innerHTML = tools.length
           ? tools.map(function (t) {
-              return '<tr><td class="mono-cell win">' + esc(t.name) + '</td><td>' + esc(t.description) + '</td></tr>';
+              var s = safetyLabel(t);
+              return '<tr><td class="mono-cell win">' + esc(t.name) + '</td>' +
+                '<td><span class="http-method ' + s.cls + '">' + esc(s.text) + '</span></td>' +
+                '<td>' + esc(t.description) + '</td></tr>';
             }).join('')
-          : '<tr><td colspan="2" class="muted">No matching MCP tools.</td></tr>';
+          : '<tr><td colspan="3" class="muted">No matching MCP tools.</td></tr>';
       }
 
       Promise.all([
@@ -171,7 +191,7 @@
         fetch('./mcp-tools.json').then(function (r) { return r.json(); }).catch(function () { return []; })
       ]).then(function (res) {
         allRoutes = res[0];
-        allTools = res[1];
+        allTools = Array.isArray(res[1]) ? res[1] : (res[1].tools || []);
         renderTables('');
       });
 

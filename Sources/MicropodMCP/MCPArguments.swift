@@ -95,11 +95,45 @@ struct MCPParameter: Sendable {
     }
 }
 
+/// MCP `ToolAnnotations` hints separating read-only inspection from mutating
+/// and destructive operations (MCP 2025-03-26 specification).
+struct MCPToolAnnotations: Sendable, Equatable {
+    let readOnlyHint: Bool
+    let destructiveHint: Bool
+    let idempotentHint: Bool
+    let openWorldHint: Bool
+
+    static func readOnly(openWorld: Bool = false) -> MCPToolAnnotations {
+        MCPToolAnnotations(
+            readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: openWorld)
+    }
+
+    static func mutating(idempotent: Bool = false, openWorld: Bool = false) -> MCPToolAnnotations {
+        MCPToolAnnotations(
+            readOnlyHint: false, destructiveHint: false, idempotentHint: idempotent, openWorldHint: openWorld)
+    }
+
+    static func destructive(idempotent: Bool = false, openWorld: Bool = false) -> MCPToolAnnotations {
+        MCPToolAnnotations(
+            readOnlyHint: false, destructiveHint: true, idempotentHint: idempotent, openWorldHint: openWorld)
+    }
+
+    var jsonValue: JSONValue {
+        .object([
+            "readOnlyHint": .bool(readOnlyHint),
+            "destructiveHint": .bool(destructiveHint),
+            "idempotentHint": .bool(idempotentHint),
+            "openWorldHint": .bool(openWorldHint),
+        ])
+    }
+}
+
 /// A tool as `tools/list` advertises it.
 struct MCPTool: Sendable {
     let name: String
     let description: String
     var parameters: [MCPParameter] = []
+    let annotations: MCPToolAnnotations
 
     /// `{type: object, properties, required, additionalProperties: false}`:
     /// a call naming anything else is refused (`MCPArguments`).
@@ -120,6 +154,7 @@ struct MCPTool: Sendable {
             "name": .string(name),
             "description": .string(description),
             "inputSchema": inputSchema,
+            "annotations": annotations.jsonValue,
         ])
     }
 }

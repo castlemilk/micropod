@@ -65,16 +65,64 @@ function cleanProse(s) {
 
 const template = readFileSync(join(HERE, "template.html"), "utf8");
 
+function imageDimensions(relPath) {
+  if (!relPath) return null;
+  try {
+    const buf = readFileSync(join(ROOT, "blog", relPath));
+    // PNG: 8-byte signature + IHDR chunk (width at offset 16, height at offset 20, big-endian uint32).
+    if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+    // WebP (RIFF....WEBP VP8/VP8L/VP8X).
+    if (buf.length >= 30 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+      const chunk = buf.toString("ascii", 12, 16);
+      if (chunk === "VP8X") {
+        const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+        const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+        return { width: w, height: h };
+      }
+      if (chunk === "VP8 " && buf.length >= 30) {
+        return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+      }
+      if (chunk === "VP8L" && buf.length >= 25) {
+        const bits = buf.readUInt32LE(21);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+      }
+    }
+    // JPEG: scan SOF0/SOF1/SOF2 markers.
+    if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) break;
+        const marker = buf[i + 1];
+        const len = buf.readUInt16BE(i + 2);
+        if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+          return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+        }
+        if (len < 2) break;
+        i += 2 + len;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function imgAttrs(relPath) {
+  const dims = imageDimensions(relPath);
+  return dims ? ` width="${dims.width}" height="${dims.height}"` : "";
+}
+
 function render(meta, bodyHtml, slug) {
   const tags = (meta.tags ?? []).map((t) => `<span class="tag">${esc(t)}</span>`).join("");
   const imageMeta = meta.image
     ? `\n  <meta property="og:image" content="https://castlemilk.github.io${BASE}/${esc(meta.image)}" />\n  <meta name="twitter:card" content="summary_large_image" />`
-    : "";
+    : `\n  <meta property="og:image" content="https://castlemilk.github.io/micropod/icon.png" />\n  <meta name="twitter:card" content="summary" />`;
   const hero = meta.image
-    ? `<div class="post-hero"><img src="../${esc(meta.image)}" alt="${esc(meta.title)}" /></div>`
+    ? `<div class="post-hero"><img src="../${esc(meta.image)}" alt="${esc(meta.title)}"${imgAttrs(meta.image)} decoding="async" /></div>`
     : "";
   return template
     .replaceAll("{{ASSET_PREFIX}}", "../..")
+    .replaceAll("{{OG_TYPE}}", "article")
     .replaceAll("{{TITLE}}", esc(meta.title))
     .replaceAll("{{DESCRIPTION}}", esc(meta.description))
     .replaceAll("{{CANONICAL}}", `${BASE}/${slug}/`)
@@ -134,7 +182,7 @@ posts.sort((a, b) => (a.date < b.date ? 1 : -1));
 const cards = posts
   .map(
     (p) => `        <a class="post-card${p.image ? "" : " post-card--no-thumb"}" href="./${p.slug}/">
-          ${p.image ? `<div class="post-card-thumb"><img src="./${esc(p.image)}" alt="" /></div>` : ""}
+          ${p.image ? `<div class="post-card-thumb"><img src="./${esc(p.image)}" alt="${esc(cleanProse(p.title))}"${imgAttrs(p.image)} loading="lazy" decoding="async" /></div>` : ""}
           <div>
             <p class="post-date">${esc(p.date)}</p>
             <h2>${esc(cleanProse(p.title))}</h2>
@@ -148,6 +196,7 @@ writeFileSync(
   join(OUT_DIR, "index.html"),
   template
     .replaceAll("{{ASSET_PREFIX}}", "..")
+    .replaceAll("{{OG_TYPE}}", "website")
     .replaceAll("{{TITLE}}", "Engineering Blog")
     .replaceAll("{{DESCRIPTION}}", "Engineering notes on Micropod: benchmarks, HVF internals, caching, and honest tradeoffs.")
     .replaceAll("{{CANONICAL}}", `${BASE}/`)
@@ -155,7 +204,7 @@ writeFileSync(
     .replaceAll("{{READING}}", "")
     .replaceAll("{{TAGS}}", "")
     .replaceAll("{{STANDFIRST}}", "Benchmarks, HVF internals, Virtio-FS engineering, and measured tradeoffs on Apple Silicon.")
-    .replaceAll("{{IMAGE_META}}", "")
+    .replaceAll("{{IMAGE_META}}", `\n  <meta property="og:image" content="https://castlemilk.github.io/micropod/icon.png" />\n  <meta name="twitter:card" content="summary" />`)
     .replaceAll("{{HERO}}", "")
     .replaceAll(
       "{{BODY}}",
