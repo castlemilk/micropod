@@ -112,9 +112,8 @@ struct DockerHostConfig: Codable {
     /// CPU quota in billionths of a CPU (Docker NanoCpus). Missing/zero =
     /// no limit (Apple default applies).
     var NanoCpus: Int64?
-    /// tmpfs mounts path → options (Docker map form). Apple accepts bare
-    /// paths only; non-empty options are dropped at translation (documented
-    /// there) — the mount itself is always honored.
+    /// tmpfs mounts path → options (Docker map form), forwarded as
+    /// `<path>:<options>` when options are non-empty.
     var Tmpfs: [String: String]?
     var Dns: [String]?
     var DnsSearch: [String]?

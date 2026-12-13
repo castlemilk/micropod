@@ -33,9 +33,12 @@ final class CreateKnobsTests: XCTestCase {
         return try Router.buildRunRequest(from: body, name: nil)
     }
 
-    func testNanoCpusMapsToWholeCPUs() throws {
-        let request = try Self.request(nanoCpus: 2_000_000_000)
-        XCTAssertEqual(request.cpus, 2.0)
+    func testNanoCpusMapsToWholeAndFractionalCPUs() throws {
+        XCTAssertEqual(try Self.request(nanoCpus: 2_000_000_000).cpus, 2.0)
+        XCTAssertEqual(try Self.request(nanoCpus: 250_000_000).cpus, 0.25)
+        XCTAssertEqual(try Self.request(nanoCpus: 500_000_000).cpus, 0.5)
+        XCTAssertEqual(try Self.request(nanoCpus: 1_500_000_000).cpus, 1.5)
+        XCTAssertThrowsError(try Self.request(nanoCpus: -500_000_000))
     }
 
     func testNanoCpusAbsentMeansDefault() throws {
@@ -49,9 +52,9 @@ final class CreateKnobsTests: XCTestCase {
         XCTAssertEqual(request.shmSize, "256MiB")
     }
 
-    func testTmpfsKeysSortedOptionsDropped() throws {
-        let request = try Self.request(tmpfs: ["/b": "size=10m", "/a": ""])
-        XCTAssertEqual(request.tmpfs, ["/a", "/b"])
+    func testTmpfsKeysSortedAndOptionsPreserved() throws {
+        let request = try Self.request(tmpfs: ["/b": "size=10m,noexec", "/a": ""])
+        XCTAssertEqual(request.tmpfs, ["/a", "/b:size=10m,noexec"])
     }
 
     func testDnsPassthroughFiltersEmpties() throws {
@@ -60,14 +63,21 @@ final class CreateKnobsTests: XCTestCase {
         XCTAssertEqual(request.dnsSearch, ["example.com"])
     }
 
-    func testUlimitsMapping() throws {
+    func testUlimitsMappingPreservesUnlimitedAndRejectsMalformed() throws {
         let request = try Self.request(ulimits: [
             DockerUlimit(Name: "nofile", Soft: 1024, Hard: 2048),
             DockerUlimit(Name: "nproc", Soft: 512, Hard: 512),
             DockerUlimit(Name: "memlock", Soft: -1, Hard: -1),
+            DockerUlimit(Name: "core", Soft: 0, Hard: -1),
             DockerUlimit(Name: "", Soft: 1, Hard: 1),
         ])
-        XCTAssertEqual(request.ulimits, ["nofile=1024:2048", "nproc=512"])
+        XCTAssertEqual(
+            request.ulimits,
+            ["nofile=1024:2048", "nproc=512", "memlock=unlimited", "core=0:unlimited"])
+        XCTAssertThrowsError(
+            try Self.request(ulimits: [DockerUlimit(Name: "nofile", Soft: -2, Hard: 10)]))
+        XCTAssertThrowsError(
+            try Self.request(ulimits: [DockerUlimit(Name: "nofile", Soft: 2048, Hard: 1024)]))
     }
 
     func testEntrypointSplitsHeadFromTail() throws {

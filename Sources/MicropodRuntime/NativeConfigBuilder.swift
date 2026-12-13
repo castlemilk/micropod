@@ -18,6 +18,16 @@ enum NativeConfigBuilder {
     /// Upper bound on `--publish` descriptors (matches the CLI).
     private static let publishedPortCountLimit = 64
 
+    /// Validates and preserves requested CPU quotas (including fractional
+    /// values like 0.25, 0.5, 1.5) instead of truncating via `Int.init` to 0.
+    static func effectiveCPUs(requested: Double?, defaultCPUs: Int) throws -> Double {
+        guard let requested else { return Double(max(1, defaultCPUs)) }
+        guard requested.isFinite, requested > 0 else {
+            throw MicropodError.message("invalid cpu count: \(requested)")
+        }
+        return requested
+    }
+
     // MARK: - System config (~/.config/container/config.toml)
 
     /// The subset of `ContainerSystemConfig` the client needs to build a
@@ -246,7 +256,7 @@ enum NativeConfigBuilder {
     ]
 
     /// `<type>=<soft>[:<hard>]`, `unlimited` → UInt64.max.
-    private static func parseRlimits(_ raw: [String]) throws -> [JSONValue] {
+    static func parseRlimits(_ raw: [String]) throws -> [JSONValue] {
         var result: [JSONValue] = []
         var seen: Set<String> = []
         for spec in raw {

@@ -33,29 +33,42 @@ import MicropodCore
 /// attach stream ends on. Until then the session holds the run's output: it
 /// may be nothing but the CLI's refusal, which is not the container's output.
 ///
-/// **stdin is drained, not forwarded.** `--interactive` exists but the shim has
-/// no duplex path to it here; we consume the hijacked inbound stream so the
-/// client never blocks on a full send buffer, and drop it.
+/// **Duplex stdin.** When `/attach?stdin=1` is requested, the hijacked inbound
+/// stream is forwarded into `container start --attach --interactive` and closes
+/// the pipe on client EOF; otherwise inbound bytes are drained so the client
+/// never blocks on a full send buffer.
 final class AttachRegistry: @unchecked Sendable {
+    struct ParkedAttach: Sendable {
+        let connection: ShimConnection
+        let inbound: AsyncStream<Data>
+        let attachStdin: Bool
+        let parkedAt: Date
+    }
+
     static let shared = AttachRegistry()
     private let lock = NSLock()
-    private var pending: [String: (connection: ShimConnection, parkedAt: Date)] = [:]
+    private var pending: [String: ParkedAttach] = [:]
     /// Parked attaches expire: a client that hijacks /attach but never
     /// follows with /start (crashed between the calls) must not pin the
     /// connection — and its file descriptor — forever.
     private static let parkTTL: TimeInterval = 120
 
     /// Parks a hijacked connection until `/start` claims it.
-    func park(containerID: String, connection: ShimConnection) {
+    func park(
+        containerID: String, connection: ShimConnection,
+        inbound: AsyncStream<Data> = AsyncStream { $0.finish() },
+        attachStdin: Bool = false
+    ) {
         lock.lock()
         sweepLocked()
-        pending[containerID] = (connection, Date())
+        pending[containerID] = ParkedAttach(
+            connection: connection, inbound: inbound, attachStdin: attachStdin, parkedAt: Date())
         lock.unlock()
     }
 
-    /// Removes and returns the parked connection, if any (expired entries
+    /// Removes and returns the parked attach, if any (expired entries
     /// are treated as absent and closed).
-    func claim(containerID: String) -> ShimConnection? {
+    func claim(containerID: String) -> ParkedAttach? {
         lock.lock()
         defer { lock.unlock() }
         guard let parked = pending.removeValue(forKey: containerID) else { return nil }
@@ -63,7 +76,7 @@ final class AttachRegistry: @unchecked Sendable {
             parked.connection.close()
             return nil
         }
-        return parked.connection
+        return parked
     }
 
     func discard(containerID: String) {
@@ -133,8 +146,10 @@ final class AttachSession: @unchecked Sendable {
     private let process = Process()
     private let stdoutPipe = Pipe()
     private let stderrPipe = Pipe()
+    private let stdinPipe = Pipe()
     private let containerID: String
     private let tty: Bool
+    private let attachStdin: Bool
     private let state: ShimState
     /// Run after the exit code is recorded and before the socket closes —
     /// where AutoRemove is honored. The events loop cannot do it: it gates
@@ -164,25 +179,32 @@ final class AttachSession: @unchecked Sendable {
     private var dispositionWaiters: [CheckedContinuation<Disposition, Never>] = []
 
     init(
-        cliPath: String, containerID: String, tty: Bool, state: ShimState,
+        cliPath: String, containerID: String, tty: Bool, attachStdin: Bool = false,
+        state: ShimState,
         onExit: @escaping @Sendable (Int) async -> Void
     ) {
         self.containerID = containerID
         self.tty = tty
+        self.attachStdin = attachStdin
         self.state = state
         self.onExit = onExit
         process.executableURL = URL(fileURLWithPath: cliPath)
-        process.arguments = ["start", "--attach", containerID]
+        var args = ["start", "--attach"]
+        if attachStdin { args.append("--interactive") }
+        args.append(containerID)
+        process.arguments = args
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
-        process.standardInput = FileHandle.nullDevice
+        process.standardInput = attachStdin ? stdinPipe : FileHandle.nullDevice
     }
 
     /// Launches the attached run, pumping it towards `connection`. Returns
     /// once the process is spawned; the router then settles the start
     /// (`admit` / `refuse`) and the pump and exit bookkeeping continue in the
     /// background.
-    func launchAndPump(connection: ShimConnection) throws {
+    func launchAndPump(
+        connection: ShimConnection, inbound: AsyncStream<Data>? = nil
+    ) throws {
         lock.lock()
         self.connection = connection
         lock.unlock()
@@ -192,6 +214,22 @@ final class AttachSession: @unchecked Sendable {
         } catch {
             AttachRegistry.shared.clearRunning(containerID: containerID)
             throw error
+        }
+
+        if let inbound {
+            if attachStdin {
+                let writeHandle = stdinPipe.fileHandleForWriting
+                Task.detached(priority: .userInitiated) {
+                    for await data in inbound {
+                        do { try writeHandle.write(contentsOf: data) } catch { break }
+                    }
+                    try? writeHandle.close()
+                }
+            } else {
+                Task.detached(priority: .utility) {
+                    for await _ in inbound {}
+                }
+            }
         }
 
         stdoutPipe.fileHandleForReading.readabilityHandler = makePump(frameType: 1)
@@ -370,10 +408,16 @@ final class AttachSession: @unchecked Sendable {
     /// Called after the trailing flush is queued; the flush holds its own
     /// Data copies, so closing here cannot truncate it.
     private func closeSessionPipes() {
-        for handle in [
+        var handles = [
             stdoutPipe.fileHandleForReading, stdoutPipe.fileHandleForWriting,
             stderrPipe.fileHandleForReading, stderrPipe.fileHandleForWriting,
-        ] {
+        ]
+        if attachStdin {
+            handles.append(contentsOf: [
+                stdinPipe.fileHandleForReading, stdinPipe.fileHandleForWriting,
+            ])
+        }
+        for handle in handles {
             try? handle.close()
         }
     }

@@ -306,7 +306,7 @@ final class Router: @unchecked Sendable {
         case ("POST", "containers") where segments.count == 3 && segments[2] == "restart":
             return try await containerAction(.restart, segments[1])
         case ("POST", "containers") where segments.count == 3 && segments[2] == "kill":
-            return try await containerAction(.kill, segments[1])
+            return try await containerKill(segments[1], request)
         case ("POST", "containers") where segments.count == 3 && segments[2] == "rename":
             return try await containerRename(segments[1], request)
         case ("DELETE", "containers") where segments.count == 2:
@@ -1568,11 +1568,11 @@ final class Router: @unchecked Sendable {
             memory = nil
         }
 
-        // CPU quota: Docker NanoCpus (billionths) → Apple --cpus float.
-        // Previously dropped entirely, so container CPU limits were silently
-        // ignored (every container got the 4-CPU default).
-        let cpus: Double? = {
-            guard let nano = body.HostConfig?.NanoCpus, nano > 0 else { return nil }
+        // CPU quota: Docker NanoCpus (billionths) → float CPU count.
+        // Negative values are rejected explicitly instead of dropped.
+        let cpus: Double? = try {
+            guard let nano = body.HostConfig?.NanoCpus, nano != 0 else { return nil }
+            guard nano > 0 else { throw ShimError.badRequest("invalid NanoCpus: \(nano)") }
             return Double(nano) / 1_000_000_000
         }()
 
@@ -1583,22 +1583,33 @@ final class Router: @unchecked Sendable {
             return "\(max(1, bytes / (1024 * 1024)))MiB"
         }()
 
-        // tmpfs: Docker map path → options; Apple takes bare paths only
-        // (verified: the `path,opts` form is silently ignored). Mounts are
-        // always honored; per-mount options have no Apple equivalent.
-        let tmpfs = (body.HostConfig?.Tmpfs ?? [:]).keys.filter { !$0.isEmpty }.sorted()
+        // tmpfs: preserve non-empty mount options in `<path>:<opts>` form
+        // (parsed by NativeConfigBuilder.parseMounts) and sort by destination.
+        let tmpfs: [String] = (body.HostConfig?.Tmpfs ?? [:]).compactMap { path, options in
+            guard !path.isEmpty else { return nil }
+            let trimmed = options.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? path : "\(path):\(trimmed)"
+        }.sorted()
 
         let dns = (body.HostConfig?.Dns ?? []).filter { !$0.isEmpty }
         let dnsSearch = (body.HostConfig?.DnsSearch ?? []).filter { !$0.isEmpty }
 
-        // Ulimits: Docker {Name, Soft, Hard} → Apple `<type>=<soft>[:<hard>]`.
-        // Negative (unlimited) bounds have no Apple spelling — skipped.
-        let ulimits: [String] = (body.HostConfig?.Ulimits ?? []).compactMap { limit in
-            guard !limit.Name.isEmpty, limit.Soft >= 0 else { return nil }
-            if limit.Hard >= 0, limit.Hard != limit.Soft {
-                return "\(limit.Name)=\(limit.Soft):\(limit.Hard)"
+        // Ulimits: Docker {Name, Soft, Hard} → `<type>=<soft>[:<hard>]`,
+        // preserving `-1` as `unlimited` (parsed by NativeConfigBuilder).
+        let ulimits: [String] = try (body.HostConfig?.Ulimits ?? []).compactMap { limit in
+            guard !limit.Name.isEmpty else { return nil }
+            guard limit.Soft >= -1, limit.Hard >= -1 else {
+                throw ShimError.badRequest("invalid ulimit '\(limit.Name)': negative bound \(limit.Soft):\(limit.Hard)")
             }
-            return "\(limit.Name)=\(limit.Soft)"
+            if limit.Soft >= 0, limit.Hard >= 0, limit.Soft > limit.Hard {
+                throw ShimError.badRequest("invalid ulimit '\(limit.Name)': soft \(limit.Soft) > hard \(limit.Hard)")
+            }
+            let soft = limit.Soft == -1 ? "unlimited" : String(limit.Soft)
+            let hard = limit.Hard == -1 ? "unlimited" : String(limit.Hard)
+            if soft == hard {
+                return "\(limit.Name)=\(soft)"
+            }
+            return "\(limit.Name)=\(soft):\(hard)"
         }
 
         // Entrypoint: Docker list replaces the image ENTRYPOINT, Cmd becomes
@@ -1770,7 +1781,7 @@ final class Router: @unchecked Sendable {
         return await inspectResponse(for: container)
     }
 
-    private enum ContainerLifecycle { case start, restart, kill }
+    private enum ContainerLifecycle { case start, restart }
 
     /// Full UUIDs and refs this shim issued pass straight to the CLI (which
     /// accepts ids and names natively); only docker-style ambiguous prefixes
@@ -1886,9 +1897,6 @@ final class Router: @unchecked Sendable {
                     try await fastStop(target, timeout: 10)
                     await state.clearIntentionalStop(target)
                     try await containers.start(target)
-                case .kill:
-                    await state.clearIntentionalStop(target)
-                    try await containers.kill(target, signal: "KILL")
                 }
                 await readCache.invalidateContainers()
                 return .status(204)
@@ -1906,12 +1914,57 @@ final class Router: @unchecked Sendable {
             try await fastStop(resolved, timeout: 10)
             await state.clearIntentionalStop(resolved)
             try await containers.start(resolved)
-        case .kill:
-            await state.clearIntentionalStop(resolved)
-            try await containers.kill(resolved, signal: "KILL")
         }
         await readCache.invalidateContainers()
         return .status(204)
+    }
+
+    private func containerKill(_ id: String, _ request: ShimRequest) async throws -> ShimResponse {
+        let signal = try Self.normalizeKillSignal(request.q("signal"))
+        if let target = await passThroughID(id) {
+            do {
+                await state.clearIntentionalStop(target)
+                try await containers.kill(target, signal: signal)
+                await readCache.invalidateContainers()
+                return .status(204)
+            } catch {
+                if Self.isNotFound(error) { throw ShimError.notFound("No such container: \(id)") }
+                throw error
+            }
+        }
+        let resolved = try await resolveContainer(id).id
+        await state.clearIntentionalStop(resolved)
+        try await containers.kill(resolved, signal: signal)
+        await readCache.invalidateContainers()
+        return .status(204)
+    }
+
+    private static let knownKillSignals: Set<String> = [
+        "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "IOT", "BUS", "FPE", "KILL",
+        "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CLD",
+        "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM",
+        "PROF", "WINCH", "IO", "POLL", "PWR", "SYS",
+    ]
+
+    /// Validates and normalizes Docker's `?signal=` query parameter for
+    /// `POST /containers/{id}/kill`. Accepts empty (defaults to `"KILL"`),
+    /// POSIX names with or without `SIG` prefix (case-insensitive), or numeric
+    /// signals `1...64`; rejects unknown or out-of-range values with HTTP 400.
+    static func normalizeKillSignal(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "KILL" }
+        if let num = Int(trimmed) {
+            guard (1...64).contains(num) else {
+                throw ShimError.badRequest("invalid signal number: \(trimmed)")
+            }
+            return String(num)
+        }
+        var upper = trimmed.uppercased()
+        if upper.hasPrefix("SIG") { upper = String(upper.dropFirst(3)) }
+        guard knownKillSignals.contains(upper) else {
+            throw ShimError.badRequest("invalid signal: \(trimmed)")
+        }
+        return upper
     }
 
     private func containerStop(_ id: String, _ request: ShimRequest) async throws -> ShimResponse {
@@ -2350,12 +2403,12 @@ final class Router: @unchecked Sendable {
         // it as an idle pooled connection, and the first stdcopy frame then
         // surfaces as "Unsolicited response received on idle HTTP channel".
         let inbound = connection.beginHijack()
-        Task.detached(priority: .utility) {
-            for await _ in inbound {}
-        }
-        // Park it; `/start` launches the attached run and claims it. See
-        // AttachRegistry for why the order is inverted.
-        AttachRegistry.shared.park(containerID: containerID, connection: connection)
+        let attachStdin = Self.isTruthy(request.q("stdin"))
+        // Park the connection and its inbound stream; `/start` launches the
+        // attached run and either forwards stdin (when `?stdin=1`) or drains it.
+        AttachRegistry.shared.park(
+            containerID: containerID, connection: connection,
+            inbound: inbound, attachStdin: attachStdin)
         let tty = await state.createRequest(for: containerID)?.Tty ?? false
         return .hijacked(
             contentType: tty ? ShimResponse.rawStream : ShimResponse.multiplexedStream)
@@ -2519,7 +2572,7 @@ final class Router: @unchecked Sendable {
         // A (re)start resets health supervision immediately (the events loop
         // re-baselines on the observed transition as well).
         await state.resetHealth(id: id)
-        guard let connection = AttachRegistry.shared.claim(containerID: id) else {
+        guard let parked = AttachRegistry.shared.claim(containerID: id) else {
             fputs("[shim] start \(id): no parked attach, detached start\n", stderr)
             // In flight until the runtime answers, either way: the events
             // loop must not read the pre-start "stopped" as an exit (#62).
@@ -2534,8 +2587,11 @@ final class Router: @unchecked Sendable {
             await state.endStart(id: id)
             return
         }
-        fputs("[shim] start \(id): claimed parked attach\n", stderr)
-        let tty = await state.createRequest(for: id)?.Tty ?? false
+        let connection = parked.connection
+        fputs("[shim] start \(id): claimed parked attach (stdin=\(parked.attachStdin))\n", stderr)
+        let createReq = await state.createRequest(for: id)
+        let tty = createReq?.Tty ?? false
+        let attachStdin = parked.attachStdin
         // The start stamp before this start: a stamp other than this one
         // afterwards means the container ran (see `hasRun`).
         let baseline = try? DockerMapper.startedDate(rawInspect: await containers.inspect(id))
@@ -2547,7 +2603,7 @@ final class Router: @unchecked Sendable {
         // between /start and the container actually running as an exit.
         await state.markAttachRunning(id: id)
         let session = AttachSession(
-            cliPath: cliPath, containerID: id, tty: tty, state: state,
+            cliPath: cliPath, containerID: id, tty: tty, attachStdin: attachStdin, state: state,
             onExit: { _ in
                 await state.clearAttachRunning(id: id)
                 await api?.invalidateContainerReads()
@@ -2558,7 +2614,7 @@ final class Router: @unchecked Sendable {
                 try? await containers.delete(id, force: true)
             })
         do {
-            try session.launchAndPump(connection: connection)
+            try session.launchAndPump(connection: connection, inbound: parked.inbound)
         } catch {
             // Never strand the client on a dead hijack.
             await state.clearAttachRunning(id: id)
@@ -2854,7 +2910,17 @@ final class Router: @unchecked Sendable {
         let execID = IDGenerator.execID()
         await state.registerExec(
             ShimState.ExecRecord(
-                id: execID, containerID: containerID, cmd: cmd, running: false, exitCode: nil))
+                id: execID, containerID: containerID, cmd: cmd,
+                user: (body.User?.isEmpty == false) ? body.User : nil,
+                workingDir: (body.WorkingDir?.isEmpty == false) ? body.WorkingDir : nil,
+                env: body.Env ?? [],
+                attachStdin: body.AttachStdin == true,
+                attachStdout: body.AttachStdout ?? true,
+                attachStderr: body.AttachStderr ?? true,
+                tty: body.Tty == true,
+                privileged: body.Privileged == true,
+                detachKeys: body.DetachKeys ?? "",
+                running: false, exitCode: nil))
         return .json(201, Self.encodeBody(ExecCreateResponse(Id: execID)))
     }
 
@@ -2875,40 +2941,49 @@ final class Router: @unchecked Sendable {
             var Tty: Bool?
         }
         let body = try? JSONDecoder().decode(StartBody.self, from: request.body)
+        let effectiveTty = body?.Tty ?? record.tty
 
         if body?.Detach == true {
             let session = try ExecSession(
                 cliPath: cliPath, containerID: record.containerID,
-                request: execBody(for: record, tty: body?.Tty), execID: execID, state: state)
+                request: Self.execBody(for: record, tty: effectiveTty), execID: execID, state: state)
+            var startedRecord = record
+            startedRecord.tty = effectiveTty
+            startedRecord.running = true
+            startedRecord.exitCode = nil
+            await state.registerExec(startedRecord)
             try session.startDetached()
             return Self.encode(EmptyResponse())
         }
         let session = try ExecSession(
             cliPath: cliPath, containerID: record.containerID,
-            request: execBody(for: record, tty: body?.Tty), execID: execID, state: state)
-        // Mark it running *before* launching. A short command (`true`) can exit
-        // and have its watcher record the exit code before this line would
-        // otherwise run, and then this would overwrite the finished record with
-        // `running: true, exitCode: nil` — an exec that already succeeded would
-        // report as still running with no status.
-        await state.registerExec(
-            ShimState.ExecRecord(
-                id: record.id, containerID: record.containerID, cmd: record.cmd, running: true,
-                exitCode: nil))
+            request: Self.execBody(for: record, tty: effectiveTty), execID: execID, state: state)
+        // Mark it running *before* launching while preserving all create-time
+        // exec options (User, WorkingDir, Env, AttachStdin, Tty, Privileged).
+        var startedRecord = record
+        startedRecord.tty = effectiveTty
+        startedRecord.running = true
+        startedRecord.exitCode = nil
+        await state.registerExec(startedRecord)
         try session.launchAndPump(connection: connection)
         // ExecSession frames with stdcopy unless the client asked for a TTY.
         return .hijacked(
-            contentType: body?.Tty == true
+            contentType: effectiveTty
                 ? ShimResponse.rawStream : ShimResponse.multiplexedStream)
     }
 
-    private func execBody(for record: ShimState.ExecRecord, tty: Bool?) -> DockerExecCreate {
+    static func execBody(for record: ShimState.ExecRecord, tty: Bool?) -> DockerExecCreate {
         var request = DockerExecCreate()
         request.Cmd = record.cmd
-        request.AttachStdin = false
-        request.AttachStdout = true
-        request.AttachStderr = true
-        request.Tty = tty
+        request.User = record.user
+        request.WorkingDir = record.workingDir
+        request.Env = record.env.isEmpty ? nil : record.env
+        request.AttachStdin = record.attachStdin
+        request.AttachStdout = record.attachStdout
+        request.AttachStderr = record.attachStderr
+        request.Privileged = record.privileged
+        request.DetachKeys = record.detachKeys.isEmpty ? nil : record.detachKeys
+        request.Tty = tty ?? record.tty
         return request
     }
 
@@ -2920,7 +2995,11 @@ final class Router: @unchecked Sendable {
             ExecInspectPayload(
                 ID: record.id, Running: record.running, ExitCode: record.exitCode,
                 entrypoint: record.cmd.first ?? "",
-                arguments: Array(record.cmd.dropFirst()), ContainerID: record.containerID))
+                arguments: Array(record.cmd.dropFirst()),
+                tty: record.tty, privileged: record.privileged, user: record.user ?? "",
+                openStdin: record.attachStdin, openStdout: record.attachStdout,
+                openStderr: record.attachStderr, detachKeys: record.detachKeys,
+                ContainerID: record.containerID))
     }
 
     struct ExecInspectPayload: Encodable {
@@ -2928,22 +3007,30 @@ final class Router: @unchecked Sendable {
         var Running: Bool
         var ExitCode: Int?
         var ProcessConfig: ProcessPayload
-        var OpenStdin = false
-        var OpenStderr = true
-        var OpenStdout = true
+        var OpenStdin: Bool
+        var OpenStderr: Bool
+        var OpenStdout: Bool
         var CanRemove = false
         var ContainerID: String
-        var DetachKeys = ""
+        var DetachKeys: String
         var Pid = 0
 
         init(
             ID: String, Running: Bool, ExitCode: Int?, entrypoint: String,
-            arguments: [String], ContainerID: String
+            arguments: [String], tty: Bool = false, privileged: Bool = false, user: String = "",
+            openStdin: Bool = false, openStdout: Bool = true, openStderr: Bool = true,
+            detachKeys: String = "", ContainerID: String
         ) {
             self.ID = ID
             self.Running = Running
             self.ExitCode = ExitCode
-            self.ProcessConfig = ProcessPayload(entrypoint: entrypoint, arguments: arguments)
+            self.ProcessConfig = ProcessPayload(
+                entrypoint: entrypoint, arguments: arguments, tty: tty,
+                privileged: privileged, user: user)
+            self.OpenStdin = openStdin
+            self.OpenStdout = openStdout
+            self.OpenStderr = openStderr
+            self.DetachKeys = detachKeys
             self.ContainerID = ContainerID
         }
     }
@@ -2952,6 +3039,8 @@ final class Router: @unchecked Sendable {
         var entrypoint: String
         var arguments: [String]
         var tty = false
+        var privileged = false
+        var user = ""
     }
 
     // MARK: - Network handlers

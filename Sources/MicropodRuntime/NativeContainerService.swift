@@ -595,6 +595,9 @@ public struct NativeContainerService: ContainerServing {
         }
         let rosetta = request.rosetta || (hostArm64 && imageAmd64)
 
+        let effectiveCPUs = try NativeConfigBuilder.effectiveCPUs(
+            requested: request.cpus, defaultCPUs: sysConfig.containerCPUs)
+
         var config: [String: JSONValue] = [
             "id": .string(id),
             "image": imageDescription,
@@ -607,7 +610,7 @@ public struct NativeContainerService: ContainerServing {
             "sysctls": .object([:]),
             "platform": platform,
             "resources": .object([
-                "cpus": .number(Double(request.cpus.map(Int.init) ?? sysConfig.containerCPUs)),
+                "cpus": .number(effectiveCPUs),
                 "memoryInBytes": .number(Double(memoryBytes)),
                 "cpuOverhead": .number(1),
             ]),
