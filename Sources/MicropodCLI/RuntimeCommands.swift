@@ -17,6 +17,7 @@ enum RuntimeCommands {
         runtime install|repair|start|stop|restart  legacy Apple managed runtime operations
         runtime operation|cancel|recover        legacy Apple runtime operation state
         runtime update [--rollback]           legacy Apple dedicated runtime update
+        runtime update --force                (sudo) the same over a failed protection check, recorded as forced
         runtime install-authority             legacy Apple root helper setup (sudo)
         runtime prune [--dry-run]             remove dedicated-runtime copies and tools no record keeps
         """
@@ -64,6 +65,7 @@ enum RuntimeCommands {
             } else {
                 print(response.message)
                 if let error = response.error { print(error) }
+                if let forced = response.forcedComponentUpdate { print("A component " + forced.line) }
             }
         case "status":
             let parsed = try parseArgs(
