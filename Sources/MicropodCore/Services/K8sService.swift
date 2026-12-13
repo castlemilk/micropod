@@ -19,6 +19,9 @@ public struct K8sConfig: Codable, Sendable, Equatable {
     /// host (reachable from the guest via the vmnet gateway). Mirrors are
     /// fall-through: misses pull the real upstream.
     public var registryMirror: String?
+    /// Optional persistent data volume mounted at `/var/lib/rancher/k3s` so
+    /// etcd/SQLite datastore and local-path PVCs survive VM recreation/upgrades.
+    public var dataVolume: String?
 
     public static let defaults = K8sConfig(
         enabled: true,
@@ -29,11 +32,12 @@ public struct K8sConfig: Codable, Sendable, Equatable {
         ingress: true,
         lbPool: nil,
         clusterName: "micropod-k3s",
-        registryMirror: nil)
+        registryMirror: nil,
+        dataVolume: nil)
 
     public init(
         enabled: Bool, image: String, memory: String, cpus: Double, metalLB: Bool, ingress: Bool, lbPool: String?,
-        clusterName: String, registryMirror: String? = nil
+        clusterName: String, registryMirror: String? = nil, dataVolume: String? = nil
     ) {
         self.enabled = enabled
         self.image = image
@@ -44,15 +48,118 @@ public struct K8sConfig: Codable, Sendable, Equatable {
         self.lbPool = lbPool
         self.clusterName = clusterName
         self.registryMirror = registryMirror
+        self.dataVolume = dataVolume
     }
+}
+
+/// Persisted lifecycle phase for a managed local Kubernetes cluster.
+public enum K8sClusterPhase: String, Codable, Sendable, Equatable {
+    case absent
+    case creating
+    case running
+    case stopping
+    case stopped
+    case upgrading
+    case resetting
+}
+
+/// Parsed Kubernetes/k3s semantic version used to prevent silent datastore downgrades.
+public struct K3sSemver: Comparable, Codable, Sendable, Equatable, CustomStringConvertible {
+    public let major: Int
+    public let minor: Int
+    public let patch: Int
+
+    public init(major: Int, minor: Int, patch: Int) {
+        self.major = major
+        self.minor = minor
+        self.patch = patch
+    }
+
+    public var description: String { "v\(major).\(minor).\(patch)" }
+
+    public static func < (lhs: K3sSemver, rhs: K3sSemver) -> Bool {
+        if lhs.major != rhs.major { return lhs.major < rhs.major }
+        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
+        return lhs.patch < rhs.patch
+    }
+}
+
+/// Durable cluster state receipt persisted atomically alongside `k8s.json`
+/// so interrupted creates/stops/upgrades reconcile cleanly and downgrades fail closed.
+public struct K8sClusterState: Codable, Sendable, Equatable {
+    public static let currentSchema = 1
+
+    public var schema: Int
+    public var clusterName: String
+    public var image: String
+    public var k3sVersion: K3sSemver?
+    public var phase: K8sClusterPhase
+    public var lastAddress: String?
+    public var dataVolume: String?
+    public var kubeconfigPath: String
+    public var updatedAt: Date
+
+    public init(
+        schema: Int = Self.currentSchema,
+        clusterName: String,
+        image: String,
+        k3sVersion: K3sSemver? = nil,
+        phase: K8sClusterPhase,
+        lastAddress: String? = nil,
+        dataVolume: String? = nil,
+        kubeconfigPath: String,
+        updatedAt: Date = Date()
+    ) {
+        self.schema = schema
+        self.clusterName = clusterName
+        self.image = image
+        self.k3sVersion = k3sVersion
+        self.phase = phase
+        self.lastAddress = lastAddress
+        self.dataVolume = dataVolume
+        self.kubeconfigPath = kubeconfigPath
+        self.updatedAt = Date(timeIntervalSince1970: floor(updatedAt.timeIntervalSince1970))
+    }
+}
+
+/// Explicit summary of cluster resources removed by `K8sService.reset(_:)`.
+public struct K8sResetReceipt: Codable, Sendable, Equatable {
+    public let clusterName: String
+    public let removedContainer: Bool
+    public let removedDataVolume: String?
+    public let removedKubeconfig: String?
+    public let removedStateFile: String?
 }
 
 public struct K8sStatus: Sendable {
     public var exists: Bool
     public var running: Bool
     public var address: String?
+    public var apiReady: Bool
     public var nodeReady: Bool
+    public var storageReady: Bool
+    public var phase: K8sClusterPhase
     public var kubeconfigPath: String
+
+    public init(
+        exists: Bool,
+        running: Bool,
+        address: String?,
+        nodeReady: Bool,
+        kubeconfigPath: String,
+        apiReady: Bool = false,
+        storageReady: Bool = false,
+        phase: K8sClusterPhase? = nil
+    ) {
+        self.exists = exists
+        self.running = running
+        self.address = address
+        self.apiReady = apiReady
+        self.nodeReady = nodeReady
+        self.storageReady = storageReady
+        self.phase = phase ?? (running ? .running : (exists ? .stopped : .absent))
+        self.kubeconfigPath = kubeconfigPath
+    }
 }
 
 public enum K8sError: Error, CustomStringConvertible, Sendable {
@@ -96,8 +203,51 @@ public struct K8sService: Sendable {
     }
 
     public var kubeconfigURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory())
+        if let override = ProcessInfo.processInfo.environment["MICROPOD_K8S_KUBECONFIG"],
+            !override.isEmpty
+        {
+            return URL(fileURLWithPath: override)
+        }
+        return URL(fileURLWithPath: NSHomeDirectory())
             .appendingPathComponent(".micropod/k8s/kubeconfig")
+    }
+
+    public var stateURL: URL {
+        if let override = ProcessInfo.processInfo.environment["MICROPOD_K8S_STATE"],
+            !override.isEmpty
+        {
+            return URL(fileURLWithPath: override)
+        }
+        return configURL.deletingLastPathComponent().appendingPathComponent("k8s-state.json")
+    }
+
+    public func loadState() -> K8sClusterState? {
+        guard let data = try? Data(contentsOf: stateURL) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(K8sClusterState.self, from: data)
+    }
+
+    public func saveState(_ state: K8sClusterState) throws {
+        try FileManager.default.createDirectory(
+            at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(state)
+        try data.write(to: stateURL, options: .atomic)
+    }
+
+    /// Parses a Kubernetes/k3s semver (`v1.34.1-k3s1`, `1.34.1+k3s1`, etc.)
+    /// from an image reference so silent datastore downgrades can be refused.
+    public static func parseK3sSemver(from image: String) -> K3sSemver? {
+        let tag = image.split(separator: ":").last.map(String.init) ?? image
+        guard let match = tag.firstMatch(of: /v?(\d+)\.(\d+)\.(\d+)/),
+            let major = Int(match.1),
+            let minor = Int(match.2),
+            let patch = Int(match.3)
+        else { return nil }
+        return K3sSemver(major: major, minor: minor, patch: patch)
     }
 
     public func loadConfig() -> K8sConfig? {
@@ -131,7 +281,38 @@ public struct K8sService: Sendable {
     @discardableResult
     public func up(_ config: K8sConfig, progress: @Sendable (String) -> Void) async throws -> K8sStatus {
         let name = config.clusterName
+        let requestedVersion = Self.parseK3sSemver(from: config.image)
+        let priorState = loadState()
+
+        if let priorState, priorState.clusterName == name,
+            let priorVersion = priorState.k3sVersion,
+            let requestedVersion,
+            requestedVersion < priorVersion
+        {
+            throw K8sError.cliFailure(
+                "failedPrecondition: cannot silently downgrade cluster '\(name)' datastore from "
+                    + "\(priorVersion) to \(requestedVersion) — run `micropod k8s reset` first "
+                    + "to intentionally discard cluster data")
+        }
+
         let exists = await containerExists(name)
+        let isUpgrade =
+            exists
+            && priorState?.clusterName == name
+            && priorState?.k3sVersion != nil
+            && requestedVersion != nil
+            && requestedVersion! > priorState!.k3sVersion!
+
+        try? saveState(
+            K8sClusterState(
+                clusterName: name,
+                image: config.image,
+                k3sVersion: requestedVersion ?? priorState?.k3sVersion,
+                phase: isUpgrade ? .upgrading : .creating,
+                lastAddress: priorState?.lastAddress,
+                dataVolume: config.dataVolume ?? priorState?.dataVolume,
+                kubeconfigPath: kubeconfigURL.path))
+
         if !exists {
             // registries.yaml must exist at first k3s boot — it's mounted in
             // via a host dir; writing it post-boot needs a restart (and the
@@ -147,8 +328,16 @@ public struct K8sService: Sendable {
             progress("creating \(name) from \(config.image)")
             _ = try await client.run(
                 ContainerCommand(arguments: Self.runArgs(config)), timeout: .seconds(600))
+        } else if isUpgrade {
+            progress("upgrading \(name) from \(priorState?.image ?? "unknown") to \(config.image)")
+            _ = try? await client.run(
+                ContainerCommand(arguments: ["stop", name]), timeout: .seconds(60))
+            _ = try await client.run(
+                ContainerCommand(arguments: ["rm", "-f", name]), timeout: .seconds(120))
+            _ = try await client.run(
+                ContainerCommand(arguments: Self.runArgs(config)), timeout: .seconds(600))
         } else {
-            progress("reusing existing \(name) VM")
+            progress("reusing existing \(name) VM (preserving cluster data)")
             _ = try? await client.run(
                 ContainerCommand(arguments: ["start", name]), timeout: .seconds(60))
         }
@@ -161,6 +350,16 @@ public struct K8sService: Sendable {
         }
         try await writeHostKubeconfig(name: name, address: address)
         progress("kubeconfig written to \(kubeconfigURL.path) (server https://\(address):6443)")
+
+        try? saveState(
+            K8sClusterState(
+                clusterName: name,
+                image: config.image,
+                k3sVersion: requestedVersion ?? priorState?.k3sVersion,
+                phase: .running,
+                lastAddress: address,
+                dataVolume: config.dataVolume ?? priorState?.dataVolume,
+                kubeconfigPath: kubeconfigURL.path))
 
         if config.metalLB {
             progress("installing MetalLB")
@@ -475,30 +674,143 @@ public struct K8sService: Sendable {
         }
     }
 
-    public func down(_ config: K8sConfig) async throws {
+    /// Non-destructive cluster stop: stops the k3s VM while keeping the VM
+    /// filesystem, datastore, local-path PVCs, and kubeconfig intact so a
+    /// subsequent `up(_:)` resumes with existing workloads preserved.
+    public func stop(_ config: K8sConfig) async throws {
         let name = config.clusterName
         guard await containerExists(name) else { return }
+        let prior = loadState()
+        try? saveState(
+            K8sClusterState(
+                clusterName: name,
+                image: prior?.image ?? config.image,
+                k3sVersion: prior?.k3sVersion ?? Self.parseK3sSemver(from: config.image),
+                phase: .stopping,
+                lastAddress: prior?.lastAddress,
+                dataVolume: prior?.dataVolume ?? config.dataVolume,
+                kubeconfigPath: kubeconfigURL.path))
         _ = try await client.run(
-            ContainerCommand(arguments: ["rm", "-f", name]), timeout: .seconds(120))
+            ContainerCommand(arguments: ["stop", name]), timeout: .seconds(120))
+        try? saveState(
+            K8sClusterState(
+                clusterName: name,
+                image: prior?.image ?? config.image,
+                k3sVersion: prior?.k3sVersion ?? Self.parseK3sSemver(from: config.image),
+                phase: .stopped,
+                lastAddress: nil,
+                dataVolume: prior?.dataVolume ?? config.dataVolume,
+                kubeconfigPath: kubeconfigURL.path))
+    }
+
+    /// Destructive cluster reset: removes ONLY this cluster's container,
+    /// optional dedicated data volume, dedicated kubeconfig, and state file,
+    /// leaving unrelated kubeconfigs and volumes untouched.
+    @discardableResult
+    public func reset(_ config: K8sConfig) async throws -> K8sResetReceipt {
+        let name = config.clusterName
+        let prior = loadState()
+        let dataVolume = config.dataVolume ?? prior?.dataVolume
+        try? saveState(
+            K8sClusterState(
+                clusterName: name,
+                image: prior?.image ?? config.image,
+                k3sVersion: prior?.k3sVersion ?? Self.parseK3sSemver(from: config.image),
+                phase: .resetting,
+                lastAddress: prior?.lastAddress,
+                dataVolume: dataVolume,
+                kubeconfigPath: kubeconfigURL.path))
+
+        var removedContainer = false
+        if await containerExists(name) {
+            _ = try await client.run(
+                ContainerCommand(arguments: ["rm", "-f", name]), timeout: .seconds(120))
+            removedContainer = true
+        }
+
+        var removedDataVolume: String? = nil
+        if let dataVolume, !dataVolume.isEmpty {
+            _ = try? await client.run(
+                ContainerCommand(arguments: ["volume", "rm", dataVolume]), timeout: .seconds(60))
+            removedDataVolume = dataVolume
+        }
+
+        var removedKubeconfig: String? = nil
+        if FileManager.default.fileExists(atPath: kubeconfigURL.path) {
+            try? FileManager.default.removeItem(at: kubeconfigURL)
+            removedKubeconfig = kubeconfigURL.path
+        }
+
+        var removedStateFile: String? = nil
+        if FileManager.default.fileExists(atPath: stateURL.path) {
+            try? FileManager.default.removeItem(at: stateURL)
+            removedStateFile = stateURL.path
+        }
+
+        return K8sResetReceipt(
+            clusterName: name,
+            removedContainer: removedContainer,
+            removedDataVolume: removedDataVolume,
+            removedKubeconfig: removedKubeconfig,
+            removedStateFile: removedStateFile)
+    }
+
+    /// Destructive teardown alias kept for existing API/CLI callers; prefer
+    /// `stop(_:)` to pause with retained data or `reset(_:)` for explicit wipe.
+    public func down(_ config: K8sConfig) async throws {
+        _ = try await reset(config)
     }
 
     public func status(name: String) async throws -> K8sStatus {
         guard await containerExists(name) else {
             return K8sStatus(
-                exists: false, running: false, address: nil, nodeReady: false, kubeconfigPath: kubeconfigURL.path)
+                exists: false, running: false, address: nil, nodeReady: false,
+                kubeconfigPath: kubeconfigURL.path, apiReady: false, storageReady: false,
+                phase: .absent)
         }
         let address = try await containerIPv4(name)
-        let ready: Bool
-        if address != nil,
-            let out = try? await kubectl(name, ["get", "nodes", "-o", "json"])
-        {
-            ready = Self.nodesAreReady(fromJSON: out)
+        let running = address != nil
+        let apiReady: Bool
+        let nodeReady: Bool
+        let storageReady: Bool
+        if running {
+            if let readyz = try? await kubectl(name, ["get", "--raw=/readyz"]) {
+                apiReady = readyz.trimmingCharacters(in: .whitespacesAndNewlines) == "ok"
+            } else {
+                apiReady = false
+            }
+            if let out = try? await kubectl(name, ["get", "nodes", "-o", "json"]) {
+                nodeReady = Self.nodesAreReady(fromJSON: out)
+            } else {
+                nodeReady = false
+            }
+            if let scOut = try? await kubectl(name, ["get", "storageclass", "-o", "json"]) {
+                storageReady = Self.storageIsReady(fromJSON: scOut)
+            } else {
+                storageReady = false
+            }
         } else {
-            ready = false
+            apiReady = false
+            nodeReady = false
+            storageReady = false
         }
+
+        // Reconcile persisted transitional phases against live runtime reality.
+        let priorPhase = loadState()?.clusterName == name ? loadState()?.phase : nil
+        let reconciledPhase: K8sClusterPhase
+        if running {
+            reconciledPhase = .running
+        } else if priorPhase == .creating || priorPhase == .upgrading || priorPhase == .resetting {
+            reconciledPhase = .stopped
+        } else {
+            reconciledPhase = .stopped
+        }
+
         return K8sStatus(
-            exists: true, running: address != nil, address: address,
-            nodeReady: ready, kubeconfigPath: kubeconfigURL.path)
+            exists: true, running: running, address: address,
+            nodeReady: nodeReady, kubeconfigPath: kubeconfigURL.path,
+            apiReady: apiReady || nodeReady, storageReady: storageReady,
+            phase: reconciledPhase)
     }
 
     // MARK: - Internals (pure-ish, unit-tested)
@@ -530,6 +842,28 @@ public struct K8sService: Sendable {
             guard let conditions = node.status?.conditions else { return false }
             let readyConditions = conditions.filter { $0.type == "Ready" }
             return !readyConditions.isEmpty && readyConditions.allSatisfy { $0.status == "True" }
+        }
+    }
+
+    private struct StorageClassListPayload: Decodable {
+        struct Item: Decodable {
+            let provisioner: String?
+        }
+        let items: [Item]?
+    }
+
+    /// Parses `kubectl get storageclass -o json` output and returns true iff at
+    /// least one StorageClass with a non-empty provisioner (e.g., k3s
+    /// `rancher.io/local-path`) is registered. Fails closed on empty or
+    /// malformed output.
+    public static func storageIsReady(fromJSON output: String) -> Bool {
+        guard let data = output.data(using: .utf8),
+            let list = try? JSONDecoder().decode(StorageClassListPayload.self, from: data),
+            let items = list.items, !items.isEmpty
+        else { return false }
+        return items.contains { item in
+            guard let provisioner = item.provisioner else { return false }
+            return !provisioner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 
@@ -566,6 +900,9 @@ public struct K8sService: Sendable {
             // first boot, and k3s.yaml lands on the host for direct reads.
             args += ["-v", "\(Self.etcDir.path):/etc/rancher/k3s"]
         }
+        if let dataVolume = config.dataVolume, !dataVolume.isEmpty {
+            args += ["-v", "\(dataVolume):/var/lib/rancher/k3s"]
+        }
         args += [
             config.image,
             "server",
@@ -597,6 +934,61 @@ public struct K8sService: Sendable {
     /// cert SANs cover the vmnet address, so host access is a server swap.
     static func rewriteKubeconfig(_ raw: String, address: String) -> String {
         raw.replacingOccurrences(of: "127.0.0.1:6443", with: "\(address):6443")
+    }
+
+    /// Rewrites ONLY the `server:` endpoint belonging to `clusterName` inside a
+    /// multi-cluster kubeconfig YAML document, preserving all other clusters,
+    /// certificates, users, and `current-context` untouched.
+    public static func updateClusterEndpoint(in kubeconfigYAML: String, clusterName: String, address: String)
+        -> String
+    {
+        let lines = kubeconfigYAML.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var out: [String] = []
+        var inClusters = false
+        var currentBlock: [String] = []
+
+        func flushBlock() {
+            guard !currentBlock.isEmpty else { return }
+            let matchesTarget = currentBlock.contains { line in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                return trimmed == "name: \(clusterName)" || trimmed == "- name: \(clusterName)"
+            }
+            if matchesTarget {
+                out += currentBlock.map { line in
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("server:") {
+                        let indent = String(line.prefix { $0 == " " || $0 == "\t" })
+                        return "\(indent)server: https://\(address):6443"
+                    }
+                    return line
+                }
+            } else {
+                out += currentBlock
+            }
+            currentBlock.removeAll(keepingCapacity: true)
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let isTopLevelKey =
+                !line.hasPrefix(" ") && !line.hasPrefix("\t") && !line.hasPrefix("-") && trimmed.hasSuffix(":")
+            if isTopLevelKey {
+                flushBlock()
+                inClusters = (trimmed == "clusters:")
+                out.append(line)
+                continue
+            }
+            if inClusters {
+                if trimmed.hasPrefix("- ") {
+                    flushBlock()
+                }
+                currentBlock.append(line)
+            } else {
+                out.append(line)
+            }
+        }
+        flushBlock()
+        return out.joined(separator: "\n")
     }
 
     /// Default MetalLB pool: the tail of the VM's own vmnet subnet
