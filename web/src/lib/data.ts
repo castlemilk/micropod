@@ -10,6 +10,7 @@ import type {
   RestRoute,
   SearchItem,
 } from "./types";
+import { mcpCatalogueTools } from "./mcp-catalogue.mjs";
 import { resolveRefs } from "./resolve-refs";
 
 // Generated artifacts — see scripts/gen-api-docs.py. Committed to the repo and
@@ -102,10 +103,7 @@ function mcpGroup(name: string): string {
 }
 
 export function loadMcpTools(): McpTool[] {
-  const raw = readJSON<Array<{ name: string; description?: string; inputSchema?: any }>>(
-    "mcp-tools.json",
-    [],
-  );
+  const raw = mcpCatalogueTools(readJSON<unknown>("mcp-tools.json", null));
   return raw
     .map((t) => ({
       name: t.name,
