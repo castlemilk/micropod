@@ -22,6 +22,9 @@ enum VMCommands {
           micropod vm snapshot <name> <snap>                 create an instant APFS CoW snapshot
           micropod vm clone <src> <dst> [--snapshot <snap>]  clone a VM via APFS CoW
           micropod vm logs <name> [-n N]                     show VM console log
+          micropod vm ssh-config install|uninstall|show      manage owned ~/.micropod/ssh config & Include
+          micropod vm ssh-agent grant|revoke|status <name>   opt-in per-machine SSH agent forwarding grant
+          micropod vm ssh-proxy <name>                       OpenSSH ProxyCommand bridge over Unix/vsock
           micropod vm rm <name…> [--force]                   delete VM(s)
 
         Distro shortcuts: ubuntu, debian, alpine, fedora, arch (or any OCI Linux ARM64 image).
@@ -131,11 +134,21 @@ enum VMCommands {
                 guard !parsed.positionals.isEmpty else {
                     throw UsageError(message: "vm rm <name…> [--force]")
                 }
+                let sshConfig = MachineSSHConfig(micropodExecutablePath: CommandLine.arguments.first ?? "micropod")
                 for name in parsed.positionals {
                     try await mgr.remove(name, force: parsed.has("--force"))
+                    try? sshConfig.removeMachine(name)
                     print("Removed VM \(name)")
                 }
                 return ExitCode.ok
+            case "ssh-config":
+                try sshConfigCmd(rest)
+                return ExitCode.ok
+            case "ssh-agent":
+                try sshAgentCmd(rest)
+                return ExitCode.ok
+            case "ssh-proxy":
+                return try await sshProxyCmd(mgr, rest)
             case "help", "--help", "-h":
                 print(helpText)
                 return ExitCode.ok
@@ -287,6 +300,76 @@ enum VMCommands {
             interactive: interactive,
             autoStart: true
         )
+    }
+
+    private static func sshConfigCmd(_ args: [String]) throws {
+        let exe = CommandLine.arguments.first ?? "micropod"
+        let manager = MachineSSHConfig(micropodExecutablePath: exe)
+        switch args.first ?? "show" {
+        case "install":
+            try manager.install()
+            print("Installed Micropod SSH config at \(manager.managedConfigURL.path)")
+            print("Included via owned block in \(manager.userSSHConfigURL.path)")
+        case "uninstall":
+            try manager.uninstall()
+            print("Removed Micropod managed SSH config block (user entries preserved)")
+        case "show":
+            print(manager.renderManagedConfig(), terminator: "")
+        default:
+            throw UsageError(message: "vm ssh-config install|uninstall|show")
+        }
+    }
+
+    private static func sshAgentCmd(_ args: [String]) throws {
+        guard let action = args.first else {
+            throw UsageError(message: "vm ssh-agent grant|revoke|status <name> [--ttl <seconds>]")
+        }
+        let parsed = try parseArgs(
+            Array(args.dropFirst()),
+            boolFlags: [],
+            valueFlags: ["--ttl"],
+            commandName: "vm ssh-agent \(action)")
+        guard let name = parsed.positionals.first else {
+            throw UsageError(message: "vm ssh-agent \(action) <name>")
+        }
+        let manager = MachineSSHConfig(micropodExecutablePath: CommandLine.arguments.first ?? "micropod")
+        switch action {
+        case "grant":
+            let ttl = parsed.value("--ttl").flatMap(TimeInterval.init)
+            let grant = try manager.grantAgentForwarding(machineName: name, profile: .isolatedVM, ttlSeconds: ttl)
+            print("Granted SSH agent forwarding for \(grant.machineName) (\(grant.profile.rawValue))")
+            print("Note: \(grant.profile.riskNotice)")
+        case "revoke":
+            try manager.revokeAgentForwarding(machineName: name)
+            print("Revoked SSH agent forwarding for \(name)")
+        case "status":
+            let authorized = manager.isAgentForwardingAuthorized(machineName: name)
+            print("\(name): agent forwarding \(authorized ? "authorized" : "denied (default)")")
+        default:
+            throw UsageError(message: "vm ssh-agent grant|revoke|status <name> [--ttl <seconds>]")
+        }
+    }
+
+    private static func sshProxyCmd(_ mgr: HVFLinuxVMManager, _ args: [String]) async throws -> Int32 {
+        guard let rawHost = args.first, !rawHost.isEmpty else {
+            throw UsageError(message: "vm ssh-proxy <machine[.micropod.local]>")
+        }
+        let suffix = ".\(MachineSSHConfig.domainSuffix)"
+        let name = rawHost.hasSuffix(suffix) ? String(rawHost.dropLast(suffix.count)) : rawHost
+        try HVFLinuxVMManager.validateName(name)
+        _ = try mgr.loadConfig(name)
+        if mgr.runningPID(name) == nil {
+            try await mgr.start(name)
+        }
+        let sshSocket = mgr.runDir(name).appendingPathComponent("ssh.sock").path
+        guard FileManager.default.fileExists(atPath: sshSocket) else {
+            throw MicropodError.message(
+                "unavailable: VM '\(name)' SSH transport socket not active at \(sshSocket)")
+        }
+        let remoteFD = try MachineSSHStreamRelay.connectUnixSocket(path: sshSocket)
+        defer { Darwin.close(remoteFD) }
+        MachineSSHStreamRelay.bridgeBidirectional(fdA: STDIN_FILENO, fdB: remoteFD)
+        return ExitCode.ok
     }
 
     private static func elapsedMs(since start: ContinuousClock.Instant) -> Int {
