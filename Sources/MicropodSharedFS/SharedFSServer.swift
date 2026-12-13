@@ -91,7 +91,17 @@ public final class SharedFSServer: @unchecked Sendable {
                 }
                 let url = URL(fileURLWithPath: src)
                 let readonly = (params["readonly"]?.value as? Bool) ?? false
-                let info = try await daemon.mount(src: url, readonly: readonly)
+                let info: MountInfo
+                if let policyRaw = params["cachePolicy"]?.value as? String {
+                    guard let policy = ShareCachePolicy(rawValue: policyRaw) else {
+                        return .init(
+                            id: req.id, ok: false, result: nil,
+                            error: "invalidArgument: unknown cachePolicy '\(policyRaw)'")
+                    }
+                    info = try await daemon.mount(src: url, readonly: readonly, policy: policy)
+                } else {
+                    info = try await daemon.mount(src: url, readonly: readonly)
+                }
                 return .init(
                     id: req.id, ok: true,
                     result: AnyCodable(info.toDictionary()),
@@ -203,11 +213,15 @@ public final class SharedFSServer: @unchecked Sendable {
 
 extension MountInfo {
     func toDictionary() -> [String: Any] {
-        [
+        var dict: [String: Any] = [
             "id": id.value, "src": src, "viewPath": viewPath,
             "sizeBytes": sizeBytes, "readonly": readonly,
             "createdAt": ISO8601DateFormatter().string(from: createdAt),
         ]
+        if let cachePolicy {
+            dict["cachePolicy"] = cachePolicy.rawValue
+        }
+        return dict
     }
 }
 

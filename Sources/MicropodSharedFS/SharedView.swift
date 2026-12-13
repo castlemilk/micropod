@@ -236,13 +236,16 @@ func relativePath(from root: URL, to file: URL) -> String {
     return file.lastPathComponent
 }
 
-func cloneOrCopy(from src: URL, to dst: URL, driver: SharedFileCopyDriver = .system) throws {
+func cloneOrCopy(
+    from src: URL, to dst: URL, driver: SharedFileCopyDriver = .system, durable: Bool = false
+) throws {
     let parent = dst.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
     // Prefer clonefile (APFS CoW) when available — O(1), preserves permissions,
     // timestamps, and extended attributes without reading file bytes.
     if !FileManager.default.fileExists(atPath: dst.path) {
         if driver.cloneFile(src, dst) {
+            if durable { syncFileOrDirectory(parent) }
             return
         }
     } else {
@@ -251,6 +254,7 @@ func cloneOrCopy(from src: URL, to dst: URL, driver: SharedFileCopyDriver = .sys
         let staged = parent.appendingPathComponent(".\(dst.lastPathComponent).clone-\(UUID().uuidString)")
         if driver.cloneFile(src, staged) {
             if rename(staged.path, dst.path) == 0 {
+                if durable { syncFileOrDirectory(parent) }
                 return
             }
             let err = errno
@@ -261,13 +265,17 @@ func cloneOrCopy(from src: URL, to dst: URL, driver: SharedFileCopyDriver = .sys
     }
     // Actual clone failure (e.g. cross-volume or non-APFS): bounded copy
     // preserving POSIX mode, timestamps, and xattrs, promoted atomically.
-    try driver.fallbackCopy(src, dst)
+    if durable {
+        try boundedMetadataPreservingCopy(from: src, to: dst, durable: true)
+    } else {
+        try driver.fallbackCopy(src, dst)
+    }
 }
 
 /// Bounded streaming file copy into a sibling temporary file with atomic
 /// rename, preserving POSIX permissions, modification/access timestamps, and
 /// extended attributes without loading the entire file into memory.
-func boundedMetadataPreservingCopy(from src: URL, to dst: URL) throws {
+func boundedMetadataPreservingCopy(from src: URL, to dst: URL, durable: Bool = false) throws {
     let parent = dst.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
     let srcFD = Darwin.open(src.path, O_RDONLY | O_CLOEXEC)
@@ -318,11 +326,28 @@ func boundedMetadataPreservingCopy(from src: URL, to dst: URL) throws {
     _ = fchmod(dstFD, mode)
     let times = [st.st_atimespec, st.st_mtimespec]
     _ = times.withUnsafeBufferPointer { futimens(dstFD, $0.baseAddress) }
+    if durable {
+        guard fcntl(dstFD, F_FULLFSYNC) == 0 || fsync(dstFD) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
 
     guard rename(staged.path, dst.path) == 0 else {
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
     }
+    if durable {
+        syncFileOrDirectory(parent)
+    }
     promoted = true
+}
+
+func syncFileOrDirectory(_ url: URL) {
+    let fd = Darwin.open(url.path, O_RDONLY | O_CLOEXEC)
+    guard fd >= 0 else { return }
+    defer { Darwin.close(fd) }
+    if fcntl(fd, F_FULLFSYNC) != 0 {
+        _ = fsync(fd)
+    }
 }
 
 private func copyExtendedAttributes(from srcFD: Int32, to dstFD: Int32) {

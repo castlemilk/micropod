@@ -32,22 +32,44 @@ enum SharedEntryState: Equatable, Sendable {
     case emptyDirectory(mode: UInt16)
 }
 
+/// Deterministic conflict rule when both sides modified a file since the
+/// last exchanged baseline.
+enum ConflictPolicy: String, Codable, Sendable, Equatable {
+    /// The side that fired the current synchronization pass wins (default).
+    case originWins
+    /// Host source writes win over concurrent view writes.
+    case sourceWins
+    /// Guest view writes win over concurrent host source writes.
+    case viewWins
+}
+
 /// Content and metadata last exchanged by a source/view pair. FSEvents can
 /// deliver an old notification after the other side has changed; a notification
 /// alone does not establish which side contains a new write.
 struct SharedViewSync {
     let source: URL
     let view: URL
+    var conflictPolicy: ConflictPolicy
+    var durableWrites: Bool
     private var exchanged = ExchangedEntries()
     private var sourceStats: [String: FileStatFingerprint] = [:]
     private var viewStats: [String: FileStatFingerprint] = [:]
     private(set) var generation: UInt64 = 0
     private(set) var rescanCount: Int = 0
     private(set) var hashComputations: Int = 0
+    private(set) var conflictsResolved: Int = 0
+    private(set) var staleGenerationsRejected: Int = 0
 
-    init(source: URL, view: URL) throws {
+    init(
+        source: URL,
+        view: URL,
+        conflictPolicy: ConflictPolicy = .originWins,
+        durableWrites: Bool = false
+    ) throws {
         self.source = source.resolvingSymlinksInPath().standardizedFileURL
         self.view = view.resolvingSymlinksInPath().standardizedFileURL
+        self.conflictPolicy = conflictPolicy
+        self.durableWrites = durableWrites
         // The view is the snapshot just cloned. The source can already have
         // changed again before its delayed notification arrives, so seed the
         // exchanged baseline and view stat index from `view` alone.
@@ -64,6 +86,20 @@ struct SharedViewSync {
                 exchanged[entry.relativePath] = .emptyDirectory(mode: mode)
             }
         }
+    }
+
+    /// Fence asynchronous or queued synchronization work by generation so stale
+    /// work cannot overwrite newer state.
+    mutating func synchronize(
+        event: FSEvent,
+        fromView: Bool,
+        expectedGeneration: UInt64
+    ) throws -> [String] {
+        guard expectedGeneration == generation else {
+            staleGenerationsRejected += 1
+            return []
+        }
+        return try synchronize(event: event, fromView: fromView)
     }
 
     mutating func synchronize(event: FSEvent, fromView: Bool) throws -> [String] {
@@ -195,12 +231,32 @@ struct SharedViewSync {
                     propagated.append(name)
                     continue
                 }
+                // If both sides diverged from the last exchanged baseline, apply
+                // the explicit conflict resolution policy instead of blindly
+                // clobbering the preferred side.
+                if conflictPolicy != .originWins,
+                    case .regularFile(let baseHash, _) = previous,
+                    case .regularFile = Self.lstatEntry(at: output.path),
+                    let destHash = try? ChunkHash.computeFile(output),
+                    destHash != baseHash,
+                    destHash != hash
+                {
+                    let destinationWins =
+                        (conflictPolicy == .sourceWins && fromView)
+                        || (conflictPolicy == .viewWins && !fromView)
+                    if destinationWins {
+                        conflictsResolved += 1
+                        continue
+                    }
+                    conflictsResolved += 1
+                }
                 // If the destination currently holds a non-regular entry (e.g.,
                 // directory or symlink), remove it before promoting the file.
                 if case .directory = Self.lstatEntry(at: output.path) {
                     try FileManager.default.removeItem(at: output)
                 }
-                let copiedHash = try Self.replaceFile(from: input, to: output, mode: stat.mode)
+                let copiedHash = try Self.replaceFile(
+                    from: input, to: output, mode: stat.mode, durable: durableWrites)
                 exchanged[name] = .regularFile(hash: copiedHash, mode: stat.mode)
                 recordStats(for: name, originPath: input.path, destinationPath: output.path, fromView: fromView)
                 propagated.append(name)
@@ -436,20 +492,28 @@ struct SharedViewSync {
         _ = try replaceFile(from: input, to: output, mode: mode)
     }
 
-    private static func replaceFile(from input: URL, to output: URL, mode: UInt16) throws -> ChunkHash {
+    private static func replaceFile(
+        from input: URL, to output: URL, mode: UInt16, durable: Bool = false
+    ) throws -> ChunkHash {
         let parent = output.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         let staging = parent.appendingPathComponent(".sharedfs-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: staging) }
         if !SharedFileCopyDriver.system.cloneFile(input, staging) {
-            try boundedMetadataPreservingCopy(from: input, to: staging)
+            try boundedMetadataPreservingCopy(from: input, to: staging, durable: durable)
         }
         _ = chmod(staging.path, mode_t(mode))
+        if durable {
+            syncFileOrDirectory(staging)
+        }
         // Hash the actual snapshot, so its echo cannot overwrite a newer
         // source write that happens while the snapshot is being copied.
         let hash = try ChunkHash.computeFile(staging)
         guard rename(staging.path, output.path) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        if durable {
+            syncFileOrDirectory(parent)
         }
         return hash
     }
