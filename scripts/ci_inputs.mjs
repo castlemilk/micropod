@@ -9,7 +9,7 @@ export const CONTROL = [".github/", "scripts/ci_changes.mjs", "scripts/ci_inputs
 // scripts/ci_changes.test.mjs fails if Sources/, Tests/ or Package.swift
 // name a file under these that SWIFT_READS does not cover.
 export const SWIFT_UNREAD = [
-    "docs/", "landing/", "blog/", "web/", "vmm/", "guest/", "dockercli/",
+    ".agents/", "docs/", "landing/", "blog/", "web/", "vmm/", "guest/", "dockercli/",
     "sdk/go/", "sdk/ts/", "bench/", "Casks/", "README.md", "AGENTS.md", "CLAUDE.md",
 ];
 export const SWIFT_READS = ["docs/contracts/", "guest/runner/testdata/"];
