@@ -190,6 +190,7 @@ struct MicropodCLI {
         case "system": try await SystemCommands.system(args, services)
         case "share": try await SharedCommands.run(args)
         case "build-cache", "buildcache": try await BuildCacheCommands.run(args)
+        case "migrate": try await MigrateCommands.dispatch(args, services)
 
         case "version": try await SystemCommands.version(services)
         case "help", "--help", "-h": print(helpText)
