@@ -51,6 +51,7 @@ REST_DESCRIPTIONS = {
     ("POST", "/v1/rig/hvf/update/rollback"): "Roll back HVF payload to the previous verified generation ({force: true} to restart immediately).",
     ("POST", "/v1/rig/hvf/link-socket"): "Link /var/run/docker.sock to the shared HVF Docker socket ({force: true}).",
     ("GET", "/v1/rig/capacity"): "Live HVF guest CPU, memory, and container capacity (0.2 ms RPC).",
+    ("GET", "/v1/rig/stats/{arg}"): "HVF machine resource series (/v1/rig/stats/containers, /containers/{id}, /families, /machine).",
     ("GET", "/v1/rig/health"): "Aggregated rig readiness, engine health, and dependency status.",
     ("GET", "/v1/rig/resources"): "Inspect HVF machine sizing (vCPUs, memory, OS/cache disks, cache budget) and host bounds.",
     ("PUT", "/v1/rig/resources"): "Resize the HVF machine within host bounds (dry_run, revert_pending, restart).",
@@ -135,7 +136,7 @@ CASE_RE = re.compile(r'case \("(\w+)", \.(\w+)\)')
 EXACT_SEGMENTS_RE = re.compile(r'segments == \[([^\]]+)\]')
 LITERAL_RE = re.compile(r'segments\[(\d+)\] == "([^"]+)"')
 SET_RE = re.compile(r'\[([^\]]+)\]\.contains\(segments\[(\d+)\]\)')
-COUNT_RE = re.compile(r'segments\.count == (\d+)')
+COUNT_RE = re.compile(r'segments\.count (?:==|>=) (\d+)')
 
 
 def extract_rest_routes():
@@ -200,36 +201,133 @@ def extract_rest_routes():
     return EXTRA_ROUTES + routes
 
 
-def dump_mcp_tools():
-    """Spawn the MCP binary and capture tools/list."""
+def dump_mcp_tools(version):
+    """Spawn the MCP binary and capture tools/list as a versioned catalog."""
     if not MCP_BIN.exists():
         print("note: MicropodMCP binary not built; keeping committed mcp-tools.json")
         return False
     rpc = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-         "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+         "params": {"protocolVersion": "2025-03-26", "capabilities": {},
                     "clientInfo": {"name": "gen-api-docs", "version": "1"}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
     ]
     proc = subprocess.run(
         [str(MCP_BIN)], input="\n".join(json.dumps(m) for m in rpc),
         capture_output=True, text=True, timeout=15)
+    protocol_version = "2025-03-26"
+    server_version = version
     tools = None
     for line in proc.stdout.splitlines():
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if msg.get("id") == 1 and "result" in msg:
+            protocol_version = msg["result"].get("protocolVersion", protocol_version)
+            sv = msg["result"].get("serverInfo", {}).get("version")
+            if sv and sv != "dev":
+                server_version = sv
         if msg.get("id") == 2 and "result" in msg:
             tools = msg["result"]["tools"]
     if tools is None:
         print("error: tools/list returned no result", file=sys.stderr)
         return False
     tools.sort(key=lambda t: t["name"])
+    read_only = sum(1 for t in tools if t.get("annotations", {}).get("readOnlyHint") is True)
+    destructive = sum(1 for t in tools if t.get("annotations", {}).get("destructiveHint") is True)
+    payload = {
+        "schemaVersion": "1.0",
+        "micropodVersion": server_version or version or "0.0.0",
+        "protocolVersion": protocol_version,
+        "toolCount": len(tools),
+        "readOnlyToolCount": read_only,
+        "destructiveToolCount": destructive,
+        "tools": tools,
+    }
     # sort_keys: the server's JSON object key order varies run to run.
-    (OUT / "mcp-tools.json").write_text(json.dumps(tools, indent=2, sort_keys=True) + "\n")
-    print(f"mcp-tools.json: {len(tools)} tools")
+    (OUT / "mcp-tools.json").write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    print(f"mcp-tools.json: {len(tools)} tools ({read_only} read-only, {destructive} destructive)")
     return True
+
+
+def build_combined_rest_openapi(routes, version):
+    """Build landing/api/openapi.json (OpenAPI 3.1.0) covering all REST routes
+    plus references to the 12 Connect/gRPC service specs."""
+    paths = {}
+    for route in routes:
+        path = route["path"]
+        method = route["method"].lower()
+        desc = route["description"] or f"{route['method']} {path}"
+        params = [
+            {
+                "name": name,
+                "in": "path",
+                "required": True,
+                "schema": {"type": "string"},
+            }
+            for name in re.findall(r"\{([^}]+)\}", path)
+        ]
+        parts = [p for p in path.strip("/").split("/") if p and not p.startswith("{")]
+        tag = parts[1] if len(parts) >= 2 and parts[0] == "v1" else (parts[0] if parts else "system")
+        op = {
+            "summary": desc,
+            "tags": [tag],
+            "responses": {
+                "200": {
+                    "description": "Success",
+                    "content": {
+                        "application/json": {"schema": {"type": "object"}},
+                    },
+                }
+            },
+        }
+        if params:
+            op["parameters"] = params
+        if method in ("post", "put", "patch"):
+            op["requestBody"] = {
+                "required": False,
+                "content": {
+                    "application/json": {"schema": {"type": "object"}},
+                },
+            }
+        paths.setdefault(path, {})[method] = op
+
+    connect_specs = sorted(
+        f"./micropod/v1/{spec.name}"
+        for spec in OUT.glob("micropod/v1/*.openapi.json")
+    )
+    doc = {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Micropod Local REST API",
+            "version": version or "0.0.0",
+            "description": (
+                "Local HTTP/JSON REST endpoints exposed by micropod-api over "
+                "~/.micropod/api.sock and http://127.0.0.1:45454. Connect/gRPC "
+                "protobuf services are published alongside under ./micropod/v1/*.openapi.json."
+            ),
+            "contact": {
+                "name": "Micropod",
+                "url": "https://github.com/castlemilk/micropod",
+            },
+            "license": {
+                "name": "Apache-2.0",
+                "url": "https://github.com/castlemilk/micropod/blob/master/LICENSE",
+            },
+        },
+        "servers": [
+            {"url": "http://127.0.0.1:45454", "description": "Local Micropod daemon (TCP loopback)"},
+        ],
+        "externalDocs": {
+            "description": "Interactive API explorer",
+            "url": "https://castlemilk.github.io/micropod/api/",
+        },
+        "x-connect-openapi-specs": connect_specs,
+        "paths": paths,
+    }
+    (OUT / "openapi.json").write_text(json.dumps(doc, indent=2) + "\n")
+    print(f"openapi.json: {len(paths)} paths ({len(routes)} operations)")
 
 
 def git_version():
@@ -280,25 +378,27 @@ def enrich_openapi(version):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    version = git_version()
 
     # 1. Protobuf-derived artifacts (openapi.json + proto-reference.html).
-    buf = subprocess.run(
-        ["buf", "generate", "--template", "buf.gen.docs.yaml"],
-        cwd=ROOT, capture_output=True, text=True)
-    if buf.returncode != 0:
-        print(buf.stderr, file=sys.stderr)
-        sys.exit("buf generate failed")
-    print("openapi + proto-reference regenerated")
+    if "--skip-buf" not in sys.argv:
+        buf = subprocess.run(
+            ["buf", "generate", "--template", "buf.gen.docs.yaml"],
+            cwd=ROOT, capture_output=True, text=True)
+        if buf.returncode != 0:
+            print(buf.stderr, file=sys.stderr)
+            sys.exit("buf generate failed")
+        print("openapi + proto-reference regenerated")
+        enrich_openapi(version)
 
-    enrich_openapi(git_version())
-
-    # 2. REST routes extracted from the handler's route table.
+    # 2. REST routes extracted from the handler's route table + combined OpenAPI 3.1 spec.
     routes = extract_rest_routes()
     (OUT / "rest-routes.json").write_text(json.dumps(routes, indent=2) + "\n")
     print(f"rest-routes.json: {len(routes)} routes")
+    build_combined_rest_openapi(routes, version)
 
     # 3. MCP tool manifest from the live binary.
-    dump_mcp_tools()
+    dump_mcp_tools(version)
 
 
 if __name__ == "__main__":
