@@ -99,6 +99,30 @@ uninstall() {
 
 [[ $UNINSTALL -eq 1 ]] && uninstall
 
+# Fail closed before fetching manifests or arm64 artifacts on unsupported hosts.
+check_host_platform() {
+    [ "${MICROPOD_INSTALL_SKIP_HOST_CHECK:-0}" = "1" ] && return 0
+    local os_name arch_name macos_ver macos_major
+    os_name="${MICROPOD_INSTALL_UNAME_S:-$(uname -s)}"
+    arch_name="${MICROPOD_INSTALL_UNAME_M:-$(uname -m)}"
+    if [ "$os_name" != "Darwin" ]; then
+        echo "!! Micropod requires macOS on Apple Silicon (arm64); detected OS '$os_name' ($arch_name)." >&2
+        exit 1
+    fi
+    if [ "$arch_name" != "arm64" ]; then
+        echo "!! Micropod requires Apple Silicon (arm64); Intel Macs ($arch_name) are unsupported for the native HVF, Apple Containerization, and Sandbox engines (refusing to download arm64 artifacts)." >&2
+        exit 1
+    fi
+    macos_ver="${MICROPOD_INSTALL_MACOS_VERSION:-$(sw_vers -productVersion 2>/dev/null || echo 0)}"
+    macos_major="${macos_ver%%.*}"
+    if ! [[ "$macos_major" =~ ^[0-9]+$ ]] || [ "$macos_major" -lt 26 ]; then
+        echo "!! Micropod requires macOS 26 or later (APFS); detected macOS '$macos_ver'." >&2
+        exit 1
+    fi
+}
+
+check_host_platform
+
 # Pure-Python3 RFC 8032 Ed25519 signature verifier (zero external dependencies;
 # uses stock /usr/bin/python3 stdlib so signed installs work on any macOS host).
 verify_ed25519() {

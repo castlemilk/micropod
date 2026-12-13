@@ -114,7 +114,9 @@ function payload(bin, resources, { engineCommit = source, engineDirty = false } 
     file(join(tools, "runner/cni/micropod-bridge"), "#!/bin/sh\nexit 0\n", 0o755);
     file(join(tools, "runner/buildkitd.toml"), "[grpc]\n");
     file(join(tools, "runner/containerd.toml"), "version = 3\n");
-    file(join(tools, "runner/manifest.json"), JSON.stringify({ engineCommit, engineDirty, cacheApi: 1, buildkit: "v0.26.2", capabilities: ["caches", "buildkit", "grpc-build"] }));
+    file(join(tools, "runner/emulators/qemu-x86_64.copyright"), "QEMU GPL-2.0\n");
+    file(join(tools, "runner/emulators/SOURCE"), "qemu 1:10.0.13+ds-0+deb13u1\n");
+    file(join(tools, "runner/manifest.json"), JSON.stringify({ engineCommit, engineDirty, cacheApi: 1, buildkit: "v0.26.2", capabilities: ["caches", "buildkit", "grpc-build", "platform-linux-amd64"] }));
 }
 
 function app(dir, options) {
@@ -197,6 +199,8 @@ const assets = [
     ["Contents/Resources/micropod-oci-tools/runner/containerd.toml", "HVF asset micropod-oci-tools/runner/containerd.toml is missing"],
     ["Contents/Resources/micropod-oci-tools/runner/manifest.json", "HVF asset micropod-oci-tools/runner/manifest.json is missing"],
     ["Contents/Resources/micropod-oci-tools/runner/emulators/qemu-x86_64", "HVF asset micropod-oci-tools/runner/emulators/qemu-x86_64 is missing"],
+    ["Contents/Resources/micropod-oci-tools/runner/emulators/qemu-x86_64.copyright", "HVF asset micropod-oci-tools/runner/emulators/qemu-x86_64.copyright is missing"],
+    ["Contents/Resources/micropod-oci-tools/runner/emulators/SOURCE", "HVF asset micropod-oci-tools/runner/emulators/SOURCE is missing"],
     ["Contents/Resources/micropod-oci-tools/e2fsprogs/e2fsck", "HVF asset micropod-oci-tools/e2fsprogs/e2fsck is missing"],
     ["Contents/Resources/micropod-oci-tools/e2fsprogs/resize2fs", "HVF asset micropod-oci-tools/e2fsprogs/resize2fs is missing"],
     ["Contents/Resources/micropod-oci-tools/runner/cni/bridge", "HVF asset micropod-oci-tools/runner/cni/bridge is missing"],
@@ -223,7 +227,7 @@ test("a complete app bundle passes and its assets are summarised with their size
         assert.ok(size > 0, row);
         if (bytes !== null) assert.equal(size, bytes, row);
     }
-    assert.match(table, /\| Micropod\.app \| micropod-oci-tools\/ \| [1-9][0-9]* \| 17 files \|/);
+    assert.match(table, /\| Micropod\.app \| micropod-oci-tools\/ \| [1-9][0-9]* \| 19 files \|/);
 });
 
 test("a bundle missing any one HVF asset fails and names it", async () => {
@@ -300,14 +304,18 @@ test("--source pins the guest engine to the release commit, built from a clean t
     const dirty = app(fresh("dirty"), { engineDirty: true });
     const bundle = app(fresh("no-buildkit"));
     writeFileSync(join(bundle, "Contents/Resources/micropod-oci-tools/runner/manifest.json"), JSON.stringify({ engineCommit: source, capabilities: [] }));
-    const [rOther, rDirty, rNoBuildkit] = await Promise.all([
+    const noAmd64 = app(fresh("no-amd64"));
+    writeFileSync(join(noAmd64, "Contents/Resources/micropod-oci-tools/runner/manifest.json"), JSON.stringify({ engineCommit: source, capabilities: ["caches", "buildkit", "grpc-build"] }));
+    const [rOther, rDirty, rNoBuildkit, rNoAmd64] = await Promise.all([
         verifyAsync("--source", source, other),
         verifyAsync("--source", source, dirty),
         verifyAsync(bundle),
+        verifyAsync(noAmd64),
     ]);
     assertRefused(rOther, `was built from ${"f".repeat(40)}, not the release source ${source}`);
     assertRefused(rDirty, "was built from a modified tree");
     assertRefused(rNoBuildkit, "does not declare the buildkit capability");
+    assertRefused(rNoAmd64, "does not declare the platform-linux-amd64 capability");
 });
 
 // Deduplicated release tarball: Micropod.app + relative bin/ symlinks.

@@ -274,9 +274,11 @@ public struct HVFMachineClient: Sendable {
 
     /// Returns once the guest Docker API answers, starting a detached
     /// supervisor first when none is running. Fails at once while
-    /// `machine install` runs, and when the supervisor it started is
-    /// stopped (`machine stop`) before the machine became ready.
-    public func ensureRunning(timeout: Duration = .seconds(180)) async throws {
+    /// `machine install`, an HVF payload update/maintenance lock, or an active
+    /// rig drain is in effect (unless `allowDuringMaintenance` is set by an
+    /// update/rollback step), and when the supervisor it started is stopped
+    /// (`machine stop`) before the machine became ready.
+    public func ensureRunning(timeout: Duration = .seconds(180), allowDuringMaintenance: Bool = false) async throws {
         // A move of the runtime data holds the supervisor lock: without this
         // a request would wait the whole timeout for a supervisor that never
         // comes. Say what is happening instead.
@@ -291,6 +293,20 @@ public struct HVFMachineClient: Sendable {
         }
         if let problem = layout.configurationProblem() { throw MicropodError.message("failedPrecondition: \(problem)") }
         if isServing, await Self.ping(layout.dockerSocket) { return }
+        if !allowDuringMaintenance {
+            if HVFFileLock.isHeld(layout.updateLock) {
+                throw MicropodError.message(
+                    "failedPrecondition: an HVF payload update or maintenance operation is running on "
+                        + "\(layout.root.path); retry when it finishes")
+            }
+            if let drain = try? HVFMachineDrainState.load(from: layout.drainState),
+                drain.draining, !drain.isExpired(at: Date())
+            {
+                throw MicropodError.message(
+                    "failedPrecondition: the hvf machine under \(layout.root.path) is draining (\(drain.reason)); "
+                        + "release the drain (`micropod machine drain release`) before starting new workloads")
+            }
+        }
         // A larger disk `machine resize` recorded is grown offline before the
         // boot, while no supervisor runs (the grow checks again under the
         // install lock). One look at resources.json when nothing waits.

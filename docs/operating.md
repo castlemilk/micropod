@@ -140,6 +140,44 @@ refused rather than sent plain HTTP.
 The MCP tool `machine_control` and the API's `ControlMachine` refuse a stop or restart while containers run unless
 `force` is set. The CLI's `machine stop` and `machine restart` do not check.
 
+### Unified Machine & VM CLI Matrix
+
+| Operation | Shared HVF Engine (`micropod machine`) | Persistent Linux VMs (`micropod vm`) | Apple Containers (`micropod machines`) |
+| --- | --- | --- | --- |
+| List / status | `micropod machine status [--json]` | `micropod vm ls [--json]`, `micropod vm status <name> [--json]` | `micropod machines` |
+| Full inspect | `micropod machine status --json` / `resources --json` | `micropod vm inspect <name>` (JSON: config, sockets, mounts, snapshots) | `micropod inspect <id>` |
+| Create / install | `micropod machine install …` | `micropod vm create <name> [distro\|image]` | `micropod run --runtime apple …` |
+| Start / stop / restart | `micropod machine start\|stop\|restart` | `micropod vm start\|stop\|restart <name> [--force]` | `micropod start\|stop\|restart <id>` |
+| Shell / exec | `micropod exec <container> -- <cmd>` | `micropod vm shell <name>`, `micropod vm exec <name> [-it] [-e K=V] [-w dir] -- <cmd>` | `micropod exec <id> -- <cmd>` |
+| Snapshots / clone | APFS disk clone during offline grow / payload rollback | `micropod vm snapshot <name> <snap>`, `micropod vm clone <src> <dst> [--snapshot <snap>]` | `micropod sandbox checkpoint` |
+| Logs & remove | `micropod machine logs` | `micropod vm logs <name> [-n N]`, `micropod vm rm <name…> [--force]` | `micropod logs <id>`, `micropod rm <id>` |
+
+### Bounded Activation & Maintenance Guards
+
+Reads (`micropod status`, `micropod ps`, `micropod images`, `micropod volume ls`, `micropod machine status`, `micropod runtime ls`) never boot a stopped HVF machine. On-demand activation (`HVFMachineClient.ensureRunning` and `readinessStartingWhenDown`) coalesces concurrent starters under `run/start.lock` and refuses to boot when:
+
+- the machine was explicitly stopped (`stoppedOnRequest` in `run/state.json`), for background readiness probes;
+- an active rig drain (`run/drain.json`, not expired) is in effect (`micropod machine drain release` clears it);
+- an HVF payload update, rollback, or offline disk grow holds `run/update.lock` or `run/install.lock` (only the update transaction itself passes `allowDuringMaintenance: true` to probe the trial payload);
+- a storage relocation is holding the relocation guard.
+
+### Disk Expansion Capabilities by Engine
+
+| Engine / Disk | Online Live Resize | Safe Offline Growth | How It Works & Recovery Guarantee |
+| --- | --- | --- | --- |
+| HVF OS disk (`disk.ext4`) & cache disk (`caches.ext4`) | No (`sparse_super2`, no resize inode) | **Yes** (`micropod machine disk grow` / `machine resize --disk …`) | Clones the disk via APFS `clonefile` to `.grow-*`, extends the sparse clone, runs an offline maintenance boot (`mp.disk_grow=1`) with `e2fsck` + `resize2fs` + `e2fsck`, verifies the grown ext4 superblock matches the target size, and atomically `rename()`s + `F_FULLFSYNC`s over the disk. Any failure or kill before `rename()` leaves the original disk byte-for-byte untouched and deletes `.grow-*` on the next grow. Disks are never shrunk. |
+| Persistent Linux VMs (`micropod vm`) | No | Create-time size (`--disk <GiB>`) & APFS CoW snapshots/clones | Each VM clones a cached sparse ext4 base disk with APFS `clonefile` (zero additive blocks until written). |
+| Isolated Sandboxes (`micropod sandbox`) | No | Ephemeral per-run disk (`--disk`) + checkpoints | Sparse ext4 clone per run; discarded on exit unless checkpointed. |
+| Apple Containers (`apple`) | Engine-managed | Engine-managed | Managed by Apple's `container` / Containerization framework; no manual block resize path. |
+
+### Guest Kernel Inventory, Profiles & Provenance
+
+The HVF engine, `micropod vm`, and HVF sandboxes boot a reproducible ARM64 **Linux 7.3.5** kernel (`vmlinux-hvf`) built by [ci/build-worker-kernel.sh](../ci/build-worker-kernel.sh) from a SHA-256-pinned upstream tarball (`8f293f83d54f0b7b9be56863ebc5e4ea79d73e530b4ae55c572be97ef39f0990`, `GPL-2.0-only`):
+
+- **Required built-in features verified on every build:** `NET_NS`, `CGROUP_SCHED`, `MEMCG`, `CGROUP_PIDS`, `EXT4_FS`, `OVERLAY_FS`, `VIRTIO_PCI`, `VIRTIO_BLK`, `VIRTIO_NET`, `VIRTIO_CONSOLE`, `VIRTIO_VSOCKETS`, `VIRTIO_FS`, `MACVLAN`, `IPVLAN`, `NETKIT`, `NETFILTER_INGRESS`, `NETFILTER_EGRESS`, `NF_TABLES_INET`, `NF_TABLES_NETDEV`, `NF_CONNTRACK`, `NF_NAT`, `NFT_NAT`, `NFT_CT`, `NET_SCH_FQ`, and `BPF_STREAM_PARSER`.
+- **Supported build profiles:** `full` (4 KiB pages, `PREEMPT`), `full-cubic` (`-micropod-cc`, adds `TCP_CONG_CUBIC`), `full-scx` (`-micropod-scx`, adds `BPF_JIT_ALWAYS_ON`, `DEBUG_INFO_BTF`, `SCHED_CLASS_EXT`), `full-16k`, `full-mthp`, `full-no-mlx5`, and `lazy` (`PREEMPT_LAZY`).
+- **Provenance, verification & rollback:** `ci/build-worker-kernel.sh` writes `PROVENANCE.json` (source archive SHA-256, profile, compiler/linker/make versions, `Image` and `.config` SHA-256s, `GPL-2.0-only`) alongside `SHA256SUMS`. Every release seals `vmlinux-hvf` inside the Ed25519-signed `release-manifest.json` (`scripts/verify_release_payload.sh` checks ARM64 `ARMd` magic and Developer ID bundle sealing), and failed payload upgrades automatically roll back to the previous verified kernel/VMM generation (`micropod update hvf rollback`).
+
 ## What containers reach and write
 
 Three settings decide what jobs on a shared machine can touch beyond their own containers. All three are the owner's:

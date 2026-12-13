@@ -1,7 +1,8 @@
 import Foundation
 import MicropodCore
-import MicropodRuntime
 import XCTest
+
+@testable import MicropodRuntime
 
 final class HVFMachineDrainTests: XCTestCase {
     private var root: URL!
@@ -151,5 +152,49 @@ final class HVFMachineDrainTests: XCTestCase {
         let st = await HVFMachineDrain.status(layout: layout, hook: hook)
         XCTAssertFalse(st.draining)
         XCTAssertFalse(FileManager.default.fileExists(atPath: layout.drainState.path))
+    }
+
+    private func installMinimalAssets() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: layout.tools.appendingPathComponent("runner/bin"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: layout.runDirectory, withIntermediateDirectories: true)
+        for url in [
+            layout.vmm, layout.kernel, layout.initrd, layout.disk,
+            layout.tools.appendingPathComponent("runner/start.sh"),
+        ] {
+            XCTAssertTrue(fm.createFile(atPath: url.path, contents: Data("x".utf8)))
+        }
+        XCTAssertEqual(chmod(layout.vmm.path, 0o755), 0)
+    }
+
+    func testEnsureRunningRefusesToBootWhileDrainingOrUpdating() async throws {
+        try installMinimalAssets()
+        let client = HVFMachineClient(layout: layout, environment: [:])
+
+        // Active drain refuses on-demand activation and names the reason.
+        try HVFMachineDrainState(
+            draining: true, reason: "rig upgrade", startedAt: Date(), expiresAt: Date().addingTimeInterval(300)
+        ).save(to: layout.drainState)
+        do {
+            try await client.ensureRunning(timeout: .seconds(1))
+            XCTFail("expected ensureRunning to refuse while draining")
+        } catch {
+            let msg = error.localizedDescription
+            XCTAssertTrue(msg.contains("draining"), msg)
+            XCTAssertTrue(msg.contains("rig upgrade"), msg)
+            XCTAssertTrue(msg.contains("micropod machine drain release"), msg)
+        }
+        try FileManager.default.removeItem(at: layout.drainState)
+
+        // Held updateLock refuses on-demand activation.
+        let updateLock = try XCTUnwrap(try HVFFileLock.acquire(layout.updateLock, wait: .zero))
+        defer { updateLock.release() }
+        do {
+            try await client.ensureRunning(timeout: .seconds(1))
+            XCTFail("expected ensureRunning to refuse while updateLock is held")
+        } catch {
+            let msg = error.localizedDescription
+            XCTAssertTrue(msg.contains("update") || msg.contains("maintenance"), msg)
+        }
     }
 }

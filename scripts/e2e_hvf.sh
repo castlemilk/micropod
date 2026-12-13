@@ -31,7 +31,9 @@
 #   (builder state under a temporary DOCKER_CONFIG; removed afterwards).
 # Only processes this script started are signalled, by pid.
 #
-# Usage: scripts/e2e_hvf.sh            (needs `swift build` first)
+# Usage: scripts/e2e_hvf.sh [--native-only]   (needs `swift build` first)
+#   --native-only  allow a guest tool bundle without runner/emulators/qemu-x86_64
+#                  (default fails fast if the x86-64 emulator is absent)
 #   HVF_E2E_ROOT   machine root (default /tmp/mphvf-swift; under /tmp, short
 #                  enough for run/docker.sock). It and "$HVF_E2E_ROOT-ws" are
 #                  deleted only when empty, absent or marked by an earlier run.
@@ -47,6 +49,15 @@
 #                  size, e.g. 4g, and check the guest mounted it (default: none)
 #   HVF_E2E_KEEP=1 keep the root (stopped) for inspection
 set -euo pipefail
+
+NATIVE_ONLY=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --native-only) NATIVE_ONLY=1; shift ;;
+        -h | --help) sed -n '2,50p' "$0"; exit 0 ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+done
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 M="$REPO/.build/debug/micropod"
@@ -102,6 +113,10 @@ fi
     echo "set HVF_TOOLS to a guest tool bundle (a directory with runner/start.sh)" >&2
     exit 2
 }
+if [ "$NATIVE_ONLY" -eq 0 ] && [ ! -x "$TOOLS/runner/emulators/qemu-x86_64" ]; then
+    echo "guest tool bundle $TOOLS lacks runner/emulators/qemu-x86_64 (pass --native-only to test a native-only bundle)" >&2
+    exit 2
+fi
 
 TMP="$(mktemp -d)"
 export MICROPOD_HVF_ROOT="$ROOT_DIR"

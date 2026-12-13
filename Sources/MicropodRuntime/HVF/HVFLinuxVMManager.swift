@@ -58,6 +58,27 @@ public struct HVFLinuxVMManager: Sendable {
         public var createdAt: Date
     }
 
+    public struct InspectReport: Codable, Sendable, Equatable {
+        public var name: String
+        public var image: String
+        public var state: String
+        public var pid: Int32?
+        public var cpus: Int
+        public var memoryMiB: UInt64
+        public var diskBytes: UInt64
+        public var diskPath: String
+        public var configPath: String
+        public var execSocket: String
+        public var telemetrySocket: String
+        public var consoleLog: String
+        public var mounts: [String]
+        public var shareHome: Bool
+        public var network: Bool
+        public var allowHostPorts: [UInt16]
+        public var snapshots: [String]
+        public var createdAt: Date
+    }
+
     public let root: URL
 
     public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -135,19 +156,55 @@ public struct HVFLinuxVMManager: Sendable {
         let fm = FileManager.default
         let names = (try? fm.contentsOfDirectory(atPath: root.path))?.sorted() ?? []
         return names.compactMap { name in
-            guard let cfg = try? loadConfig(name) else { return nil }
-            let pid = runningPID(name)
-            return Status(
-                name: cfg.name,
-                image: cfg.image,
-                state: pid != nil ? "running" : "stopped",
-                pid: pid,
-                cpus: cfg.cpus,
-                memoryMiB: cfg.memoryMiB,
-                diskBytes: cfg.diskBytes,
-                createdAt: cfg.createdAt
-            )
+            try? status(name)
         }
+    }
+
+    /// Return the current lifecycle status for a named VM.
+    public func status(_ name: String) throws -> Status {
+        try Self.validateName(name)
+        let cfg = try loadConfig(name)
+        let pid = runningPID(name)
+        return Status(
+            name: cfg.name,
+            image: cfg.image,
+            state: pid != nil ? "running" : "stopped",
+            pid: pid,
+            cpus: cfg.cpus,
+            memoryMiB: cfg.memoryMiB,
+            diskBytes: cfg.diskBytes,
+            createdAt: cfg.createdAt
+        )
+    }
+
+    /// Return full configuration, runtime endpoints, and snapshot inventory for a named VM.
+    public func inspect(_ name: String) throws -> InspectReport {
+        try Self.validateName(name)
+        let cfg = try loadConfig(name)
+        let pid = runningPID(name)
+        let snaps = ((try? FileManager.default.contentsOfDirectory(atPath: snapshotsDir(name).path)) ?? [])
+            .filter { !$0.hasPrefix(".") }
+            .sorted()
+        return InspectReport(
+            name: cfg.name,
+            image: cfg.image,
+            state: pid != nil ? "running" : "stopped",
+            pid: pid,
+            cpus: cfg.cpus,
+            memoryMiB: cfg.memoryMiB,
+            diskBytes: cfg.diskBytes,
+            diskPath: diskPath(name).path,
+            configPath: configPath(name).path,
+            execSocket: execSocket(name).path,
+            telemetrySocket: telemetrySocket(name).path,
+            consoleLog: consoleLog(name).path,
+            mounts: cfg.mounts,
+            shareHome: cfg.shareHome,
+            network: cfg.network,
+            allowHostPorts: cfg.allowHostPorts,
+            snapshots: snaps,
+            createdAt: cfg.createdAt
+        )
     }
 
     /// Create a persistent Linux VM disk (APFS CoW-cloned from cached OCI base ext4) and save its config.
@@ -372,6 +429,12 @@ public struct HVFLinuxVMManager: Sendable {
         try? FileManager.default.removeItem(at: pidFile(name))
         try? FileManager.default.removeItem(at: execSocket(name))
         try? FileManager.default.removeItem(at: telemetrySocket(name))
+    }
+
+    /// Stop a Linux VM (if running) and start it cleanly.
+    public func restart(_ name: String, force: Bool = false) async throws {
+        try await stop(name, force: force)
+        try await start(name)
     }
 
     /// Execute a command or interactive login shell inside `name` over AF_VSOCK (<5 ms overhead).

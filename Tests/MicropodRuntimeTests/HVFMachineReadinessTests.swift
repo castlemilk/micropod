@@ -288,6 +288,31 @@ final class HVFMachineReadinessTests: XCTestCase {
         XCTAssertEqual(starts.value, 1)
     }
 
+    func testReadinessDoesNotAutoStartWhileDrainingOrUpdating() async throws {
+        try install()
+        HVFMachineAutostart.reset()
+        defer { HVFMachineAutostart.reset() }
+        let starts = LockedCount()
+        let start: @Sendable () async throws -> Void = { starts.increment() }
+
+        // Active drain suppresses automatic background startup even without a stopped-on-request state.
+        try HVFMachineDrainState(
+            draining: true, reason: "planned cutover", startedAt: Date(), expiresAt: Date().addingTimeInterval(300)
+        ).save(to: layout.drainState)
+        let whileDraining = await client.readinessStartingWhenDown(start: start)
+        XCTAssertEqual(whileDraining.status, .stopped)
+        try FileManager.default.removeItem(at: layout.drainState)
+
+        // Held updateLock suppresses automatic background startup as well.
+        let updateLock = try XCTUnwrap(try HVFFileLock.acquire(layout.updateLock, wait: .zero))
+        let whileUpdating = await client.readinessStartingWhenDown(start: start)
+        XCTAssertEqual(whileUpdating.status, .stopped)
+        updateLock.release()
+
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(starts.value, 0, "draining and update maintenance must prevent unauthorized auto-start")
+    }
+
     /// A failure bound: returns as soon as `condition` holds.
     private func waitUntil(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(60)
