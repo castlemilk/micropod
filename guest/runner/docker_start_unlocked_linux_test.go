@@ -628,6 +628,73 @@ func TestTheRecordStaysWholeWhileSavesRaceAStartWithoutTheLock(t *testing.T) {
 	}
 }
 
+// The archive writer has dropped s.mu but still owns c.saveMu. Both
+// failed-start paths have to wait for it before writing state again.
+func TestFailedStartSaveWaitsForArchiveRecord(t *testing.T) {
+	for _, test := range []struct {
+		name, frame string
+		claimed     bool
+	}{
+		{"before claim", "(*dockerEngine).failedStart", false},
+		{"after claim", "(*dockerEngine).prepareStart", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, c := startFixture(t, '7', "exited")
+			if test.claimed {
+				countStartCacheMounts(t, 0)
+				if err := os.Remove(c.logPath()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			old := writeRecord
+			t.Cleanup(func() { writeRecord = old })
+			root := dockerRootFS{Parent: fmt.Sprintf("sha256:%064x", 1), Ready: true}
+			writeRecord = func(r dockerRecord, dir string, durable bool) (bool, error) {
+				if r.ID == c.ID && r.RootFS != nil && *r.RootFS == root && r.Failure == "" {
+					close(entered)
+					<-release
+				}
+				return old(r, dir, durable)
+			}
+			var wg sync.WaitGroup
+			free := sync.OnceFunc(func() { close(release) })
+			defer func() { free(); wg.Wait() }()
+			var archiveErr, startErr error
+			wg.Go(func() { archiveErr = s.saveArchiveRootFS(c, root) })
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("archive save did not reach its record write")
+			}
+			wg.Go(func() {
+				if test.claimed {
+					_, startErr = s.prepareStart(c, "")
+				} else {
+					startErr = s.failedStart(c, os.ErrNotExist)
+				}
+			})
+			parked(t, "sync.Mutex.Lock", test.frame)
+			if !s.mu.TryLock() {
+				t.Fatal("failed start holds the engine lock while waiting for the archive save")
+			}
+			s.mu.Unlock()
+			free()
+			wg.Wait()
+			if archiveErr != nil || !errors.Is(startErr, os.ErrNotExist) {
+				t.Fatalf("archive save %v, start %v", archiveErr, startErr)
+			}
+			r, err := loadDockerRecord(filepath.Dir(c.dir()), c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Phase != "exited" || r.Failure == "" || r.RootFS == nil || *r.RootFS != root {
+				t.Fatalf("record lost archive or failed-start state: phase=%q failure=%q root=%+v", r.Phase, r.Failure, r.RootFS)
+			}
+		})
+	}
+}
+
 // useEngineGate makes the engine lease's file when the test machine has none.
 func useEngineGate(t *testing.T) {
 	t.Helper()

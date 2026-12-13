@@ -18,6 +18,7 @@ import (
 )
 
 func TestDockerEventsRouteFiltersComposeActorHistory(t *testing.T) {
+	t.Parallel()
 	engine := &dockerEngine{}
 	label := "com.docker.compose.project"
 	first := &dockerContainer{dockerRecord: dockerRecord{
@@ -70,6 +71,7 @@ func TestDockerEventsRouteFiltersComposeActorHistory(t *testing.T) {
 }
 
 func TestDockerKillPublishesOnlyAnAcknowledgedRequest(t *testing.T) {
+	t.Parallel()
 	for _, rpcErr := range []error{nil, errors.New("CRI failed to kill")} {
 		name := "acknowledged"
 		if rpcErr != nil {
@@ -153,6 +155,7 @@ func TestDockerKillPublishesOnlyAnAcknowledgedRequest(t *testing.T) {
 // events are stamped with; an event before it is not replayed, every one
 // after it is, through either spelling of since the Docker client sends.
 func TestComposeForegroundSubscribesFromTheDaemonClock(t *testing.T) {
+	t.Parallel()
 	engine := &dockerEngine{}
 	server := httptest.NewServer(engine)
 	t.Cleanup(server.Close)
@@ -228,6 +231,7 @@ func TestComposeForegroundSubscribesFromTheDaemonClock(t *testing.T) {
 // header names on the machine's socket, a delegated socket's owner, and its
 // refusal (503) names the job's limit.
 func TestDockerEventStreamsCountAgainstTheRequestsOwner(t *testing.T) {
+	t.Parallel()
 	engine := &dockerEngine{}
 	owner := strings.Repeat("a", 64)
 	for _, key := range []string{"family job-b", "viewer " + owner} {
