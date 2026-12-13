@@ -133,7 +133,7 @@ refused rather than sent plain HTTP.
 | `micropod machine cache policy [--image-names …]` | the policy every container gets; see below | no; applies at once |
 | `micropod cache pressure`, `micropod cache explain <scope>/<unit>` | the cache disk's pressure (ok, warn, critical; what a pass could free and what is pinned), and why one unit is or is not evictable | no |
 | `micropod cache policy --unit-cap 50% --cap-idle 6h …` | the janitor's caps, watermarks, live trim (experimental and off by default; owner only) and schedule ([shared-engine-rig.md](shared-engine-rig.md#units-in-use-caps-and-the-pressure-signal)) | no; applies at once |
-| `micropod cache reclaim [--system] [--budget 2m]` | gives the Mac back the space the caches freed: discards (FITRIM) the free blocks of the cache disk, and with `--system` of the OS disk, so the machine's sparse disk images shrink; only blocks the filesystem reports free, within the janitor's pass budget. The janitor does it by itself only when the machine opts in (`kernelArguments` `mp.cache_reclaim=auto`; once passes have freed 1 GiB, at most every 10 min, for 30 s). Owner only over the API | no |
+| `micropod cache reclaim [--system] [--budget 2m]` | gives the Mac back the space the caches freed: discards (FITRIM) the free blocks of the cache disk, and with `--system` of the OS disk, so the machine's sparse disk images shrink; only blocks the filesystem reports free, within the janitor's pass budget. Automatic bounded FITRIM is enabled by default (once passes have freed 1 GiB, at most every 10 min, for 30 s, 1 MiB `minlen`); pass kernel argument `mp.cache_reclaim=off` to opt out. Owner only over the API | no |
 | `micropod machine host-ports [show\|allow\|deny]` | the Mac's loopback ports containers reach; see below | no; at the next start |
 | `micropod machine host-reach [show\|refuse\|allow]` | whether containers reach the Mac's own addresses; see below | no; at the next start |
 
@@ -175,6 +175,17 @@ says) and, while the machine runs, `imageNamesApplied` (what its guest applies).
 commands and the policy API take `run/config.lock` around their load, change and save. Details:
 [shared-engine-rig.md](shared-engine-rig.md#imagenames-family-default-shared) and
 [The Mac's own services](shared-engine-rig.md#the-macs-own-services).
+
+### Host gateway names across engines
+
+| Engine / Network Mode | Host Gateway Name | Resolves To | Enforcement & Isolation |
+| --- | --- | --- | --- |
+| HVF container (default bridge or user-defined bridge) | `host.micropod.internal` | `10.42.0.1` (authoritative local DNS via `docker_dns` / `vmm-net`, `AAAA` returns `NODATA`) | Only ports explicitly allowlisted via `micropod machine host-ports allow` (and the configured depproxy port) reach host loopback; all other ports are refused by `vmm-net`. `--add-host <name>:host-gateway` maps to the container bridge gateway (`10.90.x.1`) for published-port relay. |
+| HVF container (`--internal` bridge) | `host.micropod.internal` | `NXDOMAIN` (not resolved) | Internal networks have no egress and cannot resolve or reach the host gateway. |
+| HVF container (`--network none`) | none | unresolvable / unreachable | Loopback-only namespace; no interface or route to `10.42.0.1`. |
+| HVF persistent Linux VM (`micropod vm`) | `host.micropod.internal`, `host.docker.internal` | `10.42.0.1` (`/etc/hosts`) | Same `vmm-net` egress gateway rules as the HVF machine. |
+| Isolated sandbox (`micropod sandbox run`) | `host.micropod.internal` | Sandbox gateway IP (when `--expose-host` is set) | Offline by default; host ports require explicit `--expose-host`. |
+| Apple Containers / External Docker engine | Engine-native (`host.docker.internal` on Docker Desktop / OrbStack) | Engine-managed | External Docker engines retain their own host-gateway conventions. |
 
 ## Bind mounts: one workspace root
 

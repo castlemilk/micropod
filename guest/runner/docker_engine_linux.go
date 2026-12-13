@@ -231,8 +231,11 @@ type dockerEngine struct {
 	statsCgroupCache sync.Map
 	// builds records the socket each build solved through the Docker
 	// socket proxy came from, so a delegated socket reaches only its own
-	// (dockerBuildRefs).
+	// (dockerBuildRefs). sessions tracks active BuildKit session UUIDs per
+	// caller so a delegated socket cannot hijack or solve against another
+	// caller's file/secret/SSH/auth session (dockerBuildSessions).
 	builds        dockerBuildRefs
+	sessions      dockerBuildSessions
 	direct        *directNetwork
 	networkMu     sync.Mutex
 	namedNetworks map[string]*workerNetwork

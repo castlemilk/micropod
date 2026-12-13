@@ -19,6 +19,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const hostGatewayDNSName = "host.micropod.internal"
+
+var hostGatewayIP = netip.MustParseAddr("10.42.0.1")
+
 type networkDNS struct {
 	udp      net.PacketConn
 	tcp      net.Listener
@@ -261,6 +265,14 @@ func (s *dockerEngine) dnsNetworksReply(networks []*workerNetwork, internal bool
 		}
 		if found {
 			break
+		}
+	}
+	if !found && !internal && string(host) == hostGatewayDNSName {
+		found = true
+		if q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeALL {
+			addresses[0] = hostGatewayIP
+			ips = addresses[:1]
+			count = 1
 		}
 	}
 	header := dnsmessage.Header{ID: h.ID, Response: true, Authoritative: true, RecursionDesired: h.RecursionDesired, RecursionAvailable: !internal}
