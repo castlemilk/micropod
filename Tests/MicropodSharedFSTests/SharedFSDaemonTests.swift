@@ -60,44 +60,114 @@ final class SharedFSDaemonTests: XCTestCase {
         XCTAssertEqual(data, "refreshed-payload")
     }
 
-    func testSyncCopiesWritesBackToSource() async throws {
+    func testExplicitSyncCopiesWritesBackToSource() async throws {
         let src = try writeSourceTree()
-        let daemon = try SharedFSDaemon(cacheRoot: cacheRoot("sync"))
+        let cache = cacheRoot("sync")
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: src)
+            try? FileManager.default.removeItem(at: cache)
+        }
+        let daemon = try SharedFSDaemon(cacheRoot: cache)
         let info = try await daemon.mount(src: src, readonly: false)
         let newFile = "\(info.viewPath)/from-container.txt"
         try "hello-from-container".write(toFile: newFile, atomically: true, encoding: .utf8)
-        // Debug: list view dir before sync
-        let viewFiles = (try? FileManager.default.contentsOfDirectory(atPath: info.viewPath)) ?? []
-        print("view files before sync: \(viewFiles)")
 
-        // Live sync will copy to host within ~0.3s; poll, then fall back to
-        // explicit sync if needed (covers races where FSEvents coalesces the
-        // atomic-write temp file and misses the final file).
-        var found = false
-        for _ in 0..<20 {
-            if (try? String(contentsOfFile: src.appendingPathComponent("from-container.txt").path, encoding: .utf8))
-                == "hello-from-container"
-            {
-                found = true
-                break
-            }
-            try await Task.sleep(nanoseconds: 150_000_000)
-        }
-        print(
-            "found via live: \(found), src files: \((try? FileManager.default.contentsOfDirectory(atPath: src.path)) ?? [])"
-        )
-        if !found {
-            let result = try await daemon.sync(id: info.id)
-            print("explicit sync result: \(result.synced)")
-            let viewFiles2 = (try? FileManager.default.contentsOfDirectory(atPath: info.viewPath)) ?? []
-            print("view files after explicit sync: \(viewFiles2)")
-            let srcFiles = (try? FileManager.default.contentsOfDirectory(atPath: src.path)) ?? []
-            print("src files after explicit sync: \(srcFiles)")
-        }
+        let result = try await daemon.sync(id: info.id)
+        XCTAssertTrue(result.synced.contains { $0.hasSuffix("from-container.txt") })
         let onDisk = try String(
             contentsOfFile: src.appendingPathComponent("from-container.txt").path,
             encoding: .utf8)
         XCTAssertEqual(onDisk, "hello-from-container")
+    }
+
+    func testLiveNotificationsPropagateBidirectionallyWithoutFallback() async throws {
+        let src = try writeSourceTree()
+        let cache = cacheRoot("live-bidir")
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: src)
+            try? FileManager.default.removeItem(at: cache)
+        }
+        let daemon = try SharedFSDaemon(cacheRoot: cache)
+        let info = try await daemon.mount(src: src, readonly: false)
+
+        let initialDiag = await daemon.watcherDiagnostics(for: info.id)
+        XCTAssertEqual(initialDiag?.sourceWatcherRunning, true)
+        XCTAssertEqual(initialDiag?.viewWatcherRunning, true)
+        XCTAssertNil(initialDiag?.startupError)
+
+        // Direction 1: view -> source via live FSEvents only (no daemon.sync fallback).
+        let viewFile = URL(fileURLWithPath: info.viewPath).appendingPathComponent("live-from-view.txt")
+        let srcMirror = src.appendingPathComponent("live-from-view.txt")
+        try "view-live-payload".write(to: viewFile, atomically: true, encoding: .utf8)
+        let viewPropagated = try await waitUntil(timeout: .seconds(5)) {
+            (try? String(contentsOf: srcMirror, encoding: .utf8)) == "view-live-payload"
+        }
+        XCTAssertTrue(
+            viewPropagated,
+            "Live FSEvents view->source notification stalled without explicit sync fallback")
+
+        // Direction 2: source -> view via live FSEvents only (no daemon.refresh fallback).
+        let srcFile = src.appendingPathComponent("live-from-source.txt")
+        let viewMirror = URL(fileURLWithPath: info.viewPath).appendingPathComponent("live-from-source.txt")
+        try "source-live-payload".write(to: srcFile, atomically: true, encoding: .utf8)
+        let srcPropagated = try await waitUntil(timeout: .seconds(5)) {
+            (try? String(contentsOf: viewMirror, encoding: .utf8)) == "source-live-payload"
+        }
+        XCTAssertTrue(
+            srcPropagated,
+            "Live FSEvents source->view notification stalled without explicit refresh fallback")
+
+        let finalDiag = await daemon.watcherDiagnostics(for: info.id)
+        XCTAssertGreaterThan(finalDiag?.callbackCount ?? 0, 0)
+        XCTAssertGreaterThan(finalDiag?.indexGeneration ?? 0, 0)
+        XCTAssertGreaterThan(finalDiag?.lastSourceEventID ?? 0, 0)
+        XCTAssertGreaterThan(finalDiag?.lastViewEventID ?? 0, 0)
+    }
+
+    func testFSEventsWatcherRejectsMissingPathAndDeliversFlagsAndIDs() async throws {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sharedfs-missing-\(UUID().uuidString)")
+        XCTAssertThrowsError(try FSEventsWatcher(path: missing, onEvents: { _ in })) { error in
+            guard case FSEventsWatcherError.pathDoesNotExist = error else {
+                XCTFail("Expected pathDoesNotExist, got \(error)")
+                return
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sharedfs-watch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let box = EventBox()
+        let watcher = try FSEventsWatcher(path: dir, latency: 0.05) { events in
+            box.append(events)
+        }
+        try watcher.start()
+        XCTAssertTrue(watcher.isRunning)
+
+        let probe = dir.appendingPathComponent("probe.txt")
+        try "ping".write(to: probe, atomically: true, encoding: .utf8)
+
+        let delivered = try await waitUntil(timeout: .seconds(5)) {
+            box.snapshot().contains { $0.path.hasSuffix("probe.txt") && $0.eventID > 0 && $0.flags != 0 }
+        }
+        XCTAssertTrue(delivered, "Expected FSEvents callback with non-zero flags and event ID")
+        XCTAssertGreaterThan(watcher.lastEventID, 0)
+
+        // Repeated stop() calls must be idempotent and safe.
+        watcher.stop()
+        watcher.stop()
+        XCTAssertFalse(watcher.isRunning)
+    }
+
+    private func waitUntil(timeout: Duration, condition: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while ContinuousClock.now < deadline {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
     }
 
     func testListReturnsAllMounts() async throws {
@@ -144,5 +214,22 @@ final class SharedFSDaemonTests: XCTestCase {
             .appendingPathComponent("sharedfs-cache-\(tag)-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
+    }
+}
+
+private final class EventBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [FSEvent] = []
+
+    func append(_ batch: [FSEvent]) {
+        lock.lock()
+        events.append(contentsOf: batch)
+        lock.unlock()
+    }
+
+    func snapshot() -> [FSEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events
     }
 }
