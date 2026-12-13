@@ -1179,3 +1179,117 @@ func TestAHeaderFamilysBuildRefsAreBounded(t *testing.T) {
 		t.Fatalf("refs held by owner: %v", held)
 	}
 }
+
+// BuildKit sessions carry host file sync, secrets, SSH agents, and registry
+// credentials. A delegated socket must only solve against sessions it opened
+// itself, and must not hijack or reuse the host's or another job's active or
+// closed session UUIDs (#198).
+func TestBuildkitSessionOwnershipAcrossDelegatedSockets(t *testing.T) {
+	oldWait := buildkitRefWait
+	buildkitRefWait = 50 * time.Millisecond
+	t.Cleanup(func() { buildkitRefWait = oldWait })
+
+	host := newProxyHarness(t)
+	sessionReady := make(chan string, 4)
+	host.up.onSession = func(ss grpc.ServerStream) error {
+		md, _ := metadata.FromIncomingContext(ss.Context())
+		if uuids := md.Get("x-docker-expose-session-uuid"); len(uuids) > 0 {
+			sessionReady <- uuids[0]
+		}
+		<-ss.Context().Done()
+		return ss.Context().Err()
+	}
+
+	jobA := host.delegated(t, strings.Repeat("a", 64))
+	jobB := host.delegated(t, strings.Repeat("b", 64))
+
+	// 1. Conflicting session headers are refused up front.
+	if conn, resp := jobA.upgrade(t, "/session", http.Header{
+		"X-Docker-Expose-Session-Uuid": {"sess-1"},
+		"X-Buildkit-Session-Id":        {"sess-2"},
+	}); conn != nil || resp == nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("conflicting session headers: conn=%v resp=%v, want 400", conn, resp)
+	}
+
+	// 2. Host opens a session; neither jobA nor jobB can claim or solve with it.
+	hostConn, hostResp := host.upgrade(t, "/session", http.Header{
+		"X-Docker-Expose-Session-Uuid": {"host-sess-1"},
+	})
+	if hostConn == nil || hostResp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("host /session failed: conn=%v resp=%v", hostConn, hostResp)
+	}
+	defer hostConn.Close()
+	<-sessionReady
+
+	if conn, resp := jobA.upgrade(t, "/session", http.Header{
+		"X-Docker-Expose-Session-Uuid": {"host-sess-1"},
+	}); conn != nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("delegated hijack of host /session: conn=%v resp=%v, want 403", conn, resp)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	clientA := control.NewControlClient(jobA.client(t))
+	clientB := control.NewControlClient(jobB.client(t))
+
+	beforeSolves := host.up.count(control.Control_Solve_FullMethodName)
+	if _, err := clientA.Solve(ctx, &control.SolveRequest{Ref: "ref-hijack-host", Session: "host-sess-1"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("jobA solve with host session: got %v, want PermissionDenied", err)
+	}
+	if _, err := clientA.Solve(ctx, &control.SolveRequest{
+		Ref:           "ref-hijack-host-fa",
+		FrontendAttrs: map[string]string{"session": "host-sess-1"},
+	}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("jobA solve with host session in frontend attrs: got %v, want PermissionDenied", err)
+	}
+	if host.up.count(control.Control_Solve_FullMethodName) != beforeSolves {
+		t.Fatal("refused cross-caller Solve reached upstream buildkitd")
+	}
+
+	// Control.Session over /grpc must also enforce ownership.
+	hijackCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs("x-docker-expose-session-uuid", "host-sess-1"))
+	if stream, err := clientA.Session(hijackCtx); err == nil {
+		if _, recvErr := stream.Recv(); status.Code(recvErr) != codes.AlreadyExists {
+			t.Fatalf("jobA Control.Session hijack of host session: got %v, want AlreadyExists", recvErr)
+		}
+	} else if status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("jobA Control.Session hijack of host session: got %v, want AlreadyExists", err)
+	}
+
+	// 3. jobA opens its own session; jobA can Solve with it, jobB cannot.
+	connA, respA := jobA.upgrade(t, "/session", http.Header{
+		"X-Docker-Expose-Session-Uuid": {"joba-sess-1"},
+	})
+	if connA == nil || respA.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("jobA /session failed: conn=%v resp=%v", connA, respA)
+	}
+	<-sessionReady
+
+	if _, err := clientA.Solve(ctx, &control.SolveRequest{Ref: "ref-a-ok", Session: "joba-sess-1"}); err != nil {
+		t.Fatalf("jobA solve with own session failed: %v", err)
+	}
+	if _, err := clientB.Solve(ctx, &control.SolveRequest{Ref: "ref-b-steal-a", Session: "joba-sess-1"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("jobB solve with jobA session: got %v, want PermissionDenied", err)
+	}
+	if conn, resp := jobB.upgrade(t, "/session", http.Header{
+		"X-Docker-Expose-Session-Uuid": {"joba-sess-1"},
+	}); conn != nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("jobB hijack of jobA /session: conn=%v resp=%v, want 403", conn, resp)
+	}
+
+	// 4. Closing jobA's session releases it; stale Solve referencing it fails closed.
+	connA.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		host.engine.sessions.mu.Lock()
+		_, stillHeld := host.engine.sessions.sessions["joba-sess-1"]
+		host.engine.sessions.mu.Unlock()
+		if !stillHeld {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := clientA.Solve(ctx, &control.SolveRequest{Ref: "ref-a-stale", Session: "joba-sess-1"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("jobA solve after session closed: got %v, want PermissionDenied", err)
+	}
+}

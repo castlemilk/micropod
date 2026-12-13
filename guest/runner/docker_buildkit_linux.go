@@ -48,8 +48,26 @@ func (s *dockerEngine) dockerBuildkitUpgrade(w http.ResponseWriter, r *http.Requ
 		!httpguts.HeaderValuesContainsToken(r.Header.Values("Connection"), "upgrade") {
 		return fail(http.StatusBadRequest, "BuildKit requires an h2c connection upgrade")
 	}
-	if path == "session" && r.Header.Get("X-Docker-Expose-Session-Uuid") == "" {
-		return fail(http.StatusBadRequest, "missing BuildKit session ID")
+	if path == "session" {
+		sessionID, err := extractBuildkitSessionID(r.Header)
+		if err != nil {
+			return fail(http.StatusBadRequest, err.Error())
+		}
+		if sessionID == "" {
+			return fail(http.StatusBadRequest, "missing BuildKit session ID")
+		}
+		release, err := s.sessions.claim(sessionID, viewerOf(r.Context()), requestOwner(r.Context()))
+		if err != nil {
+			switch status.Code(err) {
+			case codes.InvalidArgument:
+				return fail(http.StatusBadRequest, status.Convert(err).Message())
+			case codes.ResourceExhausted:
+				return fail(http.StatusTooManyRequests, status.Convert(err).Message())
+			default:
+				return fail(http.StatusForbidden, status.Convert(err).Message())
+			}
+		}
+		defer release()
 	}
 	cc, err := s.dialBuildkit()
 	if err != nil {
@@ -127,10 +145,11 @@ func (s *dockerEngine) serveDockerBuildControl(ctx context.Context, conn net.Con
 	proxy, closeProxy := buildkitPassthrough(s.buildkitSocket)
 	defer closeProxy()
 	viewer := viewerOf(ctx)
+	owner := requestOwner(ctx)
 	cacheNS := s.buildCacheNamespace(viewer)
 	solver := grpc.NewServer(grpc.MaxRecvMsgSize(buildkitMaxMessage), grpc.MaxSendMsgSize(buildkitMaxMessage))
-	control.RegisterControlServer(solver, dockerBuildSolver{backend: bk, node: s.node, viewer: viewer, owner: requestOwner(ctx),
-		builds: &s.builds, cacheNS: cacheNS, scope: s.imageScopeOf(ctx), onImageChange: s.imageLock.noteChange})
+	control.RegisterControlServer(solver, dockerBuildSolver{backend: bk, node: s.node, viewer: viewer, owner: owner,
+		builds: &s.builds, sessions: &s.sessions, cacheNS: cacheNS, scope: s.imageScopeOf(ctx), onImageChange: s.imageLock.noteChange})
 	if cacheNS != "" {
 		gwpb.RegisterLLBBridgeServer(solver, dockerBuildGateway{backend: gwpb.NewLLBBridgeClient(cc), cacheNS: cacheNS})
 	}
@@ -142,11 +161,37 @@ func (s *dockerEngine) serveDockerBuildControl(ctx context.Context, conn net.Con
 		return status.Error(codes.PermissionDenied, "this BuildKit call is unavailable on a container's Docker socket: the machine's builds are not its own")
 	}))
 	defer refuse.Stop()
+	serveError := func(w http.ResponseWriter, req *http.Request, err error) {
+		errServer := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, _ grpc.ServerStream) error {
+			return err
+		}))
+		defer errServer.Stop()
+		errServer.ServeHTTP(w, req)
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		method := req.URL.Path
 		switch {
 		case method == control.Control_Solve_FullMethodName:
 			solver.ServeHTTP(w, req)
+		case method == control.Control_Session_FullMethodName:
+			sessionID, err := extractBuildkitSessionID(req.Header)
+			if err != nil {
+				serveError(w, req, status.Error(codes.InvalidArgument, err.Error()))
+				return
+			}
+			if viewer != "" && sessionID == "" {
+				serveError(w, req, status.Error(codes.InvalidArgument, "a BuildKit session on a container's Docker socket needs its own session ID"))
+				return
+			}
+			if sessionID != "" {
+				release, err := s.sessions.claim(sessionID, viewer, owner)
+				if err != nil {
+					serveError(w, req, err)
+					return
+				}
+				defer release()
+			}
+			proxy.ServeHTTP(w, req)
 		case viewer == "":
 			proxy.ServeHTTP(w, req)
 		case method == control.Control_Status_FullMethodName:
@@ -255,15 +300,138 @@ func buildkitRefShare(owner string) int {
 }
 
 // delegatedBuildkitCall reports whether a delegated socket passes method
-// through as it is: the machine's cache, workers and version, a session the
-// client serves, and the health check.
+// through as it is: the machine's cache, workers and version, and the health
+// check. Control.Session is handled explicitly with per-viewer session ID
+// ownership tracking.
 func delegatedBuildkitCall(method string) bool {
 	switch method {
-	case control.Control_DiskUsage_FullMethodName, control.Control_Prune_FullMethodName, control.Control_Session_FullMethodName,
+	case control.Control_DiskUsage_FullMethodName, control.Control_Prune_FullMethodName,
 		control.Control_ListWorkers_FullMethodName, control.Control_Info_FullMethodName:
 		return true
 	}
 	return strings.HasPrefix(method, "/grpc.health.v1.Health/")
+}
+
+const (
+	buildkitMaxSessionID       = 128
+	buildkitSessionsPerOwner   = 128
+	buildkitSessionsTotalLimit = 4096
+)
+
+// extractBuildkitSessionID reads the BuildKit session UUID from HTTP/2 or
+// HTTP/1.1 upgrade headers and rejects conflicting dual headers so a caller
+// cannot present one ID to the proxy and another to buildkitd.
+func extractBuildkitSessionID(h http.Header) (string, error) {
+	uuid := strings.TrimSpace(h.Get("X-Docker-Expose-Session-Uuid"))
+	alt := strings.TrimSpace(h.Get("X-Buildkit-Session-Id"))
+	if uuid != "" && alt != "" && uuid != alt {
+		return "", errors.New("conflicting BuildKit session ID headers")
+	}
+	if uuid != "" {
+		return uuid, nil
+	}
+	return alt, nil
+}
+
+// dockerBuildSessions records which caller (viewer: "" for the host socket, or
+// a delegated socket's owner) owns each active BuildKit session UUID. A
+// delegated socket cannot claim an active session belonging to another caller
+// or pass another caller's (or an expired/unclaimed) session ID to Solve.
+type dockerBuildSessions struct {
+	mu       sync.Mutex
+	sessions map[string]*dockerBuildSession
+	held     map[string]int
+	claimed  chan struct{}
+}
+
+type dockerBuildSession struct {
+	viewer string
+	owner  string
+	refs   int
+}
+
+func (s *dockerBuildSessions) claim(id, viewer, owner string) (func(), error) {
+	if id == "" {
+		return nil, status.Error(codes.InvalidArgument, "missing BuildKit session ID")
+	}
+	if viewer != "" && len(id) > buildkitMaxSessionID {
+		return nil, status.Errorf(codes.InvalidArgument, "a BuildKit session ID on a container's Docker socket is at most %d bytes", buildkitMaxSessionID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, taken := s.sessions[id]; taken {
+		if existing.viewer != viewer {
+			return nil, status.Error(codes.AlreadyExists, "the BuildKit session is another caller's")
+		}
+		existing.refs++
+	} else {
+		if owner != "" && s.held[owner] >= buildkitSessionsPerOwner {
+			return nil, status.Errorf(codes.ResourceExhausted, "this job has %d active BuildKit sessions, the most one job may hold", s.held[owner])
+		}
+		if len(s.sessions) >= buildkitSessionsTotalLimit {
+			return nil, status.Errorf(codes.ResourceExhausted, "engine has %d active BuildKit sessions", len(s.sessions))
+		}
+		if s.sessions == nil {
+			s.sessions = map[string]*dockerBuildSession{}
+		}
+		if s.held == nil {
+			s.held = map[string]int{}
+		}
+		s.sessions[id] = &dockerBuildSession{viewer: viewer, owner: owner, refs: 1}
+		s.held[owner]++
+		if s.claimed != nil {
+			close(s.claimed)
+			s.claimed = nil
+		}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			cur, ok := s.sessions[id]
+			if !ok || cur.viewer != viewer {
+				return
+			}
+			cur.refs--
+			if cur.refs <= 0 {
+				delete(s.sessions, id)
+				if s.held[cur.owner]--; s.held[cur.owner] <= 0 {
+					delete(s.held, cur.owner)
+				}
+			}
+		})
+	}, nil
+}
+
+// owns reports whether session id is currently held by viewer, waiting up to
+// wait when no caller has registered id yet (Buildx opens /session and calls
+// Solve concurrently). Fails closed when held by another caller or unclaimed.
+func (s *dockerBuildSessions) owns(ctx context.Context, id, viewer string, wait time.Duration) bool {
+	if id == "" {
+		return true
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		s.mu.Lock()
+		if cur, ok := s.sessions[id]; ok {
+			s.mu.Unlock()
+			return cur.viewer == viewer
+		}
+		if s.claimed == nil {
+			s.claimed = make(chan struct{})
+		}
+		claimed := s.claimed
+		s.mu.Unlock()
+		select {
+		case <-claimed:
+		case <-timer.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
 }
 
 // dockerBuildRefs records whose each build solved through the Docker socket
@@ -394,6 +562,7 @@ type dockerBuildSolver struct {
 	// each build is.
 	viewer, owner string
 	builds        *dockerBuildRefs
+	sessions      *dockerBuildSessions
 	// cacheNS: see buildCacheNamespace; "" leaves the request as it is.
 	cacheNS string
 	// scope is whose image names the build's image exporters write
@@ -561,6 +730,14 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 		}
 		if len(ref) > buildkitMaxRef {
 			return nil, status.Errorf(codes.InvalidArgument, "a build ref on a container's Docker socket is at most %d bytes", buildkitMaxRef)
+		}
+	}
+	if s.sessions != nil && s.viewer != "" {
+		if sessionID := req.GetSession(); sessionID != "" && !s.sessions.owns(ctx, sessionID, s.viewer, buildkitRefWait) {
+			return nil, status.Error(codes.PermissionDenied, "the BuildKit session is not this Docker socket's")
+		}
+		if faSession := req.GetFrontendAttrs()["session"]; faSession != "" && !s.sessions.owns(ctx, faSession, s.viewer, buildkitRefWait) {
+			return nil, status.Error(codes.PermissionDenied, "the BuildKit session is not this Docker socket's")
 		}
 	}
 	// A buildx docker-container builder's images stay in its builder

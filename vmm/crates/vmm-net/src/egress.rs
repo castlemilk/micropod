@@ -103,6 +103,80 @@ pub fn resolve_egress_tcp_target(
     resolve_egress_udp_target(cfg, dst_ip, remote_port, upstream_dns, host)
 }
 
+/// Authoritative local DNS answer for `host.micropod.internal` on the egress
+/// gateway (`10.42.0.1:53`). Ensures HVF containers on both the default bridge
+/// and user-defined bridges resolve the host gateway consistently without
+/// leaking `.internal` queries upstream, while actual port reachability remains
+/// gated by `allowHostPorts` and `hostReach` (#175).
+fn try_local_host_dns_reply(query: &[u8], host_ip: Ipv4Addr) -> Option<Vec<u8>> {
+    if query.len() < 12 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    // Must be a standard query (QR=0, OPCODE=0) with exactly 1 question.
+    if (flags & 0xF800) != 0 {
+        return None;
+    }
+    let qdcount = u16::from_be_bytes([query[4], query[5]]);
+    if qdcount != 1 {
+        return None;
+    }
+    // Walk QNAME labels without following pointers (queries use uncompressed labels).
+    let mut off = 12usize;
+    let mut name = Vec::with_capacity(32);
+    loop {
+        if off >= query.len() {
+            return None;
+        }
+        let len = query[off] as usize;
+        off += 1;
+        if len == 0 {
+            break;
+        }
+        if (len & 0xC0) != 0 || off + len > query.len() || name.len() + len + 1 > 255 {
+            return None;
+        }
+        if !name.is_empty() {
+            name.push(b'.');
+        }
+        for &b in &query[off..off + len] {
+            name.push(b.to_ascii_lowercase());
+        }
+        off += len;
+    }
+    if off + 4 > query.len() {
+        return None;
+    }
+    let qtype = u16::from_be_bytes([query[off], query[off + 1]]);
+    let qclass = u16::from_be_bytes([query[off + 2], query[off + 3]]);
+    let qend = off + 4;
+    if name.as_slice() != b"host.micropod.internal" || (qclass != 1 && qclass != 255) {
+        return None;
+    }
+
+    let answer_a = qtype == 1 || qtype == 255;
+    let rd = flags & 0x0100;
+    // QR=1 (0x8000) | AA=1 (0x0400) | RD (copied) | RA=1 (0x0080) | RCODE=0
+    let resp_flags = 0x8480 | rd;
+    let mut out = Vec::with_capacity(qend + if answer_a { 16 } else { 0 });
+    out.extend_from_slice(&query[0..2]); // TXID
+    out.extend_from_slice(&resp_flags.to_be_bytes());
+    out.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+    out.extend_from_slice(&(if answer_a { 1u16 } else { 0u16 }).to_be_bytes()); // ANCOUNT
+    out.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
+    out.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+    out.extend_from_slice(&query[12..qend]); // Question section
+    if answer_a {
+        out.extend_from_slice(&[0xC0, 0x0C]); // Name pointer to QNAME at offset 12
+        out.extend_from_slice(&1u16.to_be_bytes()); // TYPE A
+        out.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+        out.extend_from_slice(&60u32.to_be_bytes()); // TTL 60s
+        out.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH 4
+        out.extend_from_slice(&host_ip.octets());
+    }
+    Some(out)
+}
+
 /// Resolve the host IPv4 target for a guest UDP datagram (TCP adds the
 /// allowlisted host ports, which are TCP only).
 #[inline]
@@ -1927,6 +2001,15 @@ impl EgressShared {
 
         // Only the gateway's DNS port asks for the resolver (and its lock).
         let upstream = if dst_ip == self.cfg.host_ip && remote_port == 53 {
+            if let Some(reply) = try_local_host_dns_reply(payload, self.cfg.host_ip) {
+                let key = UdpFlowKey {
+                    guest_ip: src_ip,
+                    guest_port,
+                    remote_ip: dst_ip,
+                    remote_port,
+                };
+                return self.send_udp(key, &reply);
+            }
             self.upstream_dns()
         } else {
             Ipv4Addr::UNSPECIFIED
@@ -3408,6 +3491,49 @@ mod tests {
             resolve_egress_tcp_target(&old, en0, 5560, dns, &open),
             Ok(EgressTarget::Remote(en0))
         );
+    }
+
+    #[test]
+    fn local_dns_resolves_host_micropod_internal_only() {
+        fn make_query(labels: &[&[u8]], qtype: u16) -> Vec<u8> {
+            let mut q = vec![
+                0x12, 0x34, // ID
+                0x01, 0x00, // RD=1 standard query
+                0x00, 0x01, // QDCOUNT=1
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ];
+            for lbl in labels {
+                q.push(lbl.len() as u8);
+                q.extend_from_slice(lbl);
+            }
+            q.push(0);
+            q.extend_from_slice(&qtype.to_be_bytes());
+            q.extend_from_slice(&1u16.to_be_bytes()); // IN
+            q
+        }
+
+        let host_ip = Ipv4Addr::new(10, 42, 0, 1);
+
+        // Case-insensitive A lookup returns authoritative 10.42.0.1.
+        let q_a = make_query(&[b"Host", b"Micropod", b"INTERNAL"], 1);
+        let r_a = try_local_host_dns_reply(&q_a, host_ip).expect("A answer");
+        assert_eq!(&r_a[0..2], &[0x12, 0x34]);
+        assert_eq!(u16::from_be_bytes([r_a[6], r_a[7]]), 1); // ANCOUNT=1
+        assert_eq!(&r_a[r_a.len() - 4..], &[10, 42, 0, 1]);
+
+        // AAAA lookup returns authoritative NOERROR NODATA (ANCOUNT=0).
+        let q_aaaa = make_query(&[b"host", b"micropod", b"internal"], 28);
+        let r_aaaa = try_local_host_dns_reply(&q_aaaa, host_ip).expect("AAAA NODATA");
+        assert_eq!(u16::from_be_bytes([r_aaaa[2], r_aaaa[3]]) & 0x000F, 0); // NOERROR
+        assert_eq!(u16::from_be_bytes([r_aaaa[6], r_aaaa[7]]), 0); // ANCOUNT=0
+
+        // Unrelated domain forwards upstream (None).
+        let q_other = make_query(&[b"example", b"com"], 1);
+        assert!(try_local_host_dns_reply(&q_other, host_ip).is_none());
+
+        // Truncated or malformed packets never panic and return None.
+        assert!(try_local_host_dns_reply(&[0u8; 4], host_ip).is_none());
+        assert!(try_local_host_dns_reply(&q_a[..q_a.len() - 2], host_ip).is_none());
     }
 
     // ---- through the TX path, with real host sockets ----

@@ -2824,6 +2824,82 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn virtio_blk_discard_on_apfs_clone_preserves_peer_and_reclaims_private_extents() {
+        use std::ffi::CString;
+        use std::io::Write;
+        use std::os::unix::fs::MetadataExt;
+
+        let pid = std::process::id();
+        let base_path = std::env::temp_dir().join(format!("mp-blk-clone-base-{pid}.img"));
+        let clone_path = std::env::temp_dir().join(format!("mp-blk-clone-peer-{pid}.img"));
+        let _ = std::fs::remove_file(&base_path);
+        let _ = std::fs::remove_file(&clone_path);
+
+        let mut base = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&base_path)
+            .unwrap();
+        let pattern = vec![0xCDu8; 512 * 1024];
+        base.write_all(&pattern).unwrap();
+        base.sync_all().unwrap();
+
+        let src_c = CString::new(base_path.to_str().unwrap()).unwrap();
+        let dst_c = CString::new(clone_path.to_str().unwrap()).unwrap();
+        let rc = unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) };
+        assert_eq!(rc, 0, "APFS clonefile failed");
+
+        let clone = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&clone_path)
+            .unwrap();
+
+        // Overwrite the second 256 KiB in the clone so those extents become private (CoW break).
+        let private_bytes = vec![0x5Au8; 256 * 1024];
+        clone.write_all_at(&private_bytes, 256 * 1024).unwrap();
+        clone.sync_all().unwrap();
+        let clone_blocks_before = clone.metadata().unwrap().blocks();
+
+        // Discard both a shared extent (0..128 KiB) and a private extent (256..512 KiB) in the clone.
+        assert_eq!(
+            darwin_punch_hole(clone.as_raw_fd(), 0, 128 * 1024),
+            128 * 1024
+        );
+        assert_eq!(
+            darwin_punch_hole(clone.as_raw_fd(), 256 * 1024, 256 * 1024),
+            256 * 1024
+        );
+        clone.sync_all().unwrap();
+        let clone_blocks_after = clone.metadata().unwrap().blocks();
+        assert!(
+            clone_blocks_after < clone_blocks_before,
+            "expected APFS punchhole to shrink clone blocks: before={clone_blocks_before} after={clone_blocks_after}"
+        );
+
+        // Punched ranges in clone read back as zeros.
+        let mut z1 = vec![0xFFu8; 16 * 1024];
+        let mut z2 = vec![0xFFu8; 16 * 1024];
+        clone.read_exact_at(&mut z1, 0).unwrap();
+        clone.read_exact_at(&mut z2, 256 * 1024).unwrap();
+        assert!(z1.iter().all(|&b| b == 0));
+        assert!(z2.iter().all(|&b| b == 0));
+
+        // Base file remains completely intact (shared extents preserved for peer).
+        let mut base_check = vec![0u8; 512 * 1024];
+        base.read_exact_at(&mut base_check, 0).unwrap();
+        assert_eq!(base_check, pattern);
+
+        drop(clone);
+        drop(base);
+        let _ = std::fs::remove_file(&clone_path);
+        let _ = std::fs::remove_file(&base_path);
+    }
+
     /// The device offers multi-segment requests (`seg_max` 62) in indirect
     /// tables, and a request whose header, data segments and status all sit
     /// in an indirect table is written and read back as one vectored call,
