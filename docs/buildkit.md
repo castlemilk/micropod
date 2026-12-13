@@ -124,3 +124,29 @@ If macOS loses power mid-build, Micropod automatically detects and prunes torn B
 - **Refused cleanly:** `buildx create|rm|stop` (single embedded builder — no builder containers to manage).
 - **Not yet served:** `buildx bake`, `buildx du`, `buildx history`, `buildx imagetools create`, `--call`, and `--check`.
 - **Upstream Docker CLI:** `micropod docker install --use --builder auto` configures the native builder automatically.
+
+---
+
+## 6. Native Build Job Ownership, Builder Inventory & Lifecycle
+
+Micropod owns a **single embedded BuildKit builder** (`micropod-hvf-buildkitd`, `MaxBuilderInstances = 1`) inside the
+HVF engine so native API, CLI, UI, MCP, and Buildx clients share one content store, one solver cache, and one
+admission controller without launching duplicate utility VMs.
+
+- **Builder inventory artifact (`BuilderInventory`)**: pins `buildkitd`, `containerd`, and `runc` versions, socket
+  paths (`/run/containerd/buildkitd.sock`, `/var/lib/micropod/buildkit.sock`), supported protocols (`grpc-h2c`,
+  `session-hijack`, `buildkit-control-v1`), cache store ownership, and refuses startup if duplicate builder instances
+  are detected.
+- **Versioned job contract (`NativeBuildRequest`, `micropod.build/v1`)**: native API and Buildx submissions share one
+  schema and produce equivalent immutable OCI output descriptors (`BuildOutputDescriptor`). Secret IDs are authorized
+  via `SessionGrants`; transient secret values are never persisted to `build-jobs.json`.
+- **Fair admission & bounded progress streams**: `BuildAdmissionPolicy` bounds concurrent builds, total memory, total
+  CPUs, and per-subscriber event buffers (`MaxSubscriberBuffer`). A stalled subscriber sheds events with a counter
+  rather than growing host/guest memory or blocking active builds.
+- **Cancellation, detach & restart reconciliation**:
+  - `disconnectPolicy: "cancel"` cancels source transfer, `RUN`, and export immediately and releases all held cache
+    refs and sessions.
+  - `disconnectPolicy: "detach"` allows the job to finish durably for later inspection by `jobID`.
+  - After a builder restart, terminal records (`completed`, `failed`, `cancelled`) remain preserved, while in-flight
+    `running`/`exporting` jobs transition to `outcome_unknown` with stale refs/sessions purged — never silently
+    re-publishing or marking a nonzero exit as success.
