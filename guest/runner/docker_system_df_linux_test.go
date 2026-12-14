@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -518,5 +519,82 @@ func TestSystemDFTypes(t *testing.T) {
 	if w, _ := f.df(t, "?type=image&type=networks"); w.Code != http.StatusBadRequest ||
 		!strings.Contains(w.Body.String(), "unknown object type: networks") {
 		t.Fatalf("unknown type = %d %s", w.Code, w.Body)
+	}
+}
+
+// Active volumes (RefCount > 0) hit a short-TTL cache validated by modGen and
+// root mtime, and concurrent /system/df calls coalesce their directory walks
+// via singleflight so polling never re-walks large trees.
+func TestSystemDFActiveVolumeCacheAndSingleflight(t *testing.T) {
+	f := newDFFixture(t)
+	useVolumeStore(t)
+	if err := ensureVolume("active-cache", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(volumePath("active-cache"), "a.bin"), make([]byte, 32<<10), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cid := strings.Repeat("d", 64)
+	f.engine.containers[cid] = &dockerContainer{dockerRecord: dockerRecord{
+		ID: cid, Name: "runner", ImageID: f.base, Phase: "running",
+		Config: dockerConfig{Image: "base:1", HostConfig: dockerHost{Binds: []string{"active-cache:/cache"}}},
+	}}
+
+	oldWalk := volUsageWalkFn
+	t.Cleanup(func() { volUsageWalkFn = oldWalk })
+	var walks atomic.Int32
+	gate := make(chan struct{})
+	started := make(chan struct{}, 2)
+	volUsageWalkFn = func(dir string, workers int) int64 {
+		walks.Add(1)
+		started <- struct{}{}
+		<-gate
+		return treeDiskBytesWorkers(dir, workers)
+	}
+
+	// Launch two concurrent volumeDiskUsage calls; singleflight must walk once.
+	var wg sync.WaitGroup
+	results := make([][]dockerDiskUsageVolume, 2)
+	for i := range 2 {
+		wg.Go(func() {
+			results[i] = f.engine.volumeDiskUsage("")
+		})
+	}
+	<-started
+	time.Sleep(25 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	if got := walks.Load(); got != 1 {
+		t.Fatalf("concurrent walks = %d, want 1 (singleflight)", got)
+	}
+	if len(results[0]) != 1 || results[0][0].UsageData.RefCount != 1 || results[0][0].UsageData.Size < 32<<10 {
+		t.Fatalf("unexpected volume result: %+v", results[0])
+	}
+
+	// Immediate follow-up poll must hit the short-TTL active cache (0 extra walks).
+	volUsageWalkFn = func(dir string, workers int) int64 {
+		walks.Add(1)
+		return treeDiskBytesWorkers(dir, workers)
+	}
+	vols := f.engine.volumeDiskUsage("")
+	if got := walks.Load(); got != 1 {
+		t.Fatalf("cached active poll walks = %d, want 1", got)
+	}
+	if len(vols) != 1 || vols[0].UsageData.Size != results[0][0].UsageData.Size {
+		t.Fatalf("cached size mismatch: got %+v", vols)
+	}
+
+	// Mutating the volume invalidates immediately via noteVolumeWritten / mtime.
+	if err := os.WriteFile(filepath.Join(volumePath("active-cache"), "b.bin"), make([]byte, 64<<10), 0644); err != nil {
+		t.Fatal(err)
+	}
+	noteVolumeWritten("active-cache")
+	vols2 := f.engine.volumeDiskUsage("")
+	if got := walks.Load(); got != 2 {
+		t.Fatalf("post-write walks = %d, want 2", got)
+	}
+	if len(vols2) != 1 || vols2[0].UsageData.Size <= vols[0].UsageData.Size {
+		t.Fatalf("post-write size did not increase: %d -> %d", vols[0].UsageData.Size, vols2[0].UsageData.Size)
 	}
 }

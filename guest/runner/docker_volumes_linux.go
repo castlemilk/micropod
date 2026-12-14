@@ -54,9 +54,19 @@ type volUsageEntry struct {
 }
 
 const (
-	volUsageCacheTTL = 5 * time.Minute
-	maxVolCacheSize  = 2048
+	volUsageCacheTTL       = 5 * time.Minute
+	volActiveUsageCacheTTL = 15 * time.Second
+	maxVolCacheSize        = 2048
 )
+
+type volUsageCall struct {
+	done chan struct{}
+	size int64
+}
+
+// volUsageWalkFn measures a volume directory tree; tests may replace it to
+// assert cache hits and singleflight coalescing.
+var volUsageWalkFn = treeDiskBytesWorkers
 
 // volCacheGeneration holds lock-free sync.Maps for a given (volumeStore,
 // cacheRoot) pair so GET /volumes, GET /volumes/{id}, GET /system/df, and
@@ -69,6 +79,7 @@ type volCacheGeneration struct {
 	meta       sync.Map // string -> *volMetaEntry
 	usage      sync.Map // string -> *volUsageEntry
 	modGen     sync.Map // string -> *atomic.Uint64
+	flight     sync.Map // string -> *volUsageCall
 }
 
 var volCacheGen atomic.Pointer[volCacheGeneration]
@@ -153,6 +164,10 @@ func volumeModGen(name string) uint64 {
 }
 
 func lookupCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, now time.Time) (int64, bool) {
+	return lookupCachedVolumeUsageTTL(name, gen, st, now, volUsageCacheTTL)
+}
+
+func lookupCachedVolumeUsageTTL(name string, gen uint64, st unix.Stat_t, now time.Time, ttl time.Duration) (int64, bool) {
 	cur := volCacheGen.Load()
 	if cur == nil || cur.storeRoot != volumeStore || cur.cacheDir != cacheRoot {
 		return 0, false
@@ -164,10 +179,28 @@ func lookupCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, now time.T
 	e := raw.(*volUsageEntry)
 	if e.modGen != gen || e.dev != st.Dev || e.ino != st.Ino ||
 		e.mtimSec != st.Mtim.Sec || e.mtimNsec != st.Mtim.Nsec ||
-		now.Sub(e.measuredAt) >= volUsageCacheTTL {
+		now.Sub(e.measuredAt) >= ttl {
 		return 0, false
 	}
 	return e.bytes, true
+}
+
+// measureVolumeUsageOnce coalesces concurrent tree walks for the same volume
+// name so simultaneous GET /system/df calls do not double-walk large active or
+// shared-cache volume trees.
+func measureVolumeUsageOnce(name, mountpoint string, dirWorkers int) int64 {
+	g := volCacheCurrent()
+	call := &volUsageCall{done: make(chan struct{})}
+	if existing, loaded := g.flight.LoadOrStore(name, call); loaded {
+		c := existing.(*volUsageCall)
+		<-c.done
+		return c.size
+	}
+	size := volUsageWalkFn(mountpoint, dirWorkers)
+	call.size = size
+	g.flight.Delete(name)
+	close(call.done)
+	return size
 }
 
 func storeCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, size int64, now time.Time) {

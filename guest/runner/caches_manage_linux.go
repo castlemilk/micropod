@@ -2191,9 +2191,107 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 }
 
 const (
-	emptyScopeRetention  = 24 * time.Hour
+	emptyScopeRetention  = 6 * time.Hour
 	hollowScopeRetention = 5 * time.Minute
+	emptyDirSweepBudget  = 512
 )
+
+// isDirEmptyTree checks whether dir contains only empty subdirectories (no
+// regular files, symlinks, or special files) up to maxDepth and *budget visits.
+// Populated stores short-circuit on the first regular file encountered.
+func isDirEmptyTree(dir string, maxDepth int, budget *int) bool {
+	if *budget <= 0 {
+		return false
+	}
+	*budget--
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), dir)
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return false
+	}
+	for _, name := range names {
+		child := filepath.Join(dir, name)
+		var st unix.Stat_t
+		if unix.Lstat(child, &st) != nil {
+			return false
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			return false
+		}
+		if maxDepth <= 0 || !isDirEmptyTree(child, maxDepth-1, budget) {
+			return false
+		}
+	}
+	return true
+}
+
+// removeEmptyDirTree removes dir and any empty subdirectories beneath it using
+// only non-recursive os.Remove (never os.RemoveAll and never following
+// symlinks). If any file exists or a concurrent writer adds one, os.Remove
+// fails safely with ENOTEMPTY and leaves the directory intact.
+func removeEmptyDirTree(dir string, maxDepth int, budget *int) bool {
+	if *budget <= 0 {
+		return false
+	}
+	*budget--
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), dir)
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return false
+	}
+	for _, name := range names {
+		child := filepath.Join(dir, name)
+		var st unix.Stat_t
+		if unix.Lstat(child, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			return false
+		}
+		if maxDepth <= 0 || !removeEmptyDirTree(child, maxDepth-1, budget) {
+			return false
+		}
+	}
+	return os.Remove(dir) == nil
+}
+
+// sweepIdleEmptyCacheUnits performs a lightweight sweep of idle zero-file unit
+// directories (including empty skeleton subdirs like pip/http or npm/_cacache)
+// without walking populated stores, so rigs without budget/disk pressure still
+// clear dead empty units on timer ticks.
+func sweepIdleEmptyCacheUnits(now time.Time, grace time.Duration) int {
+	_, units := discoverCacheUnits()
+	var empty []cacheUnitUsage
+	for _, u := range units {
+		if u.InUse || u.Dirty || u.Scope == "" || u.Scope == "global" {
+			continue
+		}
+		storeDir := filepath.Join(cacheRoot, u.Path)
+		lastUsed := u.LastUsedUnix
+		if lastUsed == 0 {
+			st, err := os.Stat(storeDir)
+			if err != nil {
+				continue
+			}
+			lastUsed = st.ModTime().Unix()
+		}
+		if now.Sub(time.Unix(lastUsed, 0)) < grace {
+			continue
+		}
+		budget := emptyDirSweepBudget
+		if isDirEmptyTree(storeDir, 3, &budget) {
+			empty = append(empty, u)
+		}
+	}
+	return pruneEmptyCacheScopes(empty, now, grace)
+}
 
 // removeScopeDirIfEmpty removes an empty scope directory (and any hollow
 // partitioned-tool parent directories like pip/ or yarn/ left inside it) using
@@ -2257,7 +2355,8 @@ func pruneEmptyCacheScopes(units []cacheUnitUsage, now time.Time, grace time.Dur
 			continue
 		}
 		if len(markedGuards(u.Scope, guards)) == 0 {
-			if err := os.Remove(storeDir); err == nil {
+			budget := emptyDirSweepBudget
+			if removeEmptyDirTree(storeDir, 3, &budget) {
 				removed++
 				reapedUnitScopes[u.Scope] = true
 				if u.UID != nil {
