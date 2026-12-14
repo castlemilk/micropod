@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "6f683a8ed5c877e89a6a5472c7469885ec895cbc",
+  "targetVersion": "0.24.0",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-14",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.24.0 CHANNEL=qualification: release-manifest.json Ed25519 signature valid, qualification-appcast.xml item matches signed manifest (signature, length, source revision 6f683a8ed5c877e89a6a5472c7469885ec895cbc), sdk/go/v0.24.0 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.23.4 (184dcadefbe4) to 0.24.0 (6f683a8ed5c8) via `cuttle micropod upgrade --channel qualification --version 0.24.0 --yes`: Gamma-128GB completed in 1m51s (reclaimed 1.2 GiB, VMM booted in 1s) and Gamma-64GB completed in 3m47s (reclaimed 1.2 GiB, VMM booted in 2s). Both report Current and Known-good 0.24.0 (6f683a8ed5c8), Previous 0.23.4 (184dcadefbe4).",
+    "smokePassed": "Verified on both upgraded Macs: on Gamma-128GB, live Docker API and container lifecycle benchmark (n=10) passed with 0 leaked containers (ping 0.62 ms, containers/json 0.56 ms, images/json 2.44 ms, create 2.63 ms, start 51.27 ms, rm 2.69 ms, exec_create 0.48 ms, exec_start 4.29 ms, 10x concurrent 393.27 ms), static Linux arm64 Go test suites executed inside busybox:1.36.1 containers, and 7 concurrent Cuttlefish GHA job containers plus Postgres and FlareSolverr services ran concurrently without failures. On Gamma-64GB, live postgres:15-alpine containers ran and exited cleanly on 7.3.5-micropod-cc aarch64 alongside persistent services.",
+    "rollbackPassed": "On Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.23.4 (184dcadefbe4, switchover 2,969 ms), then pulled and ran postgres:15-alpine cleanly (`rollback-smoke-ok`, kernel 7.3.5-micropod-cc). A second `micropod update hvf rollback --previous --force` returned to 0.24.0 (6f683a8ed5c8, switchover 1,884 ms) and ran postgres:15-alpine cleanly (`return-smoke-ok`, kernel 7.3.5-micropod-cc); persistent container brandbrain-flaresolverr restarted cleanly."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on shared CI rigs)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
