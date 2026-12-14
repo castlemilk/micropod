@@ -111,16 +111,25 @@ func startIdleReclaim(params map[string]string) {
 			// Then compact fragmented 16 KiB pages into 16/32 MiB free blocks
 			// so Linux virtio_balloon free-page reporting actually returns them
 			// to macOS.
+			before := reclaimable + slab
 			if slab >= idleReclaimSlabMinBytes {
 				_ = os.WriteFile("/proc/sys/vm/drop_caches", []byte("3\n"), 0644)
 			} else {
 				_ = os.WriteFile("/proc/sys/vm/drop_caches", []byte("1\n"), 0644)
 			}
 			_ = os.WriteFile("/proc/sys/vm/compact_memory", []byte("1\n"), 0644)
+			var freed uint64
+			if afterRaw, err := os.ReadFile("/proc/meminfo"); err == nil {
+				afterFile, afterSlab := parseReclaimableMemory(afterRaw)
+				if after := afterFile + afterSlab; before > after {
+					freed = before - after
+				}
+			}
+			guestReclaimStats.record("idle", freed, time.Now())
 		}
 	}()
 	// Active-rig bounded clean page-cache LRU trim: keeps dead build page cache
-	// from growing to 35-40 GiB when back-to-back CI jobs prevent deep idle.
+	// from growing to 12-40 GiB when back-to-back CI jobs prevent deep idle.
 	go func() {
 		for !trimStopping.Load() {
 			time.Sleep(activeReclaimInterval)
@@ -139,7 +148,16 @@ func startIdleReclaim(params map[string]string) {
 			if !ioStallLow(activeReclaimIOStallCeiling) || trimStopping.Load() {
 				continue
 			}
-			_ = reclaimColdFileCache(excess, s.swapTotalBytes)
+			if reclaimColdFileCache(excess, s.swapTotalBytes) {
+				var freed uint64
+				if afterRaw, err := os.ReadFile("/proc/meminfo"); err == nil {
+					after := parseMeminfoReclaimSummary(afterRaw)
+					if s.fileCacheBytes > after.fileCacheBytes {
+						freed = s.fileCacheBytes - after.fileCacheBytes
+					}
+				}
+				guestReclaimStats.record("active", freed, time.Now())
+			}
 		}
 	}()
 }

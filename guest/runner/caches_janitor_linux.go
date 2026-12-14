@@ -478,6 +478,9 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 	target := cacheTargetFree(pol, total)
 	pressure := (diskOK && free < reserve) || inodePressure || enospc
 	if !inodePressure && !enospc && !s.janitorHasWork(pol, total, free, diskOK) {
+		if trigger == janitorTriggerTimer {
+			sweepIdleEmptyCacheUnits(time.Now(), emptyScopeRetention)
+		}
 		return out
 	}
 	evp := pol.eviction()

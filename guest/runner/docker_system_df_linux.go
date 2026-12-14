@@ -850,8 +850,11 @@ func (s *dockerEngine) containerListSizes(ctx context.Context, rows []dockerCont
 // volumeDiskUsage lists the volumes viewer sees with the disk their files
 // take and how many of the containers viewer sees use each, counted as a
 // removal finds a volume in use (volumeRefsLocked). Metadata reads run off
-// s.mu via volCache, and idle (RefCount == 0) non-shared-cache volumes reuse
-// their cached tree size until mutated or expired.
+// s.mu via volCache. Idle (RefCount == 0) non-shared-cache volumes reuse their
+// cached tree size for volUsageCacheTTL (5m) until mutated; active and
+// shared-cache volumes reuse a short-TTL (15s) cached size validated against
+// modGen and root dir mtime, with per-volume singleflight coalescing so
+// polling or concurrent /system/df calls never repeatedly walk huge trees.
 func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 	entries, _ := os.ReadDir(filepath.Join(volumeStore, "volumes"))
 	candidates := make([]volumeInfo, 0, len(entries))
@@ -895,26 +898,28 @@ func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 	var uncached []int
 	for i := range work {
 		w := &work[i]
-		if w.idle {
-			w.modGen = volumeModGen(w.row.Name)
-			if unix.Lstat(w.row.Mountpoint, &w.rootStat) == nil {
-				w.statOK = true
-				if cached, ok := lookupCachedVolumeUsage(w.row.Name, w.modGen, w.rootStat, now); ok {
-					w.row.UsageData.Size = cached
-					out[i] = w.row
-					continue
-				}
+		w.modGen = volumeModGen(w.row.Name)
+		if unix.Lstat(w.row.Mountpoint, &w.rootStat) == nil {
+			w.statOK = true
+			ttl := volActiveUsageCacheTTL
+			if w.idle {
+				ttl = volUsageCacheTTL
+			}
+			if cached, ok := lookupCachedVolumeUsageTTL(w.row.Name, w.modGen, w.rootStat, now, ttl); ok {
+				w.row.UsageData.Size = cached
+				out[i] = w.row
+				continue
 			}
 		}
 		uncached = append(uncached, i)
 	}
 	measure := func(i, dirWorkers int) {
 		w := work[i]
-		size := treeDiskBytesWorkers(w.row.Mountpoint, dirWorkers)
+		size := measureVolumeUsageOnce(w.row.Name, w.row.Mountpoint, dirWorkers)
 		w.row.UsageData.Size = size
 		out[i] = w.row
-		if w.idle && w.statOK {
-			storeCachedVolumeUsage(w.row.Name, w.modGen, w.rootStat, size, now)
+		if w.statOK {
+			storeCachedVolumeUsage(w.row.Name, w.modGen, w.rootStat, size, time.Now())
 		}
 	}
 	if len(uncached) <= 1 {

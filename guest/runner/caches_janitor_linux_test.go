@@ -549,10 +549,11 @@ func TestPruneEmptyCacheScopesReapsIdleZeroByteUnitsAndScopes(t *testing.T) {
 		}
 	}
 
-	// 1. Old scope with empty nested pip/u0 + gobuild units -> both units & scope reaped.
+	// 1. Old scope with empty nested pip/u0 + gobuild (with empty skeleton
+	// subdirs like 00/ and http/) -> both units & scope reaped.
 	oldScope := mkDir("scopes/stale-probe", oldTime)
-	mkDir("scopes/stale-probe/gobuild", oldTime)
-	mkDir("scopes/stale-probe/pip/u0", oldTime)
+	mkDir("scopes/stale-probe/gobuild/00", oldTime)
+	mkDir("scopes/stale-probe/pip/u0/http", oldTime)
 	touchMeta("stale-probe", "gobuild", oldTime)
 	touchMeta("stale-probe", "pip.u0", oldTime)
 	_ = os.Chtimes(oldScope, oldTime, oldTime)
@@ -616,5 +617,19 @@ func TestPruneEmptyCacheScopesReapsIdleZeroByteUnitsAndScopes(t *testing.T) {
 	}
 	if _, err := os.Stat(defScope); err != nil {
 		t.Fatalf("default scope dir itself must never be removed: %v", err)
+	}
+
+	// Verify sweepIdleEmptyCacheUnits reaps stale empty skeleton trees on a quiet
+	// disk without touching populated units.
+	quietEmpty := mkDir("scopes/quiet-empty/npm/_cacache", oldTime)
+	touchMeta("quiet-empty", "npm", oldTime)
+	if n := sweepIdleEmptyCacheUnits(now, emptyScopeRetention); n < 1 {
+		t.Fatalf("sweepIdleEmptyCacheUnits removed = %d, want >= 1", n)
+	}
+	if _, err := os.Stat(quietEmpty); !os.IsNotExist(err) {
+		t.Fatalf("quiet-empty/npm skeleton should be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(liveGo, "obj.a")); err != nil {
+		t.Fatalf("populated live-repo/gobuild file must stay intact: %v", err)
 	}
 }

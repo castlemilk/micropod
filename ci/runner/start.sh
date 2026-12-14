@@ -343,7 +343,7 @@ daemon_mem_mib=$((mem_kb / 1024 / 8))
 [ "$daemon_mem_mib" -lt 128 ] && daemon_mem_mib=128
 [ "$daemon_mem_mib" -gt 512 ] && daemon_mem_mib=512
 (umask 022; ulimit -n 1048576 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
-    export GOGC=80 GOMEMLIMIT="${daemon_mem_mib}MiB"
+    export GOGC=400 GOMEMLIMIT="${daemon_mem_mib}MiB"
     exec containerd --config "$tools/runner/containerd.toml") &
 engine=$!
 service=
@@ -362,7 +362,7 @@ rm -f /var/lib/micropod/docker.sock
 # A collector address is operator boot configuration. Scope the exporter to
 # the runner process so containers and other guest services do not inherit it.
 trace_endpoint=$(cmdline_get_last_val micropod.otlp_traces_endpoint)
-GOGC=80 GOMEMLIMIT="${daemon_mem_mib}MiB" OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${trace_endpoint:-${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}}" "$tools/runner/bin/job" engine &
+GOGC=400 GOMEMLIMIT="${daemon_mem_mib}MiB" OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${trace_endpoint:-${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}}" "$tools/runner/bin/job" engine &
 api=$!
 # The OCI service runs a scheduler job as soon as it is asked to, and the
 # engine's recovery removes every job and ready pod it finds. So the service
