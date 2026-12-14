@@ -1,4 +1,5 @@
 import Foundation
+import MicropodBuildInfo
 import MicropodCore
 
 enum DebugCommands {
@@ -21,7 +22,7 @@ enum DebugCommands {
         let parsed = try parseArgs(
             args,
             boolFlags: ["--json", "--quiet", "-q"],
-            valueFlags: [],
+            valueFlags: ["--bundle"],
             commandName: "doctor")
         var checks: [Check] = []
 
@@ -213,9 +214,92 @@ enum DebugCommands {
                 print("\n\(Ansi.fail("\(failed) check(s) failed"))")
             }
         }
+        if let bundlePath = parsed.value("--bundle") {
+            let bundleDir = URL(fileURLWithPath: bundlePath, isDirectory: true)
+            let manifest = try writeDiagnosticBundle(
+                to: bundleDir,
+                checks: checks,
+                status: status)
+            if !parsed.has("--json") {
+                print(
+                    "\nRedacted diagnostic bundle written to \(bundleDir.path) "
+                        + "(correlation \(manifest.correlationID), \(manifest.logs.count) log(s), local-only; review before sharing)"
+                )
+            }
+        }
+
         if checks.contains(where: { !$0.ok }) {
             MicropodCLI.exitOverride = ExitCode.failure
         }
+    }
+
+    private static func writeDiagnosticBundle(
+        to bundleDir: URL,
+        checks: [Check],
+        status: Micropod_V1_SystemStatus?
+    ) throws -> DiagnosticBundleManifest {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let appSupport =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? home.appendingPathComponent("Library/Application Support", isDirectory: true)
+
+        let appleRunning = status?.status.lowercased() == "running"
+        let components: [DiagnosticComponentIdentity] = [
+            DiagnosticComponentIdentity(
+                name: "micropod-cli",
+                installedVersion: MicropodBuildInfo.version,
+                currentVersion: MicropodBuildInfo.version,
+                desiredVersion: MicropodBuildInfo.version,
+                revision: MicropodBuildInfo.sourceRevision,
+                state: ComponentState.running.rawValue),
+            DiagnosticComponentIdentity(
+                name: MicropodComponent.appleRuntime.rawValue,
+                installedVersion: status?.cliVersion ?? ComponentProbe.unknown,
+                currentVersion: status?.apiServerVersion ?? ComponentProbe.unknown,
+                desiredVersion: ComponentProbe.unknown,
+                revision: ComponentProbe.unknown,
+                state: appleRunning
+                    ? ComponentState.running.rawValue : ComponentState.stopped.rawValue,
+                detail: status == nil ? "apple runtime status unavailable or stopped" : ""),
+        ]
+
+        let storageEntries: [StorageStoreEntry] = [
+            StorageAccountant.inspect(
+                path: home.appendingPathComponent(".micropod/hvf/disk.ext4"),
+                domain: .hvfDisk,
+                owner: "hvf-machine",
+                format: "ext4-raw"),
+            StorageAccountant.inspect(
+                path: home.appendingPathComponent(".micropod/hvf/caches.ext4"),
+                domain: .hvfCaches,
+                owner: "hvf-cache-disk",
+                format: "ext4-raw"),
+            StorageAccountant.inspect(
+                path: appSupport.appendingPathComponent("micropod/volume-clones", isDirectory: true),
+                domain: .volumeClones,
+                owner: "volume-clones",
+                format: "apfs-clone",
+                cloneSharedOverlap: true),
+            StorageAccountant.inspect(
+                path: home.appendingPathComponent(".micropod/builds/cache", isDirectory: true),
+                domain: .buildContexts,
+                owner: "build-cache",
+                format: "manifest-v1"),
+        ]
+        let storageReport = StorageAccountant.reconcile(entries: storageEntries)
+
+        let candidateLogs: [URL] = [
+            home.appendingPathComponent(".micropod/hvf/logs/supervisor.log"),
+            home.appendingPathComponent(".micropod/logs/api.log"),
+            appSupport.appendingPathComponent("Micropod/micropod.log"),
+        ]
+
+        return try DiagnosticBundle.create(
+            outputDir: bundleDir,
+            components: components,
+            checks: checks.map { DiagnosticCheckRecord(name: $0.name, ok: $0.ok, detail: $0.detail) },
+            storageReport: storageReport,
+            candidateLogFiles: candidateLogs)
     }
 
     static func findDuplicatePorts(_ containers: [Micropod_V1_Container]) -> String {

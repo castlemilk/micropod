@@ -138,3 +138,61 @@ banner says the runtime is stopped until it is back. If it comes back at a
 different mount point (renamed, or `/Volumes/<name> 1`), "Reconnect" — or
 `micropod storage relink` — points the data at it again and starts the
 runtime.
+
+## Storage ownership, accounting, and disk format decision
+
+Micropod distinguishes persistent user/cluster stores from disposable caches and
+separates logical size, distinct content, stored representations, allocated
+blocks, and non-additive APFS copy-on-write clones:
+
+| Store domain | Default location | Format / version | Disposable cache? | Overlap / accounting rule |
+|---|---|---|---|---|
+| `hvf-disk` | `~/.micropod/hvf/disk.ext4` | Sparse RAW ext4 | No (persistent) | Sparse logical capacity >> allocated blocks (`st_blocks * 512`) |
+| `hvf-caches` | `~/.micropod/hvf/caches.ext4` | Sparse RAW ext4 | Yes (LRU-managed) | Reclaimed to host via `micropod cache reclaim` (`fstrim` + hole punch) |
+| `named-volumes` | `com.apple.container` volumes | Sparse RAW ext4 | No (persistent) | Golden images owned by named volumes; protected by `VolumeLocks` |
+| `volume-clones` | `~/Library/Application Support/micropod/volume-clones/` | APFS CoW `clonefile` | No (container-owned) | **Non-additive**: extents overlap golden images; never summed into unique physical totals |
+| `sandbox-base-images` | `~/.micropod/sandbox/images/` | Exact-byte keyed ext4 | Yes (rebuildable) | Keyed by digest + exact byte suffix (`g`/`m`/`b`) so non-MiB sizes never collide |
+| `sandbox-checkpoints` | `~/.micropod/sandbox/checkpoints/` | Versioned ext4 + JSON | No (user-owned) | Disk image + SHA-256 verified metadata; not memory-state VM snapshots |
+| `build-contexts` | `~/.micropod/builds/cache/` | Manifest v1 + context tree | Yes (cap-enforced) | Single unified path-logical cap basis across insert, evict, and restart |
+| `sharedfs-chunks` | `~/.micropod/sharedfs/chunks/` | Content-addressed LZ4 (`MCZ1`) / raw (`MCZ0`) | Yes (cap + pin guarded) | Tracks stored bytes vs identity bytes separately |
+| `sharedfs-views` | `~/.micropod/sharedfs/views/` | APFS CoW views | Yes (mount-scoped) | **Non-additive**: extents overlap host source trees |
+| `k8s-state` | `~/.micropod/k8s/` | k3s config/state + kubeconfig | No (cluster-owned) | Preserved across `k8s stop`/`up`; removed only by explicit `k8s reset` |
+
+### ASIF vs RAW/APFS evaluation (no-go decision)
+
+Micropod retains **sparse RAW ext4 images on APFS** (`clonefile` +
+`COPYFILE_DATA_SPARSE` + virtio-blk discard/hole-punch) rather than adopting
+Apple Sparse Image Format (ASIF) at this time:
+
+1. **OS compatibility**: ASIF requires macOS 26+ APIs, whereas Micropod targets
+   macOS 14+ across developer and CI machines.
+2. **Existing APFS parity**: sparse RAW files on APFS already provide O(1) CoW
+   cloning (`clonefile`), hole-preserving copies (`COPYFILE_DATA_SPARSE`), and
+   in-place host reclamation (`F_PUNCHHOLE` / virtio-blk discard) without an
+   additional container header layer.
+3. **Recovery and portability**: RAW ext4 images are directly verifiable with
+   streaming SHA-256 checksums and standard Linux/macOS tooling (`e2fsck`,
+   `VolumeBackup`). Any future ASIF adoption requires measured capacity/latency
+   evidence and an explicit cross-version migration plan.
+
+## Verifiable volume backup and restore
+
+Named volumes can be exported to portable, checksum-verified archives and
+restored atomically:
+
+```sh
+micropod volume backup my-data ./backups/my-data          # requires quiesced volume (refuses active writers)
+micropod volume backup my-data ./backups/my-data --allow-live  # explicit crash-consistent snapshot
+micropod volume verify ./backups/my-data                  # checks manifest schema + full SHA-256
+micropod volume restore ./backups/my-data ./restored.img  # verifies before staging + atomic rename
+micropod volume restore ./backups/my-data my-data --volume --replace  # atomic replace after quiescence check
+```
+
+- Every archive writes `volume.img` and a versioned `manifest.json` (schema,
+  `minRestoreSchema`, format, logical/allocated sizes, SHA-256, POSIX
+  permissions, and consistency mode) using bounded 256 KiB streaming I/O and
+  `F_FULLFSYNC` durability before atomic publication.
+- `restore` verifies schema compatibility and the full SHA-256 digest before
+  staging a sibling temporary file; on corrupt archives, incompatible schemas,
+  insufficient space, or write interruption, the existing destination image is
+  left untouched.

@@ -39,6 +39,25 @@ extension SharedFSClient {
     }
 }
 
+/// Explicit per-share caching and synchronization policy.
+public enum ShareCachePolicy: String, Codable, Sendable, Hashable {
+    /// Frozen APFS CoW snapshot: ignores live source mutations for the mount's
+    /// accepted build lifetime until an explicit `refresh(id:)`.
+    case immutable
+    /// Bidirectional FSEvents-driven sync between host source and guest view.
+    case liveSynced
+    /// Bidirectional sync with explicit `F_FULLFSYNC` durability before atomic
+    /// rename publication.
+    case writeThrough
+
+    public func validate(readonly: Bool) throws {
+        if readonly && self == .writeThrough {
+            throw SharedFSError.invalidResponse(
+                "invalidArgument: writeThrough cache policy cannot be combined with a read-only mount")
+        }
+    }
+}
+
 public struct MountInfo: Codable, Sendable, Hashable {
     public let id: ViewID
     public let src: String
@@ -46,6 +65,25 @@ public struct MountInfo: Codable, Sendable, Hashable {
     public let sizeBytes: UInt64
     public let readonly: Bool
     public let createdAt: Date
+    public let cachePolicy: ShareCachePolicy?
+
+    public init(
+        id: ViewID,
+        src: String,
+        viewPath: String,
+        sizeBytes: UInt64,
+        readonly: Bool,
+        createdAt: Date,
+        cachePolicy: ShareCachePolicy? = nil
+    ) {
+        self.id = id
+        self.src = src
+        self.viewPath = viewPath
+        self.sizeBytes = sizeBytes
+        self.readonly = readonly
+        self.createdAt = createdAt
+        self.cachePolicy = cachePolicy
+    }
 
     public var bind: SharedBind { SharedBind(id: id, viewPath: viewPath) }
 }

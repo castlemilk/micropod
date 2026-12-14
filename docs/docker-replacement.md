@@ -93,3 +93,25 @@ Need BuildKit cache mounts, `--secret`, `--ssh`, exporters, or multi-arch builds
 | `linux/amd64` containers & builds | **QEMU 10.0.13** | Transparent `binfmt_misc`; no Rosetta (no undocumented VZ ioctls). |
 | `buildx create/rm/stop`, `buildx bake`, `manifest` | **Refused / Planned** | Single built-in BuildKit builder; multi-arch uses `buildx build --platform ... --push`. |
 | `docker swarm / stack / service / plugin / scout` | **Not supported** | Refused cleanly by name with exit code 1. |
+
+---
+
+## 6. Importing Selected Images & Volumes from Docker Desktop
+
+Before shutting down Docker Desktop, you can inventory and migrate selected images and local volumes without modifying or pruning your source Docker Desktop environment:
+
+```bash
+# 1. Read-only dry-run inventory (bytes, platforms, unsupported live state, active volume writers)
+micropod migrate docker --dry-run [--socket ~/.docker/run/docker.sock]
+
+# 2. Import selected images and quiesced volumes with SHA-256 verification and resumable journaling
+micropod migrate docker --image myapp:v1 --volume pgdata
+
+# 3. Resume an interrupted job or clean up owned staging files under ~/.micropod/migration/<job-id>
+micropod migrate docker --resume <job-id>
+micropod migrate docker --clean <job-id>
+```
+
+- **Non-destructive**: only issues read-only `GET` requests to the source Docker socket; never runs `docker system prune`, stops source containers, or mutates `~/.docker/config.json`.
+- **Consistency policy**: volumes attached read-write to running source containers are refused by default until writers stop (or `--allow-live` is passed explicitly for a crash-consistent snapshot). Running container process/memory state and non-local volume drivers are reported explicitly under unsupported items.
+- **Verified recovery**: staging checks disk capacity before transfer, verifies streaming SHA-256 + `F_FULLFSYNC`, promotes atomically only on full verification, and leaves pre-existing target destinations untouched on interruption or out-of-space errors.

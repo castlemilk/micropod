@@ -53,3 +53,31 @@ Micropod separates three distinct isolation tiers across its CLI, API, and UI:
 | **Persistent Linux VMs (`micropod vm`)** | Optional `$HOME` Virtio-FS share (`--no-home` disables), mounted at the same host path. | `-v host:/guest[:ro\|rw]` parsed by `HVFLinuxVMManager.parseMountSpec`. | Same macOS-owner Virtio-FS semantics as HVF; rootfs ext4 supports full Linux UID/GID and `chown`. | Rejects unknown mount modes (typos never fall back to `rw`), reserved Linux guest paths (`/`, `/proc`, `/sys`, `/dev`, `/etc`, `/var/lib/containerd`), and any path inside `~/.micropod/hvf`. |
 | **Isolated Sandboxes (`micropod sandbox`)** | None by default. | `-v host:/guest[:ro\|rw\|overlay]` parsed by `HVFSandboxVM.parseMountSpec` / `SandboxVM.shareMount`. | `:ro` enforced read-only; `:overlay` writes into a disposable APFS CoW clone leaving host ownership and files untouched. | Refuses `/` as overlay source, refuses mounting over guest `/`, refuses missing sources and unknown modes. Switching between `:ro`, `:overlay`, and `:rw` requires an explicit flag change and never remaps host files to another macOS user. |
 | **Apple Containers (`apple`)** | Explicit binds only (`NativeConfigBuilder.parseMounts`). | Virtio-FS binds and ext4 named volumes (`-v host:/guest[:ro]`). | Managed by Apple's `container` / Containerization framework; explicit `:ro` options preserved. | Normalizes relative/dot paths, rejects missing host bind sources and duplicate `tmpfs` destinations. |
+
+---
+
+## 5. Port-Forwarding Parity, Default Bind Scope & Lifecycle Matrix
+
+| Surface / Engine | Default Host Bind | Explicit Bind Support | Protocol & Capability Gating | Lifecycle & Reconciliation |
+| --- | --- | --- | --- | --- |
+| **Isolated Sandboxes (`PortForward` / `SandboxForwarding`)** | `127.0.0.1` (loopback-only unless an explicit IPv4 host address is supplied) | Explicit IPv4 literals (`127.0.0.1`, `0.0.0.0`, interface IPv4) | **TCP-only IPv4**; `/udp` and IPv6 bind literals are explicitly rejected (`invalidArgument`) rather than silently ignored | Listeners open only for explicitly requested `-p` specs (no automatic exposure of unadvertised guest listeners); `SandboxForwarding.stop()` and `NativePortClients.close()` drain active relays, propagate TCP half-close (`SHUT_WR`), and release host sockets cleanly for immediate rebind on restart |
+| **Apple / Docker Published Ports (`NativeConfigBuilder.publishedPorts`)** | `0.0.0.0` when `hostIP` is nil/empty (matching Docker `-p host:guest`) | Explicit `127.0.0.1` or specific host IPv4 retained verbatim | Explicit port specs reconciled on create/stop/delete; bind conflicts fail before container start | Stale port leases are revoked when the owning container stops or is deleted |
+| **HVF Guest → Host Ports (`micropod machine host-ports`)** | **Default-deny** (`hostReach: refuse`, empty allowlist) | Explicit allowlisted host TCP ports only | Enforced by `micropod-vmm` host-access policy; never exposes arbitrary loopback services by default | Applied cleanly on machine restart; never widened implicitly |
+
+---
+
+## 6. Diagnostics, Counter Semantics & Redacted Support Bundles
+
+- **Strictly read-only collection (`micropod doctor --bundle <dir>`)**: generates a local, user-reviewable bundle (`0700` dir, `0600` files) without starting/stopping/restarting any runtime, without touching Keychain, `~/.micropod/registry.sock`, `.env`, or `~/.docker/config.json`, and without auto-uploading.
+- **Explicit unknown states**: installed, current, and desired component versions are reported separately (`ComponentProbe` / `DiagnosticComponentIdentity`); absent or stopped components stay `"unknown"` rather than reporting fabricated zeros.
+- **Truthful resource counters**: CPU normalization, hypervisor `phys_footprint` vs RSS, non-additive APFS clone-shared extents (`StorageAccountingReport`), and network counter ownership are documented inside every bundle's `manifest.json`.
+- **Reproducible redaction (`DiagnosticRedactor`)**: scrubs URL userinfo, `Authorization`/`X-Registry-Auth`/`Cookie` headers, sensitive CLI flags and env assignments, GitHub/API/AWS/JWT tokens, PEM private keys, and `/Users/<username>` paths while preserving container IDs, request/operation correlation IDs, timestamps, and exit codes. Only allowlisted regular log files (never symlinks) are tailed with bounded byte caps.
+
+---
+
+## 7. Versioned Machine SSH & Opt-In Agent Forwarding
+
+- **Host-local transport**: `micropod vm ssh-config install` configures OpenSSH to reach `<machine>.micropod.local` via `ProxyCommand "<micropod>" vm ssh-proxy %n` over host Unix/vsock sockets — no unauthenticated LAN SSH listener is exposed.
+- **Owned OpenSSH config & host-key pinning**: Micropod writes `~/.micropod/ssh/config` and `~/.micropod/ssh/known_hosts` (`0600`) with `StrictHostKeyChecking yes` and inserts a single idempotent `# BEGIN MICROPOD MANAGED SSH` ... `# END MICROPOD MANAGED SSH` `Include` block in `~/.ssh/config`. `micropod vm ssh-config uninstall` removes only Micropod's block and files while preserving user SSH config verbatim. Stale or mismatched host keys fail closed until explicitly rotated on recreate, and `micropod vm rm` purges deleted machine identities.
+- **Opt-in agent forwarding (absent by default)**: `ForwardAgent no` is enforced by default. `micropod vm ssh-agent grant <name> [--ttl <sec>]` enables a scoped per-session `0600` Unix socket proxy (`ScopedSSHAgentProxy`) without ever copying host private keys into the guest; `micropod vm ssh-agent revoke <name>`, session disconnect, or VM stop closes live agent connections and unlinks the scoped socket immediately.
+- **Profile risk boundary**: isolated Linux VMs (`isolated-vm`) scope agent forwarding to a single dedicated guest kernel; shared-kernel engines (`shared-kernel`) share one Linux kernel across workloads and keep agent forwarding restricted to explicit trusted sessions. Interactive shell (`micropod vm shell`), exec (`micropod vm exec` with cwd/env/TTY/exit status), and OpenSSH ProxyCommand sessions (SFTP / remote editors) are tracked separately.

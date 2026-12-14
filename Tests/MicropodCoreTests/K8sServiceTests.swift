@@ -10,11 +10,15 @@ final class K8sServiceTests: XCTestCase {
         tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("k8s-\(UUID().uuidString)")
         setenv("MICROPOD_K8S_CONFIG", tmpDir.appendingPathComponent("k8s.json").path, 1)
+        setenv("MICROPOD_K8S_STATE", tmpDir.appendingPathComponent("k8s-state.json").path, 1)
+        setenv("MICROPOD_K8S_KUBECONFIG", tmpDir.appendingPathComponent("kubeconfig").path, 1)
     }
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: tmpDir)
         unsetenv("MICROPOD_K8S_CONFIG")
+        unsetenv("MICROPOD_K8S_STATE")
+        unsetenv("MICROPOD_K8S_KUBECONFIG")
     }
 
     private func service() -> K8sService {
@@ -280,5 +284,211 @@ final class K8sServiceTests: XCTestCase {
         let logged = try String(contentsOf: argsLog, encoding: .utf8)
         XCTAssertTrue(logged.contains("exec micropod-k3s kubectl get nodes -o json"), logged)
         XCTAssertFalse(logged.contains("--no-headers"), logged)
+    }
+
+    // MARK: - #187 Stop vs Reset, Datastore Versioning & Storage Health
+
+    func testRunArgsAttachesPersistentDataVolumeWhenConfigured() {
+        var config = K8sConfig.defaults
+        config.dataVolume = "micropod-k3s-data"
+        let args = K8sService.runArgs(config)
+        XCTAssertTrue(args.contains("micropod-k3s-data:/var/lib/rancher/k3s"))
+        let imgIdx = args.firstIndex(of: "server")! - 1
+        XCTAssertEqual(args[imgIdx], config.image)
+    }
+
+    func testParseK3sSemverAndStorageClassReadiness() {
+        let v34 = K8sService.parseK3sSemver(from: "docker.io/rancher/k3s:v1.34.1-k3s1")
+        let v33 = K8sService.parseK3sSemver(from: "docker.io/rancher/k3s:v1.33.9-k3s1")
+        let v35 = K8sService.parseK3sSemver(from: "rancher/k3s:v1.35.0+k3s1")
+        XCTAssertEqual(v34, K3sSemver(major: 1, minor: 34, patch: 1))
+        XCTAssertTrue(v33! < v34!)
+        XCTAssertTrue(v34! < v35!)
+        XCTAssertNil(K8sService.parseK3sSemver(from: "rancher/k3s:latest"))
+
+        let validSC = """
+            {"items":[{"metadata":{"name":"local-path"},"provisioner":"rancher.io/local-path"}]}
+            """
+        XCTAssertTrue(K8sService.storageIsReady(fromJSON: validSC))
+        XCTAssertFalse(K8sService.storageIsReady(fromJSON: "{\"items\":[]}"))
+        XCTAssertFalse(K8sService.storageIsReady(fromJSON: "{\"items\":[{\"provisioner\":\"\"}]}"))
+        XCTAssertFalse(K8sService.storageIsReady(fromJSON: "local-path rancher.io/local-path"))
+        XCTAssertFalse(K8sService.storageIsReady(fromJSON: "{not-json"))
+    }
+
+    func testUpdateClusterEndpointPreservesUnrelatedContextsAndCerts() {
+        let multi = """
+            apiVersion: v1
+            kind: Config
+            clusters:
+            - name: prod-cluster
+              cluster:
+                certificate-authority-data: PROD_CA_DATA
+                server: https://10.0.0.10:6443
+            - name: micropod-k3s
+              cluster:
+                certificate-authority-data: LOCAL_CA_DATA
+                server: https://192.168.64.8:6443
+            current-context: prod-ctx
+            """
+        let updated = K8sService.updateClusterEndpoint(
+            in: multi, clusterName: "micropod-k3s", address: "192.168.64.42")
+        XCTAssertTrue(updated.contains("server: https://10.0.0.10:6443"))
+        XCTAssertTrue(updated.contains("certificate-authority-data: PROD_CA_DATA"))
+        XCTAssertTrue(updated.contains("server: https://192.168.64.42:6443"))
+        XCTAssertFalse(updated.contains("192.168.64.8"))
+        XCTAssertTrue(updated.contains("current-context: prod-ctx"))
+    }
+
+    func testStopPreservesClusterAndKubeconfigWhileResetRemovesOnlyManagedResources() async throws {
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let argsLog = tmpDir.appendingPathComponent("lifecycle.log")
+        let vmStateFile = tmpDir.appendingPathComponent("vm.state")
+        let vmIPFile = tmpDir.appendingPathComponent("vm.ip")
+        try "absent".write(to: vmStateFile, atomically: true, encoding: .utf8)
+        try "192.168.64.8".write(to: vmIPFile, atomically: true, encoding: .utf8)
+
+        let unrelatedKubeconfig = tmpDir.appendingPathComponent("unrelated-kubeconfig")
+        let unrelatedContent = "current-context: prod-ctx\nserver: https://prod.example.com:6443\n"
+        try unrelatedContent.write(to: unrelatedKubeconfig, atomically: true, encoding: .utf8)
+
+        let script = tmpDir.appendingPathComponent("fake-container-lifecycle")
+        let body = """
+            #!/bin/sh
+            printf '%s\\n' "$*" >> "\(argsLog.path)"
+            state=$(cat "\(vmStateFile.path)" 2>/dev/null || echo absent)
+            ip=$(cat "\(vmIPFile.path)" 2>/dev/null || echo 192.168.64.8)
+            case "$1" in
+              run)
+                printf 'running' > "\(vmStateFile.path)"
+                exit 0
+                ;;
+              start)
+                printf 'running' > "\(vmStateFile.path)"
+                exit 0
+                ;;
+              stop)
+                printf 'stopped' > "\(vmStateFile.path)"
+                exit 0
+                ;;
+              rm)
+                printf 'absent' > "\(vmStateFile.path)"
+                exit 0
+                ;;
+              volume)
+                exit 0
+                ;;
+              inspect)
+                if [ "$state" = "absent" ]; then exit 1; fi
+                if [ "$state" = "running" ]; then
+                  printf '[{"status":{"networks":[{"ipv4Address":"%s/24"}]}}]\\n' "$ip"
+                else
+                  printf '[{"status":{"networks":[]}}]\\n'
+                fi
+                exit 0
+                ;;
+              exec)
+                case "$*" in
+                  *"--raw=/readyz"*) printf 'ok\\n' ;;
+                  *"get nodes -o json"*)
+                    printf '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}\\n'
+                    ;;
+                  *"get storageclass -o json"*)
+                    printf '{"items":[{"metadata":{"name":"local-path"},"provisioner":"rancher.io/local-path"}]}\\n'
+                    ;;
+                  *"config view --raw"*)
+                    printf 'clusters:\\n- name: micropod-k3s\\n  cluster:\\n    server: https://127.0.0.1:6443\\n'
+                    ;;
+                esac
+                exit 0
+                ;;
+            esac
+            exit 1
+            """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let svc = K8sService(client: ContainerCLIClient(executableURL: script))
+        var config = K8sConfig.defaults
+        config.metalLB = false
+        config.dataVolume = "micropod-k3s-data"
+
+        // 1. Initial create via up()
+        let up1 = try await svc.up(config) { _ in }
+        XCTAssertTrue(up1.exists)
+        XCTAssertTrue(up1.running)
+        XCTAssertTrue(up1.apiReady)
+        XCTAssertTrue(up1.nodeReady)
+        XCTAssertTrue(up1.storageReady)
+        XCTAssertEqual(up1.phase, .running)
+        XCTAssertEqual(up1.address, "192.168.64.8")
+        XCTAssertTrue(try String(contentsOf: svc.kubeconfigURL, encoding: .utf8).contains("192.168.64.8:6443"))
+
+        // 2. Non-destructive stop preserves VM, state file, and kubeconfig.
+        try await svc.stop(config)
+        let stoppedStatus = try await svc.status(name: config.clusterName)
+        XCTAssertTrue(stoppedStatus.exists)
+        XCTAssertFalse(stoppedStatus.running)
+        XCTAssertEqual(stoppedStatus.phase, .stopped)
+        XCTAssertEqual(svc.loadState()?.phase, .stopped)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: svc.kubeconfigURL.path))
+
+        // 3. Resume after IP change reuses VM (`start`, not `run`) and updates kubeconfig without touching others.
+        try "192.168.64.19".write(to: vmIPFile, atomically: true, encoding: .utf8)
+        let up2 = try await svc.up(config) { _ in }
+        XCTAssertEqual(up2.address, "192.168.64.19")
+        XCTAssertTrue(try String(contentsOf: svc.kubeconfigURL, encoding: .utf8).contains("192.168.64.19:6443"))
+        XCTAssertEqual(try String(contentsOf: unrelatedKubeconfig, encoding: .utf8), unrelatedContent)
+
+        // 4. Silent downgrade is refused while state is at v1.34.1.
+        var downgraded = config
+        downgraded.image = "docker.io/rancher/k3s:v1.33.0-k3s1"
+        do {
+            _ = try await svc.up(downgraded) { _ in }
+            XCTFail("Expected silent downgrade to be refused")
+        } catch {
+            XCTAssertTrue("\(error)".contains("downgrade"))
+        }
+
+        // 5. Forward upgrade succeeds and advances persisted state version.
+        var upgraded = config
+        upgraded.image = "docker.io/rancher/k3s:v1.35.0-k3s1"
+        let up3 = try await svc.up(upgraded) { _ in }
+        XCTAssertEqual(up3.phase, .running)
+        XCTAssertEqual(svc.loadState()?.k3sVersion, K3sSemver(major: 1, minor: 35, patch: 0))
+
+        // 6. Explicit reset removes ONLY this cluster's VM, volume, kubeconfig, and state.
+        let receipt = try await svc.reset(upgraded)
+        XCTAssertTrue(receipt.removedContainer)
+        XCTAssertEqual(receipt.removedDataVolume, "micropod-k3s-data")
+        XCTAssertEqual(receipt.removedKubeconfig, svc.kubeconfigURL.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: svc.kubeconfigURL.path))
+        XCTAssertNil(svc.loadState())
+        XCTAssertEqual(try String(contentsOf: unrelatedKubeconfig, encoding: .utf8), unrelatedContent)
+
+        let logged = try String(contentsOf: argsLog, encoding: .utf8)
+        XCTAssertTrue(logged.contains("stop micropod-k3s"))
+        XCTAssertTrue(logged.contains("start micropod-k3s"))
+        XCTAssertTrue(logged.contains("volume rm micropod-k3s-data"))
+    }
+
+    func testInterruptedStateReconcilesToRuntimeReality() async throws {
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let script = tmpDir.appendingPathComponent("fake-absent")
+        try "#!/bin/sh\nexit 1\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let svc = K8sService(client: ContainerCLIClient(executableURL: script))
+        try svc.saveState(
+            K8sClusterState(
+                clusterName: "micropod-k3s",
+                image: K8sConfig.defaults.image,
+                k3sVersion: K3sSemver(major: 1, minor: 34, patch: 1),
+                phase: .upgrading,
+                kubeconfigPath: svc.kubeconfigURL.path))
+        let reconciled = try await svc.status(name: "micropod-k3s")
+        XCTAssertFalse(reconciled.exists)
+        XCTAssertFalse(reconciled.running)
+        XCTAssertEqual(reconciled.phase, .absent)
     }
 }
