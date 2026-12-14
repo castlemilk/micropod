@@ -63,8 +63,8 @@ micropod status && docker run --rm alpine:3.20 uname -a
 docker run --rm -it -v "$PWD:/work" -w /work -p 8080:8080 golang:1.24 go test ./...
 ```
 
-Need to switch off Docker Desktop, OrbStack, or Colima? See [Full Docker Replacement](./docker-replacement.md).
-Need BuildKit secrets, cache mounts, or multi-arch builds? See [BuildKit & `docker buildx`](./buildkit.md).
+Need to switch off Docker Desktop, OrbStack, or Colima? See [Full Docker Replacement](./docs/docker-replacement.md).
+Need BuildKit secrets, cache mounts, or multi-arch builds? See [BuildKit & `docker buildx`](./docs/buildkit.md).
 
 ### Sizing the Engine (Optional)
 
@@ -210,7 +210,7 @@ docker compose logs -f --tail 50
 docker compose down -v --remove-orphans
 ```
 
-Need BuildKit cache mounts, `--secret`, `--ssh`, exporters, or multi-arch builds? See [BuildKit & `docker buildx`](./buildkit.md).
+Need BuildKit cache mounts, `--secret`, `--ssh`, exporters, or multi-arch builds? See [BuildKit & `docker buildx`](./docs/buildkit.md).
 
 ---
 
@@ -258,7 +258,7 @@ Need BuildKit cache mounts, `--secret`, `--ssh`, exporters, or multi-arch builds
 
 Micropod embeds **BuildKit v0.34.1** directly inside the shared HVF Linux VM on top of containerd's snapshotter and exposes it over the Docker Engine socket's `/grpc` and `/session` upgrade endpoints.
 
-Both Micropod's standalone `micropod-docker` CLI and upstream `docker buildx` work seamlessly against the same builder — with zero separate `moby/buildkit` builder container to create or manage. See [Full Docker Replacement](./docker-replacement.md) for wiring or [Benchmarks](https://castlemilk.github.io/micropod/benchmarks/) for measured build speeds.
+Both Micropod's standalone `micropod-docker` CLI and upstream `docker buildx` work seamlessly against the same builder — with zero separate `moby/buildkit` builder container to create or manage. See [Full Docker Replacement](./docs/docker-replacement.md) for wiring or [Benchmarks](https://castlemilk.github.io/micropod/benchmarks/) for measured build speeds.
 
 ---
 

@@ -186,8 +186,8 @@
   },
   {
     "method": "GET",
-    "path": "/v1/rig",
-    "description": ""
+    "path": "/v1/rig/stats/{arg}",
+    "description": "HVF machine resource series (/v1/rig/stats/containers, /containers/{id}, /families, /machine)."
   },
   {
     "method": "GET",

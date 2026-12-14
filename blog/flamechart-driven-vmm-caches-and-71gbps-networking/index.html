@@ -9,6 +9,7 @@
   <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
   <link rel="icon" type="image/png" href="../../icon.png" />
   <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/blog/flamechart-driven-vmm-caches-and-71gbps-networking/" />
   <meta property="og:title" content="71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod: Micropod" />
   <meta property="og:description" content="How we upgraded Micropod's host and guest profiling stack (macOS sample, Go pprof, lock-free per-CPU eBPF raw tracepoints), fixed real-world golangci-lint and npm caches, slashed APFS disk bloat by 96.9%, added a built-in Go/npm caching proxy, and used live flamecharts to push bidirectional eth0 to 8,527 MiB/s (71.5 Gbps) at 63% less host CPU." />
   <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/flamechart-vmm-hero.webp" />
@@ -973,7 +974,7 @@
       </div>
       <h1>71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod</h1>
       <p class="standfirst">After shipping sub-100 ms Linux VMs, we turned to the workloads that hurt over a full week of CI and development: cache eviction on golangci-lint, Go and npm builds, APFS disk bloat, Spotlight churn, network caching, and deep profiling. Then we pointed our new flamechart pipeline at our own VMM and guest daemon — catching a 4.2 GiB memmove bug and a 78.8% Go WalkDir hotspot that pushed bidirectional eth0 to 71.5 Gbps at 63% less CPU.</p>
-      <div class="post-hero"><img src="../assets/flamechart-vmm-hero.webp" alt="71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod" /></div>
+      <div class="post-hero"><img src="../assets/flamechart-vmm-hero.webp" alt="71.5 Gbps eth0, 96.9% leaner disks, and flamechart-driven VMM optimization in Micropod" width="1600" height="900" decoding="async" /></div>
       <div class="article-body">
 <figure class="fig sg"><figcaption class="fig-title">Gamma (Apple M5 Max, 128 GiB, macOS 26.5.1): v0.21.0 vs Round 1 vs Flamechart Round 2</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">71.5 Gbps</span><span class="sg-label">Bidirectional eth0 (8,527 MiB/s, 4.51x vs v0.21.0) at -63.0% CPU vs Round 1</span></div><div class="sg-item"><span class="sg-value">30.6k/s</span><span class="sg-label">VirtioFs 4-worker file walk+read (2.29x vs v0.21.0) at -70.6% host CPU</span></div><div class="sg-item"><span class="sg-value">-96.9%</span><span class="sg-label">APFS disk footprint on 2 GiB ext4 unpack (2,049 MiB to 64.1 MiB, 5.27x faster)</span></div><div class="sg-item"><span class="sg-value">78.8% -&gt; &lt;1%</span><span class="sg-label">Guest runner CPU hotspot eliminated via openat walker + 3 s inspect TTL cache</span></div></div></figure>
 <h2>Two rounds: systems hygiene first, flamecharts second</h2>

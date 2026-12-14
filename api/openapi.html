@@ -4,8 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Micropod OpenAPI Reference</title>
-  <meta name="description" content="Interactive OpenAPI reference for all micropod.v1 Connect and gRPC services." />
+  <meta name="description" content="Interactive OpenAPI reference for Micropod's local REST API and all 12 micropod.v1 Connect/gRPC services." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/api/openapi.html" />
   <link rel="icon" type="image/png" href="../icon.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/api/openapi.html" />
+  <meta property="og:title" content="Micropod OpenAPI Reference" />
+  <meta property="og:description" content="Interactive OpenAPI reference for Micropod's local REST API and all 12 micropod.v1 Connect/gRPC services." />
+  <meta property="og:image" content="https://castlemilk.github.io/micropod/icon.png" />
+  <meta name="twitter:card" content="summary" />
 </head>
 <body>
   <div id="app"></div>
@@ -17,6 +24,7 @@
       layout: 'modern',
       showSidebar: true,
       sources: [
+        { title: 'Local REST API (/v1)', url: './openapi.json' },
         { title: 'ContainerService', url: './micropod/v1/container.openapi.json' },
         { title: 'CacheService', url: './micropod/v1/cache.openapi.json' },
         { title: 'RigService', url: './micropod/v1/rig.openapi.json' },

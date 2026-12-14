@@ -10,6 +10,16 @@ No Docker Desktop, Homebrew `docker`, `docker-buildx` plugin, `docker-compose` p
 
 Every install method ships the complete signed bundle (`micropod`, `micropod-docker`, `micropod-mcp`, `micropod-api`, `micropod-vmm`, Linux 7.3.5 kernel, initrd, sparse ext4 rootfs, and e2fsprogs) and requires **Apple Silicon (`arm64`) on macOS 26+ (APFS)**.
 
+### Platform Support Boundary (Apple Silicon vs Intel)
+
+| Host Platform | HVF Engine (`hvf`) | Sandboxes & Linux VMs (`sandbox`, `vm`) | Apple Containers (`apple`) | `linux/amd64` Container Images | Status |
+| --- | --- | --- | --- | --- | --- |
+| Apple Silicon (`arm64`), macOS 26+ (APFS) | Supported (default) | Supported | Supported | Supported via bundled QEMU user-mode (`--platform linux/amd64`) | **Supported** |
+| Intel Mac (`x86_64`), any macOS | Unsupported (`arm64`-only `micropod-vmm` & guest kernel) | Unsupported (`arm64`-only guest images) | Unsupported (`Package.swift` / Apple Containerization require Apple Silicon macOS 26+) | N/A | **Unsupported** |
+| Apple Silicon, macOS < 26 | Unsupported | Unsupported | Unsupported | N/A | **Unsupported** |
+
+`scripts/install.sh` checks `uname -s`, `uname -m`, and `sw_vers -productVersion` before fetching `release-manifest.json` or downloading any artifact, failing closed with an explicit diagnostic on Intel Macs or older macOS versions rather than downloading incompatible `arm64` payloads.
+
 ### Shell (`curl`)
 
 ```bash
@@ -25,7 +35,7 @@ brew install --cask castlemilk/micropod/micropod
 
 ### macOS DMG (Desktop App)
 
-1. Download the signed DMG: `https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg`
+1. Download the signed qualified stable DMG (`v0.23.0`): `https://github.com/castlemilk/micropod/releases/download/v0.23.0/Micropod.dmg`
 2. Drag `Micropod.app` into `/Applications` and launch it to bootstrap the engine automatically.
 
 ### Headless Mac mini / CI Rig (SSH)
@@ -38,6 +48,8 @@ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/
 > `export PATH="$HOME/.local/bin:$PATH"`
 >
 > **Version pinning or uninstall:** append `--version 0.23.0` or `--uninstall` to `install.sh` (`bash -s -- --uninstall`).
+>
+> **Release boundary:** `v0.23.0` is the current qualified stable release in `appcast.xml`. Newer pre-release features on `master` or the `qualification` channel (such as updated MCP `ToolAnnotations` or newer engine builds) are tracked by version in [`api/mcp-tools.json`](https://castlemilk.github.io/micropod/api/mcp-tools.json) and [`api/openapi.json`](https://castlemilk.github.io/micropod/api/openapi.json).
 
 ---
 
@@ -55,6 +67,38 @@ micropod status && docker run --rm alpine:3.20 uname -a
 # 3. Run a project container with a live host bind mount and localhost port
 docker run --rm -it -v "$PWD:/work" -w /work -p 8080:8080 golang:1.24 go test ./...
 ```
+
+Expected output from step 2 on a healthy Apple Silicon Mac:
+
+```text
+runtime:     hvf (default); also enabled: apple, sandbox
+machine:     running
+engine:      micropod (Docker API 1.41–1.47)
+docker:      unix:///Users/<you>/.micropod/hvf/run/docker.sock (context micropod, selected)
+...
+Linux <container-id> 7.3.5-micropod-cc #1 SMP PREEMPT ... aarch64 Linux
+```
+
+### Verify a Multi-Container Compose Workload & Cleanup
+
+```bash
+mkdir -p "$HOME/micropod-smoke" && cd "$HOME/micropod-smoke"
+cat > compose.yaml <<'EOF'
+services:
+  web:
+    image: nginx:alpine
+    ports: ["18080:80"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null"]
+      interval: 2s
+      retries: 10
+EOF
+docker compose up -d --wait
+curl -sf http://127.0.0.1:18080/ | head -n 4
+docker compose down -v && cd "$HOME" && rm -rf "$HOME/micropod-smoke"
+```
+
+If step 2 or Compose fails, run `micropod doctor` and `micropod machine logs --tail 50` to inspect engine startup, socket wiring, or port conflicts without deleting `~/.micropod`.
 
 Need to switch off Docker Desktop, OrbStack, or Colima? See [Full Docker Replacement](./docker-replacement.md).
 Need BuildKit secrets, cache mounts, or multi-arch builds? See [BuildKit & `docker buildx`](./buildkit.md).
@@ -122,6 +166,7 @@ micropod storage set /Volumes/FastSSD/micropod --migrate
 | Tool hardcodes `/var/run/docker.sock` | Overview → Copy Doctor Command | Run `micropod machine link-socket` and `micropod docker install --use --system-socket`. |
 | Container killed (Exit 137 / OOM) or sluggish | Rig → Resources (PSI & pressure guard) + Container Logs → **Errors** pill | Raise memory via **Rig → Engine resources** or `micropod machine resize`, or inspect `micropod telemetry issues`. |
 | Bind mount under `/tmp` or `/Volumes/...` refused | Container Logs → **Errors** pill | Keep bind mounts under `$HOME`, or add a share via `micropod machine volume share add`. |
+| `docker compose up` fails on host ports, build context, or `depends_on` | Container Logs → **Errors** pill + `docker compose ps` | Verify `micropod docker status`; ensure bind paths live under `$HOME`, check host port collisions (`lsof -i :<port>`), and clean up stale stacks with `docker compose down -v`. |
 | Disk usage growing | Overview → OS & Cache disk meters | Run `docker builder prune` or `micropod cache prune --dry-run` (automatic `FITRIM` returns freed space to APFS). |
 | Deep host/guest CPU hotspots | Rig → **Troubleshoot** menu | Run `micropod doctor`, `micropod telemetry issues`, or `micropod telemetry flamegraph --target vmm --seconds 5 -o vmm.html`. |
 

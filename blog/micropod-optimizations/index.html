@@ -9,6 +9,7 @@
   <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
   <link rel="icon" type="image/png" href="../../icon.png" />
   <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/blog/micropod-optimizations/" />
   <meta property="og:title" content="The optimizations inside Micropod, and what they measured: Micropod" />
   <meta property="og:description" content="How Micropod gets a 2.7x lifecycle win over Docker Desktop despite spawning a CLI per operation: a read-through cache with real guardrails, APFS clonefile volumes, a content-addressed chunk store, keep-alive micro-VMs, and kill-first cleanup." />
   <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/thumb-optimizations.jpg" />
@@ -973,7 +974,7 @@
       </div>
       <h1>The optimizations inside Micropod, and what they measured</h1>
       <p class="standfirst">Every `container` CLI call costs 15–80 ms, so most of Micropod's speed comes from engineering the spawns away — cache, clonefile, chunk store, warm machines.</p>
-      <div class="post-hero"><img src="../assets/thumb-optimizations.jpg" alt="The optimizations inside Micropod, and what they measured" /></div>
+      <div class="post-hero"><img src="../assets/thumb-optimizations.jpg" alt="The optimizations inside Micropod, and what they measured" width="1200" height="685" decoding="async" /></div>
       <div class="article-body">
 <p>Micropod&#x27;s daemon has an unusual cost structure: underneath every API surface — the app, the MCP server, the Connect API, the Docker shim — sits Apple&#x27;s <code>container</code> CLI, and each invocation is a <code>Process</code> spawn plus a ~23 ms XPC call into <code>container-apiserver</code>. Measured, that&#x27;s 15–80 ms of overhead per operation. You can&#x27;t optimize the runtime from outside it, so the engineering went where the leverage is: stop spawning.</p>
 <figure class="fig flow"><figcaption class="fig-title">a shim request</figcaption><div class="flow-lanes"><div class="flow-lane"><span class="flow-seg"><span class="flow-node">request</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">cache</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">cli spawn</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">response</span></span></div><div class="flow-lane"><span class="flow-seg"><span class="flow-node">mutation</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">invalidate</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">fresh list</span></span></div></div></figure>

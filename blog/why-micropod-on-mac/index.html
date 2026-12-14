@@ -9,6 +9,7 @@
   <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
   <link rel="icon" type="image/png" href="../../icon.png" />
   <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/blog/why-micropod-on-mac/" />
   <meta property="og:title" content="Why Micropod on Mac: one native Apple Silicon engine for Docker, Kubernetes, Linux VMs, and AI sandboxes: Micropod" />
   <meta property="og:description" content="Why running Linux workloads on a Mac usually costs battery, disk space, and build speed — and how Micropod combines a rootless Rust Hypervisor.framework VMM, 259-check Docker API parity, fast kind/k3s clusters, 209 ms APFS-cloned Linux VMs, hardware-isolated sandboxes, and built-in eBPF/flamechart profiling into one quiet macOS runtime." />
   <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/why-micropod-on-mac-hero.webp" />
@@ -973,7 +974,7 @@
       </div>
       <h1>Why Micropod on Mac: one native Apple Silicon engine for Docker, Kubernetes, Linux VMs, and AI sandboxes</h1>
       <p class="standfirst">Most Mac developers end up juggling Docker Desktop or OrbStack for containers, another tool for local Kubernetes, Lima or UTM for Linux VMs, and ad-hoc wrappers for AI coding agents — while losing battery to idle wakeups and minutes to cold caches. Here is how Micropod collapses all four workloads onto one native Apple Silicon Hypervisor.framework engine, backed by measured benchmarks and live flamecharts.</p>
-      <div class="post-hero"><img src="../assets/why-micropod-on-mac-hero.webp" alt="Why Micropod on Mac: one native Apple Silicon engine for Docker, Kubernetes, Linux VMs, and AI sandboxes" /></div>
+      <div class="post-hero"><img src="../assets/why-micropod-on-mac-hero.webp" alt="Why Micropod on Mac: one native Apple Silicon engine for Docker, Kubernetes, Linux VMs, and AI sandboxes" width="1600" height="900" decoding="async" /></div>
       <div class="article-body">
 <figure class="fig sg"><figcaption class="fig-title">Measured on Apple Silicon (Gamma: Apple M5 Max, 128 GiB, macOS 26.5.1)</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">0.30% CPU</span><span class="sg-label">Quiet idle VM overhead (27.5 wakeups/s, 115.7 MiB RAM, Spotlight &amp; Time Machine silent)</span></div><div class="sg-item"><span class="sg-value">3.99x faster</span><span class="sg-label">Full Go + npm + Postgres CI edit pass vs OrbStack (5.65 s vs 22.55 s via caches.ext4)</span></div><div class="sg-item"><span class="sg-value">13.2 s / 0.58 s</span><span class="sg-label">micropod kind k3s Ready &amp; 64 MiB zero-vsock image load (stock kind: 7.26 s create / 23.1 s Ready)</span></div><div class="sg-item"><span class="sg-value">13.8 ms</span><span class="sg-label">Warm micropod vm exec over hybrid try_lock() vsock TX (209 ms create, 25.5 ms APFS CoW snapshot)</span></div></div></figure>
 <h2>The everyday Mac container tax</h2>

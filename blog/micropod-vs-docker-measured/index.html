@@ -9,6 +9,7 @@
   <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
   <link rel="icon" type="image/png" href="../../icon.png" />
   <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/blog/micropod-vs-docker-measured/" />
   <meta property="og:title" content="Micropod vs Docker Desktop, measured on the same Mac: Micropod" />
   <meta property="og:description" content="Both engines warm, same machine, p50 over 30 runs: the API is up to 512x faster and idle memory is 7.4x lower — and the honest losses are VM boot time and parallel starts." />
   <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/thumb-vs-docker.jpg" />
@@ -973,7 +974,7 @@
       </div>
       <h1>Micropod vs Docker Desktop, measured on the same Mac</h1>
       <p class="standfirst">We benchmarked Micropod's Docker Engine shim against Docker Desktop on the same Apple-silicon Mac, both engines warm, alpine:3.20 pre-pulled on both sides. API numbers are p50 over n=30; lifecycle over n=10. The result is not a uniform win, and we'd rather show the losses than hide them: Micropod's API surface is dramatically faster and it idles at a seventh of the memory, but a per-container micro-VM means a real kernel boot on every start — and that's a gap Docker's shared-VM model doesn't have.</p>
-      <div class="post-hero"><img src="../assets/thumb-vs-docker.jpg" alt="Micropod vs Docker Desktop, measured on the same Mac" /></div>
+      <div class="post-hero"><img src="../assets/thumb-vs-docker.jpg" alt="Micropod vs Docker Desktop, measured on the same Mac" width="1200" height="685" decoding="async" /></div>
       <div class="article-body">
 <h2>Methodology</h2>
 <aside class="callout callout-note"><span class="callout-title">[ December 2026 update — Micropod HVF v0.23.3 ]</span><div class="callout-body"><p>This September 2026 post measured Micropod&#x27;s original Docker shim wrapping Apple&#x27;s per-container micro-VM CLI (<code>529 ms</code> start, <code>6.5–9 s</code> for 10× concurrent lifecycles). Micropod now ships its own native Rust Hypervisor.framework engine (<code>micropod-vmm</code> + Linux 7.3.5 + containerd): on <code>v0.23.3</code>, everyday <code>alpine:3.20</code> lifecycle medians are <strong>2.0 ms create</strong>, <strong>28–54 ms start</strong>, <strong>4.6 ms exec</strong>, <strong>0.58 ms logs</strong>, <strong>2.3 ms rm</strong>, <strong>131 ms full clean-SIGTERM roundtrip</strong>, and <strong>635.5 ms for 10× concurrent lifecycles</strong> (<strong>4.1× faster than Docker Desktop</strong>). Read the December 12 measured update in <a href="/micropod/blog/hvf-everyday-docker-and-wave2-engine/">Everyday Docker Lifecycle &amp; Wave 2 HVF Engine (<code>/blog/hvf-everyday-docker-and-wave2-engine/</code>)</a>.</p></div></aside>
