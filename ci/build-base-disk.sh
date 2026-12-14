@@ -16,8 +16,7 @@ ALPINE_BRANCH="v3.21"
 ALPINE_VERSION="3.21.3"
 ALPINE_MINIROOTFS_URL="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/aarch64/alpine-minirootfs-${ALPINE_VERSION}-aarch64.tar.gz"
 ALPINE_MINIROOTFS_SHA256="ead8a4b37867bd19e7417dd078748e2312c0aea364403d96758d63ea8ff261ea"
-APK_TOOLS_STATIC_VER="${APK_TOOLS_STATIC_VER:-2.14.13-r0}"
-APK_TOOLS_STATIC_URL="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main/aarch64/apk-tools-static-${APK_TOOLS_STATIC_VER}.apk"
+APK_TOOLS_STATIC_VER="${APK_TOOLS_STATIC_VER:-}"
 FIXED_UUID="7c9f6240-7b6a-4f10-8f3c-1b2e3d4c5a60"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1735689600}"
 
@@ -51,6 +50,18 @@ tar -xzf "$WORK/minirootfs.tar.gz" -C "$ROOTFS"
 
 echo "==> Installing deterministic base packages (iptables, nftables, iproute2, e2fsprogs, musl, ca-certificates)"
 mkdir -p "$WORK/apk-static"
+if [ -z "$APK_TOOLS_STATIC_VER" ]; then
+    curl -fsSL --retry 3 -o "$WORK/APKINDEX.tar.gz" \
+        "https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main/aarch64/APKINDEX.tar.gz"
+    APK_TOOLS_STATIC_VER="$(tar -xzO -f "$WORK/APKINDEX.tar.gz" APKINDEX | awk '
+        /^P:apk-tools-static$/ { found = 1; next }
+        found && /^V:/ { print substr($0, 3); found = 0 }
+        /^$/ { found = 0 }
+    ')"
+    [ -n "$APK_TOOLS_STATIC_VER" ] || { echo "!! could not resolve apk-tools-static version from ${ALPINE_BRANCH} APKINDEX" >&2; exit 1; }
+fi
+APK_TOOLS_STATIC_URL="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main/aarch64/apk-tools-static-${APK_TOOLS_STATIC_VER}.apk"
+echo "==> Fetching apk-tools-static ${APK_TOOLS_STATIC_VER}"
 curl -fsSL --retry 3 -o "$WORK/apk-tools-static.apk" "$APK_TOOLS_STATIC_URL"
 tar -xzf "$WORK/apk-tools-static.apk" -C "$WORK/apk-static" sbin/apk.static 2>/dev/null || \
     tar -xzf "$WORK/apk-tools-static.apk" -C "$WORK/apk-static"
