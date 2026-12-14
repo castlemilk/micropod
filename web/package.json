@@ -6,7 +6,8 @@
   "scripts": {
     "predev": "node scripts/sync-artifacts.mjs",
     "dev": "next dev",
-    "prebuild": "node scripts/sync-artifacts.mjs",
+    "test": "node --test ../scripts/mcp_catalogue.test.mjs",
+    "prebuild": "npm test && node scripts/sync-artifacts.mjs",
     "build": "next build",
     "start": "next start"
   },
