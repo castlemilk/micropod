@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "9a716799d4a742fc76fd5f52784c4e757b3ca866",
+  "targetVersion": "0.24.2",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-15",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.24.2 CHANNEL=qualification: release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files), qualification-appcast.xml item matches signed manifest (signature, length, source revision 9a716799d4a742fc76fd5f52784c4e757b3ca866), sdk/go/v0.24.2 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.1 (59ebd5d92f2f) to 0.24.2 (9a716799d4a7) via `cuttle micropod upgrade --channel qualification --version 0.24.2 --yes`: Gamma-64GB completed in 1m51s (verified in 2.1s) and Gamma-128GB completed in 59s (verified in 2.8s). Both report Current and Known-good 0.24.2 (9a716799d4a7), Previous 0.24.1 (59ebd5d92f2f).",
+    "smokePassed": "Verified on both upgraded Macs: on Gamma-128GB, verified 8 virtqueues active (`vda_mq=8 vdb_mq=8`), controlled 5s ext4 volume A/B benchmark (4x O_DIRECT random readers + 8x write+fsync writers) improved O_DIRECT read IOPS +28.5% (36,075 -> 46,344 IOPS), read p99 -27.2% (0.356 -> 0.259 ms), guest vda readAvgMs -23.8% (0.103 -> 0.078 ms), writeAvgMs -39.5% (0.344 -> 0.208 ms), and cut host fsync() syscalls -39.1% (41,880 -> 25,510, coalescing 1.51x -> 2.60x). Live everyday Docker lifecycle benchmark (n=10, alpine:3.20) passed with 0 leaked containers (ping 0.29 ms, containers/json 0.32 ms, images/json 1.65 ms, system/df?type=volume 0.43 ms, create 1.66 ms, start 37.77 ms, rm 1.92 ms, exec_create 0.40 ms, exec_start 3.08 ms, 10x concurrent 292.99 ms), telemetry verdict HEALTHY (warnings=0, 5xx=0, oom_kills=0), active+idle guest reclaim returned 33.92 GiB (VMM RSS 8.83 GiB vs 25.82 GiB peak), and production OS-disk flush coalescing reached 2.09x (240,115 flushes -> 114,684 syncs, avg 388 us). On Gamma-64GB, persistent brandbrain-flaresolverr and live workloads ran cleanly with VMM RSS 3.20 GiB vs 14.57 GiB peak (16.78 GiB reclaimed, 0 OOM kills) and cache disk healthy (18.8 GiB free of 31.5 GiB).",
+    "rollbackPassed": "On Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.1 (59ebd5d92f2f, switchover 793 ms), then pulled and ran postgres:15-alpine cleanly (`rollback-v0.24.2-to-v0.24.1-ok`, kernel 7.3.5-micropod-cc). A second `micropod update hvf rollback --previous --force` returned to 0.24.2 (9a716799d4a7, switchover 585 ms) and ran postgres:15-alpine cleanly (`return-v0.24.1-to-v0.24.2-ok`, kernel 7.3.5-micropod-cc), with brandbrain-flaresolverr running, cache disk mounted (18.8 GiB free of 31.5 GiB), and API healthy."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on shared CI rigs)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
