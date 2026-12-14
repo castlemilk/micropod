@@ -575,7 +575,7 @@ func (m *BuildJobManager) ClientDisconnect(jobID string) (BuildDisconnectPolicy,
 	return policy, nil
 }
 
-// Wait blocks until the build job reaches a terminal state or ctx expires.
+// Wait blocks until the build job finishes terminal state transition AND resource cleanup, or ctx expires.
 func (m *BuildJobManager) Wait(ctx context.Context, jobID string) (*BuildJobRecord, error) {
 	m.mu.Lock()
 	rec, ok := m.jobs[jobID]
@@ -583,12 +583,12 @@ func (m *BuildJobManager) Wait(ctx context.Context, jobID string) (*BuildJobReco
 		m.mu.Unlock()
 		return nil, fmt.Errorf("build job %q not found", jobID)
 	}
-	if rec.Phase.IsTerminal() {
+	done := m.doneChans[jobID]
+	if done == nil && rec.Phase.IsTerminal() {
 		cp := cloneBuildJobRecord(rec)
 		m.mu.Unlock()
 		return &cp, nil
 	}
-	done := m.doneChans[jobID]
 	m.mu.Unlock()
 
 	select {
