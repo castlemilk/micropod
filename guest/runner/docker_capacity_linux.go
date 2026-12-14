@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"log"
 	"math"
 	"os"
@@ -51,15 +52,30 @@ const (
 )
 
 type psiLine struct {
-	Avg10  float64 `json:"avg10"`
-	Avg60  float64 `json:"avg60"`
-	Avg300 float64 `json:"avg300"`
+	Avg10     float64 `json:"avg10"`
+	Avg60     float64 `json:"avg60"`
+	Avg300    float64 `json:"avg300"`
+	TotalUsec uint64  `json:"total_usec,omitempty"`
 }
 
 type psiResource struct {
 	Some psiLine `json:"some"`
 	Full psiLine `json:"full"`
 }
+
+// guestReclaimStats mirrors /run/micropod/reclaim-stats.json written by guest init.
+type guestReclaimStats struct {
+	IdleRuns         uint64 `json:"idleRuns"`
+	IdleBytes        uint64 `json:"idleBytes"`
+	ActiveRuns       uint64 `json:"activeRuns"`
+	ActiveBytes      uint64 `json:"activeBytes"`
+	LastReclaimUnix  int64  `json:"lastReclaimUnix,omitempty"`
+	LastMode         string `json:"lastMode,omitempty"`
+	LastReclaimBytes uint64 `json:"lastReclaimBytes,omitempty"`
+}
+
+// guestReclaimStatsPath is overridden in tests.
+var guestReclaimStatsPath = "/run/micropod/reclaim-stats.json"
 
 // kernelSample is what one pass over /proc found. A figure the kernel does
 // not offer is left at zero with its flag false.
@@ -70,6 +86,13 @@ type kernelSample struct {
 	load1, load5, load15    float64
 	runnable, tasks         int
 	memTotal, memAvailable  uint64
+	memFileCache            uint64
+	memSlabReclaimable      uint64
+	memAnon                 uint64
+	hasMemBreakdown         bool
+	oomKills                uint64
+	hasOOMKills             bool
+	reclaim                 *guestReclaimStats
 	swapTotal, swapFree     uint64
 	psi                     map[string]psiResource
 	hasPSI                  bool
@@ -167,6 +190,12 @@ func parsePSI(text string) (psiResource, bool) {
 			if !ok {
 				continue
 			}
+			if name == "total" {
+				if u, err := strconv.ParseUint(value, 10, 64); err == nil {
+					target.TotalUsec = u
+				}
+				continue
+			}
 			v, err := strconv.ParseFloat(value, 64)
 			if err != nil {
 				continue
@@ -224,6 +253,8 @@ func (c *capacityState) read(previous kernelSample) kernelSample {
 		}
 	}
 	if b, err := os.ReadFile(c.proc + "/meminfo"); err == nil {
+		var buffers, cached, shmem, dirty, writeback uint64
+		var sawCached, sawSlab, sawAnon bool
 		for _, line := range strings.Split(string(b), "\n") {
 			name, rest, ok := strings.Cut(line, ":")
 			if !ok {
@@ -235,6 +266,23 @@ func (c *capacityState) read(previous kernelSample) kernelSample {
 				into = &s.memTotal
 			case "MemAvailable":
 				into = &s.memAvailable
+			case "Buffers":
+				into = &buffers
+			case "Cached":
+				into = &cached
+				sawCached = true
+			case "Shmem":
+				into = &shmem
+			case "Dirty":
+				into = &dirty
+			case "Writeback":
+				into = &writeback
+			case "SReclaimable":
+				into = &s.memSlabReclaimable
+				sawSlab = true
+			case "AnonPages":
+				into = &s.memAnon
+				sawAnon = true
 			case "SwapTotal":
 				into = &s.swapTotal
 			case "SwapFree":
@@ -245,6 +293,31 @@ func (c *capacityState) read(previous kernelSample) kernelSample {
 			if kb, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(rest), " kB"), 10, 64); err == nil {
 				*into = kb << 10
 			}
+		}
+		if sawCached || sawSlab || sawAnon {
+			s.hasMemBreakdown = true
+			total := buffers + cached
+			pinned := shmem + dirty + writeback
+			if total > pinned {
+				s.memFileCache = total - pinned
+			}
+		}
+	}
+	if b, err := os.ReadFile(c.proc + "/vmstat"); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if rest, ok := strings.CutPrefix(line, "oom_kill "); ok {
+				if v, err := strconv.ParseUint(strings.TrimSpace(rest), 10, 64); err == nil {
+					s.oomKills = v
+					s.hasOOMKills = true
+				}
+				break
+			}
+		}
+	}
+	if b, err := os.ReadFile(guestReclaimStatsPath); err == nil {
+		var rs guestReclaimStats
+		if json.Unmarshal(b, &rs) == nil {
+			s.reclaim = &rs
 		}
 	}
 	for _, resource := range []string{"cpu", "memory", "io"} {
@@ -640,7 +713,23 @@ func (s *dockerEngine) capacityReport() map[string]any {
 	if k.cacheDisk {
 		disks["cache"] = map[string]any{"total_bytes": k.cacheTotal, "free_bytes": k.cacheFree, "io": k.cacheIO}
 	}
-	return map[string]any{
+	usage := map[string]any{
+		"cpu_busy_fraction": k.cpuBusyFraction, "cpu_busy_cpus": k.cpuBusyFraction * float64(k.cpus),
+		"load1": k.load1, "load5": k.load5, "load15": k.load15, "runnable": k.runnable, "tasks": k.tasks,
+		"memory_available_bytes": k.memAvailable, "memory_used_bytes": k.memTotal - min(k.memAvailable, k.memTotal),
+		"swap_used_bytes": k.swapTotal - min(k.swapFree, k.swapTotal),
+		"open_files":      k.openFiles, "conntrack_entries": k.conntrack,
+		"relay_connections": len(gatewayRelaySlots),
+	}
+	if k.hasMemBreakdown {
+		usage["memory_file_cache_bytes"] = k.memFileCache
+		usage["memory_slab_reclaimable_bytes"] = k.memSlabReclaimable
+		usage["memory_anon_bytes"] = k.memAnon
+	}
+	if k.hasOOMKills {
+		usage["oom_kills"] = k.oomKills
+	}
+	report := map[string]any{
 		"sampled_unix_ms": k.at.UnixMilli(),
 		"capacity": map[string]any{
 			"cpus": k.cpus, "memory_bytes": k.memTotal, "pid_max": k.pidMax, "open_files_max": k.openFilesMax,
@@ -648,14 +737,7 @@ func (s *dockerEngine) capacityReport() map[string]any {
 			"family_containers_max": delegatedFamilyContainers,
 			"relay_connections_max": cap(gatewayRelaySlots), "start_parallelism_limit": cap(s.startSlots),
 		},
-		"usage": map[string]any{
-			"cpu_busy_fraction": k.cpuBusyFraction, "cpu_busy_cpus": k.cpuBusyFraction * float64(k.cpus),
-			"load1": k.load1, "load5": k.load5, "load15": k.load15, "runnable": k.runnable, "tasks": k.tasks,
-			"memory_available_bytes": k.memAvailable, "memory_used_bytes": k.memTotal - min(k.memAvailable, k.memTotal),
-			"swap_used_bytes": k.swapTotal - min(k.swapFree, k.swapTotal),
-			"open_files":      k.openFiles, "conntrack_entries": k.conntrack,
-			"relay_connections": len(gatewayRelaySlots),
-		},
+		"usage": usage,
 		"containers": map[string]any{
 			"total": load.total, "running": load.running, "starting": load.starting, "created": load.created, "exited": load.exited,
 			"requested_milli_cpu": load.requestedMilliCPU, "requested_memory_bytes": load.requestedMemory,
@@ -670,6 +752,18 @@ func (s *dockerEngine) capacityReport() map[string]any {
 		"disks":    disks,
 		"headroom": headroomFor(k, load, p95),
 	}
+	if k.reclaim != nil {
+		report["reclaim"] = map[string]any{
+			"idle_runs":          k.reclaim.IdleRuns,
+			"idle_bytes":         k.reclaim.IdleBytes,
+			"active_runs":        k.reclaim.ActiveRuns,
+			"active_bytes":       k.reclaim.ActiveBytes,
+			"last_reclaim_unix":  k.reclaim.LastReclaimUnix,
+			"last_mode":          k.reclaim.LastMode,
+			"last_reclaim_bytes": k.reclaim.LastReclaimBytes,
+		}
+	}
+	return report
 }
 
 // engineFileLimit is the open-file limit the engine gives itself: every live

@@ -68,6 +68,9 @@ func TestDepProxyGoCacheAndExistingStoreFallback(t *testing.T) {
 	if resp.StatusCode != 200 || !servesCacheOnlyGo(resp.Header) {
 		t.Fatalf("cache-only healthz failed: status=%d header=%v", resp.StatusCode, resp.Header)
 	}
+	if st := dp.stats(); st.HealthProbes != 1 || st.Requests != 0 {
+		t.Fatalf("health probe should increment HealthProbes without inflating Requests: %+v", st)
+	}
 
 	// 2. Existing caches.ext4 gomod artifact is served with ZERO upstream fetches
 	//    on BOTH /go/ and /cache-only/go/!

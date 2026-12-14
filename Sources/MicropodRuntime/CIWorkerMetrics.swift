@@ -32,11 +32,54 @@ extension CIWorker {
         public let uptimeSeconds: Double?
         public let availableBytes: UInt64?
         public let memoryBytes: UInt64?
+        public let fileCacheBytes: UInt64?
+        public let slabReclaimableBytes: UInt64?
+        public let anonBytes: UInt64?
         public let oomKills: UInt64?
+        public let reclaimIdleRuns: UInt64?
+        public let reclaimIdleBytes: UInt64?
+        public let reclaimActiveRuns: UInt64?
+        public let reclaimActiveBytes: UInt64?
         public let schedExt: Scheduler?
         public let cpu: Pressure
         public let memory: Pressure
         public let io: Pressure
+
+        public init(
+            boot: UUID,
+            uptimeSeconds: Double?,
+            availableBytes: UInt64?,
+            memoryBytes: UInt64?,
+            fileCacheBytes: UInt64? = nil,
+            slabReclaimableBytes: UInt64? = nil,
+            anonBytes: UInt64? = nil,
+            oomKills: UInt64?,
+            reclaimIdleRuns: UInt64? = nil,
+            reclaimIdleBytes: UInt64? = nil,
+            reclaimActiveRuns: UInt64? = nil,
+            reclaimActiveBytes: UInt64? = nil,
+            schedExt: Scheduler?,
+            cpu: Pressure,
+            memory: Pressure,
+            io: Pressure
+        ) {
+            self.boot = boot
+            self.uptimeSeconds = uptimeSeconds
+            self.availableBytes = availableBytes
+            self.memoryBytes = memoryBytes
+            self.fileCacheBytes = fileCacheBytes
+            self.slabReclaimableBytes = slabReclaimableBytes
+            self.anonBytes = anonBytes
+            self.oomKills = oomKills
+            self.reclaimIdleRuns = reclaimIdleRuns
+            self.reclaimIdleBytes = reclaimIdleBytes
+            self.reclaimActiveRuns = reclaimActiveRuns
+            self.reclaimActiveBytes = reclaimActiveBytes
+            self.schedExt = schedExt
+            self.cpu = cpu
+            self.memory = memory
+            self.io = io
+        }
     }
 
     public struct Metrics: Codable, Sendable {

@@ -13,7 +13,8 @@ import (
 
 func TestParsePSI(t *testing.T) {
 	p, ok := parsePSI("some avg10=1.50 avg60=0.25 avg300=0.01 total=12345\nfull avg10=0.75 avg60=0.10 avg300=0.00 total=99\n")
-	if !ok || p.Some.Avg10 != 1.5 || p.Some.Avg60 != 0.25 || p.Some.Avg300 != 0.01 || p.Full.Avg10 != 0.75 || p.Full.Avg60 != 0.1 {
+	if !ok || p.Some.Avg10 != 1.5 || p.Some.Avg60 != 0.25 || p.Some.Avg300 != 0.01 || p.Some.TotalUsec != 12345 ||
+		p.Full.Avg10 != 0.75 || p.Full.Avg60 != 0.1 || p.Full.TotalUsec != 99 {
 		t.Fatalf("%+v %v", p, ok)
 	}
 	// An older kernel's cpu file has no "full" line.
@@ -111,15 +112,28 @@ func TestCapacitySample(t *testing.T) {
 	}
 	write("stat", "cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 1 1 1 1\n")
 	write("loadavg", "1.50 0.75 0.25 3/412 9999\n")
-	write("meminfo", "MemTotal:       1048576 kB\nMemFree: 1 kB\nMemAvailable:    524288 kB\nSwapTotal: 2048 kB\nSwapFree: 1024 kB\n")
-	write("pressure/memory", "some avg10=4.00 avg60=1.00 avg300=0.00 total=1\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=1\n")
+	write("meminfo", "MemTotal:       1048576 kB\nMemFree: 1 kB\nMemAvailable:    524288 kB\nBuffers: 1024 kB\nCached: 262144 kB\nShmem: 4096 kB\nDirty: 512 kB\nWriteback: 512 kB\nSReclaimable: 32768 kB\nAnonPages: 131072 kB\nSwapTotal: 2048 kB\nSwapFree: 1024 kB\n")
+	write("vmstat", "nr_free_pages 100\noom_kill 2\n")
+	write("pressure/memory", "some avg10=4.00 avg60=1.00 avg300=0.00 total=4200\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=900\n")
 	write("sys/fs/file-nr", "640\t0\t99999\n")
 	write("sys/kernel/pid_max", "4194304\n")
+	reclaimFile := filepath.Join(t.TempDir(), "reclaim-stats.json")
+	if err := os.WriteFile(reclaimFile, []byte(`{"idleRuns":3,"idleBytes":4096,"activeRuns":5,"activeBytes":8192,"lastMode":"active"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldReclaim := guestReclaimStatsPath
+	guestReclaimStatsPath = reclaimFile
+	t.Cleanup(func() { guestReclaimStatsPath = oldReclaim })
 	c := &capacityState{proc: proc}
 	first := c.read(kernelSample{})
+	wantFileCache := uint64(1024+262144-4096-512-512) << 10
 	if first.cpuBusyFraction != 0 || first.load1 != 1.5 || first.load15 != 0.25 || first.runnable != 3 || first.tasks != 412 ||
 		first.memTotal != 1<<30 || first.memAvailable != 512<<20 || first.swapTotal-first.swapFree != 1<<20 ||
-		!first.hasPSI || first.psi["memory"].Some.Avg10 != 4 || first.psi["memory"].Full.Avg10 != 1 ||
+		!first.hasMemBreakdown || first.memFileCache != wantFileCache || first.memSlabReclaimable != 32<<20 || first.memAnon != 128<<20 ||
+		!first.hasOOMKills || first.oomKills != 2 ||
+		first.reclaim == nil || first.reclaim.IdleRuns != 3 || first.reclaim.ActiveRuns != 5 || first.reclaim.ActiveBytes != 8192 ||
+		!first.hasPSI || first.psi["memory"].Some.Avg10 != 4 || first.psi["memory"].Some.TotalUsec != 4200 ||
+		first.psi["memory"].Full.Avg10 != 1 || first.psi["memory"].Full.TotalUsec != 900 ||
 		first.openFiles != 640 || first.openFilesMax != 99999 || first.pidMax != 4194304 {
 		t.Fatalf("%+v", first)
 	}

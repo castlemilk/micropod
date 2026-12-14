@@ -33,25 +33,28 @@ type apiIssue struct {
 }
 
 type routeStats struct {
-	Count           uint64 `json:"count"`
-	Errors          uint64 `json:"errors"`
-	DurationUSTotal int64  `json:"duration_usec_total"`
-	MaxDurationUS   int64  `json:"max_duration_usec"`
+	Count             uint64 `json:"count"`
+	Errors            uint64 `json:"errors"`
+	NotFound404Probes uint64 `json:"not_found_404_probes,omitempty"`
+	DurationUSTotal   int64  `json:"duration_usec_total"`
+	MaxDurationUS     int64  `json:"max_duration_usec"`
 }
 
 type atomicRouteStats struct {
 	count           atomic.Uint64
 	errors          atomic.Uint64
+	notFoundProbes  atomic.Uint64
 	durationUSTotal atomic.Int64
 	maxDurationUS   atomic.Int64
 }
 
 func (r *atomicRouteStats) snapshot() routeStats {
 	return routeStats{
-		Count:           r.count.Load(),
-		Errors:          r.errors.Load(),
-		DurationUSTotal: r.durationUSTotal.Load(),
-		MaxDurationUS:   r.maxDurationUS.Load(),
+		Count:             r.count.Load(),
+		Errors:            r.errors.Load(),
+		NotFound404Probes: r.notFoundProbes.Load(),
+		DurationUSTotal:   r.durationUSTotal.Load(),
+		MaxDurationUS:     r.maxDurationUS.Load(),
 	}
 }
 
@@ -158,34 +161,59 @@ func isStreamingRoute(method, route string) bool {
 	return false
 }
 
+// recordRouteDurationOnStreaming reports whether a streaming route (such as
+// exec start or BuildKit gRPC) should still record its completion duration on
+// its own per-route stats while remaining excluded from global non-streaming
+// slow-request alerts and aggregate max_duration_usec.
+func recordRouteDurationOnStreaming(method, route string) bool {
+	return route == "/grpc" || (method == http.MethodPost && route == "/exec/{id}/start")
+}
+
+// isLongRunningMaintenanceRoute reports whether an internal /micropod route is
+// intentionally long-running (e.g. a bounded eBPF capture window or fstrim
+// reclaim), so it is recorded under its own route stats without poisoning
+// global slow_requests_total, max_duration_usec, or recent_issues.
+func isLongRunningMaintenanceRoute(method, route string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	return route == "/micropod/caches/reclaim" || route == "/micropod/debug/ebpf/capture"
+}
+
 // micropodRouteKeys are the engine's own routes under /micropod, each its own
 // route key; any other path there is "/micropod/other", so requests for
 // made-up paths cannot fill the route table.
 var micropodRouteKeys = map[string]bool{
-	"micropod/buildkit":            true,
-	"micropod/caches":              true,
-	"micropod/caches/debug":        true,
-	"micropod/caches/dedupe":       true,
-	"micropod/caches/explain":      true,
-	"micropod/caches/pressure":     true,
-	"micropod/caches/prune":        true,
-	"micropod/caches/trim":         true,
-	"micropod/caches/sealed/hash":  true,
-	"micropod/caches/sealed/retry": true,
-	"micropod/capacity":            true,
-	"micropod/families/prune":      true,
-	"micropod/containers/summary":  true,
-	"micropod/debug/residue":       true,
-	"micropod/metrics":             true,
-	"micropod/registry/blob":       true,
-	"micropod/registry/manifest":   true,
-	"micropod/stats/containers":    true,
-	"micropod/stats/families":      true,
-	"micropod/stats/machine":       true,
-	"micropod/storage":             true,
-	"micropod/traces":              true,
-	"micropod/traces/clear":        true,
-	"micropod/volumes/anonymous":   true,
+	"micropod/buildkit":                true,
+	"micropod/caches":                  true,
+	"micropod/caches/debug":            true,
+	"micropod/caches/dedupe":           true,
+	"micropod/caches/explain":          true,
+	"micropod/caches/pressure":         true,
+	"micropod/caches/proxy/stats":      true,
+	"micropod/caches/prune":            true,
+	"micropod/caches/reclaim":          true,
+	"micropod/caches/trim":             true,
+	"micropod/caches/sealed/hash":      true,
+	"micropod/caches/sealed/retry":     true,
+	"micropod/capacity":                true,
+	"micropod/families/prune":          true,
+	"micropod/containers/import-image": true,
+	"micropod/containers/summary":      true,
+	"micropod/debug/ebpf/capabilities": true,
+	"micropod/debug/ebpf/capture":      true,
+	"micropod/debug/residue":           true,
+	"micropod/metrics":                 true,
+	"micropod/registry/blob":           true,
+	"micropod/registry/manifest":       true,
+	"micropod/stats/containers":        true,
+	"micropod/stats/families":          true,
+	"micropod/stats/machine":           true,
+	"micropod/storage":                 true,
+	"micropod/traces":                  true,
+	"micropod/traces/clear":            true,
+	"micropod/volumes/anonymous":       true,
+	"micropod/volumes/policy":          true,
 }
 
 // watchRequest reports whether a request only reads the engine's own state:
@@ -265,6 +293,9 @@ func normalizeDockerRoute(rawPath string) string {
 		if path == "micropod/debug/containerd/pprof" || strings.HasPrefix(path, "micropod/debug/containerd/pprof/") {
 			return "/micropod/debug/containerd/pprof"
 		}
+		if len(parts) == 4 && parts[1] == "containers" && parts[3] == "import-image" {
+			return "/micropod/containers/{id}/import-image"
+		}
 		return "/micropod/other"
 	case "containers":
 		if len(parts) == 1 {
@@ -341,14 +372,15 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 		us = 0
 	}
 	streaming := isStreamingRoute(method, route)
+	maintenance := isLongRunningMaintenanceRoute(method, route)
 	isErr := status >= 400
-	isSlow := !streaming && dur >= slowAPIThreshold
+	isSlow := !streaming && !maintenance && dur >= slowAPIThreshold
 	routineProbe404 := source == "docker_api" &&
 		(method == http.MethodGet || method == http.MethodHead) && status == http.StatusNotFound
 
 	if source == "docker_api" {
 		m.requestsTotal.Add(1)
-		if !streaming {
+		if !streaming && !maintenance {
 			m.durationUSTotal.Add(us)
 			updateAtomicMax(&m.maxDurationUS, us)
 		}
@@ -377,7 +409,10 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 			if isErr {
 				rs.errors.Add(1)
 			}
-			if !streaming {
+			if routineProbe404 {
+				rs.notFoundProbes.Add(1)
+			}
+			if !streaming || recordRouteDurationOnStreaming(method, route) {
 				rs.durationUSTotal.Add(us)
 				updateAtomicMax(&rs.maxDurationUS, us)
 			}
