@@ -1100,12 +1100,40 @@ impl BlkMetrics {
     }
 }
 
+struct PendingFlush {
+    q_idx: usize,
+    head: u16,
+    status_addr: u64,
+    target_epoch: u64,
+}
+
+struct CompletedFlush {
+    head: u16,
+    status_addr: u64,
+    status: u8,
+}
+
+struct FlushQueueState {
+    pending: Vec<PendingFlush>,
+    /// True while `vmm-blk-flush` is running a host sync or delivering completions.
+    in_flight: bool,
+}
+
 struct BlkQueueState {
     queue: Option<VirtQueue>,
     mem: Option<Arc<GuestMemory>>,
     irq: Option<IrqLine>,
     kicked: bool,
     worker_parked: bool,
+    /// Flushes completed by `vmm-blk-flush` awaiting used-ring push by `vmm-blk-io-{q}`.
+    completed_flushes: Vec<CompletedFlush>,
+}
+
+struct BlkQueueSlot {
+    state: Mutex<BlkQueueState>,
+    cv: Condvar,
+    /// Lock-free hint checked by `vmm-blk-io-{q}` so read/write batches pay zero mutex locks.
+    has_completed_flushes: AtomicBool,
 }
 
 struct BlkShared {
@@ -1119,14 +1147,16 @@ struct BlkShared {
     flush: FlushPolicy,
     metrics: Arc<BlkMetrics>,
     /// Per-virtqueue state (`VIRTIO_BLK_F_MQ`), each served by its own `vmm-blk-io-{q}` worker.
-    queues: Vec<(Mutex<BlkQueueState>, Condvar)>,
+    queues: Vec<BlkQueueSlot>,
     /// Shared write/flush epochs across all queues so parallel `preadv`/`pwritev` on
-    /// sibling queues never stall behind `F_BARRIERFSYNC`, while flushes remain strictly
-    /// crash-consistent and clean flushes still elide.
+    /// every queue never stall behind `fsync`/`F_BARRIERFSYNC`, while flushes remain strictly
+    /// crash-consistent and clean flushes still elide at zero cost.
     write_epoch: AtomicU64,
     flushed_epoch: AtomicU64,
-    /// Serializes host flush syscalls only (never acquired by reads or writes).
-    flush_lock: Mutex<()>,
+    /// Dedicated async flush queue served by `vmm-blk-flush` (coalesces cross-queue flushes
+    /// without blocking any `vmm-blk-io-{q}` worker thread).
+    flush_queue: Mutex<FlushQueueState>,
+    flush_cv: Condvar,
     /// True for throwaway ephemeral disks deleted right after VM exit: skips host fsync/flush.
     ephemeral: AtomicBool,
     paused: AtomicBool,
@@ -1139,11 +1169,12 @@ pub struct VirtioBlk {
     num_queues: usize,
     shared: Arc<BlkShared>,
     worker_handles: Vec<Option<thread::JoinHandle<()>>>,
+    flush_handle: Option<thread::JoinHandle<()>>,
 }
 
 /// Default multi-queue count offered via `VIRTIO_BLK_F_MQ` so Linux `blk-mq` maps
-/// each vCPU onto its own virtqueue and concurrent reads/writes never stall behind flushes.
-pub const BLK_DEFAULT_QUEUES: usize = 4;
+/// vCPUs across concurrent virtqueues and saturates Apple Silicon NVMe queue depth.
+pub const BLK_DEFAULT_QUEUES: usize = 8;
 
 const VIRTIO_BLK_F_SEG_MAX: u64 = 1 << 2;
 const VIRTIO_BLK_F_RO: u64 = 1 << 5;
@@ -1288,28 +1319,104 @@ fn darwin_punch_hole(_fd: std::os::fd::RawFd, _byte_off: u64, _byte_len: u64) ->
     0
 }
 
+fn run_blk_flush_loop(shared: Arc<BlkShared>) {
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+    let fd = shared.file.as_raw_fd();
+    let mut batch: Vec<PendingFlush> = Vec::with_capacity(32);
+
+    loop {
+        batch.clear();
+        {
+            let mut fq = shared.flush_queue.lock().unwrap();
+            while fq.pending.is_empty() && !shared.shutdown.load(Ordering::Relaxed) {
+                fq = shared.flush_cv.wait(fq).unwrap();
+            }
+            if shared.shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            std::mem::swap(&mut batch, &mut fq.pending);
+            fq.in_flight = true;
+        }
+
+        // Coalesce every queued flush across all virtqueues into at most one host sync.
+        let max_target = batch.iter().map(|p| p.target_epoch).max().unwrap_or(0);
+        let status = if shared.ephemeral.load(Ordering::Relaxed)
+            || shared.flushed_epoch.load(Ordering::Acquire) >= max_target
+        {
+            0u8
+        } else {
+            // Snapshot write_epoch BEFORE starting host sync so concurrent pwritev calls
+            // that complete after sync begins are never falsely marked durable.
+            let sync_epoch = shared.write_epoch.load(Ordering::Acquire).max(max_target);
+            let began = Instant::now();
+            let ok = shared.flush.flush(fd).is_ok();
+            shared.metrics.record_flush_sync(began.elapsed());
+            if ok {
+                shared
+                    .flushed_epoch
+                    .fetch_max(sync_epoch, Ordering::Release);
+                0u8
+            } else {
+                1u8
+            }
+        };
+
+        // Return each completion to its originating virtqueue (at most one lock per queue).
+        for (q_idx, slot) in shared.queues.iter().enumerate() {
+            if !batch.iter().any(|p| p.q_idx == q_idx) {
+                continue;
+            }
+            let mut st = slot.state.lock().unwrap();
+            for p in &batch {
+                if p.q_idx == q_idx {
+                    st.completed_flushes.push(CompletedFlush {
+                        head: p.head,
+                        status_addr: p.status_addr,
+                        status,
+                    });
+                }
+            }
+            slot.has_completed_flushes.store(true, Ordering::Release);
+            st.kicked = true;
+            slot.cv.notify_one();
+        }
+
+        {
+            let mut fq = shared.flush_queue.lock().unwrap();
+            fq.in_flight = false;
+            if fq.pending.is_empty() {
+                shared.flush_cv.notify_all();
+            }
+        }
+    }
+}
+
 fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
     }
     let mut q_local: Option<VirtQueue> = None;
     let mut pending_flushes: Vec<(u16, u64)> = Vec::with_capacity(16);
+    let mut local_completed_flushes: Vec<CompletedFlush> = Vec::with_capacity(16);
     let mut bufs: Vec<DescBuf> = Vec::with_capacity(BLK_IOVECS + 2);
-    let (q_lock, q_cv) = &shared.queues[q_idx];
+    let slot = &shared.queues[q_idx];
 
     loop {
         if shared.shutdown.load(Ordering::Relaxed) {
             return;
         }
         let (mem, irq) = {
-            let mut st = q_lock.lock().unwrap();
+            let mut st = slot.state.lock().unwrap();
             if let (Some(lq), Some(sq)) = (q_local.as_ref(), st.queue.as_mut()) {
                 sq.next_avail = lq.next_avail;
                 sq.next_used = lq.next_used;
             }
             st.worker_parked = true;
-            q_cv.notify_all();
-            while (shared.paused.load(Ordering::Acquire) || !st.kicked)
+            slot.cv.notify_all();
+            while (shared.paused.load(Ordering::Acquire)
+                || (!st.kicked && st.completed_flushes.is_empty()))
                 && !shared.shutdown.load(Ordering::Relaxed)
             {
                 if !shared.paused.load(Ordering::Relaxed)
@@ -1320,8 +1427,8 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                     break;
                 }
                 // The drain loop rearms guest notifications, fences, and rechecks
-                // the ring. QueueNotify records its kick under this same mutex.
-                st = q_cv.wait(st).unwrap();
+                // the ring. QueueNotify and async flush completions record under this mutex.
+                st = slot.cv.wait(st).unwrap();
             }
             if shared.shutdown.load(Ordering::Relaxed) {
                 return;
@@ -1340,6 +1447,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                             lq.ready = updated.ready;
                             lq.size = updated.size;
                             lq.event_idx = updated.event_idx;
+                            lq.next_used = updated.next_used;
                         }
                     }
                     None => q_local = Some(updated.clone()),
@@ -1379,7 +1487,27 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
             let mut local_write_sizes = [0u64; BLK_REQUEST_BYTES_BOUNDS.len() + 1];
             pending_flushes.clear();
 
-            while let Some(head) = q.pop_into(&mem, &mut bufs) {
+            if slot.has_completed_flushes.swap(false, Ordering::AcqRel) {
+                let mut st = slot.state.lock().unwrap();
+                local_completed_flushes.append(&mut st.completed_flushes);
+            }
+            for cf in local_completed_flushes.drain(..) {
+                if let Some(st) = mem.write_slice(cf.status_addr, 1) {
+                    st[0] = cf.status;
+                }
+                used_batch[n_used] = (cf.head, 1);
+                n_used += 1;
+                used_any = true;
+                if n_used == used_batch.len() {
+                    q.push_used_batch(&mem, &used_batch[..n_used]);
+                    n_used = 0;
+                }
+            }
+
+            while !shared.paused.load(Ordering::Acquire) {
+                let Some(head) = q.pop_into(&mem, &mut bufs) else {
+                    break;
+                };
                 if bufs.len() < 2 {
                     used_batch[n_used] = (head, 0);
                     n_used += 1;
@@ -1675,53 +1803,56 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
             }
 
             if batch_write_ops > 0 {
-                // Publish one write_epoch advance per batch BEFORE running any
-                // coalesced flush barrier in this batch.
+                // Publish one write_epoch advance per batch BEFORE checking or
+                // enqueueing any flush barrier in this batch.
                 shared.write_epoch.fetch_add(1, Ordering::Release);
             }
 
             if !pending_flushes.is_empty() {
-                // One host sync answers every flush of the batch: each was
-                // submitted after the writes it covers had completed. Sibling
-                // queues keep serving concurrent preadv/pwritev while this
-                // queue runs the barrier; clean flushes elide at zero cost.
-                shared
-                    .metrics
-                    .flush_ops
-                    .fetch_add(pending_flushes.len() as u64, Ordering::Relaxed);
-                let flush_status = if shared.ephemeral.load(Ordering::Relaxed) {
-                    0
-                } else {
-                    let _flush_guard = shared.flush_lock.lock().unwrap();
-                    let target = shared.write_epoch.load(Ordering::Acquire);
-                    if shared.flushed_epoch.load(Ordering::Acquire) >= target {
-                        0
-                    } else {
-                        let began = Instant::now();
-                        if shared.flush.flush(fd).is_ok() {
-                            shared.metrics.record_flush_sync(began.elapsed());
-                            shared.flushed_epoch.fetch_max(target, Ordering::Release);
-                            0
-                        } else {
-                            shared.metrics.record_flush_sync(began.elapsed());
-                            1
+                let n_flushes = pending_flushes.len() as u64;
+                let target = shared.write_epoch.load(Ordering::Acquire);
+                if shared.ephemeral.load(Ordering::Relaxed)
+                    || shared.flushed_epoch.load(Ordering::Acquire) >= target
+                {
+                    shared
+                        .metrics
+                        .flush_ops
+                        .fetch_add(n_flushes, Ordering::Relaxed);
+                    // Clean or ephemeral flush: elide immediately on the I/O worker
+                    // with zero host syscalls and zero thread handoff.
+                    for &(fhead, fstatus_addr) in &pending_flushes {
+                        if let Some(st) = mem.write_slice(fstatus_addr, 1) {
+                            st[0] = 0;
+                        }
+                        used_batch[n_used] = (fhead, 1);
+                        n_used += 1;
+                        used_any = true;
+                        if n_used == used_batch.len() {
+                            q.push_used_batch(&mem, &used_batch[..n_used]);
+                            n_used = 0;
                         }
                     }
-                };
-                for &(fhead, fstatus_addr) in &pending_flushes {
-                    if let Some(st) = mem.write_slice(fstatus_addr, 1) {
-                        st[0] = flush_status;
-                    }
-                    used_batch[n_used] = (fhead, 1);
-                    n_used += 1;
-                    used_any = true;
-                    if n_used == used_batch.len() {
+                    if n_used > 0 {
                         q.push_used_batch(&mem, &used_batch[..n_used]);
-                        n_used = 0;
                     }
-                }
-                if n_used > 0 {
-                    q.push_used_batch(&mem, &used_batch[..n_used]);
+                } else {
+                    // Hand dirty flushes off to `vmm-blk-flush` so this virtqueue worker
+                    // immediately raises IRQs for completed reads/writes and keeps serving
+                    // new I/O while the host sync runs (and coalesces cross-queue flushes).
+                    let mut fq = shared.flush_queue.lock().unwrap();
+                    for &(fhead, fstatus_addr) in &pending_flushes {
+                        fq.pending.push(PendingFlush {
+                            q_idx,
+                            head: fhead,
+                            status_addr: fstatus_addr,
+                            target_epoch: target,
+                        });
+                    }
+                    shared
+                        .metrics
+                        .flush_ops
+                        .fetch_add(n_flushes, Ordering::Release);
+                    shared.flush_cv.notify_one();
                 }
             }
 
@@ -1770,7 +1901,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
             let mut got_work = false;
             let mut spin_i = 0u32;
             loop {
-                if q.has_avail(&mem) {
+                if q.has_avail(&mem) || slot.has_completed_flushes.load(Ordering::Acquire) {
                     got_work = true;
                     break;
                 }
@@ -1801,7 +1932,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                 break;
             }
             q.set_no_notify(&mem, false);
-            if q.has_avail(&mem) {
+            if q.has_avail(&mem) || slot.has_completed_flushes.load(Ordering::Acquire) {
                 q.set_no_notify(&mem, true);
                 continue;
             }
@@ -1877,17 +2008,17 @@ impl VirtioBlk {
         let n = src.len().min(id_bytes.len());
         id_bytes[..n].copy_from_slice(&src[..n]);
         let queues = (0..num_queues)
-            .map(|_| {
-                (
-                    Mutex::new(BlkQueueState {
-                        queue: None,
-                        mem: None,
-                        irq: None,
-                        kicked: false,
-                        worker_parked: true,
-                    }),
-                    Condvar::new(),
-                )
+            .map(|_| BlkQueueSlot {
+                state: Mutex::new(BlkQueueState {
+                    queue: None,
+                    mem: None,
+                    irq: None,
+                    kicked: false,
+                    worker_parked: true,
+                    completed_flushes: Vec::new(),
+                }),
+                cv: Condvar::new(),
+                has_completed_flushes: AtomicBool::new(false),
             })
             .collect();
         let worker_handles = (0..num_queues).map(|_| None).collect();
@@ -1907,12 +2038,17 @@ impl VirtioBlk {
                 // after open/reset/restore always runs a real host sync.
                 write_epoch: AtomicU64::new(1),
                 flushed_epoch: AtomicU64::new(0),
-                flush_lock: Mutex::new(()),
+                flush_queue: Mutex::new(FlushQueueState {
+                    pending: Vec::new(),
+                    in_flight: false,
+                }),
+                flush_cv: Condvar::new(),
                 ephemeral: AtomicBool::new(false),
                 paused: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
             }),
             worker_handles,
+            flush_handle: None,
         })
     }
 
@@ -1924,6 +2060,14 @@ impl VirtioBlk {
     }
 
     fn ensure_worker_started(&mut self, q_idx: usize) {
+        if !self.shared.ephemeral.load(Ordering::Relaxed) && self.flush_handle.is_none() {
+            let shared = self.shared.clone();
+            let handle = thread::Builder::new()
+                .name("vmm-blk-flush".to_string())
+                .spawn(move || run_blk_flush_loop(shared))
+                .expect("spawn vmm-blk-flush worker");
+            self.flush_handle = Some(handle);
+        }
         if q_idx >= self.num_queues || self.worker_handles[q_idx].is_some() {
             return;
         }
@@ -1937,13 +2081,56 @@ impl VirtioBlk {
 
     fn park_all_workers(&self) {
         self.shared.paused.store(true, Ordering::Release);
-        for (q_idx, (q_lock, q_cv)) in self.shared.queues.iter().enumerate() {
-            let mut st = q_lock.lock().unwrap();
-            q_cv.notify_all();
+        for (q_idx, slot) in self.shared.queues.iter().enumerate() {
+            let mut st = slot.state.lock().unwrap();
+            slot.cv.notify_all();
             if self.worker_handles[q_idx].is_some() {
                 while !st.worker_parked {
-                    st = q_cv.wait(st).unwrap();
+                    st = slot.cv.wait(st).unwrap();
                 }
+            }
+        }
+        // All I/O workers are parked, so no new flushes can enter flush_queue.
+        // Wait for any already-popped flushes to finish their host sync and return
+        // completions so no guest descriptor is ever dropped across pause/snapshot.
+        if self.flush_handle.is_some() {
+            let mut fq = self.shared.flush_queue.lock().unwrap();
+            while !fq.pending.is_empty() || fq.in_flight {
+                fq = self.shared.flush_cv.wait(fq).unwrap();
+            }
+        }
+        let mut used_batch = [(0u16, 0u32); 64];
+        for slot in &self.shared.queues {
+            let mut st = slot.state.lock().unwrap();
+            slot.has_completed_flushes.store(false, Ordering::Release);
+            let completed = std::mem::take(&mut st.completed_flushes);
+            if completed.is_empty() {
+                continue;
+            }
+            let (Some(mem), Some(irq)) = (st.mem.clone(), st.irq.clone()) else {
+                continue;
+            };
+            let Some(sq) = st.queue.as_mut() else {
+                continue;
+            };
+            let old_used = sq.next_used;
+            let mut n_used = 0usize;
+            for cf in completed {
+                if let Some(byte) = mem.write_slice(cf.status_addr, 1) {
+                    byte[0] = cf.status;
+                }
+                used_batch[n_used] = (cf.head, 1);
+                n_used += 1;
+                if n_used == used_batch.len() {
+                    sq.push_used_batch(&mem, &used_batch[..n_used]);
+                    n_used = 0;
+                }
+            }
+            if n_used > 0 {
+                sq.push_used_batch(&mem, &used_batch[..n_used]);
+            }
+            if sq.guest_wants_irq_since(&mem, old_used) {
+                irq.raise_used_buffer();
             }
         }
     }
@@ -1993,20 +2180,20 @@ impl VirtioBackend for VirtioBlk {
         }
     }
     fn attach(&mut self, mem: Arc<GuestMemory>, irq: IrqLine) {
-        for (q_lock, _) in &self.shared.queues {
-            let mut st = q_lock.lock().unwrap();
+        for slot in &self.shared.queues {
+            let mut st = slot.state.lock().unwrap();
             st.mem = Some(mem.clone());
             st.irq = Some(irq.clone());
         }
     }
     fn queue_ready(&mut self, q_idx: usize, q: &VirtQueue) {
         if q_idx < self.num_queues {
-            let (q_lock, q_cv) = &self.shared.queues[q_idx];
+            let slot = &self.shared.queues[q_idx];
             {
-                let mut st = q_lock.lock().unwrap();
+                let mut st = slot.state.lock().unwrap();
                 st.queue = Some(q.clone());
                 st.kicked = true;
-                q_cv.notify_one();
+                slot.cv.notify_one();
             }
             self.ensure_worker_started(q_idx);
         }
@@ -2014,17 +2201,19 @@ impl VirtioBackend for VirtioBlk {
     fn reset(&mut self) {
         self.park_all_workers();
         self.shared.write_epoch.fetch_add(1, Ordering::AcqRel);
-        for (q_lock, _) in &self.shared.queues {
-            let mut st = q_lock.lock().unwrap();
+        for slot in &self.shared.queues {
+            let mut st = slot.state.lock().unwrap();
             st.queue = None;
             st.kicked = false;
+            st.completed_flushes.clear();
+            slot.has_completed_flushes.store(false, Ordering::Release);
         }
         self.shared.paused.store(false, Ordering::Release);
     }
     fn snapshot_pause(&mut self, queues: &mut [VirtQueue], mem: &GuestMemory) -> Vec<u8> {
         self.park_all_workers();
-        for (i, (q_lock, _)) in self.shared.queues.iter().enumerate() {
-            let st = q_lock.lock().unwrap();
+        for (i, slot) in self.shared.queues.iter().enumerate() {
+            let st = slot.state.lock().unwrap();
             if let Some(ref sq) = st.queue
                 && let Some(q) = queues.get_mut(i)
             {
@@ -2043,10 +2232,10 @@ impl VirtioBackend for VirtioBlk {
     fn snapshot_resume(&mut self) {
         self.shared.write_epoch.fetch_add(1, Ordering::AcqRel);
         self.shared.paused.store(false, Ordering::Release);
-        for (q_lock, q_cv) in &self.shared.queues {
-            let mut st = q_lock.lock().unwrap();
+        for slot in &self.shared.queues {
+            let mut st = slot.state.lock().unwrap();
             st.kicked = true;
-            q_cv.notify_all();
+            slot.cv.notify_all();
         }
     }
     fn snapshot_restore(&mut self, _blob: &[u8], queues: &[VirtQueue]) {
@@ -2059,14 +2248,14 @@ impl VirtioBackend for VirtioBlk {
     }
     fn handle_queue(&mut self, q_idx: usize, queues: &mut [VirtQueue], _mem: &GuestMemory) -> bool {
         if q_idx < self.num_queues {
-            let (q_lock, q_cv) = &self.shared.queues[q_idx];
+            let slot = &self.shared.queues[q_idx];
             {
-                let mut st = q_lock.lock().unwrap();
+                let mut st = slot.state.lock().unwrap();
                 if st.queue.is_none() {
                     st.queue = Some(queues[q_idx].clone());
                 }
                 st.kicked = true;
-                q_cv.notify_one();
+                slot.cv.notify_one();
             }
             self.ensure_worker_started(q_idx);
         }
@@ -2077,14 +2266,28 @@ impl VirtioBackend for VirtioBlk {
 impl Drop for VirtioBlk {
     fn drop(&mut self) {
         self.shared.shutdown.store(true, Ordering::SeqCst);
-        for (q_lock, q_cv) in &self.shared.queues {
-            let _st = q_lock.lock().unwrap_or_else(|poison| poison.into_inner());
-            q_cv.notify_all();
+        for slot in &self.shared.queues {
+            let _st = slot
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            slot.cv.notify_all();
         }
         for slot in &mut self.worker_handles {
             if let Some(h) = slot.take() {
                 let _ = h.join();
             }
+        }
+        if let Some(h) = self.flush_handle.take() {
+            {
+                let _fq = self
+                    .shared
+                    .flush_queue
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                self.shared.flush_cv.notify_all();
+            }
+            let _ = h.join();
         }
         if !self.read_only && !self.shared.ephemeral.load(Ordering::Relaxed) {
             let _ = self.shared.flush.flush(self.shared.file.as_raw_fd());
@@ -3334,6 +3537,364 @@ mod tests {
         // 5. Subsequent clean flush is elided again.
         assert_eq!(submit(&mut dev, 0, STATUS, &mut avail_idx), 0);
         assert_eq!(SYNCS.load(Ordering::SeqCst), 3);
+    }
+
+    /// A slow host flush must never head-of-line block reads/writes on the same
+    /// virtqueue, and dirty flushes queued across multiple virtqueues while one
+    /// host sync is in flight must coalesce into a single follow-up host sync.
+    #[test]
+    fn virtio_blk_async_flush_does_not_block_reads_and_coalesces_cross_queue() {
+        static SYNC_CALLS: AtomicU64 = AtomicU64::new(0);
+        static IN_FIRST_SYNC: AtomicBool = AtomicBool::new(false);
+        static RELEASE_FIRST_SYNC: AtomicBool = AtomicBool::new(false);
+
+        fn gated_sync(_fd: std::os::fd::RawFd, _mode: DiskFlush) -> std::io::Result<()> {
+            let call = SYNC_CALLS.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                IN_FIRST_SYNC.store(true, Ordering::SeqCst);
+                let limit = Instant::now() + COMPLETION_BOUND;
+                while !RELEASE_FIRST_SYNC.load(Ordering::SeqCst) {
+                    if Instant::now() >= limit {
+                        return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT));
+                    }
+                    thread::yield_now();
+                }
+            }
+            Ok(())
+        }
+
+        SYNC_CALLS.store(0, Ordering::SeqCst);
+        IN_FIRST_SYNC.store(false, Ordering::SeqCst);
+        RELEASE_FIRST_SYNC.store(false, Ordering::SeqCst);
+
+        let path =
+            std::env::temp_dir().join(format!("mp-blk-async-flush-{}.img", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(1 << 20).unwrap();
+        file.write_all_at(&[0x5Au8; 512], 0).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let metrics = Arc::new(BlkMetrics::default());
+        let block = VirtioBlk::with_flush_policy(
+            file,
+            false,
+            metrics.clone(),
+            FlushPolicy::with_sync(DiskFlush::Barrier, gated_sync),
+        )
+        .unwrap();
+        let mut backing = vec![0u64; 4096];
+        let mem = Arc::new(unsafe {
+            GuestMemory::new(backing.as_mut_ptr().cast(), 0, backing.len() * 8)
+        });
+        let mut dev = VirtioMmioDevice::new(32, mem.clone(), Box::new(block));
+
+        // Queue 0 memory layout
+        const DESC0: u64 = 0x100;
+        const AVAIL0: u64 = 0x300;
+        const USED0: u64 = 0x400;
+        // Queue 1 memory layout
+        const DESC1: u64 = 0x600;
+        const AVAIL1: u64 = 0x800;
+        const USED1: u64 = 0x900;
+        // Request buffers
+        const HDR_FLUSH0: u64 = 0x1000;
+        const ST_FLUSH0: u64 = 0x1020;
+        const HDR_READ0: u64 = 0x1040;
+        const BUF_READ0: u64 = 0x1200;
+        const ST_READ0: u64 = 0x1400;
+        const HDR_WRITE0: u64 = 0x1420;
+        const BUF_WRITE0: u64 = 0x1600;
+        const ST_WRITE0: u64 = 0x1800;
+        const HDR_FLUSH0B: u64 = 0x1820;
+        const ST_FLUSH0B: u64 = 0x1840;
+        const HDR_WRITE1: u64 = 0x1860;
+        const BUF_WRITE1: u64 = 0x1a00;
+        const ST_WRITE1: u64 = 0x1c00;
+        const HDR_FLUSH1: u64 = 0x1c20;
+        const ST_FLUSH1: u64 = 0x1c40;
+
+        let write_desc = |base: u64, idx: u64, addr: u64, len: u32, flags: u16, next: u16| {
+            let d = base + idx * 16;
+            mem.write_slice(d, 8)
+                .unwrap()
+                .copy_from_slice(&addr.to_le_bytes());
+            mem.write_u32(d + 8, len).unwrap();
+            mem.write_u16(d + 12, flags).unwrap();
+            mem.write_u16(d + 14, next).unwrap();
+        };
+
+        // Queue 0 descriptors:
+        // Chain 0: FLUSH0 (0 -> 1)
+        mem.write_u32(HDR_FLUSH0, VIRTIO_BLK_T_FLUSH).unwrap();
+        write_desc(DESC0, 0, HDR_FLUSH0, 16, VIRTQ_DESC_F_NEXT, 1);
+        write_desc(DESC0, 1, ST_FLUSH0, 1, VIRTQ_DESC_F_WRITE, 0);
+        // Chain 2: READ 512B from sector 0 (2 -> 3 -> 4)
+        mem.write_u32(HDR_READ0, VIRTIO_BLK_T_IN).unwrap();
+        write_desc(DESC0, 2, HDR_READ0, 16, VIRTQ_DESC_F_NEXT, 3);
+        write_desc(
+            DESC0,
+            3,
+            BUF_READ0,
+            512,
+            VIRTQ_DESC_F_WRITE | VIRTQ_DESC_F_NEXT,
+            4,
+        );
+        write_desc(DESC0, 4, ST_READ0, 1, VIRTQ_DESC_F_WRITE, 0);
+        // Chain 5: WRITE 512B to sector 2 (5 -> 6 -> 7)
+        mem.write_u32(HDR_WRITE0, VIRTIO_BLK_T_OUT).unwrap();
+        mem.write_slice(HDR_WRITE0 + 8, 8)
+            .unwrap()
+            .copy_from_slice(&2u64.to_le_bytes());
+        mem.write_slice(BUF_WRITE0, 512).unwrap().fill(0xA1);
+        write_desc(DESC0, 5, HDR_WRITE0, 16, VIRTQ_DESC_F_NEXT, 6);
+        write_desc(DESC0, 6, BUF_WRITE0, 512, VIRTQ_DESC_F_NEXT, 7);
+        write_desc(DESC0, 7, ST_WRITE0, 1, VIRTQ_DESC_F_WRITE, 0);
+        // Chain 8: FLUSH0B (8 -> 9)
+        mem.write_u32(HDR_FLUSH0B, VIRTIO_BLK_T_FLUSH).unwrap();
+        write_desc(DESC0, 8, HDR_FLUSH0B, 16, VIRTQ_DESC_F_NEXT, 9);
+        write_desc(DESC0, 9, ST_FLUSH0B, 1, VIRTQ_DESC_F_WRITE, 0);
+
+        // Queue 1 descriptors:
+        // Chain 0: WRITE 512B to sector 4 (0 -> 1 -> 2)
+        mem.write_u32(HDR_WRITE1, VIRTIO_BLK_T_OUT).unwrap();
+        mem.write_slice(HDR_WRITE1 + 8, 8)
+            .unwrap()
+            .copy_from_slice(&4u64.to_le_bytes());
+        mem.write_slice(BUF_WRITE1, 512).unwrap().fill(0xB2);
+        write_desc(DESC1, 0, HDR_WRITE1, 16, VIRTQ_DESC_F_NEXT, 1);
+        write_desc(DESC1, 1, BUF_WRITE1, 512, VIRTQ_DESC_F_NEXT, 2);
+        write_desc(DESC1, 2, ST_WRITE1, 1, VIRTQ_DESC_F_WRITE, 0);
+        // Chain 3: FLUSH1 (3 -> 4)
+        mem.write_u32(HDR_FLUSH1, VIRTIO_BLK_T_FLUSH).unwrap();
+        write_desc(DESC1, 3, HDR_FLUSH1, 16, VIRTQ_DESC_F_NEXT, 4);
+        write_desc(DESC1, 4, ST_FLUSH1, 1, VIRTQ_DESC_F_WRITE, 0);
+
+        // Configure both Queue 0 and Queue 1 (size 16)
+        for (q, desc, avail, used) in [(0u64, DESC0, AVAIL0, USED0), (1u64, DESC1, AVAIL1, USED1)] {
+            for (reg, value) in [
+                (0x030, q),
+                (0x038, 16),
+                (0x080, desc),
+                (0x090, avail),
+                (0x0a0, used),
+                (0x044, 1),
+            ] {
+                dev.mmio_write(reg, 4, value);
+            }
+        }
+
+        // 1. Submit FLUSH0 on Queue 0 and wait until host sync #0 is actively blocked.
+        mem.write_slice(ST_FLUSH0, 1).unwrap()[0] = 0xff;
+        mem.write_u16(AVAIL0 + 4, 0).unwrap();
+        mem.write_u16_release(AVAIL0 + 2, 1).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while !IN_FIRST_SYNC.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < limit,
+                "first flush never entered host sync"
+            );
+            thread::yield_now();
+        }
+        assert_eq!(mem.read_u16_acquire(USED0 + 2), Some(0));
+
+        // 2. While FLUSH0 is STILL blocked inside host sync, submit READ on THE SAME
+        // Queue 0 and verify it completes immediately without waiting for FLUSH0!
+        mem.write_slice(ST_READ0, 1).unwrap()[0] = 0xff;
+        mem.write_u16(AVAIL0 + 4 + 2, 2).unwrap();
+        mem.write_u16_release(AVAIL0 + 2, 2).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while mem.read_u16_acquire(USED0 + 2) != Some(1) {
+            assert!(
+                Instant::now() < limit,
+                "read on queue 0 stalled behind in-flight flush"
+            );
+            thread::yield_now();
+        }
+        // Used ring entry 0 must be descriptor head 2 (the read), NOT head 0 (still flushing).
+        assert_eq!(mem.read_u32(USED0 + 4), Some(2));
+        assert_eq!(mem.read_slice(ST_READ0, 1).unwrap(), &[0]);
+        assert_eq!(mem.read_slice(BUF_READ0, 512).unwrap(), &[0x5Au8; 512]);
+        assert_eq!(mem.read_slice(ST_FLUSH0, 1).unwrap(), &[0xff]);
+
+        // 3. Still while FLUSH0 is blocked, complete WRITE+FLUSH on BOTH Queue 0 and Queue 1.
+        mem.write_slice(ST_WRITE0, 1).unwrap()[0] = 0xff;
+        mem.write_slice(ST_FLUSH0B, 1).unwrap()[0] = 0xff;
+        mem.write_u16(AVAIL0 + 4 + 4, 5).unwrap();
+        mem.write_u16(AVAIL0 + 4 + 6, 8).unwrap();
+        mem.write_u16_release(AVAIL0 + 2, 4).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+
+        mem.write_slice(ST_WRITE1, 1).unwrap()[0] = 0xff;
+        mem.write_slice(ST_FLUSH1, 1).unwrap()[0] = 0xff;
+        mem.write_u16(AVAIL1 + 4, 0).unwrap();
+        mem.write_u16(AVAIL1 + 4 + 2, 3).unwrap();
+        mem.write_u16_release(AVAIL1 + 2, 2).unwrap();
+        dev.mmio_write(0x050, 4, 1);
+
+        // Both writes complete immediately while FLUSH0 is still blocked!
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while mem.read_u16_acquire(USED0 + 2) != Some(2)
+            || mem.read_u16_acquire(USED1 + 2) != Some(1)
+        {
+            assert!(
+                Instant::now() < limit,
+                "writes stalled behind in-flight flush"
+            );
+            thread::yield_now();
+        }
+        assert_eq!(mem.read_slice(ST_WRITE0, 1).unwrap(), &[0]);
+        assert_eq!(mem.read_slice(ST_WRITE1, 1).unwrap(), &[0]);
+        // Wait until both dirty flushes are in flush_queue before releasing sync #0.
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while metrics.flush_ops.load(Ordering::Acquire) < 3 {
+            assert!(Instant::now() < limit, "queued flushes never registered");
+            thread::yield_now();
+        }
+
+        // 4. Release host sync #0: FLUSH0 completes, and FLUSH0B + FLUSH1 coalesce into ONE
+        // single follow-up host sync (#1), totaling 2 syncs for 3 flushes across 2 queues!
+        RELEASE_FIRST_SYNC.store(true, Ordering::SeqCst);
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while mem.read_u16_acquire(USED0 + 2) != Some(4)
+            || mem.read_u16_acquire(USED1 + 2) != Some(2)
+        {
+            assert!(Instant::now() < limit, "coalesced flushes never completed");
+            thread::yield_now();
+        }
+        assert_eq!(mem.read_slice(ST_FLUSH0, 1).unwrap(), &[0]);
+        assert_eq!(mem.read_slice(ST_FLUSH0B, 1).unwrap(), &[0]);
+        assert_eq!(mem.read_slice(ST_FLUSH1, 1).unwrap(), &[0]);
+        assert_eq!(metrics.flush_ops.load(Ordering::Relaxed), 3);
+        assert_eq!(metrics.flush_syncs.load(Ordering::Relaxed), 2);
+        assert_eq!(SYNC_CALLS.load(Ordering::SeqCst), 2);
+    }
+
+    /// `snapshot_pause` must wait for any in-flight async flush to finish and
+    /// commit its completion into the virtqueue used ring before snapshotting.
+    #[test]
+    fn virtio_blk_snapshot_pause_drains_in_flight_flush() {
+        static ENTERED: AtomicBool = AtomicBool::new(false);
+        static RELEASE: AtomicBool = AtomicBool::new(false);
+
+        fn slow_sync(_fd: std::os::fd::RawFd, _mode: DiskFlush) -> std::io::Result<()> {
+            if !ENTERED.swap(true, Ordering::SeqCst) {
+                let limit = Instant::now() + COMPLETION_BOUND;
+                while !RELEASE.load(Ordering::SeqCst) {
+                    if Instant::now() >= limit {
+                        return Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT));
+                    }
+                    thread::yield_now();
+                }
+            }
+            Ok(())
+        }
+
+        ENTERED.store(false, Ordering::SeqCst);
+        RELEASE.store(false, Ordering::SeqCst);
+
+        let path =
+            std::env::temp_dir().join(format!("mp-blk-snap-flush-{}.img", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(1 << 20).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let block = VirtioBlk::with_flush_policy(
+            file,
+            false,
+            Arc::default(),
+            FlushPolicy::with_sync(DiskFlush::Barrier, slow_sync),
+        )
+        .unwrap();
+        let mut backing = [0u64; 512];
+        let mem = Arc::new(unsafe {
+            GuestMemory::new(
+                backing.as_mut_ptr().cast(),
+                0,
+                std::mem::size_of_val(&backing),
+            )
+        });
+        let mut dev = VirtioMmioDevice::new(32, mem.clone(), Box::new(block));
+
+        const DESC: u64 = 0x100;
+        const AVAIL: u64 = 0x200;
+        const USED: u64 = 0x300;
+        const HDR: u64 = 0x400;
+        const STATUS: u64 = 0x800;
+
+        mem.write_u32(HDR, VIRTIO_BLK_T_FLUSH).unwrap();
+        mem.write_slice(STATUS, 1).unwrap()[0] = 0xff;
+        for (i, (addr, len, flags)) in [
+            (HDR, 16, VIRTQ_DESC_F_NEXT),
+            (STATUS, 1, VIRTQ_DESC_F_WRITE),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let d = DESC + i as u64 * 16;
+            mem.write_slice(d, 8)
+                .unwrap()
+                .copy_from_slice(&addr.to_le_bytes());
+            mem.write_u32(d + 8, len).unwrap();
+            mem.write_u16(d + 12, flags).unwrap();
+            mem.write_u16(d + 14, i as u16 + 1).unwrap();
+        }
+        for (reg, value) in [
+            (0x030, 0),
+            (0x038, 4),
+            (0x080, DESC),
+            (0x090, AVAIL),
+            (0x0a0, USED),
+            (0x044, 1),
+        ] {
+            dev.mmio_write(reg, 4, value);
+        }
+
+        mem.write_u16_release(AVAIL + 2, 1).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while !ENTERED.load(Ordering::SeqCst) {
+            assert!(Instant::now() < limit, "flush never entered host sync");
+            thread::yield_now();
+        }
+
+        let releaser = thread::spawn(|| {
+            thread::sleep(Duration::from_millis(20));
+            RELEASE.store(true, Ordering::SeqCst);
+        });
+        let snap = dev.snapshot_pause();
+        releaser.join().unwrap();
+
+        assert_eq!(snap.queues[0].next_avail, 1);
+        assert_eq!(snap.queues[0].next_used, 1);
+        assert_eq!(mem.read_u16_acquire(USED + 2), Some(1));
+        assert_eq!(mem.read_slice(STATUS, 1).unwrap(), &[0]);
+
+        // Resume and submit a second clean flush to verify lq.next_used stayed in sync.
+        dev.snapshot_resume();
+        mem.write_slice(STATUS, 1).unwrap()[0] = 0xff;
+        mem.write_u16(AVAIL + 4 + 2, 0).unwrap();
+        mem.write_u16_release(AVAIL + 2, 2).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while mem.read_u16_acquire(USED + 2) != Some(2) {
+            assert!(Instant::now() < limit, "post-resume flush stalled");
+            thread::yield_now();
+        }
+        assert_eq!(mem.read_slice(STATUS, 1).unwrap(), &[0]);
     }
 
     #[test]
