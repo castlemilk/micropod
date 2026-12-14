@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "59ebd5d92f2f2f9ec237de0bb92398c6bcdf3880",
+  "targetVersion": "0.24.1",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-14",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.24.1 CHANNEL=qualification: release-manifest.json Ed25519 signature valid, qualification-appcast.xml item matches signed manifest (signature, length, source revision 59ebd5d92f2f2f9ec237de0bb92398c6bcdf3880), sdk/go/v0.24.1 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.0 (6f683a8ed5c8) to 0.24.1 (59ebd5d92f2f) via `cuttle micropod upgrade --channel qualification --version 0.24.1 --yes`: Gamma-64GB completed in 2m28s and Gamma-128GB completed in 1m21s. Both report Current and Known-good 0.24.1 (59ebd5d92f2f), Previous 0.24.0 (6f683a8ed5c8).",
+    "smokePassed": "Verified on both upgraded Macs: on Gamma-128GB, live Docker API and container lifecycle benchmark (n=10, alpine:3.20) passed with 0 leaked containers (GET /system/df?type=volume p50 1.35 ms / p95 2.37 ms vs 88.68 ms on v0.24.0, ping 0.94 ms, containers/json 1.04 ms, images/json 3.05 ms, create 3.68 ms, rm 4.33 ms, exec_create 1.45 ms, exec_start 7.13 ms, 10x concurrent 434.22 ms), active guest page-cache reclaim fired 2x live (reclaiming 4.86 GiB and trimming file_cache from 6.73 GiB to 5.40 GiB), guest daemon GC cycles dropped from 3,259 to 46 with GOGC=400, and live Prometheus metrics verified per-disk VMM flush syncs, HVF guest PSI, guest memory breakdown, POST /exec/{id}/start duration (58,821 us across 10 calls), per-route 404 probes, and zero false slow issues from maintenance routes. On Gamma-64GB, live cache policy alignment (shared-L0, :7677 depproxy) and container workloads passed cleanly on 7.3.5-micropod-cc aarch64.",
+    "rollbackPassed": "On Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.0 (6f683a8ed5c8, switchover 4,672 ms), then pulled and ran postgres:15-alpine cleanly (`rollback-v0.24.1-to-v0.24.0-ok`, kernel 7.3.5-micropod-cc). A second `micropod update hvf rollback --previous --force` returned to 0.24.1 (59ebd5d92f2f, switchover 1,950 ms) and ran postgres:15-alpine cleanly (`return-v0.24.0-to-v0.24.1-ok`, kernel 7.3.5-micropod-cc), with cache disk mounted (24.4 GiB free of 31.5 GiB) and API healthy."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on shared CI rigs)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
