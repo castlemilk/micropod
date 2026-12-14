@@ -17,7 +17,7 @@ extension HVFMachineClient {
     /// `CapacityUnavailable` while the machine does not serve, when the
     /// guest does not answer within `timeout`, or when its engine predates
     /// the route.
-    public func capacityMessage(timeout: Duration = .seconds(2)) async throws -> Micropod_V1_MachineCapacity {
+    func guestCapacity(timeout: Duration = .seconds(2)) async throws -> HVFGuestCapacity {
         guard isServing else {
             throw CapacityUnavailable(message: "the hvf machine is not serving (see `micropod machine status`)")
         }
@@ -38,6 +38,15 @@ extension HVFMachineClient {
         guard let guest = try? decoder.decode(HVFGuestCapacity.self, from: response.body) else {
             throw CapacityUnavailable(message: "the guest engine's capacity report could not be read")
         }
+        return guest
+    }
+
+    /// One guest request. Never boots anything: throws
+    /// `CapacityUnavailable` while the machine does not serve, when the
+    /// guest does not answer within `timeout`, or when its engine predates
+    /// the route.
+    public func capacityMessage(timeout: Duration = .seconds(2)) async throws -> Micropod_V1_MachineCapacity {
+        let guest = try await guestCapacity(timeout: timeout)
         return Self.capacityMessage(guest: guest, host: HVFHostPressure.read())
     }
 
@@ -173,6 +182,10 @@ struct HVFGuestCapacity: Decodable, Sendable {
         var tasks: Int
         var memoryAvailableBytes: UInt64
         var memoryUsedBytes: UInt64
+        var memoryFileCacheBytes: UInt64?
+        var memorySlabReclaimableBytes: UInt64?
+        var memoryAnonBytes: UInt64?
+        var oomKills: UInt64?
         var swapUsedBytes: UInt64
         var openFiles: UInt64
         var conntrackEntries: UInt64
@@ -207,6 +220,7 @@ struct HVFGuestCapacity: Decodable, Sendable {
         var avg10: Double
         var avg60: Double
         var avg300: Double
+        var totalUsec: UInt64?
     }
     struct PSI: Decodable, Sendable {
         var some: PSILine
@@ -239,6 +253,16 @@ struct HVFGuestCapacity: Decodable, Sendable {
         var byContainers: Int
     }
 
+    struct Reclaim: Decodable, Sendable {
+        var idleRuns: UInt64
+        var idleBytes: UInt64
+        var activeRuns: UInt64
+        var activeBytes: UInt64
+        var lastReclaimUnix: Int64?
+        var lastMode: String?
+        var lastReclaimBytes: UInt64?
+    }
+
     var sampledUnixMs: Int64
     var capacity: Capacity
     var usage: Usage
@@ -247,6 +271,7 @@ struct HVFGuestCapacity: Decodable, Sendable {
     var pressure: Pressure
     var disks: Disks
     var headroom: Headroom
+    var reclaim: Reclaim?
 }
 
 /// The Mac's own load, read without a subprocess: three sysctls, one Mach

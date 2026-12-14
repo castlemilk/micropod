@@ -65,6 +65,7 @@ const (
 
 type depProxyStats struct {
 	Requests          uint64 `json:"requests"`
+	HealthProbes      uint64 `json:"healthProbes,omitempty"`
 	GoHits            uint64 `json:"goHits"`
 	GoExistingHits    uint64 `json:"goExistingCacheHits"`
 	GoMisses          uint64 `json:"goMisses"`
@@ -106,6 +107,7 @@ type depProxyServer struct {
 
 	// Atomic metrics.
 	requests          atomic.Uint64
+	healthProbes      atomic.Uint64
 	goHits            atomic.Uint64
 	goExistingHits    atomic.Uint64
 	goMisses          atomic.Uint64
@@ -219,6 +221,7 @@ func (p *depProxyServer) stats() depProxyStats {
 	}
 	return depProxyStats{
 		Requests:          p.requests.Load(),
+		HealthProbes:      p.healthProbes.Load(),
 		GoHits:            p.goHits.Load(),
 		GoExistingHits:    p.goExistingHits.Load(),
 		GoMisses:          p.goMisses.Load(),
@@ -254,7 +257,6 @@ func (p *depProxyServer) doSingleFlight(key string, fn func() error) error {
 }
 
 func (p *depProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	p.requests.Add(1)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -262,29 +264,38 @@ func (p *depProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reqPath := r.URL.EscapedPath()
 	switch {
 	case reqPath == "/healthz":
+		p.healthProbes.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	case reqPath == "/stats":
+		p.healthProbes.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(p.stats())
 	case reqPath == depproxyCacheOnlyProbe:
+		p.healthProbes.Add(1)
 		w.Header().Set(depproxyCacheOnlyHeader, depproxyCacheOnlyGo)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	case strings.HasPrefix(reqPath, "/cache-only/go/"):
+		p.requests.Add(1)
 		p.serveGo(w, r, strings.TrimPrefix(reqPath, "/cache-only/go/"), true)
 	case reqPath == "/go" || reqPath == "/go/":
+		p.requests.Add(1)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("micropod go proxy\n"))
 	case strings.HasPrefix(reqPath, "/go/"):
+		p.requests.Add(1)
 		p.serveGo(w, r, strings.TrimPrefix(reqPath, "/go/"), false)
 	case reqPath == "/npm" || reqPath == "/npm/":
+		p.requests.Add(1)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"micropod":"npm-proxy"}`))
 	case strings.HasPrefix(reqPath, "/npm/"):
+		p.requests.Add(1)
 		p.serveNpm(w, r, strings.TrimPrefix(reqPath, "/npm"))
 	default:
+		p.requests.Add(1)
 		http.NotFound(w, r)
 	}
 }

@@ -146,11 +146,52 @@ extension CIWorker {
         public let uptimeSeconds: Double?
         public let memoryBytes: UInt64?
         public let availableBytes: UInt64?
+        public let fileCacheBytes: UInt64?
+        public let slabReclaimableBytes: UInt64?
+        public let anonBytes: UInt64?
         public let memoryUsedPct: Double?
         public let oomKills: UInt64?
+        public let reclaimIdleRuns: UInt64?
+        public let reclaimIdleBytes: UInt64?
+        public let reclaimActiveRuns: UInt64?
+        public let reclaimActiveBytes: UInt64?
         public let cpuPressureSomeUsec: UInt64?
         public let memoryPressureSomeUsec: UInt64?
         public let ioPressureSomeUsec: UInt64?
+
+        public init(
+            uptimeSeconds: Double?,
+            memoryBytes: UInt64?,
+            availableBytes: UInt64?,
+            fileCacheBytes: UInt64? = nil,
+            slabReclaimableBytes: UInt64? = nil,
+            anonBytes: UInt64? = nil,
+            memoryUsedPct: Double?,
+            oomKills: UInt64?,
+            reclaimIdleRuns: UInt64? = nil,
+            reclaimIdleBytes: UInt64? = nil,
+            reclaimActiveRuns: UInt64? = nil,
+            reclaimActiveBytes: UInt64? = nil,
+            cpuPressureSomeUsec: UInt64?,
+            memoryPressureSomeUsec: UInt64?,
+            ioPressureSomeUsec: UInt64?
+        ) {
+            self.uptimeSeconds = uptimeSeconds
+            self.memoryBytes = memoryBytes
+            self.availableBytes = availableBytes
+            self.fileCacheBytes = fileCacheBytes
+            self.slabReclaimableBytes = slabReclaimableBytes
+            self.anonBytes = anonBytes
+            self.memoryUsedPct = memoryUsedPct
+            self.oomKills = oomKills
+            self.reclaimIdleRuns = reclaimIdleRuns
+            self.reclaimIdleBytes = reclaimIdleBytes
+            self.reclaimActiveRuns = reclaimActiveRuns
+            self.reclaimActiveBytes = reclaimActiveBytes
+            self.cpuPressureSomeUsec = cpuPressureSomeUsec
+            self.memoryPressureSomeUsec = memoryPressureSomeUsec
+            self.ioPressureSomeUsec = ioPressureSomeUsec
+        }
     }
 
     public struct RuntimeNetworkMetrics: Codable, Sendable {
@@ -189,8 +230,23 @@ extension CIWorker {
     public struct DockerRouteMetrics: Codable, Sendable, Equatable {
         public let count: UInt64
         public let errors: UInt64
+        public let notFound404Probes: UInt64?
         public let durationUsecTotal: Int64
         public let maxDurationUsec: Int64
+
+        public init(
+            count: UInt64,
+            errors: UInt64,
+            notFound404Probes: UInt64? = nil,
+            durationUsecTotal: Int64,
+            maxDurationUsec: Int64
+        ) {
+            self.count = count
+            self.errors = errors
+            self.notFound404Probes = notFound404Probes
+            self.durationUsecTotal = durationUsecTotal
+            self.maxDurationUsec = maxDurationUsec
+        }
     }
 
     public struct DockerAPIMetrics: Codable, Sendable, Equatable {
@@ -1191,8 +1247,15 @@ extension CIWorker {
                 uptimeSeconds: k.uptimeSeconds,
                 memoryBytes: k.memoryBytes,
                 availableBytes: k.availableBytes,
+                fileCacheBytes: k.fileCacheBytes,
+                slabReclaimableBytes: k.slabReclaimableBytes,
+                anonBytes: k.anonBytes,
                 memoryUsedPct: usedPct,
                 oomKills: k.oomKills,
+                reclaimIdleRuns: k.reclaimIdleRuns,
+                reclaimIdleBytes: k.reclaimIdleBytes,
+                reclaimActiveRuns: k.reclaimActiveRuns,
+                reclaimActiveBytes: k.reclaimActiveBytes,
                 cpuPressureSomeUsec: k.cpu.someUsec,
                 memoryPressureSomeUsec: k.memory.someUsec,
                 ioPressureSomeUsec: k.io.someUsec)
@@ -1292,6 +1355,88 @@ extension CIWorker {
         return lines
     }
 
+    /// Guest kernel Prometheus lines (memory breakdown, reclaim counters, OOM
+    /// kills, and PSI). Omits `# HELP`/`# TYPE` headers when a signal has no
+    /// samples so exposition never emits empty orphan metric families.
+    static func kernelPrometheusLines(_ k: KernelHealthSummary, workerLabel: String) -> [String] {
+        var lines: [String] = []
+        if let up = k.uptimeSeconds {
+            lines.append("# HELP micropod_guest_uptime_seconds Guest Linux kernel uptime in seconds.")
+            lines.append("# TYPE micropod_guest_uptime_seconds gauge")
+            lines.append("micropod_guest_uptime_seconds{worker=\"\(workerLabel)\"} \(String(format: "%.3f", up))")
+        }
+        if let mem = k.memoryBytes {
+            lines.append("# HELP micropod_guest_memory_bytes Guest Linux total memory in bytes.")
+            lines.append("# TYPE micropod_guest_memory_bytes gauge")
+            lines.append("micropod_guest_memory_bytes{worker=\"\(workerLabel)\"} \(mem)")
+        }
+        if let avail = k.availableBytes {
+            lines.append("# HELP micropod_guest_memory_available_bytes Guest Linux MemAvailable in bytes.")
+            lines.append("# TYPE micropod_guest_memory_available_bytes gauge")
+            lines.append("micropod_guest_memory_available_bytes{worker=\"\(workerLabel)\"} \(avail)")
+        }
+        if let fc = k.fileCacheBytes {
+            lines.append(
+                "# HELP micropod_guest_memory_file_cache_bytes Guest Linux clean reclaimable file page cache in bytes.")
+            lines.append("# TYPE micropod_guest_memory_file_cache_bytes gauge")
+            lines.append("micropod_guest_memory_file_cache_bytes{worker=\"\(workerLabel)\"} \(fc)")
+        }
+        if let slab = k.slabReclaimableBytes {
+            lines.append(
+                "# HELP micropod_guest_memory_slab_reclaimable_bytes Guest Linux SReclaimable kernel slab in bytes.")
+            lines.append("# TYPE micropod_guest_memory_slab_reclaimable_bytes gauge")
+            lines.append("micropod_guest_memory_slab_reclaimable_bytes{worker=\"\(workerLabel)\"} \(slab)")
+        }
+        if let anon = k.anonBytes {
+            lines.append("# HELP micropod_guest_memory_anon_bytes Guest Linux anonymous process memory in bytes.")
+            lines.append("# TYPE micropod_guest_memory_anon_bytes gauge")
+            lines.append("micropod_guest_memory_anon_bytes{worker=\"\(workerLabel)\"} \(anon)")
+        }
+        if let oom = k.oomKills {
+            lines.append("# HELP micropod_guest_oom_kills_total Guest Linux OOM kills since boot.")
+            lines.append("# TYPE micropod_guest_oom_kills_total counter")
+            lines.append("micropod_guest_oom_kills_total{worker=\"\(workerLabel)\"} \(oom)")
+        }
+        if k.reclaimIdleRuns != nil || k.reclaimActiveRuns != nil {
+            lines.append("# HELP micropod_guest_reclaim_runs_total Guest init clean page-cache reclaim runs by mode.")
+            lines.append("# TYPE micropod_guest_reclaim_runs_total counter")
+            if let idle = k.reclaimIdleRuns {
+                lines.append("micropod_guest_reclaim_runs_total{worker=\"\(workerLabel)\",mode=\"idle\"} \(idle)")
+            }
+            if let active = k.reclaimActiveRuns {
+                lines.append("micropod_guest_reclaim_runs_total{worker=\"\(workerLabel)\",mode=\"active\"} \(active)")
+            }
+        }
+        if k.reclaimIdleBytes != nil || k.reclaimActiveBytes != nil {
+            lines.append(
+                "# HELP micropod_guest_reclaim_bytes_total Guest init clean page-cache bytes reclaimed by mode.")
+            lines.append("# TYPE micropod_guest_reclaim_bytes_total counter")
+            if let idle = k.reclaimIdleBytes {
+                lines.append("micropod_guest_reclaim_bytes_total{worker=\"\(workerLabel)\",mode=\"idle\"} \(idle)")
+            }
+            if let active = k.reclaimActiveBytes {
+                lines.append("micropod_guest_reclaim_bytes_total{worker=\"\(workerLabel)\",mode=\"active\"} \(active)")
+            }
+        }
+        if k.cpuPressureSomeUsec != nil || k.memoryPressureSomeUsec != nil || k.ioPressureSomeUsec != nil {
+            lines.append("# HELP micropod_guest_psi_some_microseconds_total Guest PSI 'some' stall microseconds.")
+            lines.append("# TYPE micropod_guest_psi_some_microseconds_total counter")
+            if let c = k.cpuPressureSomeUsec {
+                lines.append(
+                    "micropod_guest_psi_some_microseconds_total{worker=\"\(workerLabel)\",resource=\"cpu\"} \(c)")
+            }
+            if let m = k.memoryPressureSomeUsec {
+                lines.append(
+                    "micropod_guest_psi_some_microseconds_total{worker=\"\(workerLabel)\",resource=\"memory\"} \(m)")
+            }
+            if let io = k.ioPressureSomeUsec {
+                lines.append(
+                    "micropod_guest_psi_some_microseconds_total{worker=\"\(workerLabel)\",resource=\"io\"} \(io)")
+            }
+        }
+        return lines
+    }
+
     private static func promEscape(_ value: String) -> String {
         value.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -1326,40 +1471,7 @@ extension CIWorker {
             "micropod_buildkit_available{worker=\"\(workerLabel)\"} \(report.engine.buildkitAvailable ? 1 : 0)")
 
         if let k = report.kernel {
-            if let up = k.uptimeSeconds {
-                lines.append("# HELP micropod_guest_uptime_seconds Guest Linux kernel uptime in seconds.")
-                lines.append("# TYPE micropod_guest_uptime_seconds gauge")
-                lines.append("micropod_guest_uptime_seconds{worker=\"\(workerLabel)\"} \(String(format: "%.3f", up))")
-            }
-            if let mem = k.memoryBytes {
-                lines.append("# HELP micropod_guest_memory_bytes Guest Linux total memory in bytes.")
-                lines.append("# TYPE micropod_guest_memory_bytes gauge")
-                lines.append("micropod_guest_memory_bytes{worker=\"\(workerLabel)\"} \(mem)")
-            }
-            if let avail = k.availableBytes {
-                lines.append("# HELP micropod_guest_memory_available_bytes Guest Linux MemAvailable in bytes.")
-                lines.append("# TYPE micropod_guest_memory_available_bytes gauge")
-                lines.append("micropod_guest_memory_available_bytes{worker=\"\(workerLabel)\"} \(avail)")
-            }
-            if let oom = k.oomKills {
-                lines.append("# HELP micropod_guest_oom_kills_total Guest Linux OOM kills since boot.")
-                lines.append("# TYPE micropod_guest_oom_kills_total counter")
-                lines.append("micropod_guest_oom_kills_total{worker=\"\(workerLabel)\"} \(oom)")
-            }
-            lines.append("# HELP micropod_guest_psi_some_microseconds_total Guest PSI 'some' stall microseconds.")
-            lines.append("# TYPE micropod_guest_psi_some_microseconds_total counter")
-            if let c = k.cpuPressureSomeUsec {
-                lines.append(
-                    "micropod_guest_psi_some_microseconds_total{worker=\"\(workerLabel)\",resource=\"cpu\"} \(c)")
-            }
-            if let m = k.memoryPressureSomeUsec {
-                lines.append(
-                    "micropod_guest_psi_some_microseconds_total{worker=\"\(workerLabel)\",resource=\"memory\"} \(m)")
-            }
-            if let io = k.ioPressureSomeUsec {
-                lines.append(
-                    "micropod_guest_psi_some_microseconds_total{worker=\"\(workerLabel)\",resource=\"io\"} \(io)")
-            }
+            lines.append(contentsOf: Self.kernelPrometheusLines(k, workerLabel: workerLabel))
         }
 
         lines.append("# HELP micropod_workloads_running Number of currently running containers.")
@@ -1619,6 +1731,7 @@ extension CIWorker {
                         "# HELP micropod_docker_api_route_duration_microseconds_total Cumulative Docker API latency by normalized route."
                     )
                     lines.append("# TYPE micropod_docker_api_route_duration_microseconds_total counter")
+                    var probeLines: [String] = []
                     for (route, rs) in routes.sorted(by: { $0.key < $1.key }) {
                         let rEsc = Self.promEscape(route)
                         lines.append(
@@ -1627,6 +1740,18 @@ extension CIWorker {
                         lines.append(
                             "micropod_docker_api_route_duration_microseconds_total{worker=\"\(workerLabel)\",route=\"\(rEsc)\"} \(rs.durationUsecTotal)"
                         )
+                        if let probes = rs.notFound404Probes, probes > 0 {
+                            probeLines.append(
+                                "micropod_docker_api_route_not_found_probes_total{worker=\"\(workerLabel)\",route=\"\(rEsc)\"} \(probes)"
+                            )
+                        }
+                    }
+                    if !probeLines.isEmpty {
+                        lines.append(
+                            "# HELP micropod_docker_api_route_not_found_probes_total Routine GET/HEAD 404 probes by normalized route."
+                        )
+                        lines.append("# TYPE micropod_docker_api_route_not_found_probes_total counter")
+                        lines.append(contentsOf: probeLines)
                     }
                 }
             }

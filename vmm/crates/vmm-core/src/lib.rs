@@ -1349,7 +1349,9 @@ pub fn run_vm_with_parent(
             },
             setup_parent.clone(),
         );
-        let blk_metrics = Arc::new(BlkMetrics::default());
+        let os_blk_metrics = Arc::new(BlkMetrics::default());
+        let cache_blk_metrics = Arc::new(BlkMetrics::default());
+        let mut blk_disks: Vec<(&'static str, Arc<BlkMetrics>)> = Vec::with_capacity(2);
         let balloon_metrics = Arc::new(BalloonMetrics::default());
         let net_metrics = Arc::new(NetMetrics::default());
         let fs_metrics = Arc::new(FsMetrics::default());
@@ -1396,13 +1398,14 @@ pub fn run_vm_with_parent(
             let blk = VirtioBlk::with_queues_and_id(
                 file,
                 cfg.disk_read_only,
-                blk_metrics.clone(),
+                os_blk_metrics.clone(),
                 flush.os_disk,
                 blk_queues,
                 "micropod-vmm-blk0",
             )
             .map_err(|e| format!("init virtio-blk: {e}"))?
             .with_ephemeral(cfg.disk_ephemeral);
+            blk_disks.push(("os", os_blk_metrics.clone()));
             push_dev(Box::new(blk));
         }
         if let Some(cache_disk) = &cache_disk {
@@ -1417,12 +1420,13 @@ pub fn run_vm_with_parent(
             let blk = VirtioBlk::with_queues_and_id(
                 file,
                 false,
-                blk_metrics.clone(),
+                cache_blk_metrics.clone(),
                 flush.cache_disk,
                 blk_queues,
                 "micropod-vmm-blk1",
             )
             .map_err(|e| format!("init cache virtio-blk: {e}"))?;
+            blk_disks.push(("cache", cache_blk_metrics.clone()));
             push_dev(Box::new(blk));
         }
         if cfg.enable_balloon {
@@ -1654,7 +1658,8 @@ pub fn run_vm_with_parent(
             vcpu_exits: shared.vcpu_exits.clone(),
             shutting_down: shared.shutting_down.clone(),
             guest_ctrl: guest_ctrl.clone(),
-            blk: blk_metrics.clone(),
+            blk: os_blk_metrics.clone(),
+            blk_disks: blk_disks.clone(),
             balloon: balloon_metrics.clone(),
             net: net_metrics.clone(),
             fs: fs_metrics.clone(),
@@ -2172,10 +2177,22 @@ pub fn run_vm_with_parent(
             total_wall_ms,
             mmio_exits,
             wfi_exits,
-            blk_read_ops: blk_metrics.read_ops.load(Ordering::Relaxed),
-            blk_write_ops: blk_metrics.write_ops.load(Ordering::Relaxed),
-            blk_read_bytes: blk_metrics.read_bytes.load(Ordering::Relaxed),
-            blk_write_bytes: blk_metrics.write_bytes.load(Ordering::Relaxed),
+            blk_read_ops: blk_disks
+                .iter()
+                .map(|(_, m)| m.read_ops.load(Ordering::Relaxed))
+                .sum(),
+            blk_write_ops: blk_disks
+                .iter()
+                .map(|(_, m)| m.write_ops.load(Ordering::Relaxed))
+                .sum(),
+            blk_read_bytes: blk_disks
+                .iter()
+                .map(|(_, m)| m.read_bytes.load(Ordering::Relaxed))
+                .sum(),
+            blk_write_bytes: blk_disks
+                .iter()
+                .map(|(_, m)| m.write_bytes.load(Ordering::Relaxed))
+                .sum(),
             balloon_kicks: balloon_metrics.report_kicks.load(Ordering::Relaxed),
             balloon_ranges: balloon_metrics.reported_ranges.load(Ordering::Relaxed),
             balloon_reclaimed_bytes: balloon_metrics.reclaimed_bytes.load(Ordering::Relaxed),

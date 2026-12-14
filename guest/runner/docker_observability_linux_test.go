@@ -10,42 +10,49 @@ import (
 
 func TestNormalizeDockerRoute(t *testing.T) {
 	cases := map[string]string{
-		"/v1.47/containers/create":              "/containers/create",
-		"/v1.47/containers/abcdef123456/start":  "/containers/{id}/start",
-		"/v1.44/containers/mp-tc-123/json":      "/containers/{id}/json",
-		"/v1.47/containers/abcdef123456":        "/containers/{id}",
-		"/v1.47/containers/json":                "/containers/json",
-		"/v1.47/networks/create":                "/networks/create",
-		"/v1.47/networks/net123/connect":        "/networks/{id}/connect",
-		"/v1.47/volumes/my-vol":                 "/volumes/{id}",
-		"/v1.47/images/alpine:3.23/json":        "/images/{id}/json",
-		"/v1.47/images/ghcr.io/foo/bar:v1/json": "/images/{id}/json",
-		"/v1.47/exec/exec123/start":             "/exec/{id}/start",
-		"/_ping":                                "/_ping",
-		"/v1.47/system/df":                      "/system/df",
-		"/v1.47/build":                          "/build",
-		"/v1.47/build/prune":                    "/build/prune",
-		"/v1.47/commit":                         "/commit",
-		"/v1.47/plugins":                        "/plugins",
-		"/v1.47/plugins/my-name/json":           "/plugins/{id}/json",
-		"/v1.47/distribution/alpine:3.23/json":  "/distribution/{id}/json",
-		"/v1.47/micropod/metrics":               "/micropod/metrics",
-		"/v1.47/micropod/containers/summary":    "/micropod/containers/summary",
-		"/micropod/caches/prune":                "/micropod/caches/prune",
-		"/micropod/caches/pressure":             "/micropod/caches/pressure",
-		"/micropod/caches/explain":              "/micropod/caches/explain",
-		"/micropod/caches/trim":                 "/micropod/caches/trim",
-		"/micropod/caches/sealed/hash":          "/micropod/caches/sealed/hash",
-		"/micropod/caches/sealed/retry":         "/micropod/caches/sealed/retry",
-		"/micropod/caches/":                     "/micropod/caches",
-		"/v1.47/micropod/stats/containers":      "/micropod/stats/containers",
-		"/v1.47/micropod/stats/containers/abc":  "/micropod/stats/containers/{id}",
-		"/micropod/stats/families":              "/micropod/stats/families",
-		"/micropod/stats/machine":               "/micropod/stats/machine",
-		"/micropod/debug/pprof/heap":            "/micropod/debug/pprof",
-		"/micropod/debug/containerd/pprof/heap": "/micropod/debug/containerd/pprof",
-		"/micropod/containers/abc123":           "/micropod/other",
-		"/micropod/made-up":                     "/micropod/other",
+		"/v1.47/containers/create":                 "/containers/create",
+		"/v1.47/containers/abcdef123456/start":     "/containers/{id}/start",
+		"/v1.44/containers/mp-tc-123/json":         "/containers/{id}/json",
+		"/v1.47/containers/abcdef123456":           "/containers/{id}",
+		"/v1.47/containers/json":                   "/containers/json",
+		"/v1.47/networks/create":                   "/networks/create",
+		"/v1.47/networks/net123/connect":           "/networks/{id}/connect",
+		"/v1.47/volumes/my-vol":                    "/volumes/{id}",
+		"/v1.47/images/alpine:3.23/json":           "/images/{id}/json",
+		"/v1.47/images/ghcr.io/foo/bar:v1/json":    "/images/{id}/json",
+		"/v1.47/exec/exec123/start":                "/exec/{id}/start",
+		"/_ping":                                   "/_ping",
+		"/v1.47/system/df":                         "/system/df",
+		"/v1.47/build":                             "/build",
+		"/v1.47/build/prune":                       "/build/prune",
+		"/v1.47/commit":                            "/commit",
+		"/v1.47/plugins":                           "/plugins",
+		"/v1.47/plugins/my-name/json":              "/plugins/{id}/json",
+		"/v1.47/distribution/alpine:3.23/json":     "/distribution/{id}/json",
+		"/v1.47/micropod/metrics":                  "/micropod/metrics",
+		"/v1.47/micropod/containers/summary":       "/micropod/containers/summary",
+		"/micropod/caches/prune":                   "/micropod/caches/prune",
+		"/micropod/caches/reclaim":                 "/micropod/caches/reclaim",
+		"/micropod/caches/pressure":                "/micropod/caches/pressure",
+		"/micropod/caches/proxy/stats":             "/micropod/caches/proxy/stats",
+		"/micropod/caches/explain":                 "/micropod/caches/explain",
+		"/micropod/caches/trim":                    "/micropod/caches/trim",
+		"/micropod/caches/sealed/hash":             "/micropod/caches/sealed/hash",
+		"/micropod/caches/sealed/retry":            "/micropod/caches/sealed/retry",
+		"/micropod/caches/":                        "/micropod/caches",
+		"/micropod/debug/ebpf/capabilities":        "/micropod/debug/ebpf/capabilities",
+		"/micropod/debug/ebpf/capture":             "/micropod/debug/ebpf/capture",
+		"/micropod/volumes/policy":                 "/micropod/volumes/policy",
+		"/micropod/containers/import-image":        "/micropod/containers/import-image",
+		"/micropod/containers/abc123/import-image": "/micropod/containers/{id}/import-image",
+		"/v1.47/micropod/stats/containers":         "/micropod/stats/containers",
+		"/v1.47/micropod/stats/containers/abc":     "/micropod/stats/containers/{id}",
+		"/micropod/stats/families":                 "/micropod/stats/families",
+		"/micropod/stats/machine":                  "/micropod/stats/machine",
+		"/micropod/debug/pprof/heap":               "/micropod/debug/pprof",
+		"/micropod/debug/containerd/pprof/heap":    "/micropod/debug/containerd/pprof",
+		"/micropod/containers/abc123":              "/micropod/other",
+		"/micropod/made-up":                        "/micropod/other",
 	}
 	for in, want := range cases {
 		if got := normalizeDockerRoute(in); got != want {
@@ -69,10 +76,15 @@ func TestAPIMetricsCapturesIssuesAndTracesWithoutPollingNoise(t *testing.T) {
 	m.recordHTTP("docker_api", "POST", "/v1.47/containers/abc123/start", 204, now, 75*time.Millisecond, "")
 	// Streaming call (>50ms) is NOT flagged as slow.
 	m.recordHTTP("docker_api", "GET", "/v1.47/events", 200, now, 5*time.Second, "")
+	// Streaming exec/grpc calls record per-route duration without flagging slow or poisoning global max.
+	m.recordHTTP("docker_api", "POST", "/v1.47/exec/ex1/start", 200, now, 120*time.Millisecond, "")
+	// Long-running maintenance / capture routes record per-route duration without flagging slow or poisoning global max.
+	m.recordHTTP("docker_api", "POST", "/v1.47/micropod/caches/reclaim", 200, now, 30*time.Second, "")
+	m.recordHTTP("docker_api", "POST", "/v1.47/micropod/debug/ebpf/capture", 200, now, 5*time.Second, "")
 
 	snap, issues := m.snapshot()
-	if snap["requests_total"].(uint64) != 6 {
-		t.Fatalf("requests_total = %v, want 6", snap["requests_total"])
+	if snap["requests_total"].(uint64) != 9 {
+		t.Fatalf("requests_total = %v, want 9", snap["requests_total"])
 	}
 	if snap["errors_4xx"].(uint64) != 3 || snap["not_found_404_probes"].(uint64) != 2 ||
 		snap["conflicts_409"].(uint64) != 1 || snap["not_implemented_501"].(uint64) != 1 {
@@ -80,6 +92,22 @@ func TestAPIMetricsCapturesIssuesAndTracesWithoutPollingNoise(t *testing.T) {
 	}
 	if snap["slow_requests_total"].(uint64) != 1 {
 		t.Fatalf("slow_requests_total = %v, want 1", snap["slow_requests_total"])
+	}
+	if gotMax := snap["max_duration_usec"].(int64); gotMax != (75 * time.Millisecond).Microseconds() {
+		t.Fatalf("max_duration_usec = %d, want 75000 (maintenance/streaming must not poison global max)", gotMax)
+	}
+	routes := snap["routes"].(map[string]routeStats)
+	if rs := routes["GET /containers/{id}/json"]; rs.NotFound404Probes != 1 {
+		t.Fatalf("GET /containers/{id}/json not_found_404_probes = %d, want 1", rs.NotFound404Probes)
+	}
+	if rs := routes["POST /exec/{id}/start"]; rs.DurationUSTotal != (120 * time.Millisecond).Microseconds() {
+		t.Fatalf("POST /exec/{id}/start duration_usec_total = %d, want 120000", rs.DurationUSTotal)
+	}
+	if rs := routes["POST /micropod/caches/reclaim"]; rs.DurationUSTotal != (30 * time.Second).Microseconds() {
+		t.Fatalf("POST /micropod/caches/reclaim duration_usec_total = %d, want 30s", rs.DurationUSTotal)
+	}
+	if rs := routes["POST /micropod/debug/ebpf/capture"]; rs.DurationUSTotal != (5 * time.Second).Microseconds() {
+		t.Fatalf("POST /micropod/debug/ebpf/capture duration_usec_total = %d, want 5s", rs.DurationUSTotal)
 	}
 	if len(issues) != 3 {
 		t.Fatalf("len(issues) = %d, want 3: %+v", len(issues), issues)

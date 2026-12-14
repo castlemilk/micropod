@@ -390,6 +390,10 @@ pub struct TelemetrySource {
     pub shutting_down: Arc<AtomicBool>,
     pub guest_ctrl: Arc<GuestControl>,
     pub blk: Arc<BlkMetrics>,
+    /// Per-disk Virtio-Blk counters ("os", "cache"). When non-empty, aggregate
+    /// `blk_*` totals sum across all attached disks and Prometheus also exports
+    /// `{disk="os"|"cache"}` flush/I/O series.
+    pub blk_disks: Vec<(&'static str, Arc<BlkMetrics>)>,
     pub balloon: Arc<BalloonMetrics>,
     pub net: Arc<NetMetrics>,
     pub fs: Arc<FsMetrics>,
@@ -411,6 +415,19 @@ pub struct DiskUsage {
     pub name: &'static str,
     pub size_bytes: u64,
     pub allocated_bytes: u64,
+}
+
+/// Per-disk Virtio-Blk operation and host flush-sync metrics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskBlkStats {
+    pub name: &'static str,
+    pub read_ops: u64,
+    pub write_ops: u64,
+    pub flush_ops: u64,
+    pub discard_ops: u64,
+    pub flush_syncs: u64,
+    pub flush_sync_usec: u64,
+    pub flush_sync_usec_max: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -441,6 +458,7 @@ pub struct TelemetrySnapshot {
     /// Bytes of the disk files the host freed for guest discards.
     pub blk_discarded_bytes: u64,
     pub disks: Vec<DiskUsage>,
+    pub blk_disks: Vec<DiskBlkStats>,
     /// Read and write requests by data bytes, per `BLK_REQUEST_BYTES_BOUNDS`
     /// bucket (not cumulative).
     pub blk_read_sizes: [u64; BLK_REQUEST_BYTES_BOUNDS.len() + 1],
@@ -582,6 +600,74 @@ impl TelemetrySource {
             open_fds_cached()
         };
         let exits = VcpuExitCounters::sum(&self.vcpu_exits);
+        let mut blk_read_ops = 0u64;
+        let mut blk_write_ops = 0u64;
+        let mut blk_read_bytes = 0u64;
+        let mut blk_write_bytes = 0u64;
+        let mut blk_flush_ops = 0u64;
+        let mut blk_flush_syncs = 0u64;
+        let mut blk_flush_sync_usec = 0u64;
+        let mut blk_flush_sync_usec_max = 0u64;
+        let mut blk_discard_ops = 0u64;
+        let mut blk_discarded_bytes = 0u64;
+        let mut blk_read_sizes = [0u64; BLK_REQUEST_BYTES_BOUNDS.len() + 1];
+        let mut blk_write_sizes = [0u64; BLK_REQUEST_BYTES_BOUNDS.len() + 1];
+        let mut blk_flush_sync_hist = [0u64; BLK_FLUSH_SYNC_USEC_BOUNDS.len() + 1];
+        let mut blk_disks = Vec::with_capacity(self.blk_disks.len());
+        let mut add_blk = |m: &BlkMetrics| {
+            let r_ops = m.read_ops.load(Ordering::Relaxed);
+            let w_ops = m.write_ops.load(Ordering::Relaxed);
+            let f_ops = m.flush_ops.load(Ordering::Relaxed);
+            let d_ops = m.discard_ops.load(Ordering::Relaxed);
+            let f_syncs = m.flush_syncs.load(Ordering::Relaxed);
+            let f_usec = m.flush_sync_usec.load(Ordering::Relaxed);
+            let f_max = m.flush_sync_usec_max.load(Ordering::Relaxed);
+            blk_read_ops += r_ops;
+            blk_write_ops += w_ops;
+            blk_read_bytes += m.read_bytes.load(Ordering::Relaxed);
+            blk_write_bytes += m.write_bytes.load(Ordering::Relaxed);
+            blk_flush_ops += f_ops;
+            blk_flush_syncs += f_syncs;
+            blk_flush_sync_usec += f_usec;
+            blk_flush_sync_usec_max = blk_flush_sync_usec_max.max(f_max);
+            blk_discard_ops += d_ops;
+            blk_discarded_bytes += m.discarded_bytes.load(Ordering::Relaxed);
+            for (dst, src) in blk_read_sizes.iter_mut().zip(&m.read_sizes) {
+                *dst += src.load(Ordering::Relaxed);
+            }
+            for (dst, src) in blk_write_sizes.iter_mut().zip(&m.write_sizes) {
+                *dst += src.load(Ordering::Relaxed);
+            }
+            for (dst, src) in blk_flush_sync_hist.iter_mut().zip(&m.flush_sync_hist) {
+                *dst += src.load(Ordering::Relaxed);
+            }
+            (r_ops, w_ops, f_ops, d_ops, f_syncs, f_usec, f_max)
+        };
+        if self.blk_disks.is_empty() {
+            add_blk(&self.blk);
+        } else {
+            for (name, m) in &self.blk_disks {
+                let (
+                    read_ops,
+                    write_ops,
+                    flush_ops,
+                    discard_ops,
+                    flush_syncs,
+                    flush_sync_usec,
+                    flush_sync_usec_max,
+                ) = add_blk(m);
+                blk_disks.push(DiskBlkStats {
+                    name,
+                    read_ops,
+                    write_ops,
+                    flush_ops,
+                    discard_ops,
+                    flush_syncs,
+                    flush_sync_usec,
+                    flush_sync_usec_max,
+                });
+            }
+        }
         TelemetrySnapshot {
             pid: self.pid,
             state,
@@ -597,16 +683,16 @@ impl TelemetrySource {
             host_peak_bytes: peak_b,
             balloon_reclaimed_bytes: self.balloon.reclaimed_bytes.load(Ordering::Relaxed),
             balloon_reclaim_failures: self.balloon.reclaim_failures.load(Ordering::Relaxed),
-            blk_read_ops: self.blk.read_ops.load(Ordering::Relaxed),
-            blk_write_ops: self.blk.write_ops.load(Ordering::Relaxed),
-            blk_read_bytes: self.blk.read_bytes.load(Ordering::Relaxed),
-            blk_write_bytes: self.blk.write_bytes.load(Ordering::Relaxed),
-            blk_flush_ops: self.blk.flush_ops.load(Ordering::Relaxed),
-            blk_flush_syncs: self.blk.flush_syncs.load(Ordering::Relaxed),
-            blk_flush_sync_usec: self.blk.flush_sync_usec.load(Ordering::Relaxed),
-            blk_flush_sync_usec_max: self.blk.flush_sync_usec_max.load(Ordering::Relaxed),
-            blk_discard_ops: self.blk.discard_ops.load(Ordering::Relaxed),
-            blk_discarded_bytes: self.blk.discarded_bytes.load(Ordering::Relaxed),
+            blk_read_ops,
+            blk_write_ops,
+            blk_read_bytes,
+            blk_write_bytes,
+            blk_flush_ops,
+            blk_flush_syncs,
+            blk_flush_sync_usec,
+            blk_flush_sync_usec_max,
+            blk_discard_ops,
+            blk_discarded_bytes,
             disks: if include_expensive {
                 self.disks
                     .iter()
@@ -622,21 +708,10 @@ impl TelemetrySource {
             } else {
                 Vec::new()
             },
-            blk_read_sizes: self
-                .blk
-                .read_sizes
-                .each_ref()
-                .map(|c| c.load(Ordering::Relaxed)),
-            blk_write_sizes: self
-                .blk
-                .write_sizes
-                .each_ref()
-                .map(|c| c.load(Ordering::Relaxed)),
-            blk_flush_sync_hist: self
-                .blk
-                .flush_sync_hist
-                .each_ref()
-                .map(|c| c.load(Ordering::Relaxed)),
+            blk_disks,
+            blk_read_sizes,
+            blk_write_sizes,
+            blk_flush_sync_hist,
             fs_requests: self.fs.requests.load(Ordering::Relaxed),
             fs_bytes_read: self.fs.bytes_read.load(Ordering::Relaxed),
             fs_nodes: self.fs.nodes.load(Ordering::Relaxed),
@@ -855,6 +930,54 @@ impl TelemetrySource {
             &s.blk_flush_sync_hist,
             s.blk_flush_sync_usec,
         );
+        if !s.blk_disks.is_empty() {
+            out.push_str(
+                "# HELP micropod_vmm_blk_disk_ops_total Virtio-Blk I/O operations by guest disk.\n",
+            );
+            out.push_str("# TYPE micropod_vmm_blk_disk_ops_total counter\n");
+            for d in &s.blk_disks {
+                out.push_str(&format!(
+                    "micropod_vmm_blk_disk_ops_total{{disk=\"{}\",op=\"read\"}} {}\n",
+                    d.name, d.read_ops
+                ));
+                out.push_str(&format!(
+                    "micropod_vmm_blk_disk_ops_total{{disk=\"{}\",op=\"write\"}} {}\n",
+                    d.name, d.write_ops
+                ));
+                out.push_str(&format!(
+                    "micropod_vmm_blk_disk_ops_total{{disk=\"{}\",op=\"flush\"}} {}\n",
+                    d.name, d.flush_ops
+                ));
+                out.push_str(&format!(
+                    "micropod_vmm_blk_disk_ops_total{{disk=\"{}\",op=\"discard\"}} {}\n",
+                    d.name, d.discard_ops
+                ));
+            }
+            out.push_str("# HELP micropod_vmm_blk_disk_flush_syncs_total Host syncs run for guest flushes by disk.\n");
+            out.push_str("# TYPE micropod_vmm_blk_disk_flush_syncs_total counter\n");
+            for d in &s.blk_disks {
+                out.push_str(&format!(
+                    "micropod_vmm_blk_disk_flush_syncs_total{{disk=\"{}\"}} {}\n",
+                    d.name, d.flush_syncs
+                ));
+            }
+            out.push_str("# HELP micropod_vmm_blk_disk_flush_sync_microseconds_total Time host syncs for guest flushes took by disk.\n");
+            out.push_str("# TYPE micropod_vmm_blk_disk_flush_sync_microseconds_total counter\n");
+            for d in &s.blk_disks {
+                out.push_str(&format!(
+                    "micropod_vmm_blk_disk_flush_sync_microseconds_total{{disk=\"{}\"}} {}\n",
+                    d.name, d.flush_sync_usec
+                ));
+            }
+            out.push_str("# HELP micropod_vmm_blk_disk_flush_sync_microseconds_max Longest host sync for a guest flush by disk.\n");
+            out.push_str("# TYPE micropod_vmm_blk_disk_flush_sync_microseconds_max gauge\n");
+            for d in &s.blk_disks {
+                out.push_str(&format!(
+                    "micropod_vmm_blk_disk_flush_sync_microseconds_max{{disk=\"{}\"}} {}\n",
+                    d.name, d.flush_sync_usec_max
+                ));
+            }
+        }
         out.push_str(
             "# HELP micropod_vmm_virtiofs_requests_total Virtio-FS FUSE requests handled.\n",
         );
@@ -2101,6 +2224,7 @@ mod tests {
             shutting_down: Arc::new(AtomicBool::new(false)),
             guest_ctrl: Arc::new(GuestControl::new()),
             blk,
+            blk_disks: Vec::new(),
             balloon: Arc::new(BalloonMetrics::default()),
             net: Arc::new(NetMetrics::default()),
             fs,
@@ -2124,6 +2248,62 @@ mod tests {
 
     fn test_socket(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("mp-tel-{name}-{}.sock", std::process::id()))
+    }
+
+    #[test]
+    fn per_disk_blk_metrics_sum_aggregates_and_render_disk_labels() {
+        let os_blk = Arc::new(BlkMetrics::default());
+        os_blk.write_ops.store(10, Ordering::Relaxed);
+        os_blk.flush_ops.store(4, Ordering::Relaxed);
+        os_blk.flush_syncs.store(3, Ordering::Relaxed);
+        os_blk.flush_sync_usec.store(1_500, Ordering::Relaxed);
+        os_blk.flush_sync_usec_max.store(900, Ordering::Relaxed);
+
+        let cache_blk = Arc::new(BlkMetrics::default());
+        cache_blk.write_ops.store(25, Ordering::Relaxed);
+        cache_blk.flush_ops.store(2, Ordering::Relaxed);
+        cache_blk.flush_syncs.store(2, Ordering::Relaxed);
+        cache_blk.flush_sync_usec.store(400, Ordering::Relaxed);
+        cache_blk.flush_sync_usec_max.store(250, Ordering::Relaxed);
+
+        let src = TelemetrySource {
+            pid: 42,
+            t0: Instant::now(),
+            ipa_granule: "16KiB",
+            num_vcpus: 4,
+            memory_mib: 4096,
+            vcpus_online: Arc::new(AtomicU32::new(4)),
+            vcpu_exits: Arc::new(vec![VcpuExitCounters::default()]),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            guest_ctrl: Arc::new(GuestControl::new()),
+            blk: os_blk.clone(),
+            blk_disks: vec![("os", os_blk), ("cache", cache_blk)],
+            balloon: Arc::new(BalloonMetrics::default()),
+            net: Arc::new(NetMetrics::default()),
+            fs: Arc::new(FsMetrics::default()),
+            vsock: Arc::new(VsockMetrics::default()),
+            tracer: Arc::new(Tracer::new(false, 5)),
+            traces_endpoint: None,
+            service_name: "micropod-vmm".into(),
+            worker_id: None,
+            host_os: "25F".into(),
+            disks: Vec::new(),
+        };
+        let prom = src.render_prometheus();
+        assert!(prom.contains("micropod_vmm_blk_ops_total{op=\"write\"} 35\n"));
+        assert!(prom.contains("micropod_vmm_blk_flush_syncs_total 5\n"));
+        assert!(prom.contains("micropod_vmm_blk_flush_sync_microseconds_total 1900\n"));
+        assert!(prom.contains("micropod_vmm_blk_flush_sync_microseconds_max 900\n"));
+        assert!(prom.contains("micropod_vmm_blk_disk_flush_syncs_total{disk=\"os\"} 3\n"));
+        assert!(prom.contains("micropod_vmm_blk_disk_flush_syncs_total{disk=\"cache\"} 2\n"));
+        assert!(
+            prom.contains("micropod_vmm_blk_disk_flush_sync_microseconds_max{disk=\"os\"} 900\n")
+        );
+        assert!(
+            prom.contains(
+                "micropod_vmm_blk_disk_flush_sync_microseconds_max{disk=\"cache\"} 250\n"
+            )
+        );
     }
 
     #[test]

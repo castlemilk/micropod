@@ -896,6 +896,30 @@ struct HVFWorkerTests {
         #expect(evalUnreachable.verdict == .degraded)
         #expect(evalUnreachable.warnings.contains { $0.contains("telemetry socket") })
 
+        // Verify kernelPrometheusLines omits PSI headers when all PSI fields are nil,
+        // and emits PSI, memory breakdown, and reclaim metrics when populated.
+        let emptyPSI = CIWorker.KernelHealthSummary(
+            uptimeSeconds: 10, memoryBytes: 4_000_000_000, availableBytes: 3_000_000_000,
+            memoryUsedPct: 25.0, oomKills: nil, cpuPressureSomeUsec: nil,
+            memoryPressureSomeUsec: nil, ioPressureSomeUsec: nil)
+        let emptyPSILines = CIWorker.kernelPrometheusLines(emptyPSI, workerLabel: "w1")
+        #expect(!emptyPSILines.contains { $0.contains("micropod_guest_psi_some_microseconds_total") })
+
+        let fullKernel = CIWorker.KernelHealthSummary(
+            uptimeSeconds: 42.5, memoryBytes: 48_000_000_000, availableBytes: 40_000_000_000,
+            fileCacheBytes: 4_000_000_000, slabReclaimableBytes: 512_000_000, anonBytes: 2_000_000_000,
+            memoryUsedPct: 16.7, oomKills: 0, reclaimIdleRuns: 2, reclaimIdleBytes: 1_000_000_000,
+            reclaimActiveRuns: 5, reclaimActiveBytes: 6_000_000_000,
+            cpuPressureSomeUsec: 1200, memoryPressureSomeUsec: 300, ioPressureSomeUsec: 900)
+        let fullLines = CIWorker.kernelPrometheusLines(fullKernel, workerLabel: "w1")
+        #expect(fullLines.contains("micropod_guest_memory_file_cache_bytes{worker=\"w1\"} 4000000000"))
+        #expect(fullLines.contains("micropod_guest_memory_slab_reclaimable_bytes{worker=\"w1\"} 512000000"))
+        #expect(fullLines.contains("micropod_guest_memory_anon_bytes{worker=\"w1\"} 2000000000"))
+        #expect(fullLines.contains("micropod_guest_reclaim_runs_total{worker=\"w1\",mode=\"active\"} 5"))
+        #expect(fullLines.contains("micropod_guest_reclaim_bytes_total{worker=\"w1\",mode=\"active\"} 6000000000"))
+        #expect(fullLines.contains("micropod_guest_psi_some_microseconds_total{worker=\"w1\",resource=\"cpu\"} 1200"))
+        #expect(fullLines.contains("micropod_guest_psi_some_microseconds_total{worker=\"w1\",resource=\"io\"} 900"))
+
         // Verify Docker API 5xx, Ryuk reaper errors, and Virtio-FS errors trigger degraded health warnings
         let errHV = CIWorker.HypervisorTelemetry(
             pid: 4242, state: "running", uptimeMs: 1234.5, ipaGranule: "16KiB", numVcpus: 4,
