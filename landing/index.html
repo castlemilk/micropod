@@ -555,6 +555,11 @@ $ micropod mcp serve --stdio
 
         <div class="ledger">
           <div class="ledger-row">
+            <h3><a href="blog/async-virtio-blk-flush-and-v0242-telemetry/">Async coalescing Virtio-Blk flushes, 8-queue I/O, and live telemetry on v0.24.2</a></h3>
+            <p>Per-disk VMM flush metrics exposed an 8.4× read stall on <code>disk.ext4</code>; async <code>vmm-blk-flush</code> + 8 queues delivered +28.5% <code>O_DIRECT</code> IOPS, −39.1% host <code>fsync()</code>s, 206× faster volume <code>/system/df</code>, and 33.92 GiB reclaimed.</p>
+            <div class="ledger-meta">2026-12-15</div>
+          </div>
+          <div class="ledger-row">
             <h3><a href="blog/hvf-everyday-docker-and-wave2-engine/">Everyday Docker lifecycle on Micropod HVF v0.23.3: 2 ms create, 4.6 ms exec, 217× faster volume df, and lock-free sync.Map hot paths</a></h3>
             <p>2.0 ms create, 28–54 ms start, 4.6 ms exec, 635.5 ms for 10× concurrent lifecycles (4.1× vs Desktop), 13.4× faster <code>/system/df</code>, and 7 lock-free <code>sync.Map</code> hot paths.</p>
             <div class="ledger-meta">2026-12-12</div>
@@ -580,13 +585,8 @@ $ micropod mcp serve --stdio
             <div class="ledger-meta">2026-12-03</div>
           </div>
           <div class="ledger-row">
-            <h3><a href="blog/hvf-engine-1000-containers/">1,000 live containers and 10.7 ms CoW forks</a></h3>
-            <p>Rust HVF VMM, containerd group commit, sparse <code>mincore(2)</code> snapshots, and CRI CPU weight tuning.</p>
-            <div class="ledger-meta">2026-11-30</div>
-          </div>
-          <div class="ledger-row">
-            <h3><a href="blog/">All 12 Micropod engineering posts</a></h3>
-            <p>Archive including <a class="ledger-link" href="blog/virtiofs-and-testcontainers-vs-orbstack/">Virtio-FS &amp; Testcontainers</a>, <a class="ledger-link" href="blog/crash-safe-shared-caches-15-ecosystems/">15-ecosystem caches</a>, and <a class="ledger-link" href="blog/micropod-vs-docker-measured/">Micropod vs Docker</a>.</p>
+            <h3><a href="blog/">All 13 Micropod engineering posts</a></h3>
+            <p>Archive including <a class="ledger-link" href="blog/hvf-engine-1000-containers/">1,000 live containers</a>, <a class="ledger-link" href="blog/virtiofs-and-testcontainers-vs-orbstack/">Virtio-FS &amp; Testcontainers</a>, <a class="ledger-link" href="blog/crash-safe-shared-caches-15-ecosystems/">15-ecosystem caches</a>, and <a class="ledger-link" href="blog/micropod-vs-docker-measured/">Micropod vs Docker</a>.</p>
             <div class="ledger-meta"><a class="ledger-link" href="blog/">Read archive</a></div>
           </div>
         </div>
