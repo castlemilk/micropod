@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Micropod Local REST API",
-    "version": "0.24.3",
+    "version": "0.24.4",
     "description": "Local HTTP/JSON REST endpoints exposed by micropod-api over ~/.micropod/api.sock and http://127.0.0.1:45454. Connect/gRPC protobuf services are published alongside under ./micropod/v1/*.openapi.json.",
     "contact": {
       "name": "Micropod",
