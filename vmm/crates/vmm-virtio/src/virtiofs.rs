@@ -146,6 +146,7 @@ const LINUX_ENXIO: i32 = 6;
 const LINUX_EBADF: i32 = 9;
 const LINUX_EACCES: i32 = 13;
 const LINUX_EEXIST: i32 = 17;
+const LINUX_EXDEV: i32 = 18;
 const LINUX_ENODEV: i32 = 19;
 const LINUX_ENOTDIR: i32 = 20;
 const LINUX_EISDIR: i32 = 21;
@@ -156,6 +157,7 @@ const LINUX_ENOTTY: i32 = 25;
 const LINUX_EFBIG: i32 = 27;
 const LINUX_ENOSPC: i32 = 28;
 const LINUX_EROFS: i32 = 30;
+const LINUX_ERANGE: i32 = 34;
 const LINUX_ENAMETOOLONG: i32 = 36;
 const LINUX_ENOSYS: i32 = 38;
 const LINUX_ENOTEMPTY: i32 = 39;
@@ -188,7 +190,10 @@ const MAX_CACHED_DIR_FDS: usize = 512;
 /// (reclaimed automatically when the worker goes idle).
 const MAX_MUTABLE_RO_CACHE: usize = 2048;
 /// Idle time before `mutable_ro_cache` releases its pooled host descriptors.
-const MUTABLE_RO_IDLE_FLUSH: Duration = Duration::from_millis(250);
+/// Kept long enough to span brief compile/link pauses between consecutive file
+/// scans without thrashing the open-FD pool, while still releasing descriptors
+/// promptly when the workspace goes idle.
+const MUTABLE_RO_IDLE_FLUSH: Duration = Duration::from_millis(2000);
 
 /// Most nodes one share holds. The guest's FORGETs keep the table to what its
 /// inode cache references; this bounds a guest kernel that never forgets
@@ -198,7 +203,7 @@ const MAX_NODES: usize = 1 << 20;
 /// a `chown` that would add one fails with ENOSPC).
 const MAX_OWNER_PINS: usize = 1 << 20;
 /// Most entries each read-only lookup and attribute cache keeps.
-const MAX_RO_CACHE: usize = 16 * 1024;
+const MAX_RO_CACHE: usize = 64 * 1024;
 /// Most open file and directory handles per share (also at most a quarter of
 /// the descriptors the process may open; see [`handle_limit`]). Beyond it
 /// OPEN, CREATE and OPENDIR fail with ENFILE.
@@ -524,6 +529,7 @@ fn raw_os_err_to_linux(raw: i32) -> i32 {
         libc::EBADF => LINUX_EBADF,
         libc::EACCES => LINUX_EACCES,
         libc::EEXIST => LINUX_EEXIST,
+        libc::EXDEV => LINUX_EXDEV,
         libc::ENODEV => LINUX_ENODEV,
         libc::ENOTDIR => LINUX_ENOTDIR,
         libc::EISDIR => LINUX_EISDIR,
@@ -534,6 +540,7 @@ fn raw_os_err_to_linux(raw: i32) -> i32 {
         libc::EFBIG => LINUX_EFBIG,
         libc::ENOSPC => LINUX_ENOSPC,
         libc::EROFS => LINUX_EROFS,
+        libc::ERANGE => LINUX_ERANGE,
         libc::ENAMETOOLONG => LINUX_ENAMETOOLONG,
         libc::ENOTEMPTY => LINUX_ENOTEMPTY,
         libc::ELOOP => LINUX_ELOOP,
@@ -3429,9 +3436,39 @@ impl FsCore {
         }
     }
 
+    /// Routine POSIX application errnos that occur normally during container
+    /// builds, probes, and package installs (e.g. `mkdir` EEXIST, xattr
+    /// ENODATA/EOPNOTSUPP/ERANGE, `rmdir` ENOTEMPTY, permission probes).
+    /// Genuine host/VMM faults (EIO, ENOSPC, EDQUOT, EMFILE, ENFILE, ESTALE,
+    /// EBADF, ENODEV, ENXIO, ETIMEDOUT, EINTR) still increment `fuse_errors`.
+    #[inline]
+    fn is_routine_fuse_errno(errno: i32) -> bool {
+        matches!(
+            errno,
+            LINUX_ENOENT
+                | LINUX_ENOSYS
+                | LINUX_ENODATA
+                | LINUX_EEXIST
+                | LINUX_EXDEV
+                | LINUX_ENOTDIR
+                | LINUX_EISDIR
+                | LINUX_EINVAL
+                | LINUX_ENOTTY
+                | LINUX_EFBIG
+                | LINUX_EROFS
+                | LINUX_ERANGE
+                | LINUX_ENAMETOOLONG
+                | LINUX_ENOTEMPTY
+                | LINUX_ELOOP
+                | LINUX_EACCES
+                | LINUX_EPERM
+                | LINUX_EOPNOTSUPP
+        )
+    }
+
     #[inline]
     fn write_err(&mut self, unique: u64, errno: i32) -> bool {
-        if !matches!(errno, LINUX_ENOENT | LINUX_ENOSYS | LINUX_ENODATA) {
+        if !Self::is_routine_fuse_errno(errno) {
             self.metrics.fuse_errors.fetch_add(1, Ordering::Relaxed);
         }
         self.resp_buf.clear();
@@ -9903,6 +9940,58 @@ mod tests {
             assert!(c.mutable_ro_cache.contains_key(&ids[8]));
             assert!(!c.mutable_ro_cache.contains_key(&ids[2]));
             assert!(!c.mutable_ro_cache.contains_key(&ids[3]));
+        }
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn fuse_errors_counts_only_non_routine_host_faults() {
+        let (base, share, _) = scratch("fuse-errors-filter");
+        let metrics = Arc::new(FsMetrics::default());
+        let fsys = VirtioFs::new("workspace", share.clone(), false, metrics.clone()).unwrap();
+
+        assert_eq!(raw_os_err_to_linux(libc::EXDEV), LINUX_EXDEV);
+        assert_eq!(raw_os_err_to_linux(libc::ERANGE), LINUX_ERANGE);
+
+        {
+            let mut c = core(&fsys);
+            for routine in [
+                LINUX_ENOENT,
+                LINUX_ENOSYS,
+                LINUX_ENODATA,
+                LINUX_EEXIST,
+                LINUX_EXDEV,
+                LINUX_ENOTDIR,
+                LINUX_EISDIR,
+                LINUX_EINVAL,
+                LINUX_ENOTTY,
+                LINUX_EROFS,
+                LINUX_ERANGE,
+                LINUX_ENAMETOOLONG,
+                LINUX_ENOTEMPTY,
+                LINUX_ELOOP,
+                LINUX_EACCES,
+                LINUX_EPERM,
+                LINUX_EOPNOTSUPP,
+            ] {
+                c.write_err(1, routine);
+            }
+            assert_eq!(metrics.fuse_errors.load(Ordering::Relaxed), 0);
+
+            for fault in [
+                LINUX_EIO,
+                LINUX_ENOSPC,
+                LINUX_EDQUOT,
+                LINUX_EMFILE,
+                LINUX_ENFILE,
+                LINUX_ESTALE,
+                LINUX_EBADF,
+                LINUX_ETIMEDOUT,
+            ] {
+                c.write_err(2, fault);
+            }
+            assert_eq!(metrics.fuse_errors.load(Ordering::Relaxed), 8);
         }
 
         let _ = fs::remove_dir_all(base);

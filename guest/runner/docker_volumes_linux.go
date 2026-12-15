@@ -54,7 +54,7 @@ type volUsageEntry struct {
 }
 
 const (
-	volUsageCacheTTL       = 5 * time.Minute
+	volUsageCacheTTL       = 1 * time.Hour
 	volActiveUsageCacheTTL = 15 * time.Second
 	maxVolCacheSize        = 2048
 )
@@ -811,8 +811,9 @@ var deleteVolumeData = removeAllParallel
 
 // removeAllParallel removes path and any children it contains, using bounded
 // concurrency across subdirectories to speed up large workspace trees
-// (node_modules, Go caches) while never following symlinks and falling back to
-// os.RemoveAll on permission errors (such as 0555 module directories).
+// (node_modules, Go caches) while never following symlinks, lazily making
+// read-only (0555) directories writable so Go module caches stay parallel, and
+// falling back to os.RemoveAll on remaining permission errors.
 func removeAllParallel(path string) error {
 	if path == "" {
 		return nil
@@ -833,15 +834,30 @@ func removeAllParallel(path string) error {
 	sem := make(chan struct{}, dfConcurrency)
 	var removeDir func(dir string) error
 	removeDir = func(dir string) error {
+		var makeWritableOnce sync.Once
+		ensureWritable := func() {
+			makeWritableOnce.Do(func() {
+				_ = os.Chmod(dir, 0700)
+			})
+		}
 		f, err := os.Open(dir)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
 			}
 			if errors.Is(err, os.ErrPermission) {
-				return os.RemoveAll(dir)
+				ensureWritable()
+				f, err = os.Open(dir)
 			}
-			return err
+			if err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
+				if errors.Is(err, os.ErrPermission) {
+					return os.RemoveAll(dir)
+				}
+				return err
+			}
 		}
 		entries, readErr := f.ReadDir(-1)
 		f.Close()
@@ -864,14 +880,34 @@ func removeAllParallel(path string) error {
 			}
 			if err := os.Remove(child); err != nil && !os.IsNotExist(err) {
 				if errors.Is(err, os.ErrPermission) {
-					permErr = true
+					ensureWritable()
+					if retryErr := os.Remove(child); retryErr != nil && !os.IsNotExist(retryErr) {
+						if errors.Is(retryErr, os.ErrPermission) {
+							permErr = true
+						} else if firstErr == nil {
+							firstErr = retryErr
+						}
+					}
 				} else if firstErr == nil {
 					firstErr = err
 				}
 			}
 		}
+		removeSub := func(sub string) error {
+			err := removeDir(sub)
+			if err != nil && errors.Is(err, os.ErrPermission) {
+				// Child emptied itself but its own os.Remove failed because dir
+				// (its parent) lacks write permission (e.g. 0555 Go mod tree).
+				ensureWritable()
+				if retryErr := os.Remove(sub); retryErr == nil || os.IsNotExist(retryErr) {
+					return nil
+				}
+				return os.RemoveAll(sub)
+			}
+			return err
+		}
 		if len(subdirs) == 1 {
-			if err := removeDir(subdirs[0]); err != nil && firstErr == nil {
+			if err := removeSub(subdirs[0]); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		} else if len(subdirs) > 1 {
@@ -894,13 +930,13 @@ func removeAllParallel(path string) error {
 				case sem <- struct{}{}:
 					wg.Go(func() {
 						defer func() { <-sem }()
-						record(removeDir(sub))
+						record(removeSub(sub))
 					})
 				default:
-					record(removeDir(sub))
+					record(removeSub(sub))
 				}
 			}
-			record(removeDir(subdirs[0]))
+			record(removeSub(subdirs[0]))
 			wg.Wait()
 		}
 		if permErr {
@@ -910,7 +946,7 @@ func removeAllParallel(path string) error {
 			firstErr = readErr
 		}
 		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
-			if errors.Is(err, os.ErrPermission) || errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) {
+			if errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) {
 				return os.RemoveAll(dir)
 			}
 			if firstErr == nil {
@@ -919,7 +955,11 @@ func removeAllParallel(path string) error {
 		}
 		return firstErr
 	}
-	return removeDir(path)
+	err = removeDir(path)
+	if err != nil && errors.Is(err, os.ErrPermission) {
+		return os.RemoveAll(path)
+	}
+	return err
 }
 
 // makeVolumeTrash makes volumeTrash (tests make it fail).

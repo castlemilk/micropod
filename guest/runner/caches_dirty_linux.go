@@ -602,6 +602,21 @@ func markOfThisBoot(scope, unit string) bool {
 	return err == nil && boot != "" && strings.TrimSpace(string(b)) == boot
 }
 
+// hasUnrecoveredDirtyMark reports whether any of units carries a dirty mark
+// that does not name this boot (an unrecovered crash fence from an earlier
+// boot, or a truncated mark). A mark written in this boot only means an active
+// container currently holds the store open; completed immutable artifacts in
+// this kernel's page cache (verified by .ziphash / non-.partial for gomod and
+// SRI hashes for npm _cacache) remain safe to read through.
+func hasUnrecoveredDirtyMark(scope string, units []string) bool {
+	for _, u := range markedGuards(scope, units) {
+		if !markOfThisBoot(scope, u) {
+			return true
+		}
+	}
+	return false
+}
+
 // cacheDiscarded lists the units this boot moved to .trash and cacheKept the
 // marked units it kept (marked in this boot or a cleanly stopped one), for
 // GET /micropod/caches and the engine metrics. Recovery appends to them under

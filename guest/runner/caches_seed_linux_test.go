@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1247,6 +1248,77 @@ func TestSealedRelayForwardsOnlyCachedPublicModules(t *testing.T) {
 	// A proxy whose goProxy has no /go base is no cache-only proxy.
 	if probeCacheOnly(context.Background(), srv.URL+"/gocache") {
 		t.Fatal("the probe took a proxy URL that is not a depproxy's /go base")
+	}
+}
+
+func TestSealedRelayFallbackAndNegativeMissCache(t *testing.T) {
+	primary := &fakeDepproxy{cacheOnly: true, held: map[string]string{
+		"github.com/primary/pkg/@v/v1.0.0.mod": "module github.com/primary/pkg\n",
+	}}
+	fallback := &fakeDepproxy{cacheOnly: true, held: map[string]string{
+		"github.com/local/pkg/@v/v1.0.0.mod": "module github.com/local/pkg\n",
+	}}
+	primarySrv := httptest.NewServer(primary)
+	defer primarySrv.Close()
+	fallbackSrv := httptest.NewServer(fallback)
+	defer fallbackSrv.Close()
+
+	r := newSeedRelayWithFallback(primarySrv.URL+"/cache-only/go", fallbackSrv.URL+"/cache-only/go", 1<<20)
+	relay := httptest.NewServer(r)
+	defer relay.Close()
+
+	// 1. Primary miss falls back to local cache-only store.
+	resp, err := http.Get(relay.URL + "/go/github.com/local/pkg/@v/v1.0.0.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "module github.com/local/pkg\n" {
+		t.Fatalf("fallback serve failed: status=%d body=%q", resp.StatusCode, body)
+	}
+
+	// 2. Confirmed miss across both primary and fallback is negative-cached so
+	//    repeated go list requests do not re-hit either upstream.
+	for range 3 {
+		resp, err := http.Get(relay.URL + "/go/github.com/missing/pkg/@v/v1.0.0.mod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Fatalf("expected 404 for missing module, got %d", resp.StatusCode)
+		}
+	}
+	primary.mu.Lock()
+	primaryMissCalls := 0
+	for _, line := range primary.requests {
+		if strings.Contains(line, "github.com/missing/pkg") {
+			primaryMissCalls++
+		}
+	}
+	primary.mu.Unlock()
+	if primaryMissCalls != 1 {
+		t.Fatalf("expected missing module to hit primary once due to negative cache, got %d", primaryMissCalls)
+	}
+
+	// 3. When primary fails with a transport error, both forward and
+	//    precheckRequiresWithFallback fall back to fallbackBase.
+	primarySrv.Close()
+	resp, err = http.Get(relay.URL + "/go/github.com/local/pkg/@v/v1.0.0.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected fallback on primary transport error, got %d", resp.StatusCode)
+	}
+	kept, err := precheckRequiresWithFallback(context.Background(), primarySrv.URL+"/cache-only/go", fallbackSrv.URL+"/cache-only/go", []modRequire{
+		{Path: "github.com/local/pkg", Version: "v1.0.0"},
+		{Path: "github.com/missing/pkg", Version: "v1.0.0"},
+	})
+	if err != nil || len(kept) != 1 || kept[0].Path != "github.com/local/pkg" {
+		t.Fatalf("precheckRequiresWithFallback on primary outage = %v, %v", kept, err)
 	}
 }
 

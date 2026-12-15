@@ -309,4 +309,149 @@ func TestDepProxyChainsInFrontOfExternalPolicyAndStripsNpmPrefix(t *testing.T) {
 	if v, _ := envOf(pOff, "GOPROXY"); strings.Contains(v, "7677") {
 		t.Fatalf("goProxy=off unexpectedly chained builtin depproxy: %q", v)
 	}
+
+	// npm_config_registry must only appear once in plan.Env and plan.env(...)
+	// even though both npm and pnpm record the proxy decision.
+	countKey := func(env []string, key string) int {
+		n := 0
+		for _, kv := range env {
+			if k, _, _ := strings.Cut(kv, "="); k == key {
+				n++
+			}
+		}
+		return n
+	}
+	if n := countKey(pBridge.Env, "npm_config_registry"); n != 1 {
+		t.Fatalf("expected 1 npm_config_registry in plan.Env, got %d: %v", n, pBridge.Env)
+	}
+	if n := countKey(pBridge.env(map[string]string{"gomod": "skip"}), "npm_config_registry"); n != 1 {
+		t.Fatalf("expected 1 npm_config_registry in plan.env(skipped), got %d", n)
+	}
+}
+
+func TestDepProxyExistingStoreReadThroughRespectsBootDirtyFence(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := cacheRoot
+	oldBoot := bootIDPath
+	cacheRoot = base
+	bootFile := filepath.Join(base, "boot_id")
+	if err := os.WriteFile(bootFile, []byte("boot-current\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bootIDPath = bootFile
+	t.Cleanup(func() {
+		cacheRoot = oldRoot
+		bootIDPath = oldBoot
+	})
+
+	// Seed scopes/global/gomod (including an escaped uppercase +incompatible path).
+	goDir := filepath.Join(base, "scopes", "global", "gomod", "cache", "download", "github.com", "!microsoft", "go-winio", "@v")
+	if err := os.MkdirAll(goDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	warmZip := append([]byte("PK\x03\x04"), []byte("go-winio-zip")...)
+	if err := os.WriteFile(filepath.Join(goDir, "v0.5.2+incompatible.zip"), warmZip, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goDir, "v0.5.2+incompatible.ziphash"), []byte("h1:abc="), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed scopes/global/npm/_cacache.
+	warmTgz := []byte("active-boot-npm-tarball")
+	warmSum := sha512.Sum512(warmTgz)
+	warmInteg := "sha512-" + base64.StdEncoding.EncodeToString(warmSum[:])
+	warmHex := hex.EncodeToString(warmSum[:])
+	cacache := filepath.Join(base, "scopes", "global", "npm", "_cacache")
+	blobPath := filepath.Join(cacache, "content-v2", "sha512", warmHex[:2], warmHex[2:4], warmHex[4:])
+	if err := os.MkdirAll(filepath.Dir(blobPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blobPath, warmTgz, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cacheKey := "make-fetch-happen:request-cache:" + defaultNpmUpstream + "/live/-/live-1.0.0.tgz"
+	keySum := sha256.Sum256([]byte(cacheKey))
+	keyHex := hex.EncodeToString(keySum[:])
+	idxPath := filepath.Join(cacache, "index-v5", keyHex[:2], keyHex[2:4], keyHex[4:])
+	if err := os.MkdirAll(filepath.Dir(idxPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(idxPath, []byte(fmt.Sprintf("0000\t{\"key\":%q,\"integrity\":%q}\n", cacheKey, warmInteg)), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+
+	dp := newDepProxyServer(base, upstream.URL, upstream.URL, "")
+	proxySrv := httptest.NewServer(dp)
+	defer proxySrv.Close()
+
+	metaDir := filepath.Join(base, ".meta", "global")
+	if err := os.MkdirAll(metaDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Active this-boot dirty marks (normal state while CI containers run)
+	//    MUST still allow verified read-through for both gomod and npm.
+	if err := os.WriteFile(dirtyMarker("global", "gomod"), []byte("boot-current\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dirtyMarker("global", "npm"), []byte("boot-current\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Get(proxySrv.URL + "/cache-only/go/github.com/%21microsoft/go-winio/@v/v0.5.2%2Bincompatible.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotGo, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(gotGo) != string(warmZip) {
+		t.Fatalf("active-boot dirty gomod read-through failed: status=%d got=%q", resp.StatusCode, gotGo)
+	}
+
+	resp, err = http.Get(proxySrv.URL + "/npm/live/-/live-1.0.0.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNpm, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(gotNpm) != string(warmTgz) {
+		t.Fatalf("active-boot dirty npm read-through failed: status=%d got=%q", resp.StatusCode, gotNpm)
+	}
+	if st := dp.stats(); st.GoExistingHits != 1 || st.NpmExistingHits != 1 || upstreamHits.Load() != 0 {
+		t.Fatalf("unexpected active-boot hit stats: %+v upstream=%d", st, upstreamHits.Load())
+	}
+
+	// 2. Unrecovered prior-boot dirty marks MUST still block read-through.
+	if err := os.WriteFile(dirtyMarker("global", "gomod"), []byte("boot-crashed-earlier\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dirtyMarker("global", "npm"), []byte("boot-crashed-earlier\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err = http.Get(proxySrv.URL + "/cache-only/go/github.com/!microsoft/go-winio/@v/v0.5.2+incompatible.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("prior-boot dirty gomod unexpectedly served: status=%d", resp.StatusCode)
+	}
+
+	resp, err = http.Get(proxySrv.URL + "/npm/live/-/live-1.0.0.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 || upstreamHits.Load() != 1 {
+		t.Fatalf("prior-boot dirty npm unexpectedly hit existing cache: status=%d upstream=%d", resp.StatusCode, upstreamHits.Load())
+	}
 }

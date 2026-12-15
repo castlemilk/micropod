@@ -849,7 +849,7 @@ func (s *dockerEngine) containerListSizes(ctx context.Context, rows []dockerCont
 // take and how many of the containers viewer sees use each, counted as a
 // removal finds a volume in use (volumeRefsLocked). Metadata reads run off
 // s.mu via volCache. Idle (RefCount == 0) non-shared-cache volumes reuse their
-// cached tree size for volUsageCacheTTL (5m) until mutated; active and
+// cached tree size for volUsageCacheTTL (1h) until mutated; active and
 // shared-cache volumes reuse a short-TTL (15s) cached size validated against
 // modGen and root dir mtime, with per-volume singleflight coalescing so
 // polling or concurrent /system/df calls never repeatedly walk huge trees.
