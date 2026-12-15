@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	contentapi "github.com/containerd/containerd/api/services/content/v1"
@@ -446,13 +444,75 @@ func (u *layerUsage) blob(ctx context.Context, digest string) (int64, error) {
 	return size, nil
 }
 
+type imageBlobDigestKey struct {
+	digest    string
+	mediaType string
+}
+
+type imageBlobDigestTable struct {
+	dropGen uint64
+	count   atomic.Int32
+	entries sync.Map // imageBlobDigestKey -> []string
+}
+
+// imageBlobDigestCache memoizes resolved arm64 manifest + config + layer blob
+// digest lists per content-addressed target descriptor across GET /system/df
+// calls so warm df polls skip reading and SHA-256 verifying every image's OCI
+// index and manifest blobs on disk. Invalidated on imageLock drop.
+type imageBlobDigestCache struct {
+	table atomic.Pointer[imageBlobDigestTable]
+}
+
+func (c *imageBlobDigestCache) get(dropGen uint64, target *types.Descriptor) ([]string, bool) {
+	if c == nil || target == nil || !strings.HasPrefix(target.GetDigest(), "sha256:") {
+		return nil, false
+	}
+	t := c.table.Load()
+	if t == nil || t.dropGen != dropGen {
+		return nil, false
+	}
+	v, ok := t.entries.Load(imageBlobDigestKey{digest: target.GetDigest(), mediaType: target.GetMediaType()})
+	if !ok {
+		return nil, false
+	}
+	return v.([]string), true
+}
+
+func (c *imageBlobDigestCache) put(dropGen uint64, target *types.Descriptor, digests []string) {
+	if c == nil || target == nil || len(digests) == 0 || !strings.HasPrefix(target.GetDigest(), "sha256:") {
+		return
+	}
+	var t *imageBlobDigestTable
+	for {
+		cur := c.table.Load()
+		if cur != nil && cur.dropGen == dropGen && cur.count.Load() < maxImmutableLayerSizeCache {
+			t = cur
+			break
+		}
+		next := &imageBlobDigestTable{dropGen: dropGen}
+		if c.table.CompareAndSwap(cur, next) {
+			t = next
+			break
+		}
+	}
+	key := imageBlobDigestKey{digest: target.GetDigest(), mediaType: target.GetMediaType()}
+	if _, existed := t.entries.Swap(key, digests); !existed {
+		t.count.Add(1)
+	}
+}
+
 // imageBlobs lists the content an image's record reaches for linux/arm64:
 // the record's target (an index or a manifest), the arm64 manifest an index
 // names, that manifest's config and layers. A blob that cannot be read ends
 // the walk there: what was reached is still counted.
 func (n node) imageBlobs(ctx context.Context, target *types.Descriptor) []string {
+	digests, _ := n.imageBlobsResolved(ctx, target)
+	return digests
+}
+
+func (n node) imageBlobsResolved(ctx context.Context, target *types.Descriptor) ([]string, bool) {
 	if target == nil {
-		return nil
+		return nil, false
 	}
 	ctx = imageMetadataContext(ctx)
 	digests := []string{target.GetDigest()}
@@ -460,11 +520,11 @@ func (n node) imageBlobs(ctx context.Context, target *types.Descriptor) []string
 	if isIndexMediaType(target.GetMediaType()) {
 		raw, err := n.readVerifiedImageBlob(ctx, target, "image index")
 		if err != nil {
-			return digests
+			return digests, false
 		}
 		var index ocispec.Index
 		if json.Unmarshal(raw, &index) != nil {
-			return digests
+			return digests, false
 		}
 		match := platforms.Only(platforms.MustParse(enginePlatform))
 		var pick *ocispec.Descriptor
@@ -475,24 +535,35 @@ func (n node) imageBlobs(ctx context.Context, target *types.Descriptor) []string
 			}
 		}
 		if pick == nil {
-			return digests
+			return digests, false
 		}
 		manifest = &types.Descriptor{MediaType: pick.MediaType, Digest: pick.Digest.String(), Size: pick.Size}
 		digests = append(digests, manifest.GetDigest())
 	}
 	raw, err := n.readVerifiedImageBlob(ctx, manifest, "image manifest")
 	if err != nil {
-		return digests
+		return digests, false
 	}
 	var parsed ocispec.Manifest
 	if json.Unmarshal(raw, &parsed) != nil {
-		return digests
+		return digests, false
 	}
 	if parsed.Config.Digest != "" {
 		digests = append(digests, parsed.Config.Digest.String())
 	}
 	for _, layer := range parsed.Layers {
 		digests = append(digests, layer.Digest.String())
+	}
+	return digests, parsed.Config.Digest != "" || len(parsed.Layers) > 0
+}
+
+func (s *dockerEngine) cachedImageBlobs(ctx context.Context, dropGen uint64, target *types.Descriptor) []string {
+	if cached, ok := s.imageBlobDigests.get(dropGen, target); ok {
+		return cached
+	}
+	digests, complete := s.node.imageBlobsResolved(ctx, target)
+	if complete {
+		s.imageBlobDigests.put(dropGen, target, digests)
 	}
 	return digests
 }
@@ -562,9 +633,10 @@ func (s *dockerEngine) imageDiskUsage(ctx context.Context, viewer string, layers
 		}
 		measured[i] = image
 	}
+	dropGen := layers.dropGen
 	if len(rows) <= 1 {
 		for i, row := range rows {
-			measured[i].digests = s.node.imageBlobs(ctx, targets[row.GetId()])
+			measured[i].digests = s.cachedImageBlobs(ctx, dropGen, targets[row.GetId()])
 		}
 	} else {
 		workers := min(len(rows), dfConcurrency)
@@ -577,7 +649,7 @@ func (s *dockerEngine) imageDiskUsage(ctx context.Context, viewer string, layers
 		for range workers {
 			wg.Go(func() {
 				for i := range jobs {
-					measured[i].digests = s.node.imageBlobs(ctx, targets[rows[i].GetId()])
+					measured[i].digests = s.cachedImageBlobs(ctx, dropGen, targets[rows[i].GetId()])
 				}
 			})
 		}
@@ -1095,18 +1167,16 @@ func treeDiskBytes(dir string) int64 {
 }
 
 func treeDiskBytesWorkers(dir string, workers int) int64 {
-	rootInfo, err := os.Lstat(dir)
-	if err != nil {
+	var rootSt unix.Stat_t
+	if unix.Lstat(dir, &rootSt) != nil {
 		return 0
 	}
-	if !rootInfo.IsDir() {
-		if rootInfo.Mode()&fs.ModeSymlink != 0 {
+	rootType := rootSt.Mode & unix.S_IFMT
+	if rootType != unix.S_IFDIR {
+		if rootType == unix.S_IFLNK {
 			return 0
 		}
-		if st, ok := rootInfo.Sys().(*syscall.Stat_t); ok {
-			return st.Blocks * 512
-		}
-		return max(rootInfo.Size(), 0)
+		return rootSt.Blocks * 512
 	}
 	type inode struct{ dev, ino uint64 }
 	var (
@@ -1114,66 +1184,68 @@ func treeDiskBytesWorkers(dir string, workers int) int64 {
 		seenMu sync.Mutex
 		seen   map[inode]struct{}
 	)
-	addFile := func(info fs.FileInfo) {
-		if info == nil || info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
-			return
+	checkHardlink := func(dev, ino uint64) bool {
+		key := inode{dev, ino}
+		seenMu.Lock()
+		if seen == nil {
+			seen = map[inode]struct{}{}
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			total.Add(max(info.Size(), 0))
-			return
-		}
-		if st.Nlink > 1 {
-			key := inode{uint64(st.Dev), st.Ino}
-			seenMu.Lock()
-			if seen == nil {
-				seen = map[inode]struct{}{}
-			}
-			if _, dup := seen[key]; dup {
-				seenMu.Unlock()
-				return
-			}
-			seen[key] = struct{}{}
+		if _, dup := seen[key]; dup {
 			seenMu.Unlock()
+			return true
 		}
-		total.Add(st.Blocks * 512)
+		seen[key] = struct{}{}
+		seenMu.Unlock()
+		return false
 	}
 
-	// Unsorted directory walk via os.Open + f.ReadDir(-1) (avoids
-	// filepath.WalkDir's lexicographical sort of every directory) with a
-	// bounded work-stealing stack so at most `workers` directory FDs are open.
+	// Unsorted getdents64 + dirfd-relative newfstatat walk with a bounded
+	// work-stealing stack so at most `workers` directory FDs are open and
+	// regular files allocate zero heap objects (no DirEntry, FileInfo, or
+	// full-path string copies).
 	var (
 		qMu    sync.Mutex
 		qCond  = sync.NewCond(&qMu)
 		queue  = []string{dir}
 		active int
 	)
-	walkOne := func(cur string) {
-		f, err := os.Open(cur)
+	walkOne := func(cur string, buf []byte) {
+		fd, err := unix.Open(cur, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
 			return
 		}
-		entries, _ := f.ReadDir(-1)
-		f.Close()
-		var subdirs []string
-		for _, d := range entries {
-			t := d.Type()
-			if t == fs.ModeDir {
-				subdirs = append(subdirs, filepath.Join(cur, d.Name()))
-				continue
+		var (
+			subdirs    []string
+			localTotal int64
+			st         unix.Stat_t
+		)
+		forEachDirent(fd, buf, func(name, nameNul []byte, dType uint8) {
+			switch dType {
+			case unix.DT_LNK:
+				return
+			case unix.DT_DIR:
+				subdirs = append(subdirs, cur+"/"+string(name))
+				return
 			}
-			if t == fs.ModeSymlink {
-				continue
+			if fstatatRaw(fd, nameNul, &st, unix.AT_SYMLINK_NOFOLLOW) != 0 {
+				return
 			}
-			info, err := d.Info()
-			if err != nil {
-				continue
+			typ := st.Mode & unix.S_IFMT
+			if typ == unix.S_IFLNK {
+				return
 			}
-			if info.IsDir() {
-				subdirs = append(subdirs, filepath.Join(cur, d.Name()))
-				continue
+			if typ == unix.S_IFDIR {
+				subdirs = append(subdirs, cur+"/"+string(name))
+				return
 			}
-			addFile(info)
+			if st.Nlink > 1 && checkHardlink(uint64(st.Dev), st.Ino) {
+				return
+			}
+			localTotal += st.Blocks * 512
+		})
+		_ = unix.Close(fd)
+		if localTotal > 0 {
+			total.Add(localTotal)
 		}
 		if len(subdirs) > 0 {
 			qMu.Lock()
@@ -1189,6 +1261,9 @@ func treeDiskBytesWorkers(dir string, workers int) int64 {
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
+			bp := dirWalkBufPool.Get().(*[]byte)
+			defer dirWalkBufPool.Put(bp)
+			buf := *bp
 			for {
 				qMu.Lock()
 				for len(queue) == 0 && active > 0 {
@@ -1204,7 +1279,7 @@ func treeDiskBytesWorkers(dir string, workers int) int64 {
 				active++
 				qMu.Unlock()
 
-				walkOne(cur)
+				walkOne(cur, buf)
 
 				qMu.Lock()
 				active--
@@ -1219,7 +1294,10 @@ func treeDiskBytesWorkers(dir string, workers int) int64 {
 	return total.Load()
 }
 
-const buildCacheUsageTTL = 15 * time.Second
+const (
+	buildCacheUsageActiveTTL = 15 * time.Second
+	buildCacheUsageIdleTTL   = 5 * time.Minute
+)
 
 type buildCacheFlight struct {
 	done    chan struct{}
@@ -1263,8 +1341,12 @@ func (s *dockerEngine) buildCacheDiskUsage(ctx context.Context) ([]dockerBuildCa
 	}
 	gen := buildCacheUsageGen.Load()
 	now := time.Now()
+	ttl := buildCacheUsageIdleTTL
+	if activeBuildClients.Load() > 0 {
+		ttl = buildCacheUsageActiveTTL
+	}
 	s.buildCacheUsage.mu.Lock()
-	if s.buildCacheUsage.records != nil && s.buildCacheUsage.gen == gen && now.Sub(s.buildCacheUsage.at) < buildCacheUsageTTL {
+	if s.buildCacheUsage.records != nil && s.buildCacheUsage.gen == gen && now.Sub(s.buildCacheUsage.at) < ttl {
 		cached := cloneBuildCacheRecords(s.buildCacheUsage.records)
 		s.buildCacheUsage.mu.Unlock()
 		return cached, nil

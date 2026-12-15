@@ -283,6 +283,9 @@ type dockerEngine struct {
 	// across GET /containers/json?size=1 and GET /system/df calls; invalidated
 	// whenever imageLock completes a drop.
 	layerSizes immutableLayerSizeCache
+	// imageBlobDigests caches resolved OCI index/manifest blob digest lists per
+	// immutable content-addressed target descriptor across GET /system/df calls.
+	imageBlobDigests imageBlobDigestCache
 	// rwLayerSizes caches container writable upperdir sizes across
 	// GET /containers/json?size=1 and GET /system/df calls for a short TTL
 	// validated against upperdir stat(2), with per-key singleflight coalescing.

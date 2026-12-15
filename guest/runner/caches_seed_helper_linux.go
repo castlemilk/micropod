@@ -190,6 +190,7 @@ func seedHelperRun(req seedHelperRequest, res *seedHelperResult, work string) er
 		res.Dropped[why]++
 	}
 	var want []string
+	var listFailed []string
 	switch req.Kind {
 	case "std":
 		mod := "module micropod.seed/std\n"
@@ -235,13 +236,22 @@ func seedHelperRun(req seedHelperRequest, res *seedHelperResult, work string) er
 				buildList[m.Path] = m.Version
 			}
 		}
+		reqSet := make(map[string]bool, len(req.Packages))
+		for _, p := range req.Packages {
+			reqSet[p] = true
+		}
 		for _, p := range pkgs {
-			if p.Error != nil && len(res.Errors) < 8 {
-				e := p.ImportPath + ": " + p.Error.Err
-				if len(e) > 300 {
-					e = e[:300]
+			if p.Error != nil || len(p.DepsErrors) > 0 {
+				if p.Error != nil && len(res.Errors) < 8 {
+					e := p.ImportPath + ": " + p.Error.Err
+					if len(e) > 300 {
+						e = e[:300]
+					}
+					res.Errors = append(res.Errors, e)
 				}
-				res.Errors = append(res.Errors, e)
+				if reqSet[p.ImportPath] && !contains(listFailed, p.ImportPath) && len(listFailed) < 50 {
+					listFailed = append(listFailed, p.ImportPath)
+				}
 			}
 		}
 		want = seedSelect(req, pkgs, buildList, drop)
@@ -256,6 +266,7 @@ func seedHelperRun(req seedHelperRequest, res *seedHelperResult, work string) er
 	}
 	res.Selected = len(want)
 	if len(want) == 0 {
+		res.FailedPackages = listFailed
 		return nil
 	}
 	if err := writeSeedPackage(work, want); err != nil {
@@ -267,28 +278,39 @@ func seedHelperRun(req seedHelperRequest, res *seedHelperResult, work string) er
 	}
 	code, stderr := run(io.Discard, append(test, ".")...)
 	res.TestExit = code
-	res.FailedPackages = failedPackages(stderr)
+	compileFailed := failedPackages(stderr)
 	code, stderr = run(io.Discard, "vet", ".")
 	res.VetExit = code
 	for _, p := range failedPackages(stderr) {
+		if !contains(compileFailed, p) && len(compileFailed) < 50 {
+			compileFailed = append(compileFailed, p)
+		}
+	}
+	res.Compiled = max(0, res.Selected-len(compileFailed))
+	res.FailedPackages = compileFailed
+	for _, p := range listFailed {
 		if !contains(res.FailedPackages, p) && len(res.FailedPackages) < 50 {
 			res.FailedPackages = append(res.FailedPackages, p)
 		}
 	}
-	res.Compiled = max(0, res.Selected-len(res.FailedPackages))
 	return nil
 }
 
 // seedGoModFile is the batch's main module: the reader's go directive and
-// requirements, nothing else (no replace, exclude, toolchain, godebug, tool
-// or comment of the reader's).
+// requirements (preserving // indirect markers so Go 1.17+ lazy module graph
+// pruning does not eagerly fetch uncached transitive .mod files), nothing else
+// (no replace, exclude, toolchain, godebug, tool or comment of the reader's).
 func seedGoModFile(req seedHelperRequest) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "module %s\n\ngo %s\n", seedMainModule, req.GoDirective)
 	if len(req.Requires) > 0 {
 		b.WriteString("\nrequire (\n")
 		for _, r := range req.Requires {
-			fmt.Fprintf(&b, "\t%s %s\n", r.Path, r.Version)
+			if r.Indirect {
+				fmt.Fprintf(&b, "\t%s %s // indirect\n", r.Path, r.Version)
+			} else {
+				fmt.Fprintf(&b, "\t%s %s\n", r.Path, r.Version)
+			}
 		}
 		b.WriteString(")\n")
 	}

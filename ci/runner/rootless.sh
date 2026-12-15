@@ -18,7 +18,7 @@ for data in containerd cni micropod; do
     mount --bind "/work/docker/$data" "/var/lib/$data"
 done
 cp "$tools/10-micropod.conflist" /etc/cni/net.d/
-awk '{print} /^version = 3$/ {print "[plugins.\"io.containerd.cri.v1.runtime\"]\n  restrict_oom_score_adj = true"}' "$tools/containerd.toml" > /run/containerd/private.toml
+awk '{print} /^\[plugins\."io\.containerd\.cri\.v1\.runtime"\]$/ {print "  restrict_oom_score_adj = true"; added=1} END {if (!added) print "\n[plugins.\"io.containerd.cri.v1.runtime\"]\n  restrict_oom_score_adj = true"}' "$tools/containerd.toml" > /run/containerd/private.toml
 iptables -w 5 -t nat -A POSTROUTING -s 10.88.0.0/16 -o "$MICROPOD_ROOTLESS_UPLINK" -j MASQUERADE
 (umask 022; exec containerd --config /run/containerd/private.toml) &
 engine=$!

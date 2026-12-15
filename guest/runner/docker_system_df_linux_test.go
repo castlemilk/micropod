@@ -709,3 +709,28 @@ func TestContainerListSizesSkipsWritableUsageRPCAndCachesUpperdir(t *testing.T) 
 		t.Fatalf("post-invalidation pass unexpected: walks=%d sizeRw=%d (prev %d)", walks.Load(), rows3[0].SizeRw, rows[0].SizeRw)
 	}
 }
+
+func TestImageBlobDigestCacheHitsAndInvalidatesOnDrop(t *testing.T) {
+	f := newDFFixture(t)
+	w1, body1 := f.df(t, "?type=image")
+	if w1.Code != http.StatusOK {
+		t.Fatalf("first image df = %d %s", w1.Code, w1.Body)
+	}
+	dropGen := f.engine.imageLock.dropGeneration()
+	baseTarget := &types.Descriptor{MediaType: f.baseIdx.MediaType, Digest: f.baseIdx.Digest.String(), Size: f.baseIdx.Size}
+	appTarget := &types.Descriptor{MediaType: f.appManifest.MediaType, Digest: f.appManifest.Digest.String(), Size: f.appManifest.Size}
+	for name, target := range map[string]*types.Descriptor{"base": baseTarget, "app": appTarget} {
+		if digs, ok := f.engine.imageBlobDigests.get(dropGen, target); !ok || len(digs) == 0 {
+			t.Fatalf("expected imageBlobDigests to cache %s target %s", name, target.GetDigest())
+		}
+	}
+	// Second call matches exact LayersSize using the cache.
+	w2, body2 := f.df(t, "?type=image")
+	if w2.Code != http.StatusOK || string(body1["LayersSize"]) != string(body2["LayersSize"]) {
+		t.Fatalf("second image df mismatch: %s vs %s", body1["LayersSize"], body2["LayersSize"])
+	}
+	// Advancing drop generation invalidates the table.
+	if _, ok := f.engine.imageBlobDigests.get(dropGen+1, appTarget); ok {
+		t.Fatal("expected imageBlobDigests miss after dropGeneration advance")
+	}
+}

@@ -30,8 +30,9 @@ import (
 const seedGoModLimit = 64 << 10
 
 type modRequire struct {
-	Path    string `json:"path"`
-	Version string `json:"version"`
+	Path     string `json:"path"`
+	Version  string `json:"version"`
+	Indirect bool   `json:"indirect,omitempty"`
 }
 
 // harvestGoMod is a reader's go.mod as a seed uses it.
@@ -88,7 +89,7 @@ func parseHarvestGoMod(b []byte, goVersion string) (harvestGoMod, string) {
 			return out, harvestRefused + "require"
 		}
 		seen[p] = true
-		out.requires = append(out.requires, modRequire{Path: p, Version: v})
+		out.requires = append(out.requires, modRequire{Path: p, Version: v, Indirect: r.Indirect})
 	}
 	sort.Slice(out.requires, func(i, j int) bool { return out.requires[i].Path < out.requires[j].Path })
 	out.goDirective = f.Go.Version

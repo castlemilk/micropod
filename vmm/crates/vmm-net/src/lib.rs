@@ -3401,8 +3401,7 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
 
         // Suppress guest MMIO TX kicks while we actively drain & adaptive-poll this TX ring!
         txq.set_no_notify(&mem, true);
-        let mut last_activity = Instant::now();
-        let adaptive_spin = Duration::from_micros(60);
+        let mut wake_pkts = 0u64;
         let mut used_batch: Vec<(u16, u32)> = Vec::with_capacity(32);
 
         loop {
@@ -3529,6 +3528,7 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
             }
 
             if drained_tx {
+                wake_pkts = wake_pkts.saturating_add(batch_tx_pkts.max(1));
                 // Drain any overflow on our corresponding RX ring before checking IRQ
                 {
                     let mut rx = shared.rx_rings[pair_idx].lock().unwrap();
@@ -3540,27 +3540,49 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                 if !raised && txq.guest_wants_irq_since(&mem, old_tx_used) {
                     irq.raise_used_buffer();
                 }
-                last_activity = Instant::now();
                 continue;
             }
 
-            if shared.shutdown.load(Ordering::Relaxed) {
-                return;
+            // Tight bounded spin checking avail ring directly and amortizing
+            // Instant::now() to once every 32 polls (avoiding per-iteration
+            // clock_gettime/mach_absolute_time overhead on idle TX wakes).
+            let spin_limit = if wake_pkts >= 4 {
+                Duration::from_micros(40)
+            } else {
+                Duration::from_micros(15)
+            };
+            let spin_start = Instant::now();
+            let mut got_work = false;
+            let mut spin_i = 0u32;
+            loop {
+                if txq.has_avail(&mem) {
+                    got_work = true;
+                    break;
+                }
+                if shared.shutdown.load(Ordering::Relaxed) {
+                    return;
+                }
+                if shared.paused.load(Ordering::Acquire) {
+                    break;
+                }
+                spin_i = spin_i.wrapping_add(1);
+                if (spin_i & 31) == 0 && spin_start.elapsed() >= spin_limit {
+                    break;
+                }
+                std::hint::spin_loop();
+            }
+            if got_work {
+                continue;
             }
             if shared.paused.load(Ordering::Acquire) {
                 txq.set_no_notify(&mem, false);
                 break;
-            }
-            if last_activity.elapsed() < adaptive_spin {
-                std::hint::spin_loop();
-                continue;
             }
 
             // Re-enable guest MMIO kicks and double-check avail ring (race-free Virtio 1.2 protocol)
             txq.set_no_notify(&mem, false);
             if txq.has_avail(&mem) {
                 txq.set_no_notify(&mem, true);
-                last_activity = Instant::now();
                 continue;
             }
             break;

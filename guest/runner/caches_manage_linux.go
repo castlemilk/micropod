@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -316,15 +318,20 @@ func isGoShardedCacheKind(kind string) bool {
 	return kind == "gobuild" || kind == "golangcilint"
 }
 
+var (
+	goActionSuffix = []byte("-a")
+	goDataSuffix   = []byte("-d")
+)
+
 // walkDirUsageCold is walkDirUsage that also sums, when cutoff is set, the
 // bytes of the Go build-cache entries (<shard>/<hex>-a|-d) not used since
 // cutoff, as a live trim counts them (liveTrimGoBuild): an entry viewed
 // reports as copied up by a view of the store is not counted, since a live
 // trim leaves it.
 //
-// Uses dirfd-relative openat + unsorted Readdirnames + unix.Fstatat instead of
-// filepath.WalkDir so cache scans avoid O(N log N) directory sorting,
-// filepath.Join/Clean allocations, and full-path kernel dentry walks.
+// Uses dirfd-relative openat + getdents64 + raw newfstatat with pooled buffers
+// so cache scans avoid O(N log N) sorting, []string/DirEntry/FileInfo heap
+// allocations, and full-path kernel dentry walks.
 func walkDirUsageCold(dir string, cutoff time.Time, viewed func(shard, name string) bool) (diskBytes, logicalBytes, files uint64, lastWritten int64, cold uint64) {
 	rootFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -339,48 +346,59 @@ func walkDirUsageCold(dir string, cutoff time.Time, viewed func(shard, name stri
 	beforeCutoff := func(st *unix.Stat_t) bool {
 		return st.Mtim.Sec < cutoffSec || (st.Mtim.Sec == cutoffSec && st.Mtim.Nsec < cutoffNsec)
 	}
+	var depthBufs []*[]byte
+	defer func() {
+		for _, bp := range depthBufs {
+			dirWalkBufPool.Put(bp)
+		}
+	}()
+	bufForDepth := func(depth int) []byte {
+		for len(depthBufs) <= depth {
+			depthBufs = append(depthBufs, dirWalkBufPool.Get().(*[]byte))
+		}
+		return *depthBufs[depth]
+	}
 	var walkRec func(fd int, depth int, shard string, underCold bool)
 	walkRec = func(fd int, depth int, shard string, underCold bool) {
-		f := os.NewFile(uintptr(fd), "")
-		defer f.Close()
-		names, _ := f.Readdirnames(-1)
-		if len(names) == 0 {
-			return
-		}
-		var subDirs []struct {
+		defer unix.Close(fd)
+		type subDir struct {
 			name      string
 			shard     string
 			underCold bool
 		}
-		var st unix.Stat_t
-		for _, name := range names {
-			if unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
-				continue
+		var (
+			subDirs []subDir
+			st      unix.Stat_t
+		)
+		buf := bufForDepth(depth)
+		forEachDirent(fd, buf, func(name, nameNul []byte, dType uint8) {
+			if dType == unix.DT_LNK {
+				return
+			}
+			if fstatatRaw(fd, nameNul, &st, unix.AT_SYMLINK_NOFOLLOW) != 0 {
+				return
 			}
 			typ := st.Mode & unix.S_IFMT
 			if typ == unix.S_IFLNK {
-				continue
+				return
 			}
 			if typ == unix.S_IFDIR {
 				if st.Mtim.Sec > lastWritten {
 					lastWritten = st.Mtim.Sec
 				}
+				nameStr := string(name)
 				childShard := shard
 				if depth == 0 {
-					childShard = name
+					childShard = nameStr
 				}
 				childCold := underCold
 				if hasCutoff && !childCold && depth == 1 && len(shard) == 2 &&
-					(strings.HasSuffix(name, "-a") || strings.HasSuffix(name, "-d")) &&
-					(viewed == nil || !viewed(shard, name)) && beforeCutoff(&st) {
+					(bytes.HasSuffix(name, goActionSuffix) || bytes.HasSuffix(name, goDataSuffix)) &&
+					(viewed == nil || !viewed(shard, nameStr)) && beforeCutoff(&st) {
 					childCold = true
 				}
-				subDirs = append(subDirs, struct {
-					name      string
-					shard     string
-					underCold bool
-				}{name: name, shard: childShard, underCold: childCold})
-				continue
+				subDirs = append(subDirs, subDir{name: nameStr, shard: childShard, underCold: childCold})
+				return
 			}
 			if st.Mtim.Sec > lastWritten {
 				lastWritten = st.Mtim.Sec
@@ -400,12 +418,12 @@ func walkDirUsageCold(dir string, cutoff time.Time, viewed func(shard, name stri
 				if underCold {
 					cold += size
 				} else if depth == 1 && len(shard) == 2 &&
-					(strings.HasSuffix(name, "-a") || strings.HasSuffix(name, "-d")) &&
-					(viewed == nil || !viewed(shard, name)) && beforeCutoff(&st) {
+					(bytes.HasSuffix(name, goActionSuffix) || bytes.HasSuffix(name, goDataSuffix)) &&
+					beforeCutoff(&st) && (viewed == nil || !viewed(shard, string(name))) {
 					cold += size
 				}
 			}
-		}
+		})
 		// Recurse after finishing this dir's entries; subdirs open with O_NOFOLLOW.
 		for _, sub := range subDirs {
 			cfd, cerr := unix.Openat(fd, sub.name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -524,18 +542,127 @@ type cacheInspectCall struct {
 	snap cacheInspection
 }
 
-const cacheInspectStatsTTL = 3 * time.Second
+const (
+	cacheInspectStatsTTL    = 5 * time.Second
+	cacheIdleUnitStatTTL    = 5 * time.Minute
+	cacheUnitStatMaxEntries = 1024
+	cacheInspectHTTPWorkers = 4
+)
+
+type cacheUnitStatEntry struct {
+	gen          uint64
+	dirDev       uint64
+	dirIno       uint64
+	dirMtimSec   int64
+	dirMtimNsec  int64
+	usedExists   bool
+	usedMtimSec  int64
+	usedMtimNsec int64
+	bytes        uint64
+	logicalBytes uint64
+	files        uint64
+	lastWritten  int64
+	measuredAt   time.Time
+}
+
+// idleCacheUnitStats memoizes usage walks of clean, idle, non-live-trim cache
+// units for periodic HTTP GET /micropod/caches?stats=1 polling. Entries are
+// validated against both the unit root directory stat and its .used stamp
+// mtime, deleted on touchUsed(scope, unit), and globally invalidated by
+// invalidateCacheInspect() (prune/trim/dedupe). Direct inspectCaches(true)
+// callers (janitor, prune, tests) always walk freshly and refresh the cache.
+var (
+	idleCacheUnitGen   atomic.Uint64
+	idleCacheUnitCount atomic.Int32
+	idleCacheUnitStats sync.Map // filepath.Join(cacheRoot, u.Path) -> *cacheUnitStatEntry
+)
+
+func invalidateCacheUnitStat(scope, unit string) {
+	kind, uid, ok := parseCacheUnit(unit)
+	if !ok {
+		return
+	}
+	key := filepath.Join(cacheRoot, "scopes", scope, cacheStoreSub(kind, uid))
+	if _, loaded := idleCacheUnitStats.LoadAndDelete(key); loaded {
+		idleCacheUnitCount.Add(-1)
+	}
+}
+
+func statCacheUnitValidators(unitPath, usedPath string) (dirSt unix.Stat_t, usedSt unix.Stat_t, usedOK, dirOK bool) {
+	if unix.Lstat(unitPath, &dirSt) != nil || (dirSt.Mode&unix.S_IFMT) != unix.S_IFDIR {
+		return dirSt, usedSt, false, false
+	}
+	if unix.Lstat(usedPath, &usedSt) == nil {
+		usedOK = true
+	}
+	return dirSt, usedSt, usedOK, true
+}
+
+func lookupIdleCacheUnitStat(unitPath, usedPath string, now time.Time) (bytes, logical, files uint64, lastWritten int64, ok bool) {
+	v, loaded := idleCacheUnitStats.Load(unitPath)
+	if !loaded {
+		return 0, 0, 0, 0, false
+	}
+	e := v.(*cacheUnitStatEntry)
+	if e.gen != idleCacheUnitGen.Load() || now.Sub(e.measuredAt) >= cacheIdleUnitStatTTL {
+		return 0, 0, 0, 0, false
+	}
+	dirSt, usedSt, usedOK, dirOK := statCacheUnitValidators(unitPath, usedPath)
+	if !dirOK || uint64(dirSt.Dev) != e.dirDev || dirSt.Ino != e.dirIno ||
+		dirSt.Mtim.Sec != e.dirMtimSec || dirSt.Mtim.Nsec != e.dirMtimNsec {
+		return 0, 0, 0, 0, false
+	}
+	if usedOK != e.usedExists || (usedOK && (usedSt.Mtim.Sec != e.usedMtimSec || usedSt.Mtim.Nsec != e.usedMtimNsec)) {
+		return 0, 0, 0, 0, false
+	}
+	return e.bytes, e.logicalBytes, e.files, e.lastWritten, true
+}
+
+func storeIdleCacheUnitStat(unitPath, usedPath string, gen uint64, bytes, logical, files uint64, lastWritten int64, now time.Time) {
+	dirSt, usedSt, usedOK, dirOK := statCacheUnitValidators(unitPath, usedPath)
+	if !dirOK {
+		return
+	}
+	if idleCacheUnitCount.Load() >= cacheUnitStatMaxEntries {
+		idleCacheUnitStats.Range(func(k, _ any) bool {
+			if _, loaded := idleCacheUnitStats.LoadAndDelete(k); loaded {
+				idleCacheUnitCount.Add(-1)
+			}
+			return true
+		})
+	}
+	entry := &cacheUnitStatEntry{
+		gen:          gen,
+		dirDev:       uint64(dirSt.Dev),
+		dirIno:       dirSt.Ino,
+		dirMtimSec:   dirSt.Mtim.Sec,
+		dirMtimNsec:  dirSt.Mtim.Nsec,
+		usedExists:   usedOK,
+		usedMtimSec:  usedSt.Mtim.Sec,
+		usedMtimNsec: usedSt.Mtim.Nsec,
+		bytes:        bytes,
+		logicalBytes: logical,
+		files:        files,
+		lastWritten:  lastWritten,
+		measuredAt:   now,
+	}
+	if _, existed := idleCacheUnitStats.Swap(unitPath, entry); !existed {
+		idleCacheUnitCount.Add(1)
+	}
+}
 
 func (s *dockerEngine) invalidateCacheInspect() {
+	idleCacheUnitGen.Add(1)
 	s.cacheInspectFlight.mu.Lock()
 	s.cacheInspectFlight.cachedAt = time.Time{}
 	s.cacheInspectFlight.mu.Unlock()
 }
 
 // inspectCachesShared coalesces concurrent HTTP GET /micropod/caches?stats=1
-// walks into a single traversal and serves a short 3s memoized snapshot (unless
+// walks into a single traversal and serves a short memoized snapshot (unless
 // fresh is true) so periodic UI/Prometheus scrapers do not re-walk hundreds of
-// thousands of cache files every scrape. Sequential callers and janitor passes
+// thousands of cache files every scrape. Clean idle units also reuse validated
+// per-unit measurements across polls. Sequential callers and janitor passes
 // call inspectCaches directly for fresh post-eviction measurements.
 func (s *dockerEngine) inspectCachesShared(includeStats, fresh bool) cacheInspection {
 	if !includeStats {
@@ -559,7 +686,7 @@ func (s *dockerEngine) inspectCachesShared(includeStats, fresh bool) cacheInspec
 	s.cacheInspectFlight.call = c
 	s.cacheInspectFlight.mu.Unlock()
 
-	snap := s.inspectCaches(true)
+	snap := s.inspectCachesWithOptions(true, !fresh, cacheInspectHTTPWorkers)
 	c.snap = snap
 	s.cacheInspectFlight.mu.Lock()
 	s.cacheInspectFlight.call = nil
@@ -572,6 +699,12 @@ func (s *dockerEngine) inspectCachesShared(includeStats, fresh bool) cacheInspec
 }
 
 func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
+	// Keep direct inspectCaches single-goroutine so janitor withIdleIO() keeps
+	// every directory walk on its IOPRIO_CLASS_IDLE-locked OS thread.
+	return s.inspectCachesWithOptions(includeStats, false, 1)
+}
+
+func (s *dockerEngine) inspectCachesWithOptions(includeStats, useIdleUnitCache bool, workers int) cacheInspection {
 	pol := s.cachePolicy.get()
 	why := cacheDiskUnavailable()
 	scopes, units := map[string][]string{}, []cacheUnitUsage(nil)
@@ -587,16 +720,63 @@ func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
 	if includeStats {
 		cacheWalks.Add(1)
 	}
+	now := time.Now()
+	gen := idleCacheUnitGen.Load()
+	var toWalk []int
 	for i := range units {
 		u := &units[i]
 		u.LiveTrim, _ = evp.liveTrimFor(u.Kind)
 		u.Protected, _ = evp.protected(u.Scope)
-		if includeStats {
-			var cutoff time.Time
-			if u.LiveTrim {
-				cutoff = coldCutoff
+		if !includeStats {
+			continue
+		}
+		if useIdleUnitCache && !u.InUse && !u.Dirty && !u.LiveTrim {
+			unitPath := filepath.Join(cacheRoot, u.Path)
+			usedPath := filepath.Join(cacheRoot, ".meta", u.Scope, u.Unit+".used")
+			if b, logB, f, lw, ok := lookupIdleCacheUnitStat(unitPath, usedPath, now); ok {
+				u.Bytes, u.LogicalBytes, u.Files, u.LastWrittenUnix = b, logB, f, lw
+				continue
 			}
-			measureUnit(u, cutoff)
+		}
+		toWalk = append(toWalk, i)
+	}
+	measureAt := func(i int) {
+		u := &units[i]
+		var cutoff time.Time
+		if u.LiveTrim {
+			cutoff = coldCutoff
+		}
+		measureUnit(u, cutoff)
+		if !u.InUse && !u.Dirty && !u.LiveTrim {
+			unitPath := filepath.Join(cacheRoot, u.Path)
+			usedPath := filepath.Join(cacheRoot, ".meta", u.Scope, u.Unit+".used")
+			storeIdleCacheUnitStat(unitPath, usedPath, gen, u.Bytes, u.LogicalBytes, u.Files, u.LastWrittenUnix, time.Now())
+		}
+	}
+	if workers <= 1 || len(toWalk) <= 1 {
+		for _, i := range toWalk {
+			measureAt(i)
+		}
+	} else {
+		nWorkers := min(workers, len(toWalk))
+		jobs := make(chan int, len(toWalk))
+		for _, i := range toWalk {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for range nWorkers {
+			wg.Go(func() {
+				for i := range jobs {
+					measureAt(i)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	for i := range units {
+		u := &units[i]
+		if includeStats {
 			totals.ViewUpperBytes += u.ViewUpperBytes
 		}
 		if c, _ := cacheUnitCap(pol, diskTotal, u.Kind); c > 0 {

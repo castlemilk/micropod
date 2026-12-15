@@ -796,6 +796,11 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 	}
 	md, _ := metadata.FromIncomingContext(ctx)
 	var header, trailer metadata.MD
+	activeBuildClients.Add(1)
+	defer func() {
+		activeBuildClients.Add(-1)
+		noteBuildCacheChanged()
+	}()
 	result, err := s.backend.Solve(metadata.NewOutgoingContext(ctx, buildkitMetadata(md)), req,
 		grpc.Header(&header), grpc.Trailer(&trailer))
 	_ = grpc.SetHeader(ctx, buildkitMetadata(header))
