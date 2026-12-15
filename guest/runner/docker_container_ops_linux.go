@@ -196,6 +196,11 @@ func (s *dockerEngine) topContainer(w http.ResponseWriter, r *http.Request, c *d
 		writeJSON(w, http.StatusOK, map[string]any{"Titles": []string{"UID", "PID", "PPID", "C", "STIME", "TTY", "TIME", "CMD"}, "Processes": topRows(pids)})
 		return nil
 	}
+	if cols, ok := parseTopFormatArgs(args); ok {
+		titles, rows := topFormatRows(pids, cols)
+		writeJSON(w, http.StatusOK, map[string]any{"Titles": titles, "Processes": rows})
+		return nil
+	}
 	ps, err := exec.LookPath("ps")
 	if err != nil {
 		return fail(http.StatusNotImplemented, "docker top with ps arguments other than -ef needs ps on the machine, which it lacks; use docker top without arguments")
@@ -245,6 +250,285 @@ func cgroupPIDs(cgroup string) ([]int, error) {
 	})
 	slices.Sort(pids)
 	return pids, err
+}
+
+// topFormatCol is one requested ps -o column and its header title.
+type topFormatCol struct {
+	key   string
+	title string
+}
+
+var topFormatDefaultTitles = map[string]string{
+	"pid":     "PID",
+	"ppid":    "PPID",
+	"uid":     "UID",
+	"euid":    "EUID",
+	"ruid":    "RUID",
+	"user":    "USER",
+	"euser":   "EUSER",
+	"ruser":   "RUSER",
+	"pcpu":    "%CPU",
+	"%cpu":    "%CPU",
+	"c":       "C",
+	"pmem":    "%MEM",
+	"%mem":    "%MEM",
+	"rss":     "RSS",
+	"rsz":     "RSZ",
+	"vsz":     "VSZ",
+	"vsize":   "VSZ",
+	"etime":   "ELAPSED",
+	"etimes":  "ELAPSED",
+	"time":    "TIME",
+	"cputime": "TIME",
+	"stime":   "STIME",
+	"start":   "STARTED",
+	"stat":    "STAT",
+	"state":   "S",
+	"s":       "S",
+	"tty":     "TT",
+	"tt":      "TT",
+	"tname":   "TTY",
+	"comm":    "COMMAND",
+	"ucmd":    "CMD",
+	"ucomm":   "COMMAND",
+	"args":    "COMMAND",
+	"cmd":     "CMD",
+	"command": "COMMAND",
+}
+
+// parseTopFormatArgs recognizes ps format queries (e.g. `-o pcpu,rss,etime,comm`,
+// `-eo pid,rss,args`) whose columns can all be served directly from /proc
+// without forking BusyBox ps (which rejects procps columns such as pcpu).
+func parseTopFormatArgs(args []string) ([]topFormatCol, bool) {
+	var cols []topFormatCol
+	addSpec := func(spec string) bool {
+		if spec == "" {
+			return false
+		}
+		for _, part := range strings.Split(spec, ",") {
+			if part == "" {
+				return false
+			}
+			key, custom, hasCustom := strings.Cut(part, "=")
+			key = strings.ToLower(strings.TrimSpace(key))
+			defTitle, known := topFormatDefaultTitles[key]
+			if !known {
+				return false
+			}
+			title := defTitle
+			if hasCustom {
+				title = custom
+			}
+			cols = append(cols, topFormatCol{key: key, title: title})
+		}
+		return true
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch a {
+		case "-o", "o", "--format":
+			if i+1 >= len(args) {
+				return nil, false
+			}
+			i++
+			if !addSpec(args[i]) {
+				return nil, false
+			}
+		case "-e", "-A", "-a", "-x", "-f", "-w", "-ww", "a", "x", "ax", "aux", "w", "ww", "-ef", "-ax":
+			// Selection/width flags: we already filter strictly to the container's cgroup PIDs.
+		default:
+			if rest, ok := strings.CutPrefix(a, "-o"); ok && rest != "" {
+				if !addSpec(rest) {
+					return nil, false
+				}
+			} else if rest, ok := strings.CutPrefix(a, "-eo"); ok && rest != "" {
+				if !addSpec(rest) {
+					return nil, false
+				}
+			} else if rest, ok := strings.CutPrefix(a, "--format="); ok && rest != "" {
+				if !addSpec(rest) {
+					return nil, false
+				}
+			} else {
+				return nil, false
+			}
+		}
+	}
+	return cols, len(cols) > 0
+}
+
+func formatElapsedPS(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	total := int64(d / time.Second)
+	days := total / 86400
+	rem := total % 86400
+	hours := rem / 3600
+	mins := (rem % 3600) / 60
+	secs := rem % 60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%d-%02d:%02d:%02d", days, hours, mins, secs)
+	case hours > 0:
+		return fmt.Sprintf("%02d:%02d:%02d", hours, mins, secs)
+	default:
+		return fmt.Sprintf("%02d:%02d", mins, secs)
+	}
+}
+
+func totalMemKiB() int64 {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if rest, ok := strings.CutPrefix(line, "MemTotal:"); ok {
+			if f := strings.Fields(rest); len(f) > 0 {
+				if kb, err := strconv.ParseInt(f[0], 10, 64); err == nil {
+					return kb
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func topFormatRows(pids []int, cols []topFormatCol) ([]string, [][]string) {
+	titles := make([]string, len(cols))
+	needMem := false
+	needUID := false
+	needCmdline := false
+	for i, col := range cols {
+		titles[i] = col.title
+		switch col.key {
+		case "pmem", "%mem":
+			needMem = true
+		case "uid", "euid", "ruid", "user", "euser", "ruser":
+			needUID = true
+		case "args", "cmd", "command":
+			needCmdline = true
+		}
+	}
+	ticks := int64(100) // USER_HZ
+	pageKiB := int64(os.Getpagesize() / 1024)
+	if pageKiB <= 0 {
+		pageKiB = 4
+	}
+	boot := bootTime()
+	now := time.Now()
+	var memTotalKiB int64
+	if needMem {
+		memTotalKiB = totalMemKiB()
+	}
+	rows := make([][]string, 0, len(pids))
+	for _, pid := range pids {
+		pidStr := strconv.Itoa(pid)
+		stat, err := os.ReadFile(filepath.Join("/proc", pidStr, "stat"))
+		if err != nil {
+			continue
+		}
+		openParen := bytes.IndexByte(stat, '(')
+		endParen := bytes.LastIndexByte(stat, ')')
+		if openParen < 0 || endParen <= openParen {
+			continue
+		}
+		comm := string(stat[openParen+1 : endParen])
+		fields := strings.Fields(string(stat[endParen+1:]))
+		if len(fields) < 22 {
+			continue
+		}
+		state := fields[0]
+		ppid := fields[1]
+		utime, _ := strconv.ParseInt(fields[11], 10, 64)
+		stime, _ := strconv.ParseInt(fields[12], 10, 64)
+		startTicks, _ := strconv.ParseInt(fields[19], 10, 64)
+		vsizeBytes, _ := strconv.ParseInt(fields[20], 10, 64)
+		rssPages, _ := strconv.ParseInt(fields[21], 10, 64)
+		cpu := time.Duration((utime+stime)*int64(time.Second)) / time.Duration(ticks)
+		started := boot.Add(time.Duration(startTicks * int64(time.Second) / ticks))
+		age := now.Sub(started)
+		if age < 0 {
+			age = 0
+		}
+		var cpuPct float64
+		if age > 0 {
+			cpuPct = 100.0 * float64(cpu) / float64(age)
+		}
+		rssKiB := max(rssPages*pageKiB, 0)
+		vszKiB := max(vsizeBytes/1024, 0)
+		uid := "?"
+		if needUID {
+			if status, err := os.ReadFile(filepath.Join("/proc", pidStr, "status")); err == nil {
+				for line := range strings.SplitSeq(string(status), "\n") {
+					if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
+						if f := strings.Fields(rest); len(f) > 0 {
+							uid = f[0]
+						}
+						break
+					}
+				}
+			}
+		}
+		cmdline := ""
+		if needCmdline {
+			if b, err := os.ReadFile(filepath.Join("/proc", pidStr, "cmdline")); err == nil {
+				cmdline = strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
+			}
+			if cmdline == "" {
+				cmdline = "[" + comm + "]"
+			}
+		}
+		row := make([]string, len(cols))
+		for i, col := range cols {
+			switch col.key {
+			case "pid":
+				row[i] = pidStr
+			case "ppid":
+				row[i] = ppid
+			case "uid", "euid", "ruid":
+				row[i] = uid
+			case "user", "euser", "ruser":
+				if uid == "0" {
+					row[i] = "root"
+				} else {
+					row[i] = uid
+				}
+			case "pcpu", "%cpu":
+				row[i] = fmt.Sprintf("%.1f", cpuPct)
+			case "c":
+				row[i] = strconv.FormatInt(int64(cpuPct), 10)
+			case "pmem", "%mem":
+				if memTotalKiB > 0 {
+					row[i] = fmt.Sprintf("%.1f", 100.0*float64(rssKiB)/float64(memTotalKiB))
+				} else {
+					row[i] = "0.0"
+				}
+			case "rss", "rsz":
+				row[i] = strconv.FormatInt(rssKiB, 10)
+			case "vsz", "vsize":
+				row[i] = strconv.FormatInt(vszKiB, 10)
+			case "etime":
+				row[i] = formatElapsedPS(age)
+			case "etimes":
+				row[i] = strconv.FormatInt(int64(age/time.Second), 10)
+			case "time", "cputime":
+				row[i] = fmt.Sprintf("%02d:%02d:%02d", int(cpu.Hours()), int(cpu.Minutes())%60, int(cpu.Seconds())%60)
+			case "stime", "start":
+				row[i] = started.Format("15:04")
+			case "stat", "state", "s":
+				row[i] = state
+			case "tty", "tt", "tname":
+				row[i] = "?"
+			case "comm", "ucmd", "ucomm":
+				row[i] = comm
+			case "args", "cmd", "command":
+				row[i] = cmdline
+			}
+		}
+		rows = append(rows, row)
+	}
+	return titles, rows
 }
 
 // topRows is pids as ps -ef prints them.

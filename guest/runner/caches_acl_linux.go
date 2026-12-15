@@ -691,5 +691,7 @@ func touchUsed(scope, unit string) error {
 	}
 	f.Close()
 	now := time.Now()
-	return os.Chtimes(path, now, now)
+	err = os.Chtimes(path, now, now)
+	invalidateCacheUnitStat(scope, unit)
+	return err
 }

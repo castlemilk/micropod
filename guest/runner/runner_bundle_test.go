@@ -59,6 +59,66 @@ func TestContainerdLogsOnlyWarningsAndErrors(t *testing.T) {
 	}
 }
 
+func TestContainerdConfigStatsPeriodsAndRootlessTransform(t *testing.T) {
+	b, err := os.ReadFile("../../ci/runner/containerd.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTables := func(name, content string) map[string]map[string]string {
+		t.Helper()
+		tables := map[string]map[string]string{}
+		cur := ""
+		for _, raw := range strings.Split(content, "\n") {
+			line := strings.TrimSpace(raw)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+				if _, dup := tables[line]; dup {
+					t.Fatalf("%s has duplicate TOML table header %s", name, line)
+				}
+				cur = line
+				tables[cur] = map[string]string{}
+				continue
+			}
+			if k, v, ok := strings.Cut(line, "="); ok && cur != "" {
+				tables[cur][strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		return tables
+	}
+	tables := checkTables("containerd.toml", string(b))
+	if got := tables[`[plugins."io.containerd.cri.v1.images"]`]["stats_collect_period"]; got != "3600" {
+		t.Fatalf("cri.v1.images stats_collect_period = %q, want 3600", got)
+	}
+	if got := tables[`[plugins."io.containerd.cri.v1.runtime"]`]["stats_collect_period"]; got != `"60s"` {
+		t.Fatalf("cri.v1.runtime stats_collect_period = %q, want \"60s\"", got)
+	}
+	if got := tables[`[plugins."io.containerd.transfer.v1.local"]`]["max_concurrent_downloads"]; got != "6" {
+		t.Fatalf("transfer.v1.local max_concurrent_downloads = %q, want 6", got)
+	}
+	// Verify rootless.sh transforms containerd.toml without duplicate table headers.
+	rootless, err := os.ReadFile("../../ci/runner/rootless.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^awk '([^']+)' "\$tools/containerd\.toml"`).FindStringSubmatch(string(rootless))
+	if m == nil {
+		t.Fatal("rootless.sh no longer transforms containerd.toml via awk")
+	}
+	out, err := exec.Command("awk", m[1], "../../ci/runner/containerd.toml").CombinedOutput()
+	if err != nil {
+		t.Fatalf("rootless.sh awk failed: %v: %s", err, out)
+	}
+	rt := checkTables("rootless private.toml", string(out))
+	if got := rt[`[plugins."io.containerd.cri.v1.runtime"]`]["restrict_oom_score_adj"]; got != "true" {
+		t.Fatalf("rootless cri.v1.runtime restrict_oom_score_adj = %q, want true", got)
+	}
+	if got := rt[`[plugins."io.containerd.cri.v1.runtime"]`]["stats_collect_period"]; got != `"60s"` {
+		t.Fatalf("rootless cri.v1.runtime stats_collect_period = %q, want \"60s\"", got)
+	}
+}
+
 // The OCI service runs a scheduler job the moment the host asks, and the
 // engine's recovery (node.recover) removes every job directory and ready pod
 // it finds. start.sh used to run `job recover` before it started either;

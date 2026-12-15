@@ -241,6 +241,20 @@ func TestTopHelpers(t *testing.T) {
 	if len(rows2) != 1 || rows2[0][1] != fmt.Sprint(os.Getpid()) || rows2[0][7] == "" {
 		t.Errorf("our own process as ps -ef prints it: %q", rows2)
 	}
+	cols, ok := parseTopFormatArgs([]string{"-o", "pcpu,rss,etime,comm"})
+	if !ok || len(cols) != 4 {
+		t.Fatalf("parseTopFormatArgs(-o pcpu,rss,etime,comm) = %v, %v", cols, ok)
+	}
+	fmtTitles, fmtRows := topFormatRows([]int{os.Getpid()}, cols)
+	if !slices.Equal(fmtTitles, []string{"%CPU", "RSS", "ELAPSED", "COMMAND"}) {
+		t.Fatalf("titles = %q, want [%%CPU RSS ELAPSED COMMAND]", fmtTitles)
+	}
+	if len(fmtRows) != 1 || len(fmtRows[0]) != 4 || fmtRows[0][3] == "" {
+		t.Fatalf("rows = %q, want 1 row of 4 populated columns", fmtRows)
+	}
+	if _, ok := parseTopFormatArgs([]string{"-o", "unknown_col"}); ok {
+		t.Fatal("unknown column should fall back to ps")
+	}
 }
 
 // docker update keeps the new limits and restart policy in the record; a

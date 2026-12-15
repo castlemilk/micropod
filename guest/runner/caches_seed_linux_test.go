@@ -425,7 +425,7 @@ func TestSealedSeedPublishesABatch(t *testing.T) {
 func TestSealedFirstLookAtAReadersUpper(t *testing.T) {
 	needRoot(t)
 	upper := t.TempDir()
-	requires := []modRequire{{"github.com/google/uuid", "v1.6.0"}}
+	requires := []modRequire{{Path: "github.com/google/uuid", Version: "v1.6.0"}}
 	own := "!<arch>\nexample.com/phasea/main.go"
 	writeEntries(t, upper, goEntry{action: hexOf("main"), output: hexOf(own), body: []byte(own)})
 	if pkgs, complete := seedPackagesFirstLook(upper, requires); !complete || len(pkgs) != 0 {
@@ -1063,7 +1063,7 @@ func TestSealedReaderGoModIsReadBeneathItsMountOnly(t *testing.T) {
 func TestSealedPackagesFromAReadersUpper(t *testing.T) {
 	needRoot(t)
 	upper := t.TempDir()
-	requires := []modRequire{{"github.com/google/uuid", "v1.6.0"}, {"github.com/BurntSushi/toml", "v1.4.0"}, {"golang.org/x/sync", "v0.25.0"}}
+	requires := []modRequire{{Path: "github.com/google/uuid", Version: "v1.6.0"}, {Path: "github.com/BurntSushi/toml", Version: "v1.4.0"}, {Path: "golang.org/x/sync", Version: "v0.25.0"}}
 	archive := func(name string, parts ...string) {
 		body := "!<arch>\n__.PKGDEF\x00" + strings.Join(parts, "")
 		e := goEntry{action: hexOf(name), output: hexOf(body), body: []byte(body)}
@@ -1223,7 +1223,7 @@ func TestSealedRelayForwardsOnlyCachedPublicModules(t *testing.T) {
 	if !r.over.Load() {
 		t.Fatal("download limit not reached")
 	}
-	kept, err := precheckRequires(context.Background(), base, []modRequire{{"github.com/google/uuid", "v1.6.0"}, {"corp.example/secret", "v1.0.0"}})
+	kept, err := precheckRequires(context.Background(), base, []modRequire{{Path: "github.com/google/uuid", Version: "v1.6.0"}, {Path: "corp.example/secret", Version: "v1.0.0"}})
 	if err != nil || len(kept) != 1 || kept[0].Path != "github.com/google/uuid" {
 		t.Fatalf("precheck kept %v %v", kept, err)
 	}
@@ -1391,7 +1391,7 @@ func TestSealedSelectDropsWhatCouldRunOrMisname(t *testing.T) {
 	}
 	req := seedHelperRequest{Packages: []string{"example.com/good", "example.com/good/internal/x", "fmt", "example.com/cgo", "example.com/usescgo", "example.com/swig",
 		"example.com/asm", "example.com/asm2", "example.com/asmok", "example.com/cmd", "example.com/old", "example.com/broken", seedMainModule + "/x", "example.com/absent"},
-		Requires: []modRequire{{"example.com/old", "v1.0.0"}}}
+		Requires: []modRequire{{Path: "example.com/old", Version: "v1.0.0"}}}
 	build := map[string]string{"example.com/good": "v1.0.0", "example.com/cgo": "v1.0.0", "example.com/usescgo": "v1.0.0", "example.com/swig": "v1.0.0",
 		"example.com/asm": "v1.0.0", "example.com/cmd": "v1.0.0", "example.com/old": "v0.9.0", "example.com/broken": "v1.0.0"}
 	dropped := map[string]int{}
@@ -1430,7 +1430,7 @@ exit 0
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	work := t.TempDir()
 	var res seedHelperResult
-	req := seedHelperRequest{Kind: "modules", Config: sealedConfigCgo1, GoDirective: "1.22", Packages: []string{"example.com/good", "-toolexec=/tmp/x"}, Requires: []modRequire{{"example.com/good", "v1.0.0"}}, CPUs: 2}
+	req := seedHelperRequest{Kind: "modules", Config: sealedConfigCgo1, GoDirective: "1.22", Packages: []string{"example.com/good", "-toolexec=/tmp/x"}, Requires: []modRequire{{Path: "example.com/good", Version: "v1.0.0"}}, CPUs: 2}
 	if err := seedHelperRun(req, &res, work); err != nil {
 		t.Fatal(err)
 	}
@@ -1746,7 +1746,7 @@ func TestSealedUseFollowsModuleVersionsAndEvictionTakesWhatReliedOnIt(t *testing
 	sealedStateMu.Unlock()
 	// The project's reader after the bump (digest d2): uuid as before, sync
 	// bumped.
-	q.stampUse(testKey, []modRequire{{"github.com/google/uuid", "v1.6.0"}, {"golang.org/x/sync", "v0.26.0"}})
+	q.stampUse(testKey, []modRequire{{Path: "github.com/google/uuid", Version: "v1.6.0"}, {Path: "golang.org/x/sync", Version: "v0.26.0"}})
 	if q.lastUse[testKey]["first"] == 0 || q.lastUse[testKey]["bump"] == 0 || q.lastUse[testKey]["other"] != 0 {
 		t.Fatalf("stamped %v; want first and bump", q.lastUse[testKey])
 	}
@@ -1779,7 +1779,7 @@ func TestSealedUseFollowsModuleVersionsAndEvictionTakesWhatReliedOnIt(t *testing
 		t.Fatalf("evicted %v; want the later of two used as recently", got)
 	}
 	if mods := modulesOf([]string{"github.com/google/uuid", "golang.org/x/sync/errgroup", "example.com/none"},
-		[]modRequire{{"github.com/google/uuid", "v1.6.0"}, {"golang.org/x/sync", "v0.26.0"}, {"golang.org/x", "v1.0.0"}}); strings.Join(mods, ",") != "github.com/google/uuid@v1.6.0,golang.org/x/sync@v0.26.0" {
+		[]modRequire{{Path: "github.com/google/uuid", Version: "v1.6.0"}, {Path: "golang.org/x/sync", Version: "v0.26.0"}, {Path: "golang.org/x", Version: "v1.0.0"}}); strings.Join(mods, ",") != "github.com/google/uuid@v1.6.0,golang.org/x/sync@v0.26.0" {
 		t.Fatalf("modules %v", mods)
 	}
 }
@@ -1817,7 +1817,7 @@ func TestSealedStateIsReadOnceAndPruned(t *testing.T) {
 	if err := os.WriteFile(sealedMetaDir(testKey, "state.json"), []byte("not json"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	q.stampUse(testKey, []modRequire{{"github.com/google/uuid", "v1.6.0"}})
+	q.stampUse(testKey, []modRequire{{Path: "github.com/google/uuid", Version: "v1.6.0"}})
 	if q.lastUse[testKey]["live"] == 0 {
 		t.Fatal("a reader's exit did not find the batch it used")
 	}
@@ -1968,5 +1968,72 @@ func TestSealedUnknownPackagesFiltersPublishedAndFailed(t *testing.T) {
 	})
 	if len(got) != 1 || got[0] != "example.com/newpkg" {
 		t.Fatalf("unknownPackages = %v, want [example.com/newpkg]", got)
+	}
+}
+
+func TestSealedHelperPreservesIndirectAndRecordsListErrors(t *testing.T) {
+	modSrc := `module example.com/app
+
+go 1.25.0
+
+require (
+	example.com/direct v1.2.3
+	example.com/indirect v0.4.5 // indirect
+)
+`
+	gm, why := parseHarvestGoMod([]byte(modSrc), "go1.27.4")
+	if why != "" {
+		t.Fatalf("parseHarvestGoMod refused valid go.mod: %s", why)
+	}
+	if len(gm.requires) != 2 || gm.requires[0].Indirect || !gm.requires[1].Indirect {
+		t.Fatalf("indirect flags not preserved: %+v", gm.requires)
+	}
+	gotMod := string(seedGoModFile(seedHelperRequest{GoDirective: gm.goDirective, Requires: gm.requires}))
+	if !strings.Contains(gotMod, "\texample.com/direct v1.2.3\n") {
+		t.Fatalf("direct require missing in seed go.mod:\n%s", gotMod)
+	}
+	if !strings.Contains(gotMod, "\texample.com/indirect v0.4.5 // indirect\n") {
+		t.Fatalf("indirect marker dropped from seed go.mod:\n%s", gotMod)
+	}
+
+	// Packages that fail during `go list` (e.g. missing transitive .mod 404)
+	// must be recorded in FailedPackages so unknownPackages negatively caches them.
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$1" in
+env) echo go1.27.4 ;;
+list)
+  case "$*" in
+  *" -m "*) echo '{"Path":"example.com/direct","Version":"v1.2.3"}' ;;
+  *)
+    echo '{"ImportPath":"example.com/direct/ok","Name":"ok","GoFiles":["a.go"],"Module":{"Path":"example.com/direct","Version":"v1.2.3"}}'
+    echo '{"ImportPath":"example.com/direct/broken","Error":{"Err":"reading http://127.0.0.1:7677/go/x: 404 Not Found"}}'
+    ;;
+  esac ;;
+test|vet) exit 0 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	var res seedHelperResult
+	req := seedHelperRequest{
+		Kind:        "modules",
+		Config:      sealedConfigCgo1,
+		GoDirective: "1.25.0",
+		Requires:    gm.requires,
+		Packages:    []string{"example.com/direct/ok", "example.com/direct/broken"},
+		CPUs:        1,
+	}
+	if err := seedHelperRun(req, &res, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if res.Selected != 1 || res.Compiled != 1 {
+		t.Fatalf("expected Selected=1 Compiled=1, got %+v", res)
+	}
+	if !contains(res.FailedPackages, "example.com/direct/broken") {
+		t.Fatalf("list-errored package missing from FailedPackages: %+v", res)
 	}
 }

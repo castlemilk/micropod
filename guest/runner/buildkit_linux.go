@@ -67,7 +67,12 @@ type buildkitService struct {
 // buildCacheUsageGen advances whenever BuildKit cache state may have changed
 // (build completion, build-cache prune, or buildkitd restart) so cached
 // /system/df?type=build-cache responses invalidate immediately.
-var buildCacheUsageGen atomic.Uint64
+// activeBuildClients tracks live BuildKit Solve or raw buildkit.sock sessions
+// so /system/df uses a longer idle TTL when no build is running.
+var (
+	buildCacheUsageGen atomic.Uint64
+	activeBuildClients atomic.Int32
+)
 
 func noteBuildCacheChanged() {
 	buildCacheUsageGen.Add(1)
@@ -322,6 +327,11 @@ func serveBuildKit(ctx context.Context) (string, error) {
 					return
 				}
 				defer dst.Close()
+				activeBuildClients.Add(1)
+				defer func() {
+					activeBuildClients.Add(-1)
+					noteBuildCacheChanged()
+				}()
 				stop := context.AfterFunc(ctx, func() { client.Close(); dst.Close() })
 				defer stop()
 				upstream := make(chan struct{})

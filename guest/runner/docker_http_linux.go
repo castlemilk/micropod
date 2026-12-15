@@ -23,6 +23,8 @@ import (
 
 	"github.com/distribution/reference"
 	"golang.org/x/sys/unix"
+	grpccodes "google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -58,6 +60,10 @@ func (s *dockerEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var problem apiError
 		if errors.As(err, &problem) {
 			code = problem.code
+		} else if isClientCanceled(r.Context(), err) {
+			// The HTTP client closed or canceled its own request context; record
+			// as 499 (Client Closed Request) rather than a 5xx server failure.
+			code = 499
 		}
 		errMsg = err.Error()
 		writeJSON(rec, code, map[string]string{"message": errMsg})
@@ -75,6 +81,16 @@ func (s *dockerEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.metrics.api.recordHTTP("docker_api", r.Method, r.URL.Path, rec.status, start, time.Since(start), errMsg)
 }
+func isClientCanceled(ctx context.Context, err error) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	return errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		status.Code(err) == grpccodes.Canceled ||
+		status.Code(err) == grpccodes.DeadlineExceeded
+}
+
 func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 	path := strings.TrimPrefix(r.URL.Path, "/")
 	if strings.HasPrefix(path, "v1.") {

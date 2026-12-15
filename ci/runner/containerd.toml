@@ -1,5 +1,22 @@
 version = 3
 
+[plugins."io.containerd.cri.v1.images"]
+  # Micropod computes container writable layer sizes on demand with its own
+  # parallel walker and cache; CRI's default 10 s snapshotsSyncer walks every
+  # active overlayfs upperdir single-threaded via filepath.Walk (~69% of all
+  # containerd heap allocations in live CI profiles).
+  stats_collect_period = 3600
+  max_concurrent_downloads = 6
+
+[plugins."io.containerd.transfer.v1.local"]
+  max_concurrent_downloads = 6
+  max_concurrent_uploaded_layers = 6
+
+[plugins."io.containerd.cri.v1.runtime"]
+  # Micropod reads steady-state container stats directly from cgroup v2 rather
+  # than CRI's default 1 s background ttrpc shim poll.
+  stats_collect_period = "60s"
+
 [plugins."io.containerd.cri.v1.runtime".containerd]
   default_runtime_name = "crun"
 [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.crun]

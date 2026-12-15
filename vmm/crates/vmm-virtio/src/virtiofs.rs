@@ -6097,22 +6097,17 @@ fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
             }
 
             let adaptive_spin = if wake_ops >= 2 {
-                Duration::from_micros(35)
+                Duration::from_micros(20)
             } else {
-                Duration::from_micros(10)
+                Duration::from_micros(8)
             };
             spin_iters = spin_iters.wrapping_add(1);
-            if (spin_iters & 15) != 0 {
+            if (spin_iters & 31) != 0 {
                 std::hint::spin_loop();
                 continue;
             }
-            let elapsed = last_activity.elapsed();
-            if elapsed < adaptive_spin {
-                if elapsed >= Duration::from_micros(15) {
-                    std::thread::yield_now();
-                } else {
-                    std::hint::spin_loop();
-                }
+            if last_activity.elapsed() < adaptive_spin {
+                std::hint::spin_loop();
                 continue;
             }
 

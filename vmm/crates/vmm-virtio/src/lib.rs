@@ -1319,6 +1319,29 @@ fn darwin_punch_hole(_fd: std::os::fd::RawFd, _byte_off: u64, _byte_len: u64) ->
     0
 }
 
+fn coalesce_discard_ranges(ranges: &mut Vec<(u64, u64)>) {
+    if ranges.len() <= 1 {
+        return;
+    }
+    ranges.sort_unstable_by_key(|&(off, len)| (off, len));
+    let mut write = 0usize;
+    for read in 1..ranges.len() {
+        let (cur_off, cur_len) = ranges[write];
+        let (next_off, next_len) = ranges[read];
+        let cur_end = cur_off.saturating_add(cur_len);
+        if next_off <= cur_end {
+            let next_end = next_off.saturating_add(next_len);
+            if next_end > cur_end {
+                ranges[write].1 = next_end - cur_off;
+            }
+        } else {
+            write += 1;
+            ranges[write] = (next_off, next_len);
+        }
+    }
+    ranges.truncate(write + 1);
+}
+
 fn run_blk_flush_loop(shared: Arc<BlkShared>) {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
@@ -1474,6 +1497,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
         let mut used_batch = [(0u16, 0u32); 64];
         let mut discard_ranges: Vec<(u64, u64)> = Vec::new();
         let mut zero_ranges: Vec<(u64, u64, bool)> = Vec::new();
+        let mut wake_ops = 0u64;
 
         loop {
             let old_used = q.next_used;
@@ -1697,6 +1721,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                 }
                                 let mut punched = 0u64;
                                 if status == 0 {
+                                    coalesce_discard_ranges(&mut discard_ranges);
                                     for &(off, len) in &discard_ranges {
                                         punched += darwin_punch_hole(fd, off, len);
                                     }
@@ -1888,15 +1913,22 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
             }
 
             if used_any {
+                wake_ops = wake_ops.saturating_add(batch_read_ops + batch_write_ops + 1);
                 if q.guest_wants_irq_since(&mem, old_used) {
                     irq.raise_used_buffer();
                 }
                 continue;
             }
 
-            // Brief bounded spin before parking: check Instant::now() only every 16
-            // polls (10 us hot spin, yield_now() until 25 us) to avoid burning host
-            // P-core cycles and clock_gettime syscalls across idle block queues.
+            // Brief bounded pure spin before parking: avoid thread::yield_now()
+            // (swtch_pri Mach traps accounted for ~86% of active vmm-blk-io CPU
+            // time on macOS under CI load), check Instant::now() only every 32
+            // polls, and spin shorter after isolated single-op wakes.
+            let spin_limit = if wake_ops >= 2 {
+                Duration::from_micros(10)
+            } else {
+                Duration::from_micros(4)
+            };
             let spin_start = Instant::now();
             let mut got_work = false;
             let mut spin_i = 0u32;
@@ -1912,15 +1944,8 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                     break;
                 }
                 spin_i = spin_i.wrapping_add(1);
-                if (spin_i & 15) == 0 {
-                    let elapsed = spin_start.elapsed();
-                    if elapsed >= Duration::from_micros(25) {
-                        break;
-                    }
-                    if elapsed >= Duration::from_micros(10) {
-                        thread::yield_now();
-                        continue;
-                    }
+                if (spin_i & 31) == 0 && spin_start.elapsed() >= spin_limit {
+                    break;
                 }
                 std::hint::spin_loop();
             }
@@ -4063,5 +4088,23 @@ mod tests {
             thread::yield_now();
         }
         assert_eq!(metrics.reclaimed_bytes.load(Ordering::Relaxed), 16384);
+    }
+
+    #[test]
+    fn coalesce_discard_ranges_merges_adjacent_and_overlapping() {
+        let mut ranges = vec![
+            (8192, 4096),
+            (0, 4096),
+            (4096, 4096),
+            (20480, 8192),
+            (24576, 8192),
+            (40960, 4096),
+        ];
+        coalesce_discard_ranges(&mut ranges);
+        assert_eq!(ranges, vec![(0, 12288), (20480, 12288), (40960, 4096)]);
+
+        let mut single = vec![(4096, 4096)];
+        coalesce_discard_ranges(&mut single);
+        assert_eq!(single, vec![(4096, 4096)]);
     }
 }
