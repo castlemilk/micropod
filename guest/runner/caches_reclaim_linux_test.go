@@ -350,3 +350,56 @@ func TestFitrimOnARealFilesystem(t *testing.T) {
 	}
 	t.Logf("FITRIM of the first 64 MiB discarded %d bytes", n)
 }
+
+func TestJanitorOSDiskReclaimAfterYieldAndPeriodic(t *testing.T) {
+	r := newLiveRig(t, 64*mib, 4*mib, `{}`)
+	calls := useFitrim(t, 1<<20, nil)
+	prevOS := osDiskReclaim
+	prevYield := reclaimShouldYield
+	prevRoot := osDiskReclaimPath
+	prevPeriodic := osDiskReclaimPeriodicGap
+	prevMinFree := osDiskReclaimMinFree
+	osDiskReclaim = &reclaimer{next: map[string]uint64{}}
+	osDiskReclaimPath = t.TempDir()
+	cacheReclaimAuto = true
+	reclaimMinGap = 0
+	t.Cleanup(func() {
+		janitorReclaims.Wait()
+		osDiskReclaim = prevOS
+		reclaimShouldYield = prevYield
+		osDiskReclaimPath = prevRoot
+		osDiskReclaimPeriodicGap = prevPeriodic
+		osDiskReclaimMinFree = prevMinFree
+	})
+
+	// 1. Busy rig yields during noteOSDiskFreed, then janitorOSDiskReclaim
+	//    picks up the queued OS-disk reclaim once idle!
+	busy := true
+	reclaimShouldYield = func(*dockerEngine) bool { return busy }
+	r.eng.noteOSDiskFreed(osDiskReclaimTrigger)
+	janitorReclaims.Wait()
+	if len(*calls) != 0 {
+		t.Fatalf("expected yield while busy, got %+v", *calls)
+	}
+
+	busy = false
+	r.eng.janitorOSDiskReclaim(context.Background())
+	janitorReclaims.Wait()
+	if len(*calls) == 0 || (*calls)[0].path != osDiskReclaimPath {
+		t.Fatalf("expected janitorOSDiskReclaim to trim osDiskReclaimPath %q, got %+v", osDiskReclaimPath, *calls)
+	}
+	afterDeletes := len(*calls)
+
+	// 2. Periodic sweep fires once osDiskReclaimPeriodicGap elapses even with
+	//    since == 0 when engineRoot has >= osDiskReclaimMinFree free space.
+	osDiskReclaimPeriodicGap = 10 * time.Millisecond
+	osDiskReclaimMinFree = 1
+	osDiskReclaim.mu.Lock()
+	osDiskReclaim.last = time.Now().Add(-time.Second)
+	osDiskReclaim.mu.Unlock()
+	r.eng.janitorOSDiskReclaim(context.Background())
+	janitorReclaims.Wait()
+	if len(*calls) <= afterDeletes {
+		t.Fatalf("expected periodic OS disk reclaim, calls remained %d", len(*calls))
+	}
+}

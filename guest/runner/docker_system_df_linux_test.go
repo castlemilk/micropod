@@ -17,6 +17,7 @@ import (
 	content "github.com/containerd/containerd/api/services/content/v1"
 	images "github.com/containerd/containerd/api/services/images/v1"
 	snapshots "github.com/containerd/containerd/api/services/snapshots/v1"
+	"github.com/containerd/containerd/api/types"
 	control "github.com/moby/buildkit/api/services/control"
 	digest "github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
@@ -635,5 +636,76 @@ func TestSystemDFActiveVolumeCacheAndSingleflight(t *testing.T) {
 	}
 	if len(vols2) != 1 || vols2[0].UsageData.Size <= vols[0].UsageData.Size {
 		t.Fatalf("post-write size did not increase: %d -> %d", vols[0].UsageData.Size, vols2[0].UsageData.Size)
+	}
+}
+
+type dfMountSnapshots struct {
+	snapshots.SnapshotsClient
+	uppers map[string]string
+	mounts atomic.Int32
+}
+
+func (m *dfMountSnapshots) Mounts(_ context.Context, req *snapshots.MountsRequest, _ ...grpc.CallOption) (*snapshots.MountsResponse, error) {
+	m.mounts.Add(1)
+	upper, ok := m.uppers[req.GetKey()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	return &snapshots.MountsResponse{
+		Mounts: []*types.Mount{{Type: "overlay", Options: []string{"upperdir=" + upper}}},
+	}, nil
+}
+
+func TestContainerListSizesSkipsWritableUsageRPCAndCachesUpperdir(t *testing.T) {
+	f := newDFFixture(t)
+	upper := t.TempDir()
+	if err := os.WriteFile(filepath.Join(upper, "a.bin"), make([]byte, 32<<10), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cid := strings.Repeat("e", 64)
+	layerKey := dockerRootFSKey(cid)
+	snapClient := &dfMountSnapshots{uppers: map[string]string{layerKey: upper}}
+	f.engine.node.snapshots = snapClient
+
+	oldWalk := rwLayerWalkFn
+	t.Cleanup(func() { rwLayerWalkFn = oldWalk })
+	var walks atomic.Int32
+	rwLayerWalkFn = func(dir string, workers int) int64 {
+		walks.Add(1)
+		return treeDiskBytesWorkers(dir, workers)
+	}
+
+	rows := []dockerContainerListRow{{ID: cid, ImageID: f.base}}
+	layers := map[string]string{cid: layerKey}
+
+	// 1. First containerListSizes must NOT call containerd Usage() on the
+	//    writable layer key (avoids single-threaded double-walk), and walks once.
+	f.engine.containerListSizes(context.Background(), rows, layers)
+	f.usage.mu.Lock()
+	usageCalls := slices.Clone(f.usage.calls)
+	f.usage.mu.Unlock()
+	if slices.Contains(usageCalls, layerKey) {
+		t.Fatalf("containerListSizes called containerd Usage() on writable layer %q: %v", layerKey, usageCalls)
+	}
+	if walks.Load() != 1 || snapClient.mounts.Load() != 1 || rows[0].SizeRw < 32<<10 {
+		t.Fatalf("first pass unexpected: walks=%d mounts=%d sizeRw=%d", walks.Load(), snapClient.mounts.Load(), rows[0].SizeRw)
+	}
+
+	// 2. Immediate follow-up poll hits rwLayerSizes cache: 0 extra walks AND 0 Mounts RPCs!
+	rows2 := []dockerContainerListRow{{ID: cid, ImageID: f.base}}
+	f.engine.containerListSizes(context.Background(), rows2, layers)
+	if walks.Load() != 1 || snapClient.mounts.Load() != 1 || rows2[0].SizeRw != rows[0].SizeRw {
+		t.Fatalf("cached pass unexpected: walks=%d mounts=%d sizeRw=%d (want %d)", walks.Load(), snapClient.mounts.Load(), rows2[0].SizeRw, rows[0].SizeRw)
+	}
+
+	// 3. Explicit invalidation (e.g. archive write / container delete) forces re-walk.
+	if err := os.WriteFile(filepath.Join(upper, "b.bin"), make([]byte, 64<<10), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.engine.rwLayerSizes.delete(layerKey)
+	rows3 := []dockerContainerListRow{{ID: cid, ImageID: f.base}}
+	f.engine.containerListSizes(context.Background(), rows3, layers)
+	if walks.Load() != 2 || rows3[0].SizeRw <= rows[0].SizeRw {
+		t.Fatalf("post-invalidation pass unexpected: walks=%d sizeRw=%d (prev %d)", walks.Load(), rows3[0].SizeRw, rows[0].SizeRw)
 	}
 }

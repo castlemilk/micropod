@@ -36,19 +36,37 @@ public enum StorageExclusion {
     public static func excludeStandardDirectories(home: URL = URL(fileURLWithPath: NSHomeDirectory())) {
         let fm = FileManager.default
         let micropod = home.appendingPathComponent(".micropod", isDirectory: true)
+        if fm.fileExists(atPath: micropod.path) {
+            excludeFromBackupOnce(micropod)
+        }
         for name in StorageLocation.movedMicropodDirectories {
             let dir = micropod.appendingPathComponent(name, isDirectory: true)
             if fm.fileExists(atPath: dir.path) {
-                excludeFromBackup(dir)
+                excludeFromBackupOnce(dir)
             }
+        }
+        let userMicropod = home.appendingPathComponent("micropod", isDirectory: true)
+        if fm.fileExists(atPath: userMicropod.path) {
+            excludeFromBackupOnce(userMicropod)
         }
         let shareCache = home.appendingPathComponent("micropod/share-cache", isDirectory: true)
         if fm.fileExists(atPath: shareCache.path) {
-            excludeFromBackup(shareCache)
+            excludeFromBackupOnce(shareCache)
         }
         let clones = VolumeClone.cloneRoot
         if fm.fileExists(atPath: clones.path) {
-            excludeFromBackup(clones)
+            excludeFromBackupOnce(clones)
+        }
+    }
+
+    /// Ensures an HVF machine root and its sparse disk images carry the Time
+    /// Machine exclusion attribute so APFS local snapshots do not pin freed
+    /// `F_PUNCHHOLE` (`FITRIM`) blocks or trigger `backupd` scans.
+    public static func excludeHVFMachine(root: URL, disk: URL, cacheDisk: URL) {
+        let fm = FileManager.default
+        excludeStandardDirectories()
+        for url in [root, disk, cacheDisk] where fm.fileExists(atPath: url.path) {
+            excludeFromBackupOnce(url)
         }
     }
 

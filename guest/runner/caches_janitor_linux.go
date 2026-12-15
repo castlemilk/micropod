@@ -781,6 +781,7 @@ func (s *dockerEngine) runCacheJanitor(ctx context.Context) {
 		case <-poll.C:
 			cacheClock.observe()       // a forward step of the wall clock (the Mac slept)
 			s.janitorReclaim(ctx, nil) // what requested passes freed
+			s.janitorOSDiskReclaim(ctx)
 			if iv := s.cachePolicy.get().eviction().interval(); iv != interval {
 				backoff = 0
 				rearm() // the policy changed the interval
