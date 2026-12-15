@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "c0f46715c36976247e644fe28acbe3c87e6e3f27",
+  "targetVersion": "0.24.4",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-16",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.24.4 CHANNEL=qualification: release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files, digest 2f1a27c8922c1c52...), qualification-appcast.xml item matches signed manifest (signature, length, source revision c0f46715c36976247e644fe28acbe3c87e6e3f27), sdk/go/v0.24.4 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.3 (86fcc6f747f3) to 0.24.4 (c0f46715c369) via `cuttle micropod upgrade --channel qualification --version 0.24.4 --yes --drain-timeout 5m`: Gamma-64GB completed in 1m57s (installed in 25.5s, verified in 6.2s, reclaimed 1.2 GiB) and Gamma-128GB completed in 1m00s (verified in 3.0s, brandbrain-flaresolverr restarted automatically, reclaimed 1.2 GiB). Both report Current and Known-good 0.24.4 (c0f46715c369), Previous 0.24.3 (86fcc6f747f3).",
+    "smokePassed": "Verified live on both upgraded Macs: on Gamma-128GB while global/gomod (6.52 GiB) and global/npm (3.60 GiB) were actively held in-use,dirty by 6 running CI containers, GET /cache-only/go/connectrpc.com/connect/@v/v1.19.2.zip returned HTTP 200 (depproxyGoExistingCacheHits 0 -> 1) and GET /npm/html-to-image/-/html-to-image-1.11.13.tgz returned HTTP 200 (depproxyNpmExistingCacheHits 0 -> 1, 335,425 B served locally), fresh container docker inspect confirmed npm_config_registry injected once (not duplicated across npm+pnpm), warm GET /v1.47/system/df across 50 volumes / 14 images / 141 buildCache entries completed in 40.84 ms (vs 7,865.18 ms cold boot walk and 617 ms avg / 14.85 s max on 0.24.3), and routine Virtio-FS EROFS/ENOTDIR/ENOENT probes kept fsErrors=0 and verdict=healthy. Over live CI execution on Gamma-128GB (4.6m, 18 runs, 2,693 Docker API requests): verdict HEALTHY (warnings=0, errors5xx=0, oomKills=0, runtimeFailures=0, fsErrors=0 across 2,551 Virtio-FS requests). On Gamma-64GB, sealedGo modules seeded all 3 go1.27.4 stdlib generations (6,724 files, 330.3 MiB, 3 published, 0 failed, 24.6 GiB free of 31.5 GiB) with verdict HEALTHY.",
+    "rollbackPassed": "On Gamma-64GB (intake paused cleanly via `cuttle agent pause --wait 5m`), `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.3 (86fcc6f747f3, switchover 1655 ms) and ran container smoke (`rollback-v0.24.4-to-v0.24.3-ok`, kernel 7.3.5-micropod-cc). A second `micropod update hvf rollback --previous --force` returned to 0.24.4 (c0f46715c369, switchover 4241 ms), passed container smoke (`return-v0.24.3-to-v0.24.4-ok`, kernel 7.3.5-micropod-cc), verified caches.ext4 mounted (24.6 GiB free) and sealedGo modules intact (354.1 MiB, 3 published, 0 failed), and resumed Cuttlefish intake cleanly."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on shared CI rigs)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
