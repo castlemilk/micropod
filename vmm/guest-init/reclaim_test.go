@@ -69,6 +69,12 @@ func TestActiveReclaimBytes(t *testing.T) {
 	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 4 * gib, fileCacheBytes: 3 * gib}); got != 3*gib-1536*(1<<20) {
 		t.Fatalf("small VM: got %d, want %d", got, 3*gib-1536*(1<<20))
 	}
+	// Combined clean file cache + SReclaimable slab (e.g. 5.25 GiB file cache +
+	// 2.5 GiB dentry/inode slab on 48 GiB VM) triggers bounded active reclaim
+	// even when fileCacheBytes alone is under 6 GiB.
+	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 5*gib + 256*(1<<20), slabBytes: 2*gib + 512*(1<<20)}); got != activeReclaimMaxStepBytes {
+		t.Fatalf("combined file+slab above high-water: got %d, want %d", got, activeReclaimMaxStepBytes)
+	}
 }
 
 func TestReclaimStatsTrackerAtomicWrite(t *testing.T) {

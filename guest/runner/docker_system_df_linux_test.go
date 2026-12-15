@@ -501,6 +501,45 @@ func TestSystemDFBuildCache(t *testing.T) {
 	if r := records[1]; !r.Shared || r.LastUsedAt != nil || !slices.Equal(r.Parents, []string{"r1"}) {
 		t.Fatalf("shared record = %+v", r)
 	}
+	// Second call within TTL hits cache without calling BuildKit again.
+	w, body = f.df(t, "?type=build-cache")
+	if w.Code != http.StatusOK || asked != 1 {
+		t.Fatalf("cached build-cache df = %d (asked %d, want 1)", w.Code, asked)
+	}
+	// Mutation bumps buildCacheUsageGen and invalidates immediately.
+	noteBuildCacheChanged()
+	w, body = f.df(t, "?type=build-cache")
+	if w.Code != http.StatusOK || asked != 2 {
+		t.Fatalf("post-invalidation build-cache df = %d (asked %d, want 2)", w.Code, asked)
+	}
+	// Concurrent calls coalesce through singleflight into one BuildKit RPC.
+	noteBuildCacheChanged()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var concurrentCalls atomic.Int32
+	buildkitDiskUsage = func(context.Context) ([]*control.UsageRecord, error) {
+		if concurrentCalls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return []*control.UsageRecord{{ID: "sf1", Size: 128}}, nil
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			rec, _ := f.df(t, "?type=build-cache")
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent build-cache df = %d", rec.Code)
+			}
+		})
+	}
+	<-entered
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if got := concurrentCalls.Load(); got != 1 {
+		t.Fatalf("singleflight concurrent BuildKit DiskUsage calls = %d, want 1", got)
+	}
 }
 
 // No type means all four; an unknown one is refused; only GET is served.

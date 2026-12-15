@@ -43,6 +43,9 @@ public struct HVFMachineReadiness: Sendable, Equatable {
     public var buildkit: Bool
     /// Ready, and the tool bundle's engine attaches dependency caches.
     public var caches: Bool
+    /// Payload status already read while computing readiness, so callers like
+    /// `SystemService/Ping` do not scan the payload store a second time.
+    public var payloadStatus: HVFPayloadStatus?
 
     public var isReady: Bool { status == .running }
 
@@ -63,7 +66,7 @@ public struct HVFMachineReadiness: Sendable, Equatable {
 
     public init(
         status: Status, detail: String, version: String = "hvf", revision: String = "unknown", buildkit: Bool = false,
-        caches: Bool = false
+        caches: Bool = false, payloadStatus: HVFPayloadStatus? = nil
     ) {
         self.status = status
         self.detail = detail
@@ -71,34 +74,89 @@ public struct HVFMachineReadiness: Sendable, Equatable {
         self.revision = revision
         self.buildkit = buildkit
         self.caches = caches
+        self.payloadStatus = payloadStatus
     }
 
-    /// How long a `_ping` answer stands for the guest being up. Within it a
-    /// readiness check makes no guest round trip.
+    /// How long a `_ping` answer stands for the guest being up. Within half
+    /// this window a readiness check makes no guest round trip; in the second
+    /// half it answers immediately and refreshes `_ping` once in the
+    /// background so steady traffic never blocks on a synchronous round trip.
     public static var pingFreshness: Duration { freshness.withLock { $0 } }
 
     /// `pingFreshness`, 3 s. Tests that count guest round trips lengthen
     /// it: a loaded machine can run two reads further apart than this.
     static let freshness = Mutex<Duration>(.seconds(3))
 
-    /// The last `_ping` answer per Docker socket and VMM pid, so a VMM the
-    /// supervisor relaunched is pinged afresh.
-    private static let answered = Mutex<[String: ContinuousClock.Instant]>([:])
+    /// The last `_ping` answer and any single-flight ping task per Docker
+    /// socket and VMM pid, so a VMM the supervisor relaunched is pinged afresh
+    /// and concurrent callers coalesce onto one guest round trip.
+    private struct PingCacheEntry {
+        var answeredAt: ContinuousClock.Instant?
+        var inFlight: Task<Bool, Never>?
+        var generation: UInt64 = 0
+    }
 
-    static func answeredRecently(_ key: String, now: ContinuousClock.Instant) -> Bool {
+    private static let pingCache = Mutex<[String: PingCacheEntry]>([:])
+
+    enum PingLookup {
+        case fresh
+        case staleWhileRevalidate
+        case expired(Task<Bool, Never>)
+    }
+
+    static func lookupOrStartPing(
+        key: String, now: ContinuousClock.Instant, probe: @escaping @Sendable () async -> Bool
+    ) -> PingLookup {
         let stands = pingFreshness
-        return answered.withLock { entries in
-            guard let at = entries[key] else { return false }
-            return now - at < stands
+        let refreshAfter = stands / 2
+        return pingCache.withLock { entries in
+            var entry = entries[key] ?? PingCacheEntry()
+            if let at = entry.answeredAt, now - at < stands {
+                if now - at >= refreshAfter, entry.inFlight == nil {
+                    entry.inFlight = launchPingLocked(key: key, generation: entry.generation, probe: probe)
+                    entries[key] = entry
+                    return .staleWhileRevalidate
+                }
+                return .fresh
+            }
+            if let task = entry.inFlight {
+                return .expired(task)
+            }
+            let task = launchPingLocked(key: key, generation: entry.generation, probe: probe)
+            entry.inFlight = task
+            entries[key] = entry
+            return .expired(task)
         }
     }
 
-    static func recordAnswer(_ key: String, at instant: ContinuousClock.Instant) {
-        answered.withLock { $0[key] = instant }
+    private static func launchPingLocked(
+        key: String, generation: UInt64, probe: @escaping @Sendable () async -> Bool
+    ) -> Task<Bool, Never> {
+        Task.detached(priority: .userInitiated) {
+            let ok = await probe()
+            let finishedAt = ContinuousClock.now
+            pingCache.withLock { entries in
+                guard var entry = entries[key], entry.generation == generation else { return }
+                entry.inFlight = nil
+                if ok {
+                    entry.answeredAt = finishedAt
+                } else {
+                    entry.answeredAt = nil
+                }
+                entries[key] = entry
+            }
+            return ok
+        }
     }
 
     static func forgetAnswer(_ key: String) {
-        _ = answered.withLock { $0.removeValue(forKey: key) }
+        pingCache.withLock { entries in
+            var entry = entries[key] ?? PingCacheEntry()
+            entry.answeredAt = nil
+            entry.inFlight = nil
+            entry.generation &+= 1
+            entries[key] = entry
+        }
     }
 }
 
@@ -111,7 +169,9 @@ extension HVFMachineClient {
         let version = status.payload?.current?.version ?? "hvf"
         let revision = status.payload?.current?.revision ?? "unknown"
         func notReady(_ value: HVFMachineReadiness.Status, _ detail: String? = nil) -> HVFMachineReadiness {
-            HVFMachineReadiness(status: value, detail: detail ?? status.summary, version: version, revision: revision)
+            HVFMachineReadiness(
+                status: value, detail: detail ?? status.summary, version: version, revision: revision,
+                payloadStatus: status.payload)
         }
         guard status.installed else { return notReady(.notInstalled) }
         if let problem = status.problem { return notReady(.unusable, problem) }
@@ -122,23 +182,30 @@ extension HVFMachineClient {
         case .failed: return notReady(.failed)
         case .running: break
         }
-        // `running` with a live supervisor; the guest must still answer.
+        // `status()` already confirmed the supervisor lock is held and phase
+        // is `running`; check the socket file directly without re-acquiring
+        // flock or re-parsing state.json.
         let key = "\(layout.dockerSocket.path)#\(status.state?.vmmPID ?? 0)"
-        guard isServing else {
+        guard FileManager.default.fileExists(atPath: layout.dockerSocket.path) else {
             HVFMachineReadiness.forgetAnswer(key)
             return notReady(.notReady, "\(status.summary); no Docker socket at \(layout.dockerSocket.path)")
         }
-        if !HVFMachineReadiness.answeredRecently(key, now: .now) {
-            guard await Self.ping(layout.dockerSocket, timeout: pingTimeout) else {
-                HVFMachineReadiness.forgetAnswer(key)
+        let socketURL = layout.dockerSocket
+        switch HVFMachineReadiness.lookupOrStartPing(
+            key: key, now: .now, probe: { await Self.ping(socketURL, timeout: pingTimeout) }
+        ) {
+        case .fresh, .staleWhileRevalidate:
+            break
+        case .expired(let task):
+            guard await task.value else {
                 return notReady(.notReady, "\(status.summary); the guest Docker API did not answer _ping")
             }
-            HVFMachineReadiness.recordAnswer(key, at: .now)
         }
         return HVFMachineReadiness(
             status: .running, detail: status.summary, version: version, revision: revision,
             buildkit: layout.missingBuildKitFiles().isEmpty,
-            caches: HVFToolsManifest.load(bundle: layout.tools)?.caches == true)
+            caches: HVFToolsManifest.load(bundle: layout.tools)?.caches == true,
+            payloadStatus: status.payload)
     }
 }
 
@@ -174,7 +241,9 @@ extension HVFMachineClient {
         guard environment["MICROPOD_HVF_AUTOSTART"] != "0" else { return ready }
         let root = layout.root.path
         func onDemand(_ status: HVFMachineReadiness.Status, _ detail: String) -> HVFMachineReadiness {
-            HVFMachineReadiness(status: status, detail: detail, version: ready.version, revision: ready.revision)
+            HVFMachineReadiness(
+                status: status, detail: detail, version: ready.version, revision: ready.revision,
+                payloadStatus: ready.payloadStatus)
         }
         if let cause = HVFMachineAutostart.inFlightCause(root) {
             switch ready.status {

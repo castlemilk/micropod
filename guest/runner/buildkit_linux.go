@@ -13,10 +13,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	control "github.com/moby/buildkit/api/services/control"
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 const buildkitBinary = "/opt/micropod-oci/runner/bin/buildkitd"
@@ -54,6 +58,19 @@ type buildkitService struct {
 	exited chan struct{}
 	// cacheSetAside is true once this engine moved a torn cache index aside.
 	cacheSetAside bool
+	// controlConn is a persistent gRPC client connection to buildkitd's Unix
+	// socket reused across /system/df?type=build-cache calls instead of
+	// dialing and tearing down a fresh HTTP/2 connection on every poll.
+	controlConn *grpc.ClientConn
+}
+
+// buildCacheUsageGen advances whenever BuildKit cache state may have changed
+// (build completion, build-cache prune, or buildkitd restart) so cached
+// /system/df?type=build-cache responses invalidate immediately.
+var buildCacheUsageGen atomic.Uint64
+
+func noteBuildCacheChanged() {
+	buildCacheUsageGen.Add(1)
 }
 
 // tailBuffer keeps the last bytes written to it.
@@ -174,7 +191,12 @@ func (b *buildkitService) dial(ctx context.Context) (*net.UnixConn, error) {
 			if b.cmd == cmd {
 				b.cmd = nil
 			}
+			if b.controlConn != nil {
+				_ = b.controlConn.Close()
+				b.controlConn = nil
+			}
 			b.mu.Unlock()
+			noteBuildCacheChanged()
 			close(exited)
 		}()
 	}
@@ -193,6 +215,55 @@ func (b *buildkitService) dial(ctx context.Context) (*net.UnixConn, error) {
 		case <-time.After(40 * time.Millisecond):
 		}
 	}
+}
+
+// controlClient returns a persistent BuildKit gRPC ControlClient backed by
+// buildkitSocket, starting buildkitd on demand if needed. Callers should pass
+// the returned *grpc.ClientConn to resetControlClient if an RPC fails so a
+// broken connection is replaced cleanly on the next call.
+func (b *buildkitService) controlClient(ctx context.Context) (control.ControlClient, *grpc.ClientConn, error) {
+	b.mu.Lock()
+	if b.cmd != nil && b.controlConn != nil {
+		cc := b.controlConn
+		b.mu.Unlock()
+		return control.NewControlClient(cc), cc, nil
+	}
+	b.mu.Unlock()
+
+	// Ensure buildkitd is running and its socket is accepting connections.
+	conn, err := b.dial(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = conn.Close()
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.controlConn != nil {
+		return control.NewControlClient(b.controlConn), b.controlConn, nil
+	}
+	cc, err := grpc.NewClient("unix://"+buildkitSocket,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(buildkitMaxMessage)))
+	if err != nil {
+		return nil, nil, err
+	}
+	b.controlConn = cc
+	return control.NewControlClient(cc), cc, nil
+}
+
+func (b *buildkitService) resetControlClient(bad *grpc.ClientConn) {
+	if bad == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.controlConn == bad {
+		b.controlConn = nil
+		b.mu.Unlock()
+		_ = bad.Close()
+		return
+	}
+	b.mu.Unlock()
 }
 
 func serveBuildKit(ctx context.Context) (string, error) {

@@ -152,8 +152,10 @@ func startIdleReclaim(params map[string]string) {
 				var freed uint64
 				if afterRaw, err := os.ReadFile("/proc/meminfo"); err == nil {
 					after := parseMeminfoReclaimSummary(afterRaw)
-					if s.fileCacheBytes > after.fileCacheBytes {
-						freed = s.fileCacheBytes - after.fileCacheBytes
+					before := s.fileCacheBytes + s.slabBytes
+					afterTotal := after.fileCacheBytes + after.slabBytes
+					if before > afterTotal {
+						freed = before - afterTotal
 					}
 				}
 				guestReclaimStats.record("active", freed, time.Now())

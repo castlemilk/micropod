@@ -471,6 +471,9 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 			reclaimed += size
 		}
 	}
+	if len(deleted) > 0 || reclaimed > 0 {
+		noteBuildCacheChanged()
+	}
 	if reclaimed > 0 {
 		s.noteOSDiskFreed(uint64(reclaimed))
 	}
@@ -609,6 +612,9 @@ func (s *dockerEngine) pruneBuildCache(w http.ResponseWriter, r *http.Request) e
 		}
 		deleted = append(deleted, rec.GetID())
 		reclaimed += max(rec.GetSize(), 0)
+	}
+	if len(deleted) > 0 || reclaimed > 0 {
+		noteBuildCacheChanged()
 	}
 	if reclaimed > 0 {
 		s.noteOSDiskFreed(uint64(reclaimed))

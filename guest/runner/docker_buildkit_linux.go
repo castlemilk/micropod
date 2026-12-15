@@ -822,6 +822,7 @@ func (s dockerBuildSolver) Solve(ctx context.Context, req *control.SolveRequest)
 	// records) is on the disk before its Solve answers
 	// (image_durability_linux.go).
 	if err == nil {
+		noteBuildCacheChanged()
 		if s.onImageChange != nil {
 			s.onImageChange()
 		}

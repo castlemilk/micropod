@@ -384,6 +384,24 @@ func TestVerifiedRegistryPlatformIndex(t *testing.T) {
 			t.Fatalf("verify oci 1.1 registry index: native %q, error %v", got, err)
 		}
 	})
+	t.Run("oci 1.1 runnable manifest with image config artifactType (Chainguard)", func(t *testing.T) {
+		store := &buildxDeleteContent{blobs: make(map[string][]byte)}
+		index, native, id := registryIndex(t, store, ocispec.MediaTypeImageIndex, ocispec.MediaTypeImageManifest)
+		// Chainguard apko images populate artifactType with the OCI image config
+		// media type on runnable amd64 and arm64 manifest descriptors.
+		index.Manifests[0].ArtifactType = ocispec.MediaTypeImageConfig
+		index.Manifests[3].ArtifactType = ocispec.MediaTypeImageConfig
+		target := imageBlobDescriptor(store.json(t, ocispec.MediaTypeImageIndex, index))
+		store.reads = nil
+		got, err := node{content: store}.verifyImageIDManifest(t.Context(), id, target)
+		if err != nil || got != native.Digest.String() {
+			t.Fatalf("verify oci 1.1 Chainguard index: native %q, error %v", got, err)
+		}
+		cfgID, err := node{content: store}.nativeIndexConfigID(t.Context(), target)
+		if err != nil || cfgID != id {
+			t.Fatalf("nativeIndexConfigID for Chainguard index: got %q, err %v, want %q", cfgID, err, id)
+		}
+	})
 }
 
 func TestRejectUnverifiedRegistryPlatformIndex(t *testing.T) {
@@ -410,6 +428,7 @@ func TestRejectUnverifiedRegistryPlatformIndex(t *testing.T) {
 			}
 		}},
 		{"arm64 manifest missing", func(i *ocispec.Index, _ *string) { i.Manifests[3].Digest = digest.FromString("absent arm64") }},
+		{"arm64 manifest unknown artifactType", func(i *ocispec.Index, _ *string) { i.Manifests[3].ArtifactType = "application/vnd.example.custom+json" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &buildxDeleteContent{blobs: make(map[string][]byte)}
