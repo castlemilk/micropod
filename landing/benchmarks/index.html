@@ -13,7 +13,7 @@
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://castlemilk.github.io/micropod/benchmarks/" />
   <meta property="og:title" content="Micropod Apple Silicon Benchmarks" />
-  <meta property="og:description" content="Paired A/B and live M5 Max benchmarks comparing Micropod’s Rust HVF VMM (through v0.23.3) against OrbStack 2.2.5, Apple VZ, Docker Desktop, Colima, and Micropod v0.20.0–v0.23.2." />
+  <meta property="og:description" content="Paired A/B and live M5 Max benchmarks comparing Micropod’s Rust HVF VMM (through v0.24.2) against OrbStack 2.2.5, Apple VZ, Docker Desktop, Colima, and Micropod v0.20.0–v0.24.1." />
   <meta property="og:image" content="https://castlemilk.github.io/micropod/icon.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -49,7 +49,7 @@
         <p class="lead">Paired A/B runs on an Apple M5 Max comparing Micropod’s Rust HVF VMM against OrbStack 2.2.5, Apple Virtualization.framework (VZ), Docker Desktop, Colima, and Micropod v0.20.0.</p>
 
         <div class="hero-actions" style="margin-top: var(--space-lg)">
-          <a class="key key--primary" href="https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg">Download Micropod.dmg</a>
+          <a class="key key--primary" href="https://github.com/castlemilk/micropod/releases/download/v0.24.2/Micropod.dmg">Download Micropod.dmg</a>
           <a class="key" href="#suites">View suite tables</a>
         </div>
 
@@ -62,8 +62,8 @@
             <span class="expander-tag">M5 Max · 18 cores · 128 GB</span>
           </summary>
           <div class="expander-body">
-            <p>All runs were captured on Gamma (Apple M5 Max, 18 CPU cores, 128 GB unified memory, macOS 26.5.1) between 20 November and 12 December 2026 on named builds and commits (listed in each suite’s expander), in VMs whose sizing varies by suite.</p>
-            <p>Comparisons: OrbStack 2.2.5 (Docker 29.8.2), Apple Virtualization.framework (VZ), Micropod <code>v0.20.0</code> (<code>c6dbe1837</code>), <code>v0.22.0</code> (<code>2edb8836caf1</code>), <code>3327716f9</code> vs <code>17dbaf64d</code> (December 11 conformance, <code>kind</code>, and engine pass), and <code>v0.23.0</code> → <code>v0.23.2</code> (<code>8848c4d44</code>) → <code>v0.23.3</code> (<code>92071dbcc</code>, December 12 everyday Docker lifecycle, Wave 1+2 engine, and lock-free <code>sync.Map</code> pass), plus Docker Desktop 4.101.0 and Colima 0.10.3 for <code>kind</code>.</p>
+            <p>All runs were captured on Gamma (Apple M5 Max, 18 CPU cores, 128 GB unified memory, macOS 26.5.1) between 20 November and 15 December 2026 on named builds and commits (listed in each suite’s expander), in VMs whose sizing varies by suite.</p>
+            <p>Comparisons: OrbStack 2.2.5 (Docker 29.8.2), Apple Virtualization.framework (VZ), Micropod <code>v0.20.0</code> (<code>c6dbe1837</code>), <code>v0.22.0</code> (<code>2edb8836caf1</code>), <code>3327716f9</code> vs <code>17dbaf64d</code> (December 11 conformance, <code>kind</code>, and engine pass), <code>v0.23.0</code> → <code>v0.23.3</code> (<code>92071dbcc</code>, December 12 Wave 1+2 engine and lock-free <code>sync.Map</code> pass), and <code>v0.24.0</code> → <code>v0.24.1</code> (<code>59ebd5d92f2f</code>) → <code>v0.24.2</code> (<code>9a716799d4a7</code>, December 15 async coalescing <code>VirtioBlk</code> flush, 8-queue I/O, and active guest reclaim pass), plus Docker Desktop 4.101.0 and Colima 0.10.3 for <code>kind</code>.</p>
             <p>Most rows link directly to raw JSON/Markdown receipts in <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks" target="_blank" rel="noopener">docs/benchmarks</a>. Rows marked “reported, no published receipt” come from a repository doc or blog post without raw JSON checked in. Known regressions and tradeoffs are listed in the <a href="#caveats">regressions section</a> below.</p>
           </div>
         </details>
@@ -75,7 +75,7 @@
       <div class="container">
         <div class="band-head">
           <h2>Micropod HVF benchmark summary</h2>
-          <p>Proportional VMM overhead reductions (Dec 10 paired A/B vs v0.20.0), everyday Docker lifecycle and Wave 1+2 HVF engine gains (Dec 12 v0.23.3), disk and TCP throughput, latency comparisons, and 1-node kind timings.</p>
+          <p>Proportional VMM overhead reductions (Dec 10 paired A/B vs v0.20.0), everyday Docker lifecycle and async coalescing 8-queue VirtioBlk gains (Dec 12–15 v0.23.3–v0.24.2), disk and TCP throughput, latency comparisons, and 1-node kind timings.</p>
         </div>
 
         <div id="bench-rings"></div>
@@ -85,7 +85,7 @@
             <div class="bklit-head">
               <div>
                 <h3 class="bklit-title">Everyday Docker Lifecycle (<code>alpine:3.20</code>)</h3>
-                <p class="bklit-sub">Lower wins. Live HVF v0.23.3 (load 36.8) vs Sep 2026 Docker Desktop ref.</p>
+                <p class="bklit-sub">Lower wins. Live HVF v0.24.2 on Gamma vs Sep 2026 Docker Desktop ref.</p>
               </div>
               <div class="bklit-legend" id="bench-docker-legend"></div>
             </div>
@@ -187,6 +187,107 @@
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-filter="scale">1,000-Pod Scale</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-filter="cache">Caches &amp; CI</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-filter="amd64">linux/amd64</button>
+        </div>
+
+        <!-- Suite 00: Dec 15 Async Coalescing Virtio-Blk Flush, 8-Queue I/O & Live v0.24.2 Pass -->
+        <div class="bench-section" data-cat="vmm" style="margin-top: var(--space-xl)">
+          <div class="band-head" style="margin-bottom: var(--space-md)">
+            <h3>Dec 15 async coalescing <code>VirtioBlk</code> flush, 8-queue I/O &amp; live <code>v0.24.2</code> pass (<code>9a716799d4a7</code>)</h3>
+            <p>Controlled back-to-back ext4 volume <code>O_DIRECT</code> read-under-<code>fsync</code>-storm A/B (<code>v0.24.1</code> 4-queue sync flush vs <code>v0.24.2</code> 8-queue async <code>vmm-blk-flush</code>), live <code>alpine:3.20</code> lifecycle, active guest page-cache reclaim, and production soak telemetry.</p>
+          </div>
+          <details class="expander expander--compact">
+            <summary>
+              <span class="expander-left">
+                <span class="expander-chev" aria-hidden="true">▸</span>
+                <span>Methodology, A/B workload setup &amp; raw JSON receipt</span>
+              </span>
+              <span class="expander-tag">15 Dec 2026 · JSON receipt</span>
+            </summary>
+            <div class="expander-body">
+              <p>Captured on Gamma-128GB (Apple M5 Max, 18 cores, 128 GB, macOS 26.5.1, Linux <code>7.3.5-micropod-cc</code>, 16 vCPU / 47 GiB shared HVF machine, <code>osDiskFlush=fsync</code>) and Gamma-64GB (12 cores, 64 GB, <code>diskFlush=barrier</code>). The controlled 5-second ext4 volume A/B ran 4 concurrent 4 KiB <code>O_DIRECT</code> random readers (64 MiB file) alongside 8 concurrent 4 KiB <code>Pwrite+Fsync</code> writers inside an ephemeral <code>golang:1.27.4</code> container (<code>-v /data</code>, 0 other CI jobs running) minutes apart across <code>v0.24.1</code> (<code>vda_mq=4</code>) and <code>v0.24.2</code> (<code>vda_mq=8</code>) (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-15/async-blk-flush-and-v0242-live.json" target="_blank" rel="noopener">JSON receipt</a> · <a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-15/async-blk-flush-and-v0242-live.md" target="_blank" rel="noopener">write-up</a>).</p>
+              <p>Across live production soak on <code>v0.24.2</code>, active + idle guest page-cache reclaim returned <strong>33.92 GiB</strong> on Gamma-128GB (holding VMM host RSS at <strong>8.83 GiB</strong> vs 25.82 GiB peak) and <strong>16.78 GiB</strong> on Gamma-64GB (<strong>3.20 GiB</strong> RSS vs 14.57 GiB peak), OS-disk flush coalescing reached <strong>2.09×</strong> (avg 388 µs vs 1,196 µs on <code>v0.24.1</code>), guest daemon GC cycles dropped from 3,259 to <strong>46</strong> (<code>GOGC=400</code>), and Gamma-64GB verified live payload rollback in <strong>793 ms</strong> / return in <strong>585 ms</strong>.</p>
+            </div>
+          </details>
+          <div class="table-wrap">
+            <table class="ruled-table">
+              <thead>
+                <tr>
+                  <th>Controlled <code>disk.ext4</code> A/B &amp; Live <code>v0.24.2</code> Lifecycle</th>
+                  <th class="num">Baseline (<code>v0.24.1</code> / <code>v0.24.0</code>)</th>
+                  <th class="num">Micropod HVF <code>v0.24.2</code></th>
+                  <th class="num">Delta</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>O_DIRECT</code> 4K random read IOPS (under 8-way <code>fsync</code> storm)</td>
+                  <td class="num">36,075 IOPS (<code>v0.24.1</code>, 4q sync)</td>
+                  <td class="num win">46,344 IOPS (run 1: 44,582)</td>
+                  <td class="num win">+28.5%</td>
+                </tr>
+                <tr>
+                  <td><code>O_DIRECT</code> read latency p50 / p95 / p99</td>
+                  <td class="num">0.088 / 0.226 / 0.356 ms (<code>v0.24.1</code>)</td>
+                  <td class="num win">0.069 / 0.165 / 0.259 ms</td>
+                  <td class="num win">−21.6% / −27.0% / −27.2%</td>
+                </tr>
+                <tr>
+                  <td>Guest <code>vda</code> <code>readAvgMs</code> / <code>writeAvgMs</code> (eBPF)</td>
+                  <td class="num">0.103 / 0.344 ms (<code>v0.24.1</code>)</td>
+                  <td class="num win">0.078 / 0.208 ms</td>
+                  <td class="num win">−23.8% / −39.5%</td>
+                </tr>
+                <tr>
+                  <td>Guest <code>vda</code> <code>weightedWaitMs</code> (5 s eBPF)</td>
+                  <td class="num">76,814 ms (<code>v0.24.1</code>)</td>
+                  <td class="num win">59,240 ms</td>
+                  <td class="num win">−22.9%</td>
+                </tr>
+                <tr>
+                  <td>Host <code>fsync()</code> syscalls / flush coalescing (<code>disk="os"</code>)</td>
+                  <td class="num">41,880 syncs · 1.51× (63,366 flushes)</td>
+                  <td class="num win">25,510 syncs · 2.60× (66,425 flushes)</td>
+                  <td class="num win">−39.1% syscalls · +72.2% coalescing</td>
+                </tr>
+                <tr>
+                  <td><code>GET /_ping</code> / <code>containers/json</code> / <code>images/json</code> (n=10)</td>
+                  <td class="num">0.62 / 0.56 / 2.44 ms (<code>v0.24.0</code>)</td>
+                  <td class="num win">0.29 / 0.32 / 1.65 ms</td>
+                  <td class="num win">2.1× / 1.8× / 1.5× faster</td>
+                </tr>
+                <tr>
+                  <td><code>GET /system/df?type=volume</code> (active-vol TTL cache, n=10)</td>
+                  <td class="num">88.68 ms (<code>v0.24.0</code>)</td>
+                  <td class="num win">0.43 ms (p95 0.55 ms)</td>
+                  <td class="num win">206× faster</td>
+                </tr>
+                <tr>
+                  <td>Container <code>create</code> / <code>start</code> / <code>rm</code> (<code>alpine:3.20</code>, n=10)</td>
+                  <td class="num">2.63 / 51.27 / 2.69 ms (<code>v0.24.0</code>)</td>
+                  <td class="num win">1.66 / 37.77 / 1.92 ms (start min 22.25)</td>
+                  <td class="num win">−37% / −26% / −29%</td>
+                </tr>
+                <tr>
+                  <td>Container <code>exec create</code> / <code>exec start</code> (n=10)</td>
+                  <td class="num">0.48 / 4.29 ms (<code>v0.24.0</code>)</td>
+                  <td class="num win">0.40 / 3.08 ms</td>
+                  <td class="num win">−17% / −28%</td>
+                </tr>
+                <tr>
+                  <td>10× concurrent lifecycles (<code>alpine:3.20</code>, 0 leaked)</td>
+                  <td class="num">393.27 ms (<code>v0.24.0</code>) · 2,620 ms (Desktop)</td>
+                  <td class="num win">292.99 ms (29.3 ms/container)</td>
+                  <td class="num win">−25.5% vs <code>v0.24.0</code> · 8.9× vs Desktop</td>
+                </tr>
+                <tr>
+                  <td>Active + idle guest reclaim / VMM host RSS (Gamma-128GB)</td>
+                  <td class="num">25.82 GiB peak footprint</td>
+                  <td class="num win">8.83 GiB RSS (33.92 GiB reclaimed, 0 OOM)</td>
+                  <td class="num win">17.0 GiB returned to macOS</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <!-- Suite 0a: Dec 12 Everyday Docker Lifecycle, Wave 1+2 Engine & Lock-Free sync.Map Pass -->
@@ -1379,6 +1480,16 @@
 
           <details class="caveat-item">
             <summary>
+              <span class="caveat-title"><span class="expander-chev" aria-hidden="true">▸</span>APFS dirty-checkpoint tail spikes under 8-way <code>fsync</code> storms (<code>v0.24.2</code>)</span>
+              <span class="caveat-badge">Max 111–138 ms · p99 0.259 ms</span>
+            </summary>
+            <div class="caveat-body">
+              <p>In the December 15 controlled ext4 volume A/B on Gamma-128GB (4× <code>O_DIRECT</code> readers + 8× <code>fsync</code> writers), <code>v0.24.2</code> improved sustained read IOPS +28.5% (46,344 IOPS), cut p99 read latency −27.2% (0.259 ms), and eliminated 39.1% of host <code>fsync()</code> syscalls, while single-request max latencies still saw occasional ~111–138 ms spikes across both reads and writes simultaneously during host APFS dirty-data checkpoints on the shared SSD (<a href="https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-15/async-blk-flush-and-v0242-live.json" target="_blank" rel="noopener">receipt</a>).</p>
+            </div>
+          </details>
+
+          <details class="caveat-item">
+            <summary>
               <span class="caveat-title"><span class="expander-chev" aria-hidden="true">▸</span>Live CI load, cold first <code>/system/df</code> &amp; POSIX SIGTERM grace on <code>v0.23.3</code></span>
               <span class="expander-badge">Load 36.8 vs 80.9 · cold df 696 ms</span>
             </summary>
@@ -1441,7 +1552,7 @@
         <div class="close-cta">
           <p>Run the same native HVF VMM on your own Apple Silicon Mac.</p>
           <div class="hero-actions" style="margin-top: 0">
-            <a class="key key--primary" href="https://github.com/castlemilk/micropod/releases/latest/download/Micropod.dmg">Download Micropod.dmg</a>
+            <a class="key key--primary" href="https://github.com/castlemilk/micropod/releases/download/v0.24.2/Micropod.dmg">Download Micropod.dmg</a>
             <a class="key" href="../blog/sub-100ms-linux-vms-and-vmm-optimizations/">Read VMM write-up</a>
           </div>
         </div>
@@ -1567,52 +1678,52 @@
         ]);
 
         window.MicropodCharts.renderCompareBars(document.getElementById("bench-docker-chart"), {
-          ariaLabel: "Everyday alpine:3.20 Docker lifecycle latency comparing Micropod HVF v0.23.3 against Docker Desktop",
+          ariaLabel: "Everyday alpine:3.20 Docker lifecycle latency comparing Micropod HVF v0.24.2 against Docker Desktop",
           legendEl: document.getElementById("bench-docker-legend"),
-          seriesA: { label: "Micropod HVF v0.23.3", color: "#1d5fe0" },
+          seriesA: { label: "Micropod HVF v0.24.2", color: "#1d5fe0" },
           seriesB: { label: "Docker Desktop (Sep 2026 ref)", color: "#98a4b8" },
           rows: [
             {
               label: "Container create",
               sub: "alpine:3.20 · p50 (n=10)",
-              a: 2.02, b: 45.2, aText: "2.02 ms", bText: "45.2 ms",
-              bLabel: "Docker Desktop", delta: "22×",
-              detail: "min 1.39 ms; off-s.mu dir create + journal group commit",
+              a: 1.66, b: 45.2, aText: "1.66 ms", bText: "45.2 ms",
+              bLabel: "Docker Desktop", delta: "27×",
+              detail: "min 1.41 ms; off-s.mu dir create + journal group commit + 8-queue async flush",
             },
             {
               label: "Container rm",
               sub: "force=1 · p50 (n=10)",
-              a: 2.29, b: 26.8, aText: "2.29 ms", bText: "26.8 ms",
-              bLabel: "Docker Desktop", delta: "11.7×",
-              detail: "Deferred dir unlink + deduplicated journal sync",
+              a: 1.92, b: 26.8, aText: "1.92 ms", bText: "26.8 ms",
+              bLabel: "Docker Desktop", delta: "14×",
+              detail: "min 1.83 ms; deferred dir unlink + deduplicated journal sync",
             },
             {
-              label: "Container logs",
-              sub: "stdout+stderr · p50 (n=10)",
-              a: 0.58, b: 4.6, aText: "0.58 ms", bText: "4.6 ms",
-              bLabel: "Docker Desktop", delta: "7.9×",
-              detail: "Direct log frame read with lock-free API metrics",
+              label: "10× concurrent wall",
+              sub: "Full lifecycle · 0 leaked",
+              a: 292.99, b: 2620, aText: "293.0 ms", bText: "2,620 ms",
+              bLabel: "Docker Desktop", delta: "8.9×",
+              detail: "29.3 ms/container on Gamma-128GB (v0.24.2); legacy shim was 6.5–9.0 s",
             },
             {
               label: "exec start",
               sub: "echo bench · p50 (n=10)",
-              a: 4.57, b: 19.6, aText: "4.57 ms", bText: "19.6 ms",
-              bLabel: "Docker Desktop", delta: "4.3×",
-              detail: "Cached OCI Process spec (execSpecCache sync.Map)",
+              a: 3.08, b: 19.6, aText: "3.08 ms", bText: "19.6 ms",
+              bLabel: "Docker Desktop", delta: "6.4×",
+              detail: "min 2.79 ms; cached OCI Process spec + real hijacked route telemetry",
             },
             {
-              label: "10× concurrent wall",
-              sub: "Full lifecycle · 0 errors",
-              a: 635.5, b: 2620, aText: "635.5 ms", bText: "2,620 ms",
-              bLabel: "Docker Desktop", delta: "4.1×",
-              detail: "63.6 ms/container on live Gamma (load 36.8); legacy shim was 6.5–9.0 s",
+              label: "exec create",
+              sub: "alpine:3.20 · p50 (n=10)",
+              a: 0.40, b: 2.5, aText: "0.40 ms", bText: "2.5 ms",
+              bLabel: "Docker Desktop", delta: "6.3×",
+              detail: "min 0.32 ms; lock-free execSpecCache sync.Map",
             },
             {
               label: "Container start",
-              sub: "alpine:3.20 · p50",
-              a: 28.15, b: 69.6, aText: "28.2 ms", bText: "69.6 ms",
-              bLabel: "Docker Desktop", delta: "2.5×",
-              detail: "28.15–53.73 ms across runs (min 26.11 ms); prepared pod pool active",
+              sub: "alpine:3.20 · p50 (n=10)",
+              a: 37.77, b: 69.6, aText: "37.8 ms", bText: "69.6 ms",
+              bLabel: "Docker Desktop", delta: "1.8×",
+              detail: "min 22.25 ms, p95 43.45 ms; prepared pod pool + 8-queue VirtioBlk active",
             },
           ],
         });
