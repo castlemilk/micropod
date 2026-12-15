@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "86fcc6f747f320cc4eff0dad49f4c5107aa78336",
+  "targetVersion": "0.24.3",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-15",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.24.3 CHANNEL=qualification: release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files), qualification-appcast.xml item matches signed manifest (signature, length, source revision 86fcc6f747f320cc4eff0dad49f4c5107aa78336), sdk/go/v0.24.3 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.2 (9a716799d4a7) to 0.24.3 (86fcc6f747f3) via `cuttle micropod upgrade --channel qualification --version 0.24.3 --yes`: Gamma-128GB completed in 1m00s (10.1s apply swap, verified in 4.6s, 0 jobs disrupted) and Gamma-64GB completed in 4m39s with --wait-for-drain (waited 2m19s for sfh-next-03, applied in 32.0s, verified in 12.8s, 0 jobs disrupted). Both report Current and Known-good 0.24.3 (86fcc6f747f3), Previous 0.24.2 (9a716799d4a7).",
+    "smokePassed": "Verified live on both upgraded Macs: on Gamma-128GB, warm GET /system/df?type=build-cache dropped from 44.12 ms to 0.92 ms (48x faster), full GET /system/df dropped from 44.84 ms to 11.36 ms (3.95x faster), 4x concurrent warm /system/df?type=build-cache dropped from 68.35 ms to 1.70 ms (40.2x faster), and cold-TTL 4x concurrent /system/df coalesced into 1 BuildKit RPC (56.02 ms wall, all 4 completing within 0.185 ms). Live Chainguard OCI 1.1 image delete (cgr.dev/chainguard/static@sha256:9616212efb30553fb3426d2ce6dc82ff0c0199b209052683a76401331b654b80 via DELETE /v1.47/images/{id}?force=1) returned HTTP 200 (Untagged + Deleted) instead of HTTP 409. Over a 55.0m live CI soak on Gamma-128GB (28,056 Docker API requests, 52 completed runs): telemetry verdict HEALTHY (warnings=0, 5xx=0, oomKills=0, runtimeFailures=0, balloonFaultExits=0, fsErrors=0), zero 'image target could not be verified' 409s, active+idle slab+page-cache reclaim returned 19.91 GiB (20,386 MiB) holding fileCache (3.07 GiB) + slabReclaimable (2.08 GiB) = 5.15 GiB below the 6 GiB ceiling (hostPhysFootprint 15.38 GiB vs 19.87 GiB peak), and vsock logged 29 credit stalls across 263.2 MB. On Gamma-64GB, 13.0m live sfh-next CI soak completed 84 runs (3,779 API requests, 0 5xx, 0 OOM kills, 0 runtime failures) with 6,082 MiB reclaimed (7.79 GiB physical footprint vs 10.89 GiB peak).",
+    "rollbackPassed": "On Gamma-64GB (intake paused cleanly via `cuttle agent pause --wait 5m`), `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.2 (9a716799d4a7, switchover 2426 ms), then ran alpine:3.20 cleanly (`rollback-v0.24.3-to-v0.24.2-ok`, kernel 7.3.5-micropod-cc). A second `micropod update hvf rollback --previous --force` returned to 0.24.3 (86fcc6f747f3, switchover 3456 ms) and ran alpine:3.20 cleanly (`return-v0.24.2-to-v0.24.3-ok`, kernel 7.3.5-micropod-cc), with brandbrain-flaresolverr running, cache disk mounted (25.0 GiB free of 31.5 GiB), telemetry verdict HEALTHY (warnings=0, oomKills=0), and Cuttlefish intake resumed cleanly."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on shared CI rigs)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
