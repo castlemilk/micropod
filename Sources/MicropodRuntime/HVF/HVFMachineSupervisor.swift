@@ -499,6 +499,11 @@ public actor HVFMachineSupervisor {
         let process: any HVFVMMProcess
         do {
             guard let payload else { throw MicropodError.message("internal: hvf: launch before the payload resolved") }
+            // Ensure the HVF root and sparse disk images are excluded from Time
+            // Machine snapshots before launching so FITRIM/F_PUNCHHOLE reclaims
+            // host APFS blocks promptly even on pre-existing installs.
+            StorageExclusion.excludeHVFMachine(
+                root: layout.root, disk: layout.disk, cacheDisk: layout.cacheDisk)
             // The guest reads it from boot on: render it before every launch,
             // from machine.json as it is now (`machine cache policy` may have
             // changed it since this supervisor started).

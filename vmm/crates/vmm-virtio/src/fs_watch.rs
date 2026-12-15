@@ -510,6 +510,11 @@ mod darwin_fsevents {
             if ignore_self {
                 flags |= K_FS_EVENT_STREAM_CREATE_FLAG_IGNORE_SELF;
             }
+            // With K_FS_EVENT_STREAM_CREATE_FLAG_NO_DEFER set, a 50 ms latency
+            // still delivers the first host edit after a quiet period
+            // immediately (~1-4 ms) while coalescing rapid build/install bursts
+            // so macOS `fseventsd` is not hammered with per-write Mach IPC.
+            const FSEVENTS_COALESCE_LATENCY_SECS: f64 = 0.05;
             let stream = unsafe {
                 FSEventStreamCreate(
                     std::ptr::null(),
@@ -517,7 +522,7 @@ mod darwin_fsevents {
                     &mut ctx,
                     cf_arr,
                     K_FS_EVENT_STREAM_EVENT_ID_SINCE_NOW,
-                    0.0,
+                    FSEVENTS_COALESCE_LATENCY_SECS,
                     flags,
                 )
             };

@@ -1668,9 +1668,11 @@ struct FsShared {
 
 /// Computes host subdirectories under `$HOME` that should be excluded from
 /// `FSEventStream` watching when sharing `$HOME` (or an ancestor of it).
-/// macOS desktop daemons constantly write to `~/Library`, `~/.micropod`,
-/// `~/.Trash`, and `~/.cache`; excluding them stops `fseventsd` firehoses and
-/// prevents `KernelDropped` -> `FUSE_NOTIFY_INC_EPOCH` cache flushes.
+/// macOS desktop daemons, CI runners, and package caches constantly churn
+/// `~/Library`, `~/.micropod`, `~/.Trash`, `~/.cache`, `~/.cuttlefish`, `~/go`,
+/// `~/.cargo`, and `~/.npm` (filling all 8 slots macOS allows in
+/// `FSEventStreamSetExclusionPaths`); excluding them stops `fseventsd`
+/// firehoses and prevents `KernelDropped` -> `FUSE_NOTIFY_INC_EPOCH` flushes.
 fn fsevents_exclusions_for_root(root_path: &[u8]) -> Vec<Vec<u8>> {
     let Ok(home_str) = std::env::var("HOME") else {
         return Vec::new();
@@ -1688,16 +1690,25 @@ fn fsevents_exclusions_for_root(root_path: &[u8]) -> Vec<Vec<u8>> {
     if !covers_home {
         return Vec::new();
     }
-    ["Library", ".micropod", ".Trash", ".cache"]
-        .into_iter()
-        .map(|sub| {
-            let mut p = Vec::with_capacity(home_trimmed.len() + 1 + sub.len());
-            p.extend_from_slice(home_trimmed);
-            p.push(b'/');
-            p.extend_from_slice(sub.as_bytes());
-            p
-        })
-        .collect()
+    [
+        "Library",
+        ".micropod",
+        ".Trash",
+        ".cache",
+        ".cuttlefish",
+        "go",
+        ".cargo",
+        ".npm",
+    ]
+    .into_iter()
+    .map(|sub| {
+        let mut p = Vec::with_capacity(home_trimmed.len() + 1 + sub.len());
+        p.extend_from_slice(home_trimmed);
+        p.push(b'/');
+        p.extend_from_slice(sub.as_bytes());
+        p
+    })
+    .collect()
 }
 
 #[inline]
@@ -9995,5 +10006,35 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn fsevents_exclusions_cover_noisy_home_caches_within_macos_limit() {
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        let canon = PathBuf::from(&home)
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(&home));
+        let ex = fsevents_exclusions_for_root(canon.as_os_str().as_encoded_bytes());
+        assert_eq!(ex.len(), 8);
+        for suffix in [
+            "/Library",
+            "/.micropod",
+            "/.Trash",
+            "/.cache",
+            "/.cuttlefish",
+            "/go",
+            "/.cargo",
+            "/.npm",
+        ] {
+            assert!(
+                ex.iter().any(|p| p.ends_with(suffix.as_bytes())),
+                "missing exclusion {suffix} in {ex:?}"
+            );
+        }
+        // A project subdirectory below $HOME should not receive $HOME exclusions.
+        let sub = canon.join("projects/micropod");
+        assert!(fsevents_exclusions_for_root(sub.as_os_str().as_encoded_bytes()).is_empty());
     }
 }

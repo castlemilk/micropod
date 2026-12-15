@@ -94,8 +94,17 @@ func (s *dockerEngine) serveArchive(w http.ResponseWriter, r *http.Request, c *d
 		return err
 	}
 	defer closeView()
-	if r.Method == http.MethodPut && view.volumeName != "" {
-		defer noteVolumeWritten(view.volumeName)
+	if r.Method == http.MethodPut {
+		if view.volumeName != "" {
+			defer noteVolumeWritten(view.volumeName)
+		} else {
+			defer func() {
+				s.rwLayerSizes.delete(dockerRootFSKey(c.ID))
+				if c.RuntimeID != "" {
+					s.rwLayerSizes.delete(c.RuntimeID)
+				}
+			}()
+		}
 	}
 	return serveArchiveView(w, r, view, requestPath, preserveOwner)
 }

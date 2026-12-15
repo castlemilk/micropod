@@ -25,6 +25,14 @@ pub(super) fn open(path: &Path, read_only: bool) -> io::Result<File> {
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // Disable macOS kernel speculative sequential read-ahead on sparse VM disk
+    // images: guest Linux ext4 already runs filesystem-aware readahead, while
+    // host-side sequential prefetching on random 4 KiB block reads pulls in
+    // unrelated ext4 block groups and bloats the macOS Unified Buffer Cache.
+    #[cfg(target_vendor = "apple")]
+    unsafe {
+        let _ = libc::fcntl(file.as_raw_fd(), libc::F_RDAHEAD, 0);
+    }
     Ok(file)
 }
 

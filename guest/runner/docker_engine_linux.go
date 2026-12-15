@@ -283,6 +283,10 @@ type dockerEngine struct {
 	// across GET /containers/json?size=1 and GET /system/df calls; invalidated
 	// whenever imageLock completes a drop.
 	layerSizes immutableLayerSizeCache
+	// rwLayerSizes caches container writable upperdir sizes across
+	// GET /containers/json?size=1 and GET /system/df calls for a short TTL
+	// validated against upperdir stat(2), with per-key singleflight coalescing.
+	rwLayerSizes rwLayerSizeCache
 	// buildCacheUsage memoizes GET /system/df?type=build-cache for a short TTL
 	// with singleflight coalescing, invalidated on BuildKit solve/prune/restart.
 	buildCacheUsage buildCacheUsageCache
@@ -2937,11 +2941,16 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 				if err := s.reclaimDockerRootFS(context.WithoutCancel(ctx), c, filepath.Join(dockerStateRoot, "retired", c.ID)); err != nil {
 					return err
 				}
+				s.rwLayerSizes.delete(dockerRootFSKey(c.ID))
+				osDiskReclaim.noteFreed(4 << 20)
 				s.mu.Lock()
 				s.containerEvent(c, "destroy", nil)
 				s.mu.Unlock()
 			}
 			if err == nil {
+				if c.RuntimeID != "" {
+					s.rwLayerSizes.delete(c.RuntimeID)
+				}
 				s.awaitFamily(ctx, c)
 			}
 			return err

@@ -703,31 +703,152 @@ func distinct(values []string) []string {
 	return out
 }
 
+const (
+	rwLayerUsageCacheTTL = 15 * time.Second
+	maxRWLayerSizeCache  = 2048
+)
+
+// rwLayerWalkFn measures a container overlay upperdir; tests may replace it to
+// assert cache hits and singleflight coalescing.
+var rwLayerWalkFn = treeDiskBytesWorkers
+
+type rwLayerSizeEntry struct {
+	upper      string
+	bytes      int64
+	dev        uint64
+	ino        uint64
+	mtimSec    int64
+	mtimNsec   int64
+	measuredAt time.Time
+}
+
+type rwLayerSizeCall struct {
+	done chan struct{}
+	size int64
+}
+
+// rwLayerSizeCache memoizes active container writable upperdir sizes across
+// GET /containers/json?size=1 and GET /system/df calls using lock-free
+// sync.Maps with per-key singleflight coalescing and Lstat(upper) validation.
+type rwLayerSizeCache struct {
+	count   atomic.Int32
+	entries sync.Map // string (snapshot key) -> *rwLayerSizeEntry
+	flights sync.Map // string (snapshot key) -> *rwLayerSizeCall
+}
+
+func (c *rwLayerSizeCache) get(key string, now time.Time) (int64, bool) {
+	if c == nil || key == "" {
+		return 0, false
+	}
+	raw, ok := c.entries.Load(key)
+	if !ok {
+		return 0, false
+	}
+	e := raw.(*rwLayerSizeEntry)
+	if now.Sub(e.measuredAt) >= rwLayerUsageCacheTTL {
+		return 0, false
+	}
+	var st unix.Stat_t
+	if unix.Lstat(e.upper, &st) != nil || st.Dev != e.dev || st.Ino != e.ino ||
+		st.Mtim.Sec != e.mtimSec || st.Mtim.Nsec != e.mtimNsec {
+		return 0, false
+	}
+	return e.bytes, true
+}
+
+func (c *rwLayerSizeCache) put(key, upper string, st unix.Stat_t, bytes int64, now time.Time) {
+	if c == nil || key == "" || upper == "" {
+		return
+	}
+	if c.count.Load() >= maxRWLayerSizeCache {
+		c.entries.Range(func(k, _ any) bool {
+			c.entries.Delete(k)
+			return true
+		})
+		c.count.Store(0)
+	}
+	entry := &rwLayerSizeEntry{
+		upper:      upper,
+		bytes:      bytes,
+		dev:        st.Dev,
+		ino:        st.Ino,
+		mtimSec:    st.Mtim.Sec,
+		mtimNsec:   st.Mtim.Nsec,
+		measuredAt: now,
+	}
+	if _, existed := c.entries.Swap(key, entry); !existed {
+		c.count.Add(1)
+	}
+}
+
+func (c *rwLayerSizeCache) delete(key string) {
+	if c == nil || key == "" {
+		return
+	}
+	if _, loaded := c.entries.LoadAndDelete(key); loaded {
+		c.count.Add(-1)
+	}
+}
+
+func (c *rwLayerSizeCache) measureOnce(key string, fn func() int64) int64 {
+	if c == nil || key == "" {
+		return fn()
+	}
+	call := &rwLayerSizeCall{done: make(chan struct{})}
+	if existing, loaded := c.flights.LoadOrStore(key, call); loaded {
+		other := existing.(*rwLayerSizeCall)
+		<-other.done
+		return other.size
+	}
+	defer func() {
+		c.flights.Delete(key)
+		close(call.done)
+	}()
+	call.size = fn()
+	return call.size
+}
+
 // containerWritableLayerSize measures an active container writable layer.
 // On real containerd overlayfs, containerd's Usage RPC walks the upperdir
-// single-threaded via filepath.Walk; resolving upperdir via Mounts and walking
-// it with our parallel unsorted treeDiskBytesWorkers is an order of magnitude
-// faster on large container upperdirs, falling back cleanly to layers.snapshot
-// whenever Mounts is unavailable or does not expose an overlay upperdir.
+// single-threaded via filepath.Walk; resolving upperdir via Mounts, walking it
+// with our parallel unsorted treeDiskBytesWorkers, and caching the verified
+// upperdir stat+size for rwLayerUsageCacheTTL (15s) with per-key singleflight
+// avoids both repeated containerd RPCs and redundant directory walks on polling
+// GET /containers/json?size=1 and GET /system/df calls.
 func (s *dockerEngine) containerWritableLayerSize(ctx context.Context, layers *layerUsage, key string, dirWorkers int) int64 {
 	if key == "" {
 		return 0
 	}
+	now := time.Now()
+	if cached, ok := s.rwLayerSizes.get(key, now); ok {
+		return cached
+	}
 	if client, ok := s.node.snapshots.(archiveSnapshotMountClient); ok {
-		res, err := client.Mounts(dockerRootFSContext(ctx), &snapshotsMountsRequest{Snapshotter: dockerRootFSSnapshotter, Key: key})
-		if err == nil {
-			for _, m := range res.GetMounts() {
-				for _, opt := range m.GetOptions() {
-					if upper, found := strings.CutPrefix(opt, "upperdir="); found && upper != "" {
-						if st, serr := os.Stat(upper); serr == nil && st.IsDir() {
-							return treeDiskBytesWorkers(upper, dirWorkers)
+		return s.rwLayerSizes.measureOnce(key, func() int64 {
+			if cached, ok := s.rwLayerSizes.get(key, time.Now()); ok {
+				return cached
+			}
+			res, err := client.Mounts(dockerRootFSContext(ctx), &snapshotsMountsRequest{Snapshotter: dockerRootFSSnapshotter, Key: key})
+			if err == nil {
+				for _, m := range res.GetMounts() {
+					for _, opt := range m.GetOptions() {
+						if upper, found := strings.CutPrefix(opt, "upperdir="); found && upper != "" {
+							var st unix.Stat_t
+							if unix.Lstat(upper, &st) == nil && (st.Mode&unix.S_IFMT) == unix.S_IFDIR {
+								sz := rwLayerWalkFn(upper, dirWorkers)
+								s.rwLayerSizes.put(key, upper, st, sz, time.Now())
+								return sz
+							}
 						}
 					}
 				}
+			} else if status.Code(err) == codes.NotFound {
+				s.rwLayerSizes.delete(key)
+				return 0
 			}
-		} else if status.Code(err) == codes.NotFound {
-			return 0
-		}
+			n, _ := layers.snapshot(ctx, key)
+			return n
+		})
 	}
 	n, _ := layers.snapshot(ctx, key)
 	return n
@@ -813,23 +934,26 @@ func (c *dockerContainer) writableLayer() string {
 
 // containerListSizes sets the SizeRw and SizeRootFs of rows (`docker ps -s`)
 // as the report measures a container: its writable layer (layer, by ID),
-// and that plus its image's unpacked layers. A layer or an image config
-// that cannot be read measures 0, as a listing does not fail for it.
+// and that plus its image's unpacked layers. Only immutable image layer chains
+// are prefetched via containerd Usage() (avoiding single-threaded containerd
+// walks of container writable upperdirs that containerWritableLayerSize already
+// walks in parallel and caches), and writable layers are measured concurrently.
 func (s *dockerEngine) containerListSizes(ctx context.Context, rows []dockerContainerListRow, layer map[string]string) {
 	layers := newLayerUsageWithCache(s.node, &s.layerSizes, s.imageLock.dropGeneration())
 	chains := map[string][]string{}
-	var keys []string
-	for _, row := range rows {
+	var imageKeys []string
+	var activeIdx []int
+	for i, row := range rows {
 		if k := layer[row.ID]; k != "" {
-			keys = append(keys, k)
+			activeIdx = append(activeIdx, i)
 		}
 		if _, done := chains[row.ImageID]; !done {
 			config, _ := s.imageConfigFor(ctx, row.ImageID)
 			chains[row.ImageID] = distinct(config.chains)
-			keys = append(keys, chains[row.ImageID]...)
+			imageKeys = append(imageKeys, chains[row.ImageID]...)
 		}
 	}
-	_ = layers.prefetchSnapshots(ctx, keys)
+	_ = layers.prefetchSnapshots(ctx, imageKeys)
 	unpacked := map[string]int64{}
 	for image, imageChains := range chains {
 		for _, chain := range imageChains {
@@ -837,10 +961,28 @@ func (s *dockerEngine) containerListSizes(ctx context.Context, rows []dockerCont
 			unpacked[image] += n
 		}
 	}
-	for i := range rows {
-		if k := layer[rows[i].ID]; k != "" {
-			rows[i].SizeRw = s.containerWritableLayerSize(ctx, layers, k, dfConcurrency)
+	if len(activeIdx) == 1 {
+		i := activeIdx[0]
+		rows[i].SizeRw = s.containerWritableLayerSize(ctx, layers, layer[rows[i].ID], dfConcurrency)
+	} else if len(activeIdx) > 1 {
+		workers := min(len(activeIdx), 4)
+		dirWorkers := max(dfConcurrency/workers, 2)
+		jobs := make(chan int, len(activeIdx))
+		for _, i := range activeIdx {
+			jobs <- i
 		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for i := range jobs {
+					rows[i].SizeRw = s.containerWritableLayerSize(ctx, layers, layer[rows[i].ID], dirWorkers)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	for i := range rows {
 		rows[i].SizeRootFs = rows[i].SizeRw + unpacked[rows[i].ImageID]
 	}
 }

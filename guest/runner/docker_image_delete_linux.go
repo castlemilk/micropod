@@ -282,6 +282,7 @@ func (s *dockerEngine) releaseMachineTag(ctx context.Context, tag *images.Image,
 		log.Printf("rmi %s: keep image %s: %v", reference.FamiliarString(named), id, err)
 	} else if dropped {
 		removed = append(removed, map[string]string{"Deleted": id})
+		osDiskReclaim.noteFreed(osDiskReclaimTrigger)
 	}
 	return removed
 }

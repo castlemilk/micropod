@@ -746,6 +746,8 @@ func (r *volumeRemoval) commit(wait bool) error {
 			go func() {
 				if err := discardVolumeData(v.data); err != nil {
 					log.Printf("delete the data of removed volume %s: %v", v.name, err)
+				} else {
+					osDiskReclaim.noteFreed(4 << 20)
 				}
 			}()
 		}
@@ -770,6 +772,13 @@ func (r *volumeRemoval) commit(wait bool) error {
 					v.size = treeDiskBytesWorkers(v.data, dirWorkers)
 				}
 				v.err = discardVolumeData(v.data)
+				if v.err == nil {
+					freed := uint64(4 << 20)
+					if v.size > 0 && uint64(v.size) > freed {
+						freed = uint64(v.size)
+					}
+					osDiskReclaim.noteFreed(freed)
+				}
 			}
 		})
 	}

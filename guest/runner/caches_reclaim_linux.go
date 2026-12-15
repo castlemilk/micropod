@@ -291,11 +291,23 @@ func (s *dockerEngine) janitorReclaim(ctx context.Context, done func(uint64)) {
 }
 
 // osDiskReclaim tracks cumulative bytes freed on the OS disk (engineRoot) by
-// image/container/volume/build prunes so bounded async FITRIM punches sparse
-// holes back to APFS once >= 64 MiB is freed.
+// image/container/volume/build removals and prunes so bounded async FITRIM
+// punches sparse holes back to APFS once >= 64 MiB is freed or periodically
+// when disk.ext4 has ample free ext4 space.
 var osDiskReclaim = &reclaimer{next: map[string]uint64{}}
 
 const osDiskReclaimTrigger uint64 = 64 << 20
+
+var (
+	// osDiskReclaimPath is the OS-disk mount point trimmed by
+	// janitorOSDiskReclaim (swapped in tests).
+	osDiskReclaimPath = engineRoot
+	// osDiskReclaimPeriodicGap bounds how often the janitor runs a periodic
+	// OS-disk FITRIM when free ext4 space is >= osDiskReclaimMinFree even if
+	// no single bulk prune crossed osDiskReclaimTrigger.
+	osDiskReclaimPeriodicGap = 30 * time.Minute
+	osDiskReclaimMinFree     = uint64(2 << 30)
+)
 
 // noteOSDiskFreed records bytes reclaimed on engineRoot (disk.ext4) and
 // schedules a non-blocking, idle-priority bounded FITRIM (1 MiB minlen) once
@@ -305,25 +317,57 @@ func (s *dockerEngine) noteOSDiskFreed(freed uint64) {
 		return
 	}
 	osDiskReclaim.noteFreed(freed)
+	s.janitorOSDiskReclaim(context.Background())
+}
+
+// janitorOSDiskReclaim starts a non-blocking, idle-priority bounded FITRIM of
+// disk.ext4 (engineRoot) when deletions/prunes freed >= osDiskReclaimTrigger,
+// a prior pass paused mid-disk, or osDiskReclaimPeriodicGap elapsed with >=
+// osDiskReclaimMinFree free space on engineRoot. Yields when the guest is busy
+// and resumes cleanly on the next janitor tick.
+func (s *dockerEngine) janitorOSDiskReclaim(ctx context.Context) {
+	if !cacheReclaimAuto || reclaimShouldYield(s) {
+		return
+	}
+	path := osDiskReclaimPath
+	now := time.Now()
 	osDiskReclaim.mu.Lock()
-	_, unfinished := osDiskReclaim.next[engineRoot]
-	due := (osDiskReclaim.since.Load() >= osDiskReclaimTrigger || unfinished) && (osDiskReclaim.last.IsZero() || time.Since(osDiskReclaim.last) >= reclaimMinGap)
+	_, unfinished := osDiskReclaim.next[path]
+	last := osDiskReclaim.last
+	since := osDiskReclaim.since.Load()
+	due := since >= osDiskReclaimTrigger || unfinished
+	if !due && last.IsZero() {
+		// Seed the periodic timer on first idle observation so periodic
+		// sweeps wait osDiskReclaimPeriodicGap after boot, while explicit
+		// deletions (>= osDiskReclaimTrigger) still trigger immediately.
+		osDiskReclaim.last = now
+		osDiskReclaim.mu.Unlock()
+		return
+	}
 	osDiskReclaim.mu.Unlock()
-	if !due || reclaimShouldYield(s) {
+	if !last.IsZero() && now.Sub(last) < reclaimMinGap {
+		return
+	}
+	if !due && now.Sub(last) >= osDiskReclaimPeriodicGap {
+		if _, free, ok := statfsBytes(path); ok && free >= osDiskReclaimMinFree {
+			due = true
+		}
+	}
+	if !due {
 		return
 	}
 	janitorReclaims.Add(1)
 	go func() {
 		defer janitorReclaims.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), reclaimBudget)
+		runCtx, cancel := context.WithTimeout(ctx, reclaimBudget)
 		defer cancel()
-		res, err := osDiskReclaim.reclaimWithYield(ctx, []diskReclaim{{Disk: "os", Path: engineRoot}}, reclaimBudget, true, func() bool {
+		res, err := osDiskReclaim.reclaimWithYield(runCtx, []diskReclaim{{Disk: "os", Path: path}}, reclaimBudget, true, func() bool {
 			return reclaimShouldYield(s)
 		})
 		if err != nil {
 			return
 		}
-		s.recordReclaim("prune", res)
+		s.recordReclaim("janitor-os", res)
 	}()
 }
 
