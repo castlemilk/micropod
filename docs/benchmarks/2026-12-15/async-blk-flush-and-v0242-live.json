@@ -1,0 +1,295 @@
+{
+  "schema": 1,
+  "capturedAt": "2026-12-15",
+  "title": "Async coalescing Virtio-Blk flush, 8-queue I/O, active guest reclaim, and everyday Docker lifecycle (v0.24.0 -> v0.24.1 -> v0.24.2)",
+  "environment": {
+    "primaryRig": {
+      "name": "Gamma-128GB",
+      "hardware": "Apple M5 Max (18 CPU cores, 128 GiB unified memory)",
+      "os": "macOS 26.5.1",
+      "guestKernel": "7.3.5-micropod-cc aarch64 (16 KiB pages)",
+      "vmSizing": "16 vCPU, 47 GiB RAM, 128 GiB disk.ext4, 96 GiB caches.ext4",
+      "diskFlush": "OS disk fsync, cache disk barrier",
+      "dockerAPI": "1.47 (unix://$HOME/.micropod/hvf/run/docker.sock)"
+    },
+    "secondaryRig": {
+      "name": "Gamma-64GB",
+      "hardware": "Apple Silicon (12 CPU cores, 64 GiB unified memory)",
+      "os": "macOS 26.5.1",
+      "guestKernel": "7.3.5-micropod-cc aarch64",
+      "vmSizing": "12 vCPU, 10 GiB RAM, 32 GiB caches.ext4",
+      "diskFlush": "barrier (both disks)"
+    },
+    "commits": {
+      "v0.24.0": "6f683a8ed5c877e89a6a5472c7469885ec895cbc",
+      "v0.24.1": "59ebd5d92f2f2f9ec237de0bb92398c6bcdf3880",
+      "v0.24.2": "9a716799d4a742fc76fd5f52784c4e757b3ca866"
+    },
+    "prs": {
+      "perfGuestReclaimGogcActiveDf": 436,
+      "observabilityPerDiskPsiMem": 437,
+      "asyncBlkFlush8Queues": 443,
+      "baseDiskApkIndex": 444
+    }
+  },
+  "suite1_ext4_odirect_read_under_fsync_storm": {
+    "description": "Controlled 5-second ext4 volume workload inside ephemeral --rm golang:1.27.4 container (-v /data): 4 concurrent 4 KiB O_DIRECT random readers on a 64 MiB file + 8 concurrent 4 KiB Pwrite+Fsync storm writers, 0 other Cuttlefish CI jobs running, wrapped with VMM per-disk block metrics and 5s guest eBPF/PSI capture.",
+    "host": "Gamma-128GB",
+    "virtqueues": {
+      "v0.24.1": { "vda_mq": 4, "vdb_mq": 4, "flushModel": "synchronous per-queue under shared flush_lock" },
+      "v0.24.2": { "vda_mq": 8, "vdb_mq": 8, "flushModel": "dedicated async coalescing vmm-blk-flush worker + zero-syscall clean elision" }
+    },
+    "v0_24_1": {
+      "label": "v0.24.1",
+      "bench": {
+        "direct_io": true,
+        "elapsed_s": 5.001371676,
+        "fsync_iops": 17157.493095700094,
+        "fsync_ops": 85811,
+        "read_avg_ms": 0.1100885016571891,
+        "read_iops": 36075.30327446114,
+        "read_max_ms": 21.757,
+        "read_ops": 180426,
+        "read_p50_ms": 0.088,
+        "read_p95_ms": 0.226,
+        "read_p99_ms": 0.356,
+        "write_fsync_max_ms": 23.088,
+        "write_fsync_p50_ms": 0.375,
+        "write_fsync_p95_ms": 1.018,
+        "write_fsync_p99_ms": 1.779
+      },
+      "vmm_os_delta": {
+        "read_ops": 156944,
+        "write_ops": 79345,
+        "flush_ops": 63366,
+        "discard_ops": 0,
+        "flush_syncs": 41880,
+        "flush_sync_usec_total": 2811128,
+        "flush_coalescing_ratio": 1.513
+      },
+      "vda_ebpf": {
+        "readOps": 154414,
+        "writeOps": 143978,
+        "readBytes": 632512512,
+        "writeBytes": 341970944,
+        "readAvgMs": 0.10267851360627922,
+        "writeAvgMs": 0.34424009223631385,
+        "ioTimeMs": 4424,
+        "weightedWaitMs": 76814
+      },
+      "psi_delta_us": {
+        "cpu_some": 88359,
+        "io_full": 2687302,
+        "io_some": 2697865
+      },
+      "ext4_sync_file_enter": 73670
+    },
+    "v0_24_2_run1": {
+      "label": "v0.24.2-run1",
+      "bench": {
+        "direct_io": true,
+        "elapsed_s": 5.004764635,
+        "fsync_iops": 14353.122522014464,
+        "fsync_ops": 71834,
+        "read_avg_ms": 0.08885617350071484,
+        "read_iops": 44582.116497472416,
+        "read_max_ms": 138.185,
+        "read_ops": 223123,
+        "read_p50_ms": 0.067,
+        "read_p95_ms": 0.164,
+        "read_p99_ms": 0.263,
+        "write_fsync_max_ms": 139.589,
+        "write_fsync_p50_ms": 0.396,
+        "write_fsync_p95_ms": 1.255,
+        "write_fsync_p99_ms": 2.352
+      },
+      "vmm_os_delta": {
+        "read_ops": 221069,
+        "write_ops": 78786,
+        "flush_ops": 66046,
+        "discard_ops": 0,
+        "flush_syncs": 25234,
+        "flush_sync_usec_total": 3457797,
+        "flush_coalescing_ratio": 2.617
+      },
+      "vda_ebpf": {
+        "readOps": 219052,
+        "writeOps": 138206,
+        "readBytes": 897540096,
+        "writeBytes": 395698176,
+        "readAvgMs": 0.08223161623724047,
+        "writeAvgMs": 0.2961376495955313,
+        "ioTimeMs": 4980,
+        "weightedWaitMs": 74348
+      },
+      "psi_delta_us": {
+        "cpu_some": 137280,
+        "io_full": 2773520,
+        "io_some": 2803075
+      },
+      "ext4_sync_file_enter": 71325
+    },
+    "v0_24_2_run2": {
+      "label": "v0.24.2-run2",
+      "bench": {
+        "direct_io": true,
+        "elapsed_s": 5.002126718,
+        "fsync_iops": 15820.870693903918,
+        "fsync_ops": 79138,
+        "read_avg_ms": 0.08547778204359473,
+        "read_iops": 46343.68800890501,
+        "read_max_ms": 110.829,
+        "read_ops": 231817,
+        "read_p50_ms": 0.069,
+        "read_p95_ms": 0.165,
+        "read_p99_ms": 0.259,
+        "write_fsync_max_ms": 111.516,
+        "write_fsync_p50_ms": 0.393,
+        "write_fsync_p95_ms": 1.058,
+        "write_fsync_p99_ms": 1.632
+      },
+      "vmm_os_delta": {
+        "read_ops": 206718,
+        "write_ops": 75081,
+        "flush_ops": 66425,
+        "discard_ops": 0,
+        "flush_syncs": 25510,
+        "flush_sync_usec_total": 2800049,
+        "flush_coalescing_ratio": 2.604
+      },
+      "vda_ebpf": {
+        "readOps": 204091,
+        "writeOps": 136103,
+        "readBytes": 835956736,
+        "writeBytes": 322994176,
+        "readAvgMs": 0.07824450857705631,
+        "writeAvgMs": 0.20815852699793538,
+        "ioTimeMs": 4440,
+        "weightedWaitMs": 59240
+      },
+      "psi_delta_us": {
+        "cpu_some": 108217,
+        "io_full": 2633388,
+        "io_some": 2663244
+      },
+      "ext4_sync_file_enter": 69839
+    }
+  },
+  "suite2_everyday_docker_lifecycle_gamma": {
+    "description": "Live Docker Engine API and alpine:3.20 container lifecycle benchmark (n=10, 0 leaked containers) over ~/.micropod/hvf/run/docker.sock on Gamma-128GB.",
+    "v0_24_0_p50_ms": {
+      "ping": 0.62,
+      "containers_json": 0.56,
+      "images_json": 2.44,
+      "system_df_volume": 88.68,
+      "container_create": 2.63,
+      "container_start": 51.27,
+      "container_rm": 2.69,
+      "exec_create": 0.48,
+      "exec_start": 4.29,
+      "concurrent_10x_wall_ms": 393.27,
+      "leaked_containers": 0
+    },
+    "v0_24_1_p50_ms": {
+      "note": "Captured under 96% concurrent host CPU utilization on Gamma-128GB",
+      "ping": 0.94,
+      "containers_json": 1.04,
+      "images_json": 3.05,
+      "system_df_volume": 1.35,
+      "system_df_volume_p95": 2.37,
+      "container_create": 3.68,
+      "container_start": 90.21,
+      "container_start_min": 51.69,
+      "container_rm": 4.33,
+      "exec_create": 1.45,
+      "exec_start": 7.13,
+      "concurrent_10x_wall_ms": 434.22,
+      "leaked_containers": 0
+    },
+    "v0_24_2": {
+      "ping": { "n": 10, "p50_ms": 0.29, "p95_ms": 0.35, "min_ms": 0.22, "max_ms": 0.35 },
+      "containers_json": { "n": 10, "p50_ms": 0.32, "p95_ms": 0.47, "min_ms": 0.25, "max_ms": 0.47 },
+      "images_json": { "n": 10, "p50_ms": 1.65, "p95_ms": 1.86, "min_ms": 1.42, "max_ms": 1.86 },
+      "system_df_volume": { "n": 10, "p50_ms": 0.43, "p95_ms": 0.55, "min_ms": 0.39, "max_ms": 0.55 },
+      "container_create": { "n": 10, "p50_ms": 1.66, "p95_ms": 3.81, "min_ms": 1.41, "max_ms": 3.81 },
+      "container_start": { "n": 10, "p50_ms": 37.77, "p95_ms": 43.45, "min_ms": 22.25, "max_ms": 43.45 },
+      "container_wait": { "n": 10, "p50_ms": 34.97, "p95_ms": 63.99, "min_ms": 34.43, "max_ms": 63.99 },
+      "container_rm": { "n": 10, "p50_ms": 1.92, "p95_ms": 2.51, "min_ms": 1.83, "max_ms": 2.51 },
+      "sequential_full_lifecycle": { "n": 10, "p50_ms": 77.95, "p95_ms": 103.72, "min_ms": 61.76, "max_ms": 103.72 },
+      "exec_create": { "n": 10, "p50_ms": 0.4, "p95_ms": 0.65, "min_ms": 0.32, "max_ms": 0.65 },
+      "exec_start": { "n": 10, "p50_ms": 3.08, "p95_ms": 4.25, "min_ms": 2.79, "max_ms": 4.25 },
+      "concurrent_10x_wall_ms": 292.99,
+      "leaked_containers": 0
+    }
+  },
+  "suite3_live_production_soak_telemetry": {
+    "v0_24_1_gamma_128gb_12h": {
+      "os_read_ops": 20514092,
+      "os_write_ops": 30619833,
+      "os_flush_ops": 2985166,
+      "os_flush_syncs": 1875617,
+      "os_flush_coalescing_ratio": 1.592,
+      "os_flush_sync_usec_total": 2242831843,
+      "os_flush_sync_usec_avg": 1195.8,
+      "os_flush_sync_usec_max": 7873538,
+      "cache_read_ops": 11772642,
+      "cache_write_ops": 249829,
+      "cache_flush_ops": 8481,
+      "cache_flush_syncs": 8252
+    },
+    "v0_24_2_gamma_128gb_soak": {
+      "vmm_host_phys_footprint_bytes": 9481654720,
+      "vmm_host_peak_footprint_bytes": 27725640264,
+      "os_read_ops": 1932794,
+      "os_write_ops": 567338,
+      "os_flush_ops": 240115,
+      "os_flush_syncs": 114684,
+      "os_flush_coalescing_ratio": 2.094,
+      "os_flush_sync_usec_total": 44467926,
+      "os_flush_sync_usec_avg": 387.7,
+      "os_flush_sync_usec_max": 1085419,
+      "cache_read_ops": 385443,
+      "cache_write_ops": 632,
+      "cache_flush_ops": 147,
+      "cache_flush_syncs": 147,
+      "guest_file_cache_bytes": 2292228096,
+      "guest_slab_reclaimable_bytes": 1640611840,
+      "guest_anon_bytes": 684761088,
+      "guest_oom_kills": 0,
+      "guest_reclaim_active_runs": 13,
+      "guest_reclaim_active_bytes": 24371113984,
+      "guest_reclaim_idle_runs": 2,
+      "guest_reclaim_idle_bytes": 12045660160,
+      "docker_api_requests": 22230,
+      "docker_api_5xx": 0,
+      "virtiofs_errors": 0,
+      "verdict": "healthy"
+    },
+    "v0_24_2_gamma_64gb_soak": {
+      "vmm_host_phys_footprint_bytes": 3438765128,
+      "vmm_host_peak_footprint_bytes": 15642276728,
+      "os_read_ops": 229250,
+      "os_write_ops": 98802,
+      "os_flush_ops": 25347,
+      "os_flush_syncs": 19534,
+      "os_flush_coalescing_ratio": 1.298,
+      "os_flush_sync_usec_total": 41071918,
+      "os_flush_sync_usec_max": 2226800,
+      "cache_read_ops": 190796,
+      "cache_write_ops": 605,
+      "guest_oom_kills": 0,
+      "guest_reclaim_active_runs": 3,
+      "guest_reclaim_active_bytes": 5606871040,
+      "guest_reclaim_idle_runs": 5,
+      "guest_reclaim_idle_bytes": 12413923328,
+      "rollback_switchover_ms": {
+        "v0_24_2_to_v0_24_1": 793,
+        "v0_24_1_to_v0_24_2": 585
+      }
+    },
+    "guest_daemon_gc_v0_24_0_vs_v0_24_1": {
+      "v0_24_0_gogc_80": { "gc_cycles": 3259, "gc_pause_ms": 840.0, "window_min": 34, "heap_mib": 13.1 },
+      "v0_24_1_gogc_400": { "gc_cycles": 46, "gc_pause_ms": 8.36, "heap_mib": 26.5 }
+    }
+  }
+}

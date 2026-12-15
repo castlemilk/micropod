@@ -8,6 +8,8 @@ covers the native app's CPU, memory, responsiveness, bounded streaming and
 inventory-model benchmarks. Guest VM and runtime measurements below have a
 different scope.
 
+Gamma's December 15 async coalescing `VirtioBlk` flush, 8-queue block I/O, and active guest reclaim pass (`v0.24.1` `59ebd5d92f2f` → `v0.24.2` `9a716799d4a7`, PRs `#436`, `#437`, `#443`) lifted controlled ext4 `O_DIRECT` random reads under an 8-way `fsync` storm **+28.5%** (`36,075` → **`46,344 IOPS`**), cut `O_DIRECT` read p99 **−27.2%** (`0.356` → **`0.259 ms`**), lowered guest `vda` `readAvgMs` **−23.8%** (`0.103` → **`0.078 ms`**) and `writeAvgMs` **−39.5%** (`0.344` → **`0.208 ms`**), and cut host `fsync()` syscalls **−39.1%** (`41,880` → **`25,510`**, coalescing `1.51×` → **`2.60×`**). On live `Gamma-128GB`, everyday `alpine:3.20` Docker lifecycle latencies reached **`0.29 ms`** `ping`, **`0.32 ms`** `containers/json`, **`0.43 ms`** `GET /system/df?type=volume` (**206×** vs `v0.24.0`'s `88.68 ms`), **`1.66 ms`** `create`, **`37.77 ms`** (`min 22.25 ms`) `start`, **`1.92 ms`** `rm`, **`0.40 ms`** `exec create`, **`3.08 ms`** `exec start`, **`77.95 ms`** sequential full lifecycle, and **`292.99 ms`** for **10× concurrent** lifecycles (0 leaked), while active + idle guest reclaim returned **`33.92 GiB`** (holding VMM RSS at `8.83 GiB` vs `25.82 GiB` peak). [Async coalescing Virtio-Blk flush, 8-queue I/O, and v0.24.2 live measurements](benchmarks/2026-12-15/async-blk-flush-and-v0242-live.md) ([raw JSON receipt](benchmarks/2026-12-15/async-blk-flush-and-v0242-live.json))
+
 Gamma's December 12 Wave 1 + Wave 2 + lock-free `sync.Map` guest engine pass (`v0.23.0` → `v0.23.2` `8848c4d44` → `v0.23.3` `92071dbcc`) brought everyday `alpine:3.20` Docker lifecycle latencies on the live HVF rig (`load1 = 36.8`, 16 vCPU) to **`1.93–2.18 ms`** `create`, **`28.15–53.73 ms`** (`min 26.11 ms`) `start`, **`0.40–0.49 ms`** `exec create`, **`4.55–4.94 ms`** `exec start`, **`0.53–0.59 ms`** `logs`, **`2.29–2.48 ms`** `rm`, **`131.35 ms`** full clean-SIGTERM roundtrip, and **`635.5 ms`** (`63.6 ms/container`) for 10× concurrent lifecycles — while cutting `GET /system/df?type=volume` **217×** (`174.12` → **`0.80 ms`**), `GET /system/df?type=container` **13.3×** (`1,621.2` → **`122.0 ms`**), full `GET /system/df` **13.4×** (`1,873.8` → **`139.9 ms`**), `POST /networks/create` **8.2×** (`38.1` → **`4.62 ms`**), and live CI `GET /containers/json` **110×** (`13.21` → **`0.12 ms`** avg). [Everyday Docker lifecycle, Wave 1+2 engine, and live CI telemetry measurements](benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.md) ([raw JSON receipt](benchmarks/2026-12-12/wave1-wave2-docker-lifecycle-and-engine.json))
 
 Gamma's December 11 conformance, `kind`, and core engine optimization pass (`17dbaf64d` vs `3327716f9` and `v0.22.0`) cut throwaway HVF machine boot 18.6% (1,707.1 to 1,389.0 ms), accelerated 64 MiB `docker save` 5.5x (487.7 to 88.4 ms, ~724 MiB/s), cut 6-way parallel 24-container `run --rm` fanout 4.51x under triple profiling (2,640.9 to 585.3 ms; VMM `fsync` samples -97.9%, `__psynch_mutexwait` -100%, guest I/O PSI `io_full` -83% to -91%), expanded the Docker API conformance sweep to 259 passing checks while cutting sweep wall time 33.5% (99.12 to 65.92 s), accelerated `micropod kind` 1-node 64 MiB image load 2.10x (1.22 to 0.58 s), 3-node create 11.6% (17.16 to 15.17 s), stock `kind v0.32` 1-node create 24.1% (9.57 to 7.26 s) and Ready 10.0% (25.67 to 23.11 s), and cut interleaved persistent `micropod vm` create 36.6% (329.6 to 209.1 ms), `vm exec` 40.8% (23.3 to 13.8 ms on the same release CLI), and `vm snapshot` 46.0% (47.2 to 25.5 ms). [Docker conformance, kind, and core engine measurements](benchmarks/2026-12-11/conformance-kind-and-engine-perf.md) ([raw JSON receipt](benchmarks/2026-12-11/conformance-kind-and-engine-perf.json))
@@ -525,6 +527,30 @@ fastest in fan-out.
 | `machine` | 0.17 s | 12.42 s | — |
 
 Boot is a tie, and the Go job is within noise.
+
+## Async coalescing Virtio-Blk flush, 8-queue I/O & live lifecycle (2026-12-15, HVF engine `v0.24.2`)
+
+Measured on `Gamma-128GB` (Apple M5 Max, 18 cores, 128 GiB RAM, macOS 26.5.1, Linux `7.3.5-micropod-cc`, 16 vCPU / 47 GiB guest, `osDiskFlush=fsync`, `vda_mq=8` vs `4`) comparing `v0.24.1` (`59ebd5d92f2f`) and `v0.24.2` (`9a716799d4a7`). Full receipt: [2026-12-15 write-up](benchmarks/2026-12-15/async-blk-flush-and-v0242-live.md) ([raw JSON](benchmarks/2026-12-15/async-blk-flush-and-v0242-live.json)).
+
+### Controlled ext4 `O_DIRECT` random reads under 8-way `fsync` storm (5 s, `disk.ext4`)
+
+| metric (`disk.ext4` / `vda`) | `v0.24.1` (4q sync flush) | `v0.24.2` Run 1 (8q async flush) | `v0.24.2` Run 2 (8q async flush) | delta (`v0.24.1` → Run 2) |
+|---|---:|---:|---:|---|
+| `O_DIRECT` random read IOPS | 36,075 | 44,582 | **46,344** | **+28.5%** |
+| `O_DIRECT` read p50 / p95 / p99 | 0.088 / 0.226 / 0.356 ms | 0.067 / 0.164 / 0.263 ms | **0.069 / 0.165 / 0.259 ms** | **−21.6% / −27.0% / −27.2%** |
+| Guest `vda` `readAvgMs` / `writeAvgMs` (eBPF) | 0.103 / 0.344 ms | 0.082 / 0.296 ms | **0.078 / 0.208 ms** | **−23.8% / −39.5%** |
+| Guest `vda` `weightedWaitMs` (eBPF) | 76,814 ms | 74,348 ms | **59,240 ms** | **−22.9%** |
+| Host `fsync()` syscalls (`flush_syncs`) | 41,880 *(63,366 flushes)* | 25,234 *(66,046 flushes)* | **25,510** *(66,425 flushes)* | **−39.1% fewer syscalls (`2.60×` coalescing)** |
+
+### Everyday Docker lifecycle & API latency (`v0.24.2`, `alpine:3.20`, `n=10`, 0 leaked)
+
+| op | `v0.24.0` (p50) | **`v0.24.2` p50 (p95 / min)** | Docker Desktop (Sep 2026 ref) | note |
+|---|---:|---:|---:|---|
+| `GET /_ping` / `containers/json` / `images/json` | 0.62 / 0.56 / 2.44 ms | **0.29 / 0.32 / 1.65 ms** | 1.9 / 35.2 / 153.7 ms | **6.6× / 110× / 93× vs Desktop** |
+| `GET /system/df?type=volume` | 88.68 ms | **0.43 ms** (0.55 / 0.39) | — | **206× vs `v0.24.0`** (active-vol TTL cache) |
+| `create` / `start` / `rm` | 2.63 / 51.27 / 2.69 ms | **1.66 / 37.77 / 1.92 ms** | 45.2 / 69.6 / 26.8 ms | `start` min `22.25 ms`; **27× / 1.8× / 14× vs Desktop** |
+| `exec create` / `exec start` | 0.48 / 4.29 ms | **0.40 / 3.08 ms** | 2.5 / 19.6 ms | **6.3× / 6.4× vs Desktop** |
+| `sequential full lifecycle` (`create→start→wait→rm`) | — | **77.95 ms** (min `61.76 ms`) | — | `10×` concurrent: **292.99 ms** (**8.9× vs Desktop**) |
 
 ## Everyday Docker lifecycle & API latency (2026-12-12, HVF engine `v0.23.3`)
 
