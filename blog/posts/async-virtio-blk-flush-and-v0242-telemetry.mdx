@@ -1,0 +1,221 @@
+---
+title: Async coalescing Virtio-Blk flushes, 8-queue I/O, and live telemetry on v0.24.2
+date: 2026-12-15
+reading: 10 min read
+standfirst: How per-disk VMM flush metrics exposed an 8.4x read stall on disk.ext4, and how an async coalescing vmm-blk-flush worker, 8-queue blk-mq, active guest reclaim, and GOGC=400 landed across v0.24.1 and v0.24.2.
+description: Controlled back-to-back A/B benchmarks and production soak telemetry for Micropod HVF v0.24.1 and v0.24.2 on Apple Silicon: +28.5% O_DIRECT read IOPS under an 8-way fsync storm, 39.1% fewer host fsync syscalls, 206x faster volume df, and 33.92 GiB reclaimed to macOS.
+tags: [vmm, virtio-blk, telemetry, benchmarks, hvf]
+image: assets/async-blk-flush-hero.webp
+---
+
+When two virtual disks share the exact same Apple Silicon NVMe SSD, reads on one of them should not take **8.4× longer** than reads on the other. On a busy shared CI rig running `v0.24.1`, a 5-second eBPF capture inside the Linux guest showed `vda` (`disk.ext4`) averaging **`3.29 ms`** per read while `vdb` (`caches.ext4`) averaged **`0.39 ms`**.
+
+We only spotted the cause because `v0.24.1` split our VMM block counters by disk (`disk="os"` vs `disk="cache"`). That single label proved **99.6–99.9%** of host `fsync()` wait lived on `disk.ext4`, while `caches.ext4` was **99.84% reads**. Inside our Rust `VirtioBlk` device, every `vmm-blk-io-{q}` worker thread ran host flushes synchronously under a shared mutex, blocking subsequent reads on that queue and withholding virtio interrupts for already-completed I/O in the same batch until macOS returned from `fsync()`.
+
+Across [`v0.24.1`](https://github.com/castlemilk/micropod/pull/436) and [`v0.24.2`](https://github.com/castlemilk/micropod/pull/443), we closed the observability blind spots, moved dirty `VIRTIO_BLK_T_FLUSH` requests onto a dedicated async coalescing **`vmm-blk-flush`** worker, scaled `BLK_DEFAULT_QUEUES` from `4` to `8`, lowered the active guest page-cache reclaim cap, tuned daemon GC with `GOGC=400`, and cached active-volume walks in `/system/df`.
+
+<StatGrid
+  title="Measured impact across v0.24.0 → v0.24.2 on Gamma-128GB (M5 Max, 16 vCPU / 47 GiB)"
+  items={[
+    { value: "+28.5%", label: "O_DIRECT 4K random read IOPS under 8-way fsync storm (36,075 → 46,344)" },
+    { value: "−39.1%", label: "Host fsync() syscalls during flush storm (41,880 → 25,510, 2.60× coalescing)" },
+    { value: "206×", label: "Faster GET /system/df?type=volume (88.68 ms → 0.43 ms p50)" },
+    { value: "33.92 GiB", label: "Guest page cache reclaimed on soak (VMM RSS 8.83 GiB vs 25.82 GiB peak)" },
+  ]}
+/>
+
+Every figure in this write-up comes from live telemetry and controlled back-to-back runs on `Gamma-128GB` (Apple M5 Max, 18 CPU cores, 128 GiB unified memory, macOS 26.5.1, Linux `7.3.5-micropod-cc` arm64 with 16 KiB pages, `osDiskFlush=fsync`) and `Gamma-64GB` (12 cores, 64 GiB, `diskFlush=barrier`). The raw measurements live in [docs/benchmarks/2026-12-15/async-blk-flush-and-v0242-live.json](https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-15/async-blk-flush-and-v0242-live.json).
+
+---
+
+## 1. Fix the blind spots first (`v0.24.1`, PR #437)
+
+Before touching the block device, we had to fix what our monitoring could and could not see on multi-tenant CI rigs. When several Cuttlefish GitHub Actions jobs, Postgres service containers, and BuildKit layers run concurrently on one shared HVF machine, aggregate counters hide the real offender.
+
+[PR #437](https://github.com/castlemilk/micropod/pull/437) (`ab8c7b3de`) wired five missing signals end-to-end from the Rust VMM and Linux guest through `micropod-api` and Prometheus:
+
+- **Per-disk VMM block and flush metrics**: `micropod_vmm_blk_disk_ops_total`, `micropod_vmm_blk_disk_flush_syncs_total`, `micropod_vmm_blk_disk_flush_sync_microseconds_total`, and `..._max`, split by `{disk="os"}` (`disk.ext4`) and `{disk="cache"}` (`caches.ext4`).
+- **Real HVF guest PSI and memory breakdown**: `/proc/pressure/{cpu,memory,io}` (`avg10`/`avg60`/`avg300` for `some` and `full`) alongside `/proc/meminfo` (`file_cache`, `slab_reclaimable`, `anon`) and `oom_kills`.
+- **Reclaim accounting**: `vmm/guest-init/reclaim.go` now publishes atomic cumulative idle and active reclaim counters to `/run/micropod/reclaim-stats.json`, surfaced in `/micropod/metrics`.
+- **Real hijacked `/exec/{id}/start` durations**: previously, Docker API response-hijack routes recorded `0 µs` because timing ended at header flush rather than stream completion.
+- **Clean slow-route signals**: maintenance endpoints (`POST /micropod/caches/reclaim`, `POST /micropod/debug/ebpf/capture`) no longer poison the API slow-request budget, and `not_found_404_probes` tracks probe noise separately per route.
+
+The moment `v0.24.1` rolled out to `Gamma-128GB`, the new per-disk Prometheus series answered a week-old question in thirty seconds.
+
+---
+
+## 2. The 8.4× read stall on the same SSD
+
+Under an 11-container live CI load on `v0.24.1` (8 concurrent Cuttlefish GHA jobs, 2 Postgres instances, and FlareSolverr), `disk.ext4` (`vda`) logged **`904,140` guest flush ops** and **`559,670` host `fsync()` calls** in a single hour (`685.8 s` cumulative host sync wait, max `3.54 s`). Over a 12-hour production window, `disk.ext4` absorbed **`2,985,166` flushes** and **`1,875,617` host syncs** (`2,242.8 s`, or 37.4 minutes of cumulative wait; average `1,196 µs`, max **`7.87 s`**).
+
+Over that same 12-hour window, `caches.ext4` (`vdb`) served **`11.77M` reads** against **`250k` writes** (`97.9%` reads; `99.84%` reads during the `v0.24.2` live soak). Between **99.6% and 99.9%** of all host flush wait belonged to `disk.ext4` — ext4 journal commits, containerd BoltDB transactions, and ephemeral test databases calling `fsync()` constantly.
+
+A 5-second live eBPF capture on `v0.24.1` exposed the collateral damage:
+
+- `vda` (`disk.ext4`): **`3.29 ms`** average read latency, **`24.6%` `io_full` PSI**, average queue depth `51.5`.
+- `vdb` (`caches.ext4`): **`0.39 ms`** average read latency on the exact same physical NVMe drive.
+
+Why did pure reads on `vda` pay an **8.4× penalty** just because neighbouring containers were flushing?
+
+Reading `vmm/crates/vmm-virtio/src/lib.rs` showed three compounding bottlenecks in `VirtioBlk`:
+
+1. **Synchronous `fsync()` on the I/O thread**: each `vmm-blk-io-{q}` virtqueue worker drained a batch of reads, writes, and `VIRTIO_BLK_T_FLUSH` requests, then ran `shared.flush.flush(fd)` **inline** before raising the virtio IRQ. Every `preadv()` that had already finished earlier in that batch sat unnotified in the used ring until macOS completed `fsync()`.
+2. **Cross-queue `flush_lock` convoy**: all `4` virtqueue workers shared a single `flush_lock`. Whenever multiple queues saw flushes concurrently, every worker thread parked behind that mutex, starving unrelated reads arriving on all four queues.
+3. **4-queue ceiling on 12–16 vCPU rigs**: `BLK_DEFAULT_QUEUES` was fixed at `4`, leaving Linux `blk-mq` multiplexing 16 vCPUs onto four worker threads whenever any queue hit a synchronous wait.
+
+---
+
+## 3. Inside `VirtioBlk`: async coalescing `vmm-blk-flush` + 8 queues (`v0.24.2`, PR #443)
+
+In [PR #443](https://github.com/castlemilk/micropod/pull/443) (`ac7e9ca6c`), we decoupled host durability from the virtqueue I/O threads and scaled `BLK_DEFAULT_QUEUES` from `4` to `8` (clamped to `num_vcpus`, verified inside the guest as `vda_mq=8 vdb_mq=8`).
+
+<Flow
+  title="VirtioBlk flush path: v0.24.1 synchronous convoy vs v0.24.2 async coalescing worker"
+  lanes={[
+    {
+      steps: [
+        "v0.24.1: 4× vmm-blk-io-{q}",
+        "preadv + pwritev batch",
+        "block on flush_lock + fsync()",
+        "IRQ withheld for finished reads",
+      ],
+      accent: 2,
+    },
+    {
+      steps: [
+        "v0.24.2: 8× vmm-blk-io-{q}",
+        "preadv/pwritev → immediate IRQ",
+        "clean flush elides (0 syscalls)",
+        "dirty flush → flush_queue",
+      ],
+      accent: 1,
+    },
+    {
+      steps: [
+        "vmm-blk-flush worker",
+        "snapshot write_epoch before sync",
+        "1 coalesced fsync() across all queues",
+        "has_completed_flushes AtomicBool",
+      ],
+      accent: 2,
+    },
+  ]}
+/>
+
+Four invariants keep the async worker both lock-free on the read path and strictly crash-consistent:
+
+1. **Snapshot `write_epoch` strictly before host sync**: every `pwritev()`, discard, and write-zeroes increments `shared.write_epoch` (`AtomicU64`). When `run_blk_flush_loop` swaps out all pending flushes across all 8 virtqueues into a single `batch`, it reads `sync_epoch = shared.write_epoch.load(Ordering::Acquire).max(max_target)` **before** calling `shared.flush.flush(fd)`. Only after the host sync succeeds does it advance `shared.flushed_epoch.fetch_max(sync_epoch, Ordering::Release)`. Any concurrent `pwritev()` finishing while `fsync()` is in flight gets a higher epoch and is never falsely marked durable.
+2. **Zero-syscall clean-flush fast path**: if `shared.ephemeral` is set or `flushed_epoch >= target`, the `vmm-blk-io-{q}` worker completes the flush inline with zero syscalls, zero locks, and zero thread handoffs.
+3. **Lock-free completion check on the read/write loop**: `vmm-blk-flush` pushes completed flushes into the originating queue's `completed_flushes`, flips `slot.has_completed_flushes` (`AtomicBool::store(true, Ordering::Release)`), and wakes the queue's condvar. On hot read/write iterations, `vmm-blk-io-{q}` only performs a single `has_completed_flushes.swap(false, Ordering::AcqRel)` and pays zero mutex acquisitions when no flush finished.
+4. **Clean pause, snapshot, and reset draining**: `park_all_workers()` waits for all `8` I/O threads to park, drains `flush_queue.pending` and `in_flight` to completion, flushes any returned `completed_flushes` into each queue's used ring, and raises the IRQ.
+
+> **A real bug our unit tests caught before merge:** during `snapshot_pause()`, `park_all_workers()` pushed late flush completions directly into `st.queue` while `vmm-blk-io-{q}` was parked. When the worker unparked, its thread-local `q_local` refreshed `ready`, `size`, and `event_idx` from `st.queue` — but not `next_used`. That caused the next post-resume I/O to overwrite an already-used ring slot until `lq.next_used = updated.next_used` synced the index on unpark. All 172 Rust VMM tests caught and locked down that invariant before `v0.24.2` ever booted on a rig.
+
+---
+
+## 4. Controlled ext4 A/B proof (and the overlayfs `volatile` trap)
+
+When we wrote the A/B stress harness to verify PR #443, our first run inside an ephemeral container rootfs produced an absurd result: **`7.8M fdatasync ops/s`**. That wasn't Apple NVMe magic — container root filesystems on Linux overlayfs mounted with `volatile` intentionally turn `fdatasync()` into a no-op because the upperdir is ephemeral.
+
+Real workloads that stall `disk.ext4` — Postgres containers, SQLite test suites, containerd BoltDB metadata, and mounted Docker volumes — write to **ext4 directly**, where `fsync()` emits real ext4 journal barriers and `VIRTIO_BLK_T_FLUSH` requests.
+
+To measure the real block path cleanly, we ran a 5-second Go benchmark inside an ephemeral `--rm` `golang:1.27.4` container backed by a real ext4 Docker volume (`-v /data`):
+
+- **4 concurrent 4 KiB `O_DIRECT` random readers** over a 64 MiB file (bypassing Linux page cache so every read crosses Virtio-Blk).
+- **8 concurrent 4 KiB `Pwrite` + `Fsync` writers** hammering the ext4 journal continuously.
+- **Zero other Cuttlefish CI jobs** running on `Gamma-128GB`, executed back-to-back minutes apart across `v0.24.1` (`vda_mq=4`, synchronous flush) and `v0.24.2` (`vda_mq=8`, async `vmm-blk-flush`, two consecutive runs).
+
+<PerfChart
+  title="Controlled ext4 volume A/B: O_DIRECT 4K random read latency under 8-way fsync storm (ms, lower is better)"
+  subtitle="Gamma-128GB (M5 Max), back-to-back idle host, 4× O_DIRECT readers + 8× Pwrite+Fsync writers on -v /data"
+  unit="ms"
+  columns={["v0.24.1 (4q sync)", "v0.24.2 Run 1 (8q async)", "v0.24.2 Run 2 (8q async)"]}
+  rows={[
+    { label: "O_DIRECT read avg", values: [0.110, 0.089, 0.085], badge: "−22.4%" },
+    { label: "O_DIRECT read p50", values: [0.088, 0.067, 0.069], badge: "−21.6%" },
+    { label: "O_DIRECT read p95", values: [0.226, 0.164, 0.165], badge: "−27.0%" },
+    { label: "O_DIRECT read p99", values: [0.356, 0.263, 0.259], badge: "−27.2%" },
+    { label: "Guest vda readAvgMs (eBPF)", values: [0.103, 0.082, 0.078], badge: "−23.8%" },
+    { label: "Guest vda writeAvgMs (eBPF)", values: [0.344, 0.296, 0.208], badge: "−39.5%" },
+  ]}
+/>
+
+<DataTable
+  title="Full controlled ext4 A/B telemetry (v0.24.1 vs v0.24.2, 5-second window)"
+  columns={["Metric (disk.ext4 / vda)", "v0.24.1 (4q sync)", "v0.24.2 Run 1", "v0.24.2 Run 2", "Delta (→ Run 2)"]}
+  align={["left", "right", "right", "right", "right"]}
+  rows={[
+    ["O_DIRECT 4K random read IOPS", "36,075", "44,582", "46,344", "+28.5%"],
+    ["O_DIRECT read p50 / p95 / p99", "0.088 / 0.226 / 0.356 ms", "0.067 / 0.164 / 0.263 ms", "0.069 / 0.165 / 0.259 ms", "−21.6% / −27.0% / −27.2%"],
+    ["Write + fsync p99", "1.779 ms", "2.352 ms", "1.632 ms", "−8.3%"],
+    ["Guest vda readAvgMs / writeAvgMs (eBPF)", "0.103 / 0.344 ms", "0.082 / 0.296 ms", "0.078 / 0.208 ms", "−23.8% / −39.5%"],
+    ["Guest vda weightedWaitMs (eBPF)", "76,814 ms", "74,348 ms", "59,240 ms", "−22.9%"],
+    ["Guest VIRTIO_BLK_T_FLUSH ops", "63,366", "66,046", "66,425", "+4.8%"],
+    ["Host fsync() syscalls (flush_syncs)", "41,880", "25,234", "25,510", "−39.1% fewer syscalls"],
+    ["Flush coalescing (flushes / sync)", "1.51×", "2.62×", "2.60×", "+72.2% coalescing"],
+  ]}
+/>
+
+Two things stand out together:
+
+- **Reads stop stalling behind flushes**: `O_DIRECT` random read throughput jumped **`+28.5%`** (`36,075` → **`46,344 IOPS`**) and p99 read latency fell **`−27.2%`** (`0.356` → **`0.259 ms`**), confirmed independently inside the guest kernel by eBPF (`vda` `readAvgMs` `−23.8%`, `writeAvgMs` `−39.5%`, `weightedWaitMs` `−22.9%`).
+- **Host syscall pressure fell while throughput rose**: `v0.24.2` processed **`+4.8%` more** guest flushes (`66,425` vs `63,366`) using **`−39.1%` fewer** host `fsync()` calls (`25,510` vs `41,880`), lifting flush coalescing from `1.51×` to **`2.60×`** (`+72.2%`).
+
+---
+
+## 5. Bounding page cache, Go GC, `/system/df`, and everyday Docker latency (`v0.24.1`, PR #436)
+
+Block I/O was the sharpest spike, but live telemetry on `Gamma-128GB` and `Gamma-64GB` turned up three other steady drains that [PR #436](https://github.com/castlemilk/micropod/pull/436) (`55299fba9`) fixed alongside the observability rollout:
+
+1. **Active guest page-cache high-water trim (`vmm/guest-init/reclaim.go`)**: on busy CI rigs that rarely sit idle for 5 minutes, Linux holds 12–40 GiB of dead build page cache indefinitely, which macOS compresses and charges to the VMM's `phys_footprint`. Lowering the active clean-cache cap from `12 GiB` to **`min(6 GiB, max(4 GiB, MemTotal/4))`** (6 GiB high-water / 4.5 GiB target on our 47 GiB VM) and reclaiming the coldest LRU clean pages via cgroup v2 `memory.reclaim` (`swappiness=0`, bounded 2 GiB steps whenever I/O stall is below 15%) returned **`33.92 GiB`** on `Gamma-128GB` (`13` active trims = `22.70 GiB`, `2` idle = `11.22 GiB`), holding VMM host RSS at **`8.83 GiB`** against a `25.82 GiB` peak (`17.0 GiB` returned to macOS), and **`16.78 GiB`** on `Gamma-64GB` (VMM RSS **`3.20 GiB`** vs `14.57 GiB` peak), with **`0` OOM kills**.
+2. **Guest daemon GC (`GOGC=80` → `GOGC=400`)**: `micropod-runner` inside the Linux guest ran with `GOGC=80`, triggering **`3,259` GC cycles** (`840 ms` total pause, `1.58 GC/s`) in 34 minutes just to keep a `13.1 MiB` live heap tight. Raising `GOGC=400` alongside `GOMEMLIMIT` (`ci/runner/start.sh`) cut GC to **`46` cycles** (`8.36 ms` total pause, `182 µs/GC`) at a `26.5 MiB` heap.
+3. **Active-volume TTL caching & singleflight in `/system/df` (`guest/runner/docker_system_df_linux.go`)**: `GET /system/df?type=volume` previously walked active mounted volumes on every call. Adding a 15-second TTL cache with singleflight deduplication cut `GET /system/df?type=volume` from **`88.68 ms`** (`v0.24.0`) to **`1.35 ms`** on `v0.24.1` (even at 96% host CPU) and **`0.43 ms`** on `v0.24.2` (**`206×` faster**).
+4. **APFS sparse block reclaim**: running `fstrim` / `F_PUNCHHOLE` reclaimed **`35.44 GiB`** of untrimmed APFS blocks across both Gamma rigs (`16.85 GiB` on `Gamma-128GB`, `18.59 GiB` on `Gamma-64GB`, lifting free host disk from `19 → 101 GiB`); the cache janitor later discarded another `79.37 GiB` on `Gamma-128GB`.
+
+Re-running our everyday Docker Engine API & lifecycle suite (`alpine:3.20`, `n=10`, 0 leaked resources) on live `v0.24.2` confirmed every control-plane path got faster together:
+
+<PerfChart
+  title="Everyday Docker API & lifecycle p50 on Gamma-128GB (ms, lower is better)"
+  subtitle="alpine:3.20, n=10, 0 leaked. Note: v0.24.1 ran under 96% concurrent host CPU; v0.24.0 and v0.24.2 under lighter load."
+  unit="ms"
+  columns={["v0.24.0 p50", "v0.24.1 p50 (96% CPU)", "v0.24.2 p50"]}
+  rows={[
+    { label: "GET /system/df?type=volume", values: [88.68, 1.35, 0.43], badge: "206× faster" },
+    { label: "POST /containers/create", values: [2.63, 3.68, 1.66], badge: "1.6× faster" },
+    { label: "POST /containers/{id}/start", values: [51.27, 90.21, 37.77], badge: "−26.3%" },
+    { label: "DELETE /containers/{id}", values: [2.69, 4.33, 1.92], badge: "−28.6%" },
+    { label: "POST /exec/{id}/start", values: [4.29, 7.13, 3.08], badge: "−28.2%" },
+    { label: "10× concurrent lifecycles (wall)", values: [393.27, 434.22, 292.99], badge: "−25.5%" },
+  ]}
+/>
+
+On `v0.24.2`, `GET /_ping` hit **`0.29 ms`**, `GET /containers/json` **`0.32 ms`**, `POST /containers/{id}/exec` **`0.40 ms`**, a sequential full lifecycle (`create → start → wait → rm`) averaged **`77.95 ms`** (min **`61.76 ms`**), and **10× concurrent full lifecycles** finished in **`292.99 ms`** wall time (**`29.3 ms/container`**, `8.9×` faster than our September 2026 Docker Desktop reference of `2,620 ms`).
+
+---
+
+## 6. Live production soak, sub-second rollback, and honest caveats
+
+Before promoting `v0.24.2` to the stable `hvf-v1` channel, we soaked it live on both `Gamma-128GB` and `Gamma-64GB`, and verified live engine-payload rollback on `Gamma-64GB`:
+
+<DataTable
+  title="Live production soak telemetry across Gamma-128GB and Gamma-64GB"
+  columns={["Signal", "v0.24.1 (Gamma-128GB, 12 h)", "v0.24.2 (Gamma-128GB, soak)", "v0.24.2 (Gamma-64GB, barrier)"]}
+  align={["left", "right", "right", "right"]}
+  rows={[
+    ["OS disk flush coalescing (flush / sync)", "1.59× (2.99M / 1.88M)", "2.09× (240,115 / 114,684)", "1.30× (25,347 / 19,534)"],
+    ["OS disk avg / max host sync wait", "1,196 µs / 7.87 s", "388 µs / 1.09 s", "2,103 µs / 2.23 s"],
+    ["Cache disk read share (caches.ext4)", "97.9% (11.77M R / 250k W)", "99.84% (385k R / 632 W)", "99.68% (191k R / 605 W)"],
+    ["VMM host RSS / peak", "—", "8.83 / 25.82 GiB (17.0 GiB freed)", "3.20 / 14.57 GiB (11.37 GiB freed)"],
+    ["Guest page-cache reclaim (active + idle)", "—", "33.92 GiB (13 active, 2 idle)", "16.78 GiB (3 active, 5 idle)"],
+    ["Guest OOM / API 5xx / Virtio-FS errors", "0 / 0 / 0", "0 / 0 / 0 (22,230 reqs)", "0 / 0 / 0"],
+    ["Payload rollback & return (Gamma-64GB)", "4,672 ms / 1,950 ms", "—", "793 ms / 585 ms"],
+  ]}
+/>
+
+Three caveats belong right beside the wins:
+
+1. **APFS host dirty-checkpoint tail spikes remain**: during the 5-second `v0.24.2` A/B runs, a host APFS dirty-data checkpoint on the shared SSD still produced single-request max stalls of `110.8–138.2 ms` on reads and `111.5–139.6 ms` on writes simultaneously (vs `21.8–23.1 ms` during the shorter `v0.24.1` window), even while p50/p95/p99 and sustained IOPS improved 21–29% across both runs. Decoupling the VMM stops queue convoys inside our process; it does not eliminate macOS APFS checkpoint pauses underneath `fsync()`.
+2. **Host load differences in the lifecycle table**: `v0.24.1`'s Docker lifecycle capture ran while `Gamma-128GB` sat at `96%` host CPU, whereas `v0.24.0` and `v0.24.2` ran under lighter background load (2 persistent containers on `v0.24.2`). The controlled ext4 `O_DIRECT` + `fsync` A/B (Suite 1) was strictly apples-to-apples, back-to-back on the exact same idle host minutes apart.
+3. **Production soak window duration**: the `v0.24.1` baseline covers 12 hours (`2.99M` OS flushes) while the initial `v0.24.2` soak covers ~37 minutes (`240k` OS flushes). Multi-day `v0.24.2` traffic will see higher single-sync max outliers when the host SSD saturates.
+
+All raw metrics, commands, and environment receipts are checked into [docs/benchmarks/2026-12-15/async-blk-flush-and-v0242-live.json](https://github.com/castlemilk/micropod/blob/master/docs/benchmarks/2026-12-15/async-blk-flush-and-v0242-live.json) and summarized on the [Benchmarks](../../benchmarks/) page. Upgrade to `v0.24.2` via `micropod update apply` (or let Cuttlefish rigs pick it up automatically from `hvf-v1`).
