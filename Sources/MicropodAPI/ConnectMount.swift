@@ -819,7 +819,8 @@ extension APIHandlers {
                 ? AppleObservation(
                     reported: "", state: .unknown, detail: "Runtime maintenance has closed workload admission")
                 : AppleObservation(reported: "", state: .stopped)
-            await versionManifest(apple: apple, digests: false).apply(to: &response)
+            await versionManifest(apple: apple, digests: false, hvfPayload: readiness.payloadStatus)
+                .apply(to: &response)
             response.components.append(Self.hvfMachineComponent(readiness))
             return response
         }

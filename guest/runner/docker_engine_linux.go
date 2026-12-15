@@ -283,6 +283,9 @@ type dockerEngine struct {
 	// across GET /containers/json?size=1 and GET /system/df calls; invalidated
 	// whenever imageLock completes a drop.
 	layerSizes immutableLayerSizeCache
+	// buildCacheUsage memoizes GET /system/df?type=build-cache for a short TTL
+	// with singleflight coalescing, invalidated on BuildKit solve/prune/restart.
+	buildCacheUsage buildCacheUsageCache
 	// infoStatic caches host/kernel/cgroup/sysinfo facts read once by GET /info.
 	infoStaticOnce sync.Once
 	infoStatic     struct {

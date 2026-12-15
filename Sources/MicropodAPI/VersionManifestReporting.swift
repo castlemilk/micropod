@@ -39,7 +39,13 @@ struct VersionEnvironment: Sendable {
     /// A disruptive rig upgrade's state from this account's journal, if any.
     var rigUpgrade: @Sendable () -> Micropod_V1_UpdateState? = { nil }
     /// Pending or failed HVF payload update state, if any.
-    var hvfUpdate: @Sendable () -> UpdateStateResolver.HVFUpdateObservation? = { nil }
+    var hvfUpdate: @Sendable () -> UpdateStateResolver.HVFUpdateObservation? = { nil } {
+        didSet { useCachedHVFPayload = false }
+    }
+    /// True only for `VersionEnvironment.live` while `hvfUpdate` has not been
+    /// overridden, allowing `Ping` to reuse the `HVFPayloadStatus` already read
+    /// by `readinessStartingWhenDown()` without scanning the payload store twice.
+    var useCachedHVFPayload: Bool = false
     /// The executables of root runtime helper processes.
     var helperPrograms: @Sendable () -> [String] = { [] }
     /// The runtime's `vminit.image` property (`container system property list`).
@@ -57,7 +63,7 @@ struct VersionEnvironment: Sendable {
         let executable =
             Bundle.main.executableURL?.resolvingSymlinksInPath()
             ?? URL(fileURLWithPath: CommandLine.arguments.first ?? "MicropodAPI")
-        return VersionEnvironment(
+        var env = VersionEnvironment(
             role: .current,
             build: .init(version: MicropodBuildInfo.version, revision: MicropodBuildInfo.sourceRevision),
             executable: executable,
@@ -79,15 +85,8 @@ struct VersionEnvironment: Sendable {
             },
             rigUpgrade: { UpdateStateResolver.rig(layout: RigUpgradeLayout(home: home)) },
             hvfUpdate: {
-                let status = HVFPayloadStore.status(layout: HVFMachineLayout(environment: environment))
-                guard status.updatePending || status.staged != nil || status.lastActivationFailure != nil else {
-                    return nil
-                }
-                return UpdateStateResolver.HVFUpdateObservation(
-                    currentVersion: status.runningVersion ?? status.current?.version ?? ComponentProbe.unknown,
-                    stagedVersion: status.staged?.version,
-                    updatePending: status.updatePending,
-                    lastActivationFailure: status.lastActivationFailure)
+                Self.hvfUpdateObservation(
+                    from: HVFPayloadStore.status(layout: HVFMachineLayout(environment: environment)))
             },
             helperPrograms: { RuntimeSetupInstallation.helperPrograms() },
             vminitImage: {
@@ -95,6 +94,19 @@ struct VersionEnvironment: Sendable {
             },
             appleRuntimeKnownDown: { client.runtimeKnownDown },
             appleRuntimeEnabled: { EngineRegistry.appleEnabled(environment: environment) })
+        env.useCachedHVFPayload = true
+        return env
+    }
+
+    static func hvfUpdateObservation(from status: HVFPayloadStatus) -> UpdateStateResolver.HVFUpdateObservation? {
+        guard status.updatePending || status.staged != nil || status.lastActivationFailure != nil else {
+            return nil
+        }
+        return UpdateStateResolver.HVFUpdateObservation(
+            currentVersion: status.runningVersion ?? status.current?.version ?? ComponentProbe.unknown,
+            stagedVersion: status.staged?.version,
+            updatePending: status.updatePending,
+            lastActivationFailure: status.lastActivationFailure)
     }
 }
 
@@ -254,33 +266,66 @@ struct DesktopObservation: Sendable {
     }
 }
 
-/// Asks the desktop app for its update report at most once per `maxAge`,
-/// so Ping stays cheap while health ticks arrive every few seconds.
+/// Asks the desktop app for its update report with single-flight coalescing
+/// and stale-while-revalidate refresh, so Ping stays sub-millisecond while
+/// health ticks arrive every few seconds and never stampedes desktop IPC.
 final class DesktopObserver: @unchecked Sendable {
     private let lock = NSLock()
     private var cached: (observation: DesktopObservation, at: ContinuousClock.Instant)?
+    private var observing: Task<DesktopObservation, Never>?
 
     func observe(_ environment: VersionEnvironment, maxAge: Duration, timeout: TimeInterval) async
         -> DesktopObservation
     {
         let now = ContinuousClock.now
-        if let hit = lock.withLock({ cached }), now - hit.at < maxAge { return hit.observation }
-        let observation: DesktopObservation
-        if !environment.desktopReachable() {
-            observation = DesktopObservation(
-                unavailable: "The desktop app is not running, so its updater cannot be observed",
-                appState: .stopped)
-        } else {
-            do {
-                observation = DesktopObservation(report: try await environment.desktopReport(timeout))
-            } catch {
-                observation = DesktopObservation(
-                    unavailable: "The desktop app did not report its updater: \(error.localizedDescription)",
-                    appState: .unknown)
+        let refreshAfter = maxAge / 2
+        let (hit, pending): (DesktopObservation?, Task<DesktopObservation, Never>?) = lock.withLock {
+            if maxAge > .zero, let cached, now - cached.at < maxAge {
+                if now - cached.at >= refreshAfter {
+                    _ = startLocked(environment, timeout: timeout)
+                }
+                return (cached.observation, nil)
             }
+            return (nil, startLocked(environment, timeout: timeout))
         }
-        lock.withLock { cached = (observation, ContinuousClock.now) }
-        return observation
+        if let hit { return hit }
+        return await pending!.value
+    }
+
+    private func startLocked(
+        _ environment: VersionEnvironment, timeout: TimeInterval
+    ) -> Task<DesktopObservation, Never> {
+        if let observing { return observing }
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            let started = ContinuousClock.now
+            let observation: DesktopObservation
+            if !environment.desktopReachable() {
+                observation = DesktopObservation(
+                    unavailable: "The desktop app is not running, so its updater cannot be observed",
+                    appState: .stopped)
+            } else {
+                do {
+                    observation = DesktopObservation(report: try await environment.desktopReport(timeout))
+                } catch {
+                    observation = DesktopObservation(
+                        unavailable: "The desktop app did not report its updater: \(error.localizedDescription)",
+                        appState: .unknown)
+                }
+            }
+            self?.store(observation, observedAt: started)
+            return observation
+        }
+        observing = task
+        return task
+    }
+
+    private func store(_ observation: DesktopObservation, observedAt started: ContinuousClock.Instant) {
+        lock.withLock {
+            if cached == nil || cached!.at <= started {
+                cached = (observation, ContinuousClock.now)
+            }
+            observing = nil
+        }
     }
 }
 
@@ -298,7 +343,10 @@ struct AppleObservation: Sendable {
 extension APIHandlers {
     /// The version manifest this server can observe. `digests` (GetSystem)
     /// also hashes executables and checks the root helper is running.
-    func versionManifest(apple: AppleObservation, digests: Bool, desktopAge: Duration = .seconds(2)) async
+    func versionManifest(
+        apple: AppleObservation, digests: Bool, desktopAge: Duration = .seconds(2),
+        hvfPayload: HVFPayloadStatus? = nil
+    ) async
         -> VersionManifest
     {
         let environment = versionEnvironment
@@ -356,7 +404,13 @@ extension APIHandlers {
         let runtimeState = UpdateStateResolver.runtime(
             admission: environment.runtimeAdmission(),
             currentVersion: environment.role == .dedicated ? build.version : ComponentProbe.unknown)
-        let hvfState = UpdateStateResolver.hvf(environment.hvfUpdate())
+        let hvfObs =
+            if let hvfPayload, environment.useCachedHVFPayload {
+                VersionEnvironment.hvfUpdateObservation(from: hvfPayload)
+            } else {
+                environment.hvfUpdate()
+            }
+        let hvfState = UpdateStateResolver.hvf(hvfObs)
         return VersionManifest(
             micropodVersion: build.version, sourceRevision: build.revision,
             protocolVersion: MicropodProtocol.apiVersion, peerProtocol: MicropodProtocol.peerProtocol,

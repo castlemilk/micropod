@@ -40,7 +40,7 @@ const SHUTDOWN_RCV: u32 = 1;
 const SHUTDOWN_SEND: u32 = 2;
 
 const VSOCK_HDR_LEN: usize = 44;
-const BUF_ALLOC: u32 = 1024 * 1024;
+const BUF_ALLOC: u32 = 2 * 1024 * 1024;
 const CREDIT_UPDATE_THRESHOLD: u32 = 256 * 1024;
 const MAX_PKT_PAYLOAD: usize = 64 * 1024;
 

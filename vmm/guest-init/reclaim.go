@@ -33,15 +33,16 @@ const (
 	// Stricter idle thresholds than fstrim so active workloads never lose cache.
 	reclaimBusyCPUs     = 0.25
 	reclaimIOStallShare = 0.02
-	// Active clean page-cache high-water trim: on busy CI rigs that never reach
-	// deep idle, Linux otherwise holds 12-40 GiB of dead build page cache, which
-	// macOS compresses and double-accounts in phys_footprint across Stage-1/2.
-	// Every activeReclaimInterval, when clean file cache exceeds the high-water
-	// cap (min(6 GiB, max(4 GiB, 25% of MemTotal)), capped at 50% of MemTotal)
-	// and I/O stall is modest, reclaim only the coldest LRU clean file pages via
-	// cgroup v2 memory.reclaim (swappiness=0) in bounded 2 GiB steps down to 75%
-	// of the high-water mark, preserving the hot working set while bounding host
-	// RAM footprint on large-RAM rigs (48-96 GiB VMs).
+	// Active clean page-cache + reclaimable slab high-water trim: on busy CI
+	// rigs that never reach deep idle, Linux otherwise holds 12-40 GiB of dead
+	// build page cache and multi-GiB dentry/inode slab, which macOS compresses
+	// and charges to phys_footprint. Every activeReclaimInterval, when clean
+	// file cache plus reclaimable slab exceeds the high-water cap
+	// (min(6 GiB, max(4 GiB, 25% of MemTotal)), capped at 50% of MemTotal) and
+	// I/O stall is modest, reclaim only the coldest LRU clean file pages and
+	// reclaimable slab via cgroup v2 memory.reclaim (swappiness=0) in bounded
+	// 2 GiB steps down to 75% of the high-water mark, preserving the hot
+	// working set while bounding host RAM footprint on large-RAM rigs.
 	activeReclaimInterval       = 30 * time.Second
 	activeReclaimMinHighWater   = 4 << 30
 	activeReclaimMaxHighWater   = 6 << 30
@@ -125,9 +126,10 @@ func parseMeminfoReclaimSummary(meminfo []byte) meminfoReclaimSummary {
 	}
 }
 
-// activeReclaimBytes returns how many bytes of coldest clean file cache to
-// reclaim proactively when the machine is active, or 0 when clean file cache
-// is within the working-set high-water bound.
+// activeReclaimBytes returns how many bytes of coldest clean file cache and
+// reclaimable kernel slab (SReclaimable dentries/inodes) to reclaim
+// proactively when the machine is active, or 0 when combined reclaimable
+// memory is within the working-set high-water bound.
 func activeReclaimBytes(s meminfoReclaimSummary) uint64 {
 	if s.memTotalBytes == 0 {
 		return 0
@@ -136,11 +138,12 @@ func activeReclaimBytes(s meminfoReclaimSummary) uint64 {
 	if half := s.memTotalBytes / 2; highWater > half {
 		highWater = half
 	}
-	if s.fileCacheBytes <= highWater {
+	reclaimable := s.fileCacheBytes + s.slabBytes
+	if reclaimable <= highWater {
 		return 0
 	}
 	target := highWater * 3 / 4
-	excess := s.fileCacheBytes - target
+	excess := reclaimable - target
 	if excess < activeReclaimMinStepBytes {
 		return 0
 	}

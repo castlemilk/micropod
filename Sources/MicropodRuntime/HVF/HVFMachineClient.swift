@@ -240,7 +240,7 @@ public struct HVFMachineClient: Sendable {
         let phase: HVFMachinePhase =
             if alive { state?.phase ?? .starting } else if state?.phase == .failed { .failed } else { .stopped }
         let missing = layout.missingAssets()
-        let payload = HVFPayloadStore.status(layout: layout)
+        let payload = HVFPayloadStore.status(layout: layout, supervisorAlive: alive, state: alive ? state : nil)
         return HVFMachineStatus(
             root: layout.root.path, socket: layout.dockerSocket.path, missing: missing,
             problem: Self.unavailableData(layout.root) ?? (missing.isEmpty ? layout.configurationProblem() : nil),

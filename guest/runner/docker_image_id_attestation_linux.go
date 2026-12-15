@@ -19,11 +19,12 @@ import (
 )
 
 const (
-	verifiedImageBlobLimit  = 4 << 20
-	buildxIndexMaxManifests = 32
-	inTotoLayerMediaType    = "application/vnd.in-toto+json"
-	buildxAttestationType   = "application/vnd.docker.attestation.manifest.v1+json"
-	ociArtifactManifestType = "application/vnd.oci.artifact.manifest.v1+json"
+	verifiedImageBlobLimit     = 4 << 20
+	buildxIndexMaxManifests    = 32
+	inTotoLayerMediaType       = "application/vnd.in-toto+json"
+	buildxAttestationType      = "application/vnd.docker.attestation.manifest.v1+json"
+	ociArtifactManifestType    = "application/vnd.oci.artifact.manifest.v1+json"
+	dockerImageConfigMediaType = "application/vnd.docker.container.image.v1+json"
 )
 
 func (n node) readVerifiedImageBlob(ctx context.Context, target *types.Descriptor, kind string) ([]byte, error) {
@@ -140,7 +141,7 @@ func (n node) verifyImageIDPlatformIndex(ctx context.Context, id string, target 
 		if buildxIndexPlatform(descriptor.Platform, "linux", "arm64") &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceType] == "" &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceDigest] == "" {
-			if !localImageDescriptor(*descriptor) || !isManifestDescriptor(descriptor.MediaType) {
+			if !localRunnableManifestDescriptor(*descriptor) || !isManifestDescriptor(descriptor.MediaType) {
 				return "", fail(http.StatusConflict, "image index has an incompatible manifest descriptor")
 			}
 			if native != nil {
@@ -203,7 +204,7 @@ func (n node) verifyImageIDAttestationIndex(ctx context.Context, id string, targ
 		case buildxIndexPlatform(descriptor.Platform, "linux", "arm64") &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceType] == "" &&
 			descriptor.Annotations[attestation.DockerAnnotationReferenceDigest] == "":
-			if !localImageDescriptor(*descriptor) || !isManifestDescriptor(descriptor.MediaType) {
+			if !localRunnableManifestDescriptor(*descriptor) || !isManifestDescriptor(descriptor.MediaType) {
 				return "", fail(http.StatusConflict, "image index has an incompatible manifest descriptor")
 			}
 			if native != nil {
@@ -267,7 +268,7 @@ func (n node) nativeIndexConfigID(ctx context.Context, target *types.Descriptor)
 	var native *ocispec.Descriptor
 	for i := range index.Manifests {
 		m := &index.Manifests[i]
-		if !localImageDescriptor(*m) || !isManifestDescriptor(m.MediaType) || !buildxIndexPlatform(m.Platform, "linux", "arm64") ||
+		if !localRunnableManifestDescriptor(*m) || !isManifestDescriptor(m.MediaType) || !buildxIndexPlatform(m.Platform, "linux", "arm64") ||
 			m.Annotations[attestation.DockerAnnotationReferenceType] != "" || m.Annotations[attestation.DockerAnnotationReferenceDigest] != "" {
 			continue
 		}
@@ -307,6 +308,19 @@ func localNonRunnableDescriptor(descriptor ocispec.Descriptor) bool {
 
 func localImageDescriptor(descriptor ocispec.Descriptor) bool {
 	return localNonRunnableDescriptor(descriptor) && descriptor.ArtifactType == ""
+}
+
+// localRunnableManifestDescriptor accepts standard runnable image manifest
+// entries in an OCI 1.0/1.1 index, including OCI 1.1 indexes (such as
+// Chainguard apko images) that populate artifactType with the image config
+// media type.
+func localRunnableManifestDescriptor(descriptor ocispec.Descriptor) bool {
+	if !localNonRunnableDescriptor(descriptor) {
+		return false
+	}
+	return descriptor.ArtifactType == "" ||
+		descriptor.ArtifactType == ocispec.MediaTypeImageConfig ||
+		descriptor.ArtifactType == dockerImageConfigMediaType
 }
 
 func buildxIndexPlatform(platform *ocispec.Platform, os, arch string) bool {

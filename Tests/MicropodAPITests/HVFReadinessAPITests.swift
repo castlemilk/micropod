@@ -418,6 +418,49 @@ final class HVFReadinessAPITests: XCTestCase {
         XCTAssertEqual(paths.filter { $0 == "/containers/job/json" }.count, 5, "\(paths)")
         XCTAssertEqual(paths.count, 6, "\(paths)")
     }
+
+    func testDesktopObserverCoalescesConcurrentProbesWithSingleFlight() async throws {
+        let observer = DesktopObserver()
+        let probes = LockedCounter()
+        var env = VersionEnvironment.live(
+            client: ContainerCLIClient(executableURL: URL(fileURLWithPath: "/usr/bin/false")))
+        env.desktopReachable = { true }
+        env.desktopReport = { _ in
+            _ = probes.increment()
+            try await Task.sleep(for: .milliseconds(40))
+            return ["currentVersion": "0.24.3", "currentSourceRevision": "abc123"]
+        }
+        let captured = env
+        let results = await withTaskGroup(of: DesktopObservation.self) { group in
+            for _ in 0..<6 {
+                group.addTask { await observer.observe(captured, maxAge: .seconds(2), timeout: 1) }
+            }
+            var out: [DesktopObservation] = []
+            for await obs in group { out.append(obs) }
+            return out
+        }
+        XCTAssertEqual(results.count, 6)
+        XCTAssertTrue(results.allSatisfy { $0.app.version == "0.24.3" && $0.app.state == "running" })
+        XCTAssertEqual(probes.increment() - 1, 1, "six concurrent desktop probes must coalesce into one IPC call")
+    }
+
+    func testReadinessCoalescesConcurrentExpiredGuestPings() async throws {
+        try install()
+        let guest = try serve { _ in (404, Data()) }
+        let client = HVFMachineClient(layout: layout, environment: ["MICROPOD_HVF_AUTOSTART": "0"])
+        let results = await withTaskGroup(of: HVFMachineReadiness.self) { group in
+            for _ in 0..<6 {
+                group.addTask { await client.readiness(pingTimeout: .seconds(10)) }
+            }
+            var out: [HVFMachineReadiness] = []
+            for await r in group { out.append(r) }
+            return out
+        }
+        XCTAssertEqual(results.count, 6)
+        XCTAssertTrue(results.allSatisfy(\.isReady))
+        XCTAssertEqual(
+            guest.requests.map(\.path), ["/_ping"], "six concurrent expired pings must coalesce into one /_ping")
+    }
 }
 
 // MARK: - Fakes

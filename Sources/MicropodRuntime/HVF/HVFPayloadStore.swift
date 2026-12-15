@@ -482,12 +482,20 @@ public enum HVFPayloadStore {
 
     /// Reads the pointers and the live machine's loaded payload without booting anything.
     public static func status(layout: HVFMachineLayout) -> HVFPayloadStatus {
+        let alive = HVFFileLock.isHeld(layout.supervisorLock)
+        let state = alive ? (try? HVFMachineState.load(from: layout.state)) : nil
+        return status(layout: layout, supervisorAlive: alive, state: state)
+    }
+
+    /// Overload reusing a supervisor liveness check and `state.json` already
+    /// read by the caller (e.g. `HVFMachineClient.status()`).
+    public static func status(
+        layout: HVFMachineLayout, supervisorAlive alive: Bool, state: HVFMachineState?
+    ) -> HVFPayloadStatus {
         let current = pointed(layout.currentLink, layout)
         let previous = pointed(layout.previousLink, layout)
         let staged = pointed(layout.stagedLink, layout)
         let knownGood = pointed(layout.knownGoodLink, layout)
-        let alive = HVFFileLock.isHeld(layout.supervisorLock)
-        let state = alive ? (try? HVFMachineState.load(from: layout.state)) : nil
         // A supervisor that recorded nothing predates versioned payloads: it booted the flat layout.
         let runningPath = alive ? HVFMachineLayout.canonicalPath(state?.loadedPayloadPath ?? layout.root.path) : nil
 

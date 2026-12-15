@@ -24,9 +24,7 @@ import (
 	control "github.com/moby/buildkit/api/services/control"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"golang.org/x/sys/unix"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
@@ -1079,63 +1077,136 @@ func treeDiskBytesWorkers(dir string, workers int) int64 {
 	return total.Load()
 }
 
+const buildCacheUsageTTL = 15 * time.Second
+
+type buildCacheFlight struct {
+	done    chan struct{}
+	records []dockerBuildCacheRecord
+	err     error
+}
+
+// buildCacheUsageCache memoizes BuildKit DiskUsage records for a short TTL
+// with singleflight deduplication, invalidated immediately whenever
+// buildCacheUsageGen advances (build solve, cache prune, or buildkitd exit).
+type buildCacheUsageCache struct {
+	mu      sync.Mutex
+	gen     uint64
+	at      time.Time
+	records []dockerBuildCacheRecord
+	flight  *buildCacheFlight
+}
+
+func cloneBuildCacheRecords(src []dockerBuildCacheRecord) []dockerBuildCacheRecord {
+	if len(src) == 0 {
+		return []dockerBuildCacheRecord{}
+	}
+	out := make([]dockerBuildCacheRecord, len(src))
+	copy(out, src)
+	return out
+}
+
 // buildCacheDiskUsage is BuildKit's record list. A bundle without BuildKit
 // has no build cache. BuildKit that is not running is started for the
 // report only when its root holds state (it has built before); a machine
 // that never built reports an empty cache without starting it.
 func (s *dockerEngine) buildCacheDiskUsage(ctx context.Context) ([]dockerBuildCacheRecord, error) {
-	records := []dockerBuildCacheRecord{}
 	if s.buildkitSocket == "" {
-		return records, nil
+		return []dockerBuildCacheRecord{}, nil
 	}
 	if !sharedBuildkit.running() {
 		entries, err := os.ReadDir(buildkitRoot)
 		if errors.Is(err, os.ErrNotExist) || err == nil && len(entries) == 0 {
-			return records, nil
+			return []dockerBuildCacheRecord{}, nil
 		}
 	}
+	gen := buildCacheUsageGen.Load()
+	now := time.Now()
+	s.buildCacheUsage.mu.Lock()
+	if s.buildCacheUsage.records != nil && s.buildCacheUsage.gen == gen && now.Sub(s.buildCacheUsage.at) < buildCacheUsageTTL {
+		cached := cloneBuildCacheRecords(s.buildCacheUsage.records)
+		s.buildCacheUsage.mu.Unlock()
+		return cached, nil
+	}
+	if f := s.buildCacheUsage.flight; f != nil {
+		s.buildCacheUsage.mu.Unlock()
+		select {
+		case <-f.done:
+			if f.err != nil {
+				return nil, f.err
+			}
+			return cloneBuildCacheRecords(f.records), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	f := &buildCacheFlight{done: make(chan struct{})}
+	s.buildCacheUsage.flight = f
+	s.buildCacheUsage.mu.Unlock()
+
 	du, err := buildkitDiskUsage(ctx)
+	var records []dockerBuildCacheRecord
+	var apiErr error
 	if err != nil {
-		return nil, fail(http.StatusServiceUnavailable, "BuildKit cache usage is unavailable: "+err.Error())
+		apiErr = fail(http.StatusServiceUnavailable, "BuildKit cache usage is unavailable: "+err.Error())
+	} else {
+		records = make([]dockerBuildCacheRecord, 0, len(du))
+		for _, r := range du {
+			record := dockerBuildCacheRecord{ID: r.GetID(), Parents: r.GetParents(), Type: r.GetRecordType(),
+				Description: r.GetDescription(), InUse: r.GetInUse(), Shared: r.GetShared(), Size: r.GetSize(),
+				UsageCount: r.GetUsageCount()}
+			if record.Parents == nil && r.GetParent() != "" {
+				record.Parents = []string{r.GetParent()}
+			}
+			if t := r.GetCreatedAt(); t != nil {
+				record.CreatedAt = t.AsTime()
+			}
+			if t := r.GetLastUsedAt(); t != nil {
+				used := t.AsTime()
+				record.LastUsedAt = &used
+			}
+			records = append(records, record)
+		}
 	}
-	for _, r := range du {
-		record := dockerBuildCacheRecord{ID: r.GetID(), Parents: r.GetParents(), Type: r.GetRecordType(),
-			Description: r.GetDescription(), InUse: r.GetInUse(), Shared: r.GetShared(), Size: r.GetSize(),
-			UsageCount: r.GetUsageCount()}
-		if record.Parents == nil && r.GetParent() != "" {
-			record.Parents = []string{r.GetParent()}
-		}
-		if t := r.GetCreatedAt(); t != nil {
-			record.CreatedAt = t.AsTime()
-		}
-		if t := r.GetLastUsedAt(); t != nil {
-			used := t.AsTime()
-			record.LastUsedAt = &used
-		}
-		records = append(records, record)
+
+	s.buildCacheUsage.mu.Lock()
+	if apiErr == nil && buildCacheUsageGen.Load() == gen {
+		s.buildCacheUsage.gen = gen
+		s.buildCacheUsage.at = time.Now()
+		s.buildCacheUsage.records = records
 	}
-	return records, nil
+	f.records = records
+	f.err = apiErr
+	close(f.done)
+	if s.buildCacheUsage.flight == f {
+		s.buildCacheUsage.flight = nil
+	}
+	s.buildCacheUsage.mu.Unlock()
+
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	return cloneBuildCacheRecords(records), nil
 }
 
 // buildkitDiskUsage asks buildkitd (started if it is not running) for its
-// cache records; a variable so tests can stand in for BuildKit.
+// cache records over a persistent gRPC client; a variable so tests can stand
+// in for BuildKit.
 var buildkitDiskUsage = func(ctx context.Context) ([]*control.UsageRecord, error) {
-	conn, err := sharedBuildkit.dial(ctx)
-	if err != nil {
-		return nil, err
-	}
-	conn.Close()
-	cc, err := grpc.NewClient("unix://"+buildkitSocket, grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(buildkitMaxMessage)))
-	if err != nil {
-		return nil, err
-	}
-	defer cc.Close()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	du, err := control.NewControlClient(cc).DiskUsage(ctx, &control.DiskUsageRequest{})
-	if err != nil {
-		return nil, err
+	for attempt := range 2 {
+		client, cc, err := sharedBuildkit.controlClient(ctx)
+		if err != nil {
+			return nil, err
+		}
+		du, err := client.DiskUsage(ctx, &control.DiskUsageRequest{})
+		if err == nil {
+			return du.GetRecord(), nil
+		}
+		sharedBuildkit.resetControlClient(cc)
+		if attempt == 1 || ctx.Err() != nil {
+			return nil, err
+		}
 	}
-	return du.GetRecord(), nil
+	return nil, errors.New("BuildKit disk usage failed")
 }
