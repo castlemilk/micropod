@@ -543,10 +543,10 @@ type cacheInspectCall struct {
 }
 
 const (
-	cacheInspectStatsTTL     = 5 * time.Second
-	cacheIdleUnitStatTTL     = 5 * time.Minute
-	cacheUnitStatMaxEntries  = 1024
-	cacheInspectHTTPWorkers  = 4
+	cacheInspectStatsTTL    = 5 * time.Second
+	cacheIdleUnitStatTTL    = 5 * time.Minute
+	cacheUnitStatMaxEntries = 1024
+	cacheInspectHTTPWorkers = 4
 )
 
 type cacheUnitStatEntry struct {
