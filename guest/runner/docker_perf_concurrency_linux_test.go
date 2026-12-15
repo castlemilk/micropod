@@ -160,10 +160,16 @@ func TestRemoveAllParallelReadOnlyDirsAndSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(target, "link-out")); err != nil {
 		t.Fatal(err)
 	}
-	// Make a Go-module-cache style 0555 directory containing a 0444 file.
-	roDir := filepath.Join(target, "pkg", "a", "nested")
-	if err := os.Chmod(roDir, 0555); err != nil {
-		t.Fatal(err)
+	// Make nested Go-module-cache style 0555 directories containing 0444 files.
+	for _, p := range []string{
+		filepath.Join(target, "pkg", "a", "nested"),
+		filepath.Join(target, "pkg", "a"),
+		filepath.Join(target, "pkg", "b", "nested"),
+		filepath.Join(target, "pkg", "b"),
+	} {
+		if err := os.Chmod(p, 0555); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if err := removeAllParallel(target); err != nil {

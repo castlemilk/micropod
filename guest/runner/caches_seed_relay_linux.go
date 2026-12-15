@@ -100,6 +100,7 @@ type seedRelay struct {
 	srv          *http.Server
 	mu           sync.Mutex
 	served       map[string]bool
+	missed       map[string]bool
 	bytes        atomic.Int64
 	limit        int64
 	misses       atomic.Int64
@@ -160,7 +161,7 @@ func newSeedRelayWithFallback(base, fallbackBase string, limit int64) *seedRelay
 	if fallbackBase == base {
 		fallbackBase = ""
 	}
-	return &seedRelay{base: base, fallbackBase: fallbackBase, limit: limit, served: map[string]bool{},
+	return &seedRelay{base: base, fallbackBase: fallbackBase, limit: limit, served: map[string]bool{}, missed: map[string]bool{},
 		client: &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
@@ -247,7 +248,40 @@ func parseRelayModule(rest string) (path, version string, ok bool) {
 	return p, v, true
 }
 
+const seedRelayMaxMissedCache = 8192
+
+func (r *seedRelay) tryFallback(ctx context.Context, rest string) (resp *http.Response, confirmedMiss bool) {
+	if r.fallbackBase == "" {
+		return nil, true
+	}
+	fbReq, fbErr := http.NewRequestWithContext(ctx, http.MethodGet, r.fallbackBase+"/"+rest, nil)
+	if fbErr != nil {
+		return nil, false
+	}
+	fbResp, fbErr := r.client.Do(fbReq)
+	if fbErr != nil {
+		return nil, false
+	}
+	if fbResp.StatusCode == http.StatusOK {
+		return fbResp, false
+	}
+	miss := fbResp.StatusCode == http.StatusNotFound && servesCacheOnlyGo(fbResp.Header)
+	_, _ = io.Copy(io.Discard, io.LimitReader(fbResp.Body, 1<<16))
+	fbResp.Body.Close()
+	return nil, miss
+}
+
 func (r *seedRelay) forward(w http.ResponseWriter, ctx context.Context, rest string, module bool, served string) {
+	if module {
+		r.mu.Lock()
+		alreadyMissed := r.missed[rest]
+		r.mu.Unlock()
+		if alreadyMissed {
+			r.misses.Add(1)
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+"/"+rest, nil)
 	if err != nil {
 		http.NotFound(w, nil)
@@ -255,28 +289,37 @@ func (r *seedRelay) forward(w http.ResponseWriter, ctx context.Context, rest str
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
+		if fbResp, _ := r.tryFallback(ctx, rest); fbResp != nil {
+			resp = fbResp
+			defer resp.Body.Close()
+			goto serveOK
+		}
 		r.misses.Add(1)
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 		// A module the store does not hold is a 404 that says so; any other
 		// answer to a module request is not the cache-only mode's.
 		cacheOnlyMiss := resp.StatusCode == http.StatusNotFound && servesCacheOnlyGo(resp.Header)
 		if module && !cacheOnlyMiss {
 			r.noCacheOnly.Store(true)
-		} else if module && cacheOnlyMiss && r.fallbackBase != "" {
-			if fbReq, fbErr := http.NewRequestWithContext(ctx, http.MethodGet, r.fallbackBase+"/"+rest, nil); fbErr == nil {
-				if fbResp, fbErr := r.client.Do(fbReq); fbErr == nil {
-					if fbResp.StatusCode == http.StatusOK {
-						resp.Body.Close()
-						resp = fbResp
-						goto serveOK
-					}
-					_, _ = io.Copy(io.Discard, io.LimitReader(fbResp.Body, 1<<16))
-					fbResp.Body.Close()
+		} else if !module || cacheOnlyMiss {
+			fbResp, fbConfirmedMiss := r.tryFallback(ctx, rest)
+			if fbResp != nil {
+				resp.Body.Close()
+				resp = fbResp
+				defer resp.Body.Close()
+				goto serveOK
+			}
+			if module && cacheOnlyMiss && fbConfirmedMiss {
+				r.mu.Lock()
+				if len(r.missed) < seedRelayMaxMissedCache {
+					r.missed[rest] = true
 				}
+				r.mu.Unlock()
 			}
 		}
 		r.misses.Add(1)
@@ -377,8 +420,14 @@ func precheckRequiresWithFallback(ctx context.Context, base, fallbackBase string
 			}
 			rel := ep + "/@v/" + ev + ".mod"
 			ok, terr := check(base, rel)
-			if !ok && !terr && fallbackBase != "" {
-				ok, _ = check(fallbackBase, rel)
+			if !ok && fallbackBase != "" {
+				fbOK, fbTerr := check(fallbackBase, rel)
+				if fbOK {
+					ok = true
+					terr = false
+				} else if !fbTerr {
+					terr = false
+				}
 			}
 			if terr {
 				transport.Add(1)

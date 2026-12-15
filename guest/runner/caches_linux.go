@@ -445,6 +445,15 @@ func (p *cachePlan) attached() bool { return p != nil && len(p.Mounts) > 0 }
 // with the store, every such reader fetched from the public proxies, and the
 // depproxy held none of what they fetched. A proxy down at the start goes
 // as before (unreachableProxies, withoutProxies).
+func appendUniqueEnv(dst []string, kvs ...string) []string {
+	for _, kv := range kvs {
+		if !slices.Contains(dst, kv) {
+			dst = append(dst, kv)
+		}
+	}
+	return dst
+}
+
 func (p *cachePlan) env(skipped map[string]string) []string {
 	if p == nil {
 		return nil
@@ -455,13 +464,13 @@ func (p *cachePlan) env(skipped map[string]string) []string {
 	var out []string
 	for _, t := range cacheTable {
 		if _, gone := skipped[t.Kind]; !gone {
-			out = append(out, p.ToolEnv[t.Kind]...)
+			out = appendUniqueEnv(out, p.ToolEnv[t.Kind]...)
 			continue
 		}
 		if key := proxyKey(t.Kind); key != "" && p.Proxy[t.Kind] == proxyInjected {
 			for _, kv := range p.ToolEnv[t.Kind] {
 				if k, _, _ := strings.Cut(kv, "="); k == key {
-					out = append(out, kv)
+					out = appendUniqueEnv(out, kv)
 				}
 			}
 		}
@@ -2022,7 +2031,7 @@ func decideCachesFor(pol cachePolicy, spec dockerConfig, facts imageFacts, req c
 		}
 		if len(env) > 0 {
 			plan.ToolEnv[t.Kind] = env
-			plan.Env = append(plan.Env, env...)
+			plan.Env = appendUniqueEnv(plan.Env, env...)
 		}
 	}
 	// (8) one bind of the scope for every env-mode tool, (9) parent shims first.

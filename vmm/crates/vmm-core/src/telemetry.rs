@@ -1041,7 +1041,7 @@ impl TelemetrySource {
             ),
             (
                 "micropod_vmm_virtiofs_errors_total",
-                "Non-routine Virtio-FS host error replies (excludes ENOENT, ENOSYS, ENODATA).",
+                "Non-routine Virtio-FS host/VMM error replies (e.g. EIO, ENOSPC, EMFILE, ESTALE; excludes routine POSIX errors).",
                 s.fs_errors,
             ),
         ] {

@@ -461,11 +461,27 @@ func goContentType(rel string) string {
 	}
 }
 
+// unescapeGoRelPath normalizes percent-encoded non-slash characters in Go
+// module proxy paths (such as %21 for '!' or %2B for '+incompatible') so they
+// match the on-disk layout under GOMODCACHE/cache/download without ever
+// permitting encoded path separators (%2F) or traversal segments.
+func unescapeGoRelPath(rel string) string {
+	if !strings.Contains(rel, "%") {
+		return rel
+	}
+	unesc, err := url.PathUnescape(rel)
+	if err != nil || strings.Count(unesc, "/") != strings.Count(rel, "/") || !validSafeRelPath(unesc) {
+		return rel
+	}
+	return unesc
+}
+
 // findInExistingGoMod looks up an immutable Go module artifact directly inside
 // existing caches.ext4 gomod stores (scopes/global/gomod/cache/download and
 // scopes/default/gomod/cache/download), verifying sibling .ziphash presence,
-// no .partial file, and clean crash-fence state before serving.
+// no .partial file, and no unrecovered prior-boot crash fence before serving.
 func (p *depProxyServer) findInExistingGoMod(rel string) string {
+	rel = unescapeGoRelPath(rel)
 	idx := strings.LastIndex(rel, "/@v/")
 	if idx < 0 {
 		return ""
@@ -488,7 +504,7 @@ func (p *depProxyServer) findInExistingGoMod(rel string) string {
 		return ""
 	}
 	for _, scope := range []string{cacheL0GlobalScope, "default"} {
-		if _, dirty := markedGuard(scope, []string{"gomod"}); dirty {
+		if hasUnrecoveredDirtyMark(scope, []string{"gomod"}) {
 			continue
 		}
 		dl := filepath.Join(p.scopesRoot, scope, "gomod", "cache", "download")
@@ -717,7 +733,7 @@ func (p *depProxyServer) findInExistingNpmCacache(relPath string) string {
 		}
 	}
 	for _, scope := range []string{cacheL0GlobalScope, "default"} {
-		if _, dirty := markedGuard(scope, []string{"npm"}); dirty {
+		if hasUnrecoveredDirtyMark(scope, []string{"npm"}) {
 			continue
 		}
 		cacache := filepath.Join(p.scopesRoot, scope, "npm", "_cacache")
