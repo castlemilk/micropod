@@ -1816,7 +1816,8 @@ extension HVFMachineTests {
                 "gradle",
                 "bun",
                 "sccache",
-                "playwright"
+                "playwright",
+                "swiftpm"
               ],
               "version" : 1
             }

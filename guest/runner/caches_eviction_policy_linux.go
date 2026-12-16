@@ -146,6 +146,7 @@ var cacheLiveTrimRules = map[string]cacheLiveTrimRule{
 	"gradle":       {false, "gradle reads its module cache in place during a build"},
 	"bun":          {false, "bun links or copies files out of its cache during an install"},
 	"playwright":   {false, "running browsers execute from the store"},
+	"swiftpm":      {false, "SwiftPM reads cached git repositories, manifests and binary artifacts in place during package resolution"},
 }
 
 // liveTrimRule is the rule of kind (not live-trimmable when unknown).

@@ -83,6 +83,10 @@ const (
 	// The policy's own defaultScope is not in its allowedScopes (the host
 	// refuses that; a hand-written policy file may still say it).
 	planScopeNotAllowed = "scope-not-allowed"
+	// Pure database or infrastructure service image (postgres, redis, ryuk,
+	// minio, nginx, ...) with no build tools on PATH and no explicit cache
+	// opt-in: skip auto-attached caches to avoid wasted overlayfs mounts.
+	planServiceImage = "service-image"
 )
 
 // Dependency proxy decisions (cachePlan.Proxy, inspect MicropodCache.proxy).
@@ -841,6 +845,22 @@ var cacheTable = []*cacheTool{
 		Markers:    func(p string) []cacheMarker { return []cacheMarker{{p, true}} },
 		Presence:   func(_ toolCtx, f *imageFacts) bool { return f.Binaries["playwright"] },
 		NativeOnly: true},
+	// SwiftPM (Linux Swift containers): caches git repositories, binary
+	// artifacts, registries and manifests under $XDG_CACHE_HOME/org.swift.swiftpm
+	// (default ~/.cache/org.swift.swiftpm). Presence-gated on `swift` so
+	// non-Swift containers receive zero extra mounts or env vars.
+	{Kind: "swiftpm", Layer: cacheLayerL0, Mode: "path",
+		DefaultPath: func(x toolCtx) string {
+			return path.Join(x.cacheHome(), "org.swift.swiftpm")
+		},
+		Markers: func(p string) []cacheMarker {
+			return []cacheMarker{
+				{path.Join(p, "repositories"), true},
+				{path.Join(p, "artifacts"), true},
+				{path.Join(p, "manifests"), true},
+			}
+		},
+		Presence: func(_ toolCtx, f *imageFacts) bool { return f.Binaries["swift"] }},
 }
 
 func cacheToolByKind(kind string) *cacheTool {
@@ -1717,6 +1737,9 @@ type cacheRequest struct {
 	// npm reads (the global or the user config) comes from a bind or a volume
 	// of the request and does (mountedConfigSets).
 	projectNpmRegistry bool
+	// projectYarnRegistry: a .yarnrc.yml of the project or a mounted config
+	// sets npmRegistryServer, which YARN_NPM_REGISTRY_SERVER would override.
+	projectYarnRegistry bool
 	// projectGoProxy: a go env file Go reads (GOENV, else
 	// $XDG_CONFIG_HOME/go/env or ~/.config/go/env) comes from a bind or a
 	// volume of the request and sets GOPROXY (mountedConfigSets).
@@ -1845,6 +1868,14 @@ func decideCachesFor(pol cachePolicy, spec dockerConfig, facts imageFacts, req c
 				plan.Tools[t.Kind] = cacheToolState{Mode: "skipped", Reason: skipProbeFailed}
 			}
 		}
+		return plan, nil
+	}
+	// Pure database/infrastructure service images (postgres, redis, ryuk,
+	// minio, nginx, ...) with no dev tools on PATH and no explicit tool list
+	// skip auto-attached caches so testcontainers avoid mounting/unmounting
+	// 4-7 unused kernel overlayfs views per start.
+	if isPureServiceContainer(spec, facts, selection) {
+		plan.Reason = planServiceImage
 		return plan, nil
 	}
 	// (2) identity of the process the container starts
@@ -2097,10 +2128,10 @@ func (req cacheRequest) decideProxy(pol cachePolicy, plan *cachePlan, spec docke
 	case kind == "gomod" && goProxyVal != "":
 		key, list = "GOPROXY", goProxyWithDirect(goProxyVal)
 		probe = firstProxyURL(goProxyVal)
-	case (kind == "npm" || kind == "pnpm") && npmRegVal != "":
+	case (kind == "npm" || kind == "pnpm" || kind == "yarn" || kind == "bun") && npmRegVal != "":
 		key, list, probe = "npm_config_registry", npmRegVal, npmRegVal
-		// One decision for both npm and pnpm.
-		for _, other := range []string{"npm", "pnpm"} {
+		// One decision for npm, pnpm, yarn classic, and bun.
+		for _, other := range []string{"npm", "pnpm", "yarn", "bun"} {
 			if why, done := plan.Proxy[other]; done && other != kind {
 				plan.setProxy(kind, why)
 				if why == proxyInjected {
@@ -2109,6 +2140,8 @@ func (req cacheRequest) decideProxy(pol cachePolicy, plan *cachePlan, spec docke
 				return ""
 			}
 		}
+	case kind == "yarnberry" && npmRegVal != "":
+		key, list, probe = "YARN_NPM_REGISTRY_SERVER", npmRegVal, npmRegVal
 	default:
 		return ""
 	}
@@ -2118,12 +2151,17 @@ func (req cacheRequest) decideProxy(pol cachePolicy, plan *cachePlan, spec docke
 		why = proxySkipReader
 	case envSet(merged, key, kind != "gomod"):
 		why = proxySkipRequest
+	case key == "YARN_NPM_REGISTRY_SERVER" && envSet(merged, "npm_config_registry", true):
+		// Request or image explicitly configured an npm registry; do not bypass it for Berry.
+		why = proxySkipRequest
 	case key == "npm_config_registry" && (envSet(spec.Env, "npm_config_userconfig", true) || envSet(spec.Env, "npm_config_globalconfig", true)):
 		// The request points npm at config files of its own.
 		why = proxySkipRequest
 	case key == "GOPROXY" && requestGoEnvFile(spec.Env):
 		why = proxySkipRequest
 	case key == "npm_config_registry" && (req.projectNpmRegistry || facts.imageNpmRegistry(home, workDir)):
+		why = proxySkipNpmrc
+	case key == "YARN_NPM_REGISTRY_SERVER" && (req.projectYarnRegistry || facts.imageYarnRegistry(home, workDir) || req.projectNpmRegistry || facts.imageNpmRegistry(home, workDir)):
 		why = proxySkipNpmrc
 	case key == "GOPROXY" && (req.projectGoProxy || facts.imageGoProxy(merged, home)):
 		why = proxySkipGoEnv
@@ -2143,8 +2181,10 @@ func proxyKey(kind string) string {
 	switch kind {
 	case "gomod":
 		return "GOPROXY"
-	case "npm", "pnpm":
+	case "npm", "pnpm", "yarn", "bun":
 		return "npm_config_registry"
+	case "yarnberry":
+		return "YARN_NPM_REGISTRY_SERVER"
 	}
 	return ""
 }
@@ -2327,6 +2367,106 @@ func npmrcSetsRegistry(b []byte) bool {
 		if ok && strings.EqualFold(strings.TrimSpace(key), "registry") {
 			return true
 		}
+	}
+	return false
+}
+
+// yarnrcSetsRegistry reports whether a .yarnrc.yml file sets npmRegistryServer.
+func yarnrcSetsRegistry(b []byte) bool {
+	for _, line := range strings.Split(string(b), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || trimmed[0] == '#' {
+			continue
+		}
+		// Only top-level key (not indented under npmScopes:).
+		if line[0] == ' ' || line[0] == '\t' {
+			continue
+		}
+		key, val, ok := strings.Cut(trimmed, ":")
+		if ok && strings.TrimSpace(key) == "npmRegistryServer" && strings.TrimSpace(val) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// pureServiceBinaries are dedicated database and infrastructure daemons whose
+// containers never invoke language build toolchains unless a shell or build
+// tool is explicitly present or caches are explicitly selected.
+var pureServiceBinaries = map[string]bool{
+	"postgres":          true,
+	"postgresql":        true,
+	"redis-server":      true,
+	"valkey-server":     true,
+	"mysqld":            true,
+	"mariadbd":          true,
+	"mongod":            true,
+	"minio":             true,
+	"nginx":             true,
+	"memcached":         true,
+	"rabbitmq-server":   true,
+	"clickhouse-server": true,
+	"ryuk":              true,
+	"pause":             true,
+	"nats-server":       true,
+	"haproxy":           true,
+	"caddy":             true,
+	"traefik":           true,
+	"etcd":              true,
+	"consul":            true,
+	"vault":             true,
+	"prometheus":        true,
+	"grafana-server":    true,
+	"flaresolverr":      true,
+}
+
+var serviceEntrypointWrappers = map[string]bool{
+	"docker-entrypoint.sh": true,
+	"entrypoint.sh":        true,
+	"tini":                 true,
+	"dumb-init":            true,
+	"gosu":                 true,
+	"su-exec":              true,
+}
+
+func isPureServiceContainer(spec dockerConfig, facts imageFacts, selection string) bool {
+	// Respect any explicit tool list or +/- selection (empty or "auto" uses default heuristic).
+	if s := strings.TrimSpace(selection); s != "" && !strings.EqualFold(s, "auto") {
+		return false
+	}
+	// Never skip if any build/runtime toolchain binary exists on PATH.
+	for _, bin := range []string{"go", "golangci-lint", "node", "npm", "pnpm", "yarn", "corepack", "cargo", "mvn", "gradle", "bun", "sccache", "playwright", "swift", "python3", "pip", "uv"} {
+		if facts.Binaries[bin] {
+			return false
+		}
+	}
+	// Never skip CI runner images that install toolchains dynamically at runtime.
+	merged := append(append([]string{}, facts.Env...), spec.Env...)
+	for _, k := range []string{"RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY"} {
+		if v, ok := envLookup(merged, k, false); ok && strings.TrimSpace(v) != "" {
+			return false
+		}
+	}
+	ep := spec.Entrypoint
+	if len(ep) == 0 {
+		ep = facts.Entrypoint
+	}
+	cmd := spec.Cmd
+	if len(cmd) == 0 && len(spec.Entrypoint) == 0 {
+		cmd = facts.Cmd
+	}
+	argv := make([]string, 0, len(ep)+len(cmd))
+	argv = append(argv, ep...)
+	argv = append(argv, cmd...)
+	for _, arg := range argv {
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		base := path.Base(arg)
+		if serviceEntrypointWrappers[base] {
+			continue
+		}
+		return pureServiceBinaries[base]
 	}
 	return false
 }

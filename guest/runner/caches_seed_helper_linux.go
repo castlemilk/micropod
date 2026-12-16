@@ -224,6 +224,24 @@ func seedHelperRun(req seedHelperRequest, res *seedHelperResult, work string) er
 		if err != nil {
 			return err
 		}
+		// If an uncached transitive .mod 404 (e.g. a Windows-only or test-only
+		// transitive dep not downloaded by Linux CI) poisoned unrelated packages
+		// during MVS graph loading, drop the offending culprit module(s) from the
+		// synthetic go.mod and retry go list once so all unaffected packages
+		// still resolve and publish into the sealed store.
+		if culprits := transitiveMod404Culprits(pkgs, req.Requires); len(culprits) > 0 {
+			prunedReq := req
+			prunedReq.Requires = filterRequiresOut(req.Requires, culprits)
+			if len(prunedReq.Requires) > 0 && len(prunedReq.Requires) < len(req.Requires) {
+				if err := os.WriteFile(filepath.Join(work, "go.mod"), seedGoModFile(prunedReq), 0644); err == nil {
+					if retryPkgs, retryCode, retryErr := goList(goBin, work, env, args...); retryErr == nil {
+						pkgs, code = retryPkgs, retryCode
+						res.ListExit = code
+						req = prunedReq
+					}
+				}
+			}
+		}
 		var mods bytes.Buffer
 		run(&mods, "list", "-e", "-m", "-json", "all")
 		buildList := map[string]string{}
@@ -315,6 +333,46 @@ func seedGoModFile(req seedHelperRequest) []byte {
 		b.WriteString(")\n")
 	}
 	return b.Bytes()
+}
+
+var transitiveMod404Re = regexp.MustCompile(`([^\s:]+@[^\s:]+)\s+requires\s+[^\s:]+@[^\s:]+:\s+reading\s+http://[^:\s]+:\d+/go/[^\s]+\.mod:\s+404\b`)
+
+// transitiveMod404Culprits extracts "<module>@<version>" keys from go list
+// errors where an uncached transitive .mod 404 poisoned MVS module graph
+// loading, keeping only culprits that appear in reqs.
+func transitiveMod404Culprits(pkgs []goListPackage, reqs []modRequire) map[string]bool {
+	if len(pkgs) == 0 || len(reqs) == 0 {
+		return nil
+	}
+	reqSet := make(map[string]bool, len(reqs))
+	for _, r := range reqs {
+		reqSet[r.Path+"@"+r.Version] = true
+	}
+	var culprits map[string]bool
+	for _, p := range pkgs {
+		if p.Error == nil || !strings.Contains(p.Error.Err, "404") || !strings.Contains(p.Error.Err, ".mod:") {
+			continue
+		}
+		for _, m := range transitiveMod404Re.FindAllStringSubmatch(p.Error.Err, -1) {
+			if reqSet[m[1]] {
+				if culprits == nil {
+					culprits = map[string]bool{}
+				}
+				culprits[m[1]] = true
+			}
+		}
+	}
+	return culprits
+}
+
+func filterRequiresOut(reqs []modRequire, drop map[string]bool) []modRequire {
+	out := make([]modRequire, 0, len(reqs))
+	for _, r := range reqs {
+		if !drop[r.Path+"@"+r.Version] {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // seedSelect picks the packages a modules batch imports: each requested

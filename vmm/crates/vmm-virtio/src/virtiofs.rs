@@ -184,16 +184,16 @@ fn check_rc(rc: libc::c_int) -> Result<(), i32> {
     }
 }
 
-const MAX_CACHED_DIR_FDS: usize = 512;
+const MAX_CACHED_DIR_FDS: usize = 1024;
 /// Most recently-opened read-only regular file handles pooled on a writable
 /// share to avoid repeat `openat`/`fstat`/`close` syscalls during hot scans
 /// (reclaimed automatically when the worker goes idle).
-const MAX_MUTABLE_RO_CACHE: usize = 2048;
+const MAX_MUTABLE_RO_CACHE: usize = 4096;
 /// Idle time before `mutable_ro_cache` releases its pooled host descriptors.
-/// Kept long enough to span brief compile/link pauses between consecutive file
+/// Kept long enough to span compile/link/test pauses between consecutive file
 /// scans without thrashing the open-FD pool, while still releasing descriptors
 /// promptly when the workspace goes idle.
-const MUTABLE_RO_IDLE_FLUSH: Duration = Duration::from_millis(2000);
+const MUTABLE_RO_IDLE_FLUSH: Duration = Duration::from_millis(10_000);
 
 /// Most nodes one share holds. The guest's FORGETs keep the table to what its
 /// inode cache references; this bounds a guest kernel that never forgets
@@ -498,6 +498,7 @@ impl Limits {
 struct CachedDir {
     fd: Arc<OwnedFd>,
     checked_ms: u64,
+    last_used: u64,
 }
 
 /// Pooled read-only regular file handle on a mutable share, keyed by nodeid and
@@ -1522,6 +1523,8 @@ struct FsCore {
     /// across renames, so it stays valid until the node goes, unless the host
     /// moves the directory out of the share.
     dir_fds: HashMap<u64, CachedDir>,
+    /// Monotonic access counter for LRU eviction in `dir_fds`.
+    dir_fd_clock: u64,
     open_files: HashMap<u64, OpenFile>,
     /// Secondary index `nodeid -> Vec<fh>` so vnode notifications and
     /// unlinked-node `getattr`/`setattr` stay O(1) instead of scanning all
@@ -2023,6 +2026,7 @@ impl FsCore {
             kin: HashMap::new(),
             kin_more: HashMap::new(),
             dir_fds: HashMap::new(),
+            dir_fd_clock: 0,
             open_files: HashMap::new(),
             open_files_by_ino: HashMap::new(),
             open_dirs: HashMap::new(),
@@ -2781,11 +2785,35 @@ impl FsCore {
     }
 
     fn cache_dir(&mut self, id: u64, fd: Arc<OwnedFd>) {
-        if self.dir_fds.len() >= MAX_CACHED_DIR_FDS {
-            self.dir_fds.clear();
+        if !self.dir_fds.contains_key(&id) && self.dir_fds.len() >= MAX_CACHED_DIR_FDS {
+            // Evict the coldest quarter of directory descriptors rather than
+            // clearing the entire table so hot parent directories remain cached
+            // across large workspace scans.
+            let target_evict = (MAX_CACHED_DIR_FDS / 4).max(1);
+            let overflow = self.dir_fds.len().saturating_sub(MAX_CACHED_DIR_FDS) + 1;
+            let evict_count = target_evict.max(overflow).min(self.dir_fds.len());
+            let mut entries: Vec<(u64, u64)> = self
+                .dir_fds
+                .iter()
+                .map(|(&nid, c)| (nid, c.last_used))
+                .collect();
+            let nth = evict_count.saturating_sub(1);
+            entries.select_nth_unstable_by_key(nth, |&(_, used)| used);
+            for (nid, _) in &entries[..evict_count] {
+                self.dir_fds.remove(nid);
+            }
         }
         let checked_ms = self.clock_ms();
-        self.dir_fds.insert(id, CachedDir { fd, checked_ms });
+        self.dir_fd_clock = self.dir_fd_clock.wrapping_add(1);
+        let last_used = self.dir_fd_clock;
+        self.dir_fds.insert(
+            id,
+            CachedDir {
+                fd,
+                checked_ms,
+                last_used,
+            },
+        );
     }
 
     /// The cached descriptor of directory node `id`, unless the host has
@@ -2793,7 +2821,10 @@ impl FsCore {
     /// the node is reached again through its names from the root).
     fn cached_dir(&mut self, id: u64) -> Option<Arc<OwnedFd>> {
         let now = self.clock_ms();
-        let cached = self.dir_fds.get(&id)?;
+        self.dir_fd_clock = self.dir_fd_clock.wrapping_add(1);
+        let tick = self.dir_fd_clock;
+        let cached = self.dir_fds.get_mut(&id)?;
+        cached.last_used = tick;
         let fd = cached.fd.clone();
         if now.saturating_sub(cached.checked_ms) < DIR_FD_RECHECK_MS {
             return Some(fd);
@@ -10031,5 +10062,35 @@ mod tests {
         // A project subdirectory below $HOME should not receive $HOME exclusions.
         let sub = canon.join("projects/micropod");
         assert!(fsevents_exclusions_for_root(sub.as_os_str().as_encoded_bytes()).is_empty());
+    }
+
+    #[test]
+    fn dir_fds_cache_evicts_coldest_quarter_preserving_hot_dirs() {
+        let (base, share, _) = scratch("dir-fds-lru");
+        let mut fsys = writable(&share);
+        let hot = mkdir_in(&mut fsys, ROOT, b"hot", 0o755).unwrap();
+        let cold = mkdir_in(&mut fsys, ROOT, b"cold", 0o755).unwrap();
+        assert_eq!(lookup_in(&mut fsys, hot, b"none"), Err(LINUX_ENOENT));
+        assert_eq!(lookup_in(&mut fsys, cold, b"none"), Err(LINUX_ENOENT));
+        assert!(core(&fsys).dir_fds.contains_key(&hot));
+        assert!(core(&fsys).dir_fds.contains_key(&cold));
+
+        // Fill the directory FD cache to capacity while touching `hot` near
+        // the end so `cold` falls into the evicted coldest quarter and `hot`
+        // survives without a full-table wipe.
+        for i in 0..MAX_CACHED_DIR_FDS {
+            let name = format!("d{i}");
+            let id = mkdir_in(&mut fsys, ROOT, name.as_bytes(), 0o755).unwrap();
+            assert_eq!(lookup_in(&mut fsys, id, b"none"), Err(LINUX_ENOENT));
+            if i == MAX_CACHED_DIR_FDS - 4 {
+                assert_eq!(lookup_in(&mut fsys, hot, b"none"), Err(LINUX_ENOENT));
+            }
+        }
+        let c = core(&fsys);
+        assert!(c.dir_fds.len() <= MAX_CACHED_DIR_FDS);
+        assert!(c.dir_fds.len() >= (MAX_CACHED_DIR_FDS * 3) / 4);
+        assert!(c.dir_fds.contains_key(&hot), "hot dir evicted");
+        assert!(!c.dir_fds.contains_key(&cold), "cold dir not evicted");
+        let _ = fs::remove_dir_all(base);
     }
 }

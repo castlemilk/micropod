@@ -162,12 +162,12 @@ enum MachineCommands {
         Docker bind mounts resolve under the workspace, the home directory by default
         (`--workspace ""` turns host bind mounts off).
 
-        Dependency caches (Go, npm, pnpm, yarn, pip, uv, cargo, corepack, Maven, Gradle, Bun,
-        sccache, Playwright) attach to every container by default, shared per scope ("default");
-        per container, the labels io.micropod.cache=auto|off|<tools> and
+        Dependency caches (Go, golangci-lint, npm, pnpm, yarn, pip, uv, cargo, corepack, Maven,
+        Gradle, Bun, sccache, Playwright, SwiftPM) attach to every container by default, shared per
+        scope ("default"); per container, the labels io.micropod.cache=auto|off|<tools> and
         io.micropod.cache.scope=<scope> (or `micropod run --cache … --cache-scope …`) refine the
-        policy. Tools: go (= gomod,gobuild), gomod, gobuild, npm, pnpm, yarn, yarnberry, pip, uv,
-        cargo, corepack, maven, gradle, bun, sccache, playwright.
+        policy. Tools: go (= gomod,gobuild), gomod, gobuild, golangcilint, npm, pnpm, yarn,
+        yarnberry, pip, uv, cargo, corepack, maven, gradle, bun, sccache, playwright, swiftpm.
         """
 
     static let hvfOnly: Set<String> = [

@@ -298,3 +298,101 @@ func TestAgeTieredPartialEvictionAcrossScopes(t *testing.T) {
 		t.Fatalf("scope-b stale 12h entries were not trimmed first (%d bytes left)", bUsage.Bytes)
 	}
 }
+
+func TestSwiftPMServiceImageSkipAndJSProxyWiring(t *testing.T) {
+	pol := defaultCachePolicy()
+
+	// 1. SwiftPM attaches L0 path cache on images with `swift` binary and is
+	//    skipped on non-Swift images.
+	swiftFacts := testFacts([]string{"HOME=/root"}, nil, "swift")
+	planSwift := decide(t, pol, dockerConfig{}, swiftFacts)
+	if st := planSwift.Tools["swiftpm"]; st.Mode != "path" || st.Layer != cacheLayerL0 || st.Path != "/root/.cache/org.swift.swiftpm" {
+		t.Fatalf("expected swiftpm L0 path attach on swift image, got %+v", st)
+	}
+	nodeFacts := testFacts([]string{"HOME=/root"}, nil, "node", "npm", "yarn", "bun")
+	planNode := decide(t, pol, dockerConfig{}, nodeFacts)
+	if st := planNode.Tools["swiftpm"]; st.Mode != "skipped" || st.Reason != skipNotInstalled {
+		t.Fatalf("expected swiftpm skipped on node image, got %+v", st)
+	}
+
+	// 2. Pure service containers (postgres, redis, ryuk, minio) skip auto
+	//    dependency caches to avoid wasted overlayfs mounts, unless explicitly
+	//    requested or running as a CI runner image.
+	pgFacts := testFacts([]string{"HOME=/root"}, nil)
+	pgFacts.Entrypoint = []string{"docker-entrypoint.sh"}
+	pgFacts.Cmd = []string{"postgres"}
+	planPG := decide(t, pol, dockerConfig{}, pgFacts)
+	if planPG.Reason != planServiceImage || len(planPG.Stores) != 0 {
+		t.Fatalf("expected postgres service container to skip caches, got reason=%q stores=%d", planPG.Reason, len(planPG.Stores))
+	}
+	// Explicit `--cache go` overrides service-image skip.
+	planPGExplicit := decide(t, pol, dockerConfig{Labels: map[string]string{"io.micropod.cache": "go"}}, pgFacts)
+	if planPGExplicit.Reason == planServiceImage || len(planPGExplicit.Stores) == 0 {
+		t.Fatalf("expected explicit --cache go on service image to attach, got %+v", planPGExplicit)
+	}
+	// Plain shell image (alpine /bin/sh) is NOT a pure service container.
+	shFacts := testFacts([]string{"HOME=/root"}, nil)
+	shFacts.Cmd = []string{"/bin/sh"}
+	planSh := decide(t, pol, dockerConfig{}, shFacts)
+	if planSh.Reason == planServiceImage || len(planSh.Stores) == 0 {
+		t.Fatalf("shell image falsely skipped as service image: %+v", planSh)
+	}
+	// CI runner image with RUNNER_TOOL_CACHE is never skipped.
+	ghaFacts := testFacts([]string{"HOME=/root", "RUNNER_TOOL_CACHE=/opt/hostedtoolcache"}, nil)
+	ghaFacts.Cmd = []string{"postgres"}
+	planGHA := decide(t, pol, dockerConfig{}, ghaFacts)
+	if planGHA.Reason == planServiceImage {
+		t.Fatalf("CI runner image falsely skipped as service image: %+v", planGHA)
+	}
+
+	// 3. JS registry proxy wiring: yarn, bun (npm_config_registry) and
+	//    yarnberry (YARN_NPM_REGISTRY_SERVER, guarded by .yarnrc.yml).
+	proxyPol := defaultCachePolicy()
+	proxyPol.NpmRegistry = "http://127.0.0.1:7677/npm"
+	planJS := decide(t, proxyPol, dockerConfig{}, nodeFacts)
+	for _, kind := range []string{"npm", "pnpm", "yarn", "bun", "yarnberry"} {
+		if got := planJS.Proxy[kind]; got != proxyInjected {
+			t.Fatalf("%s proxy decision = %q, want %q (all=%+v)", kind, got, proxyInjected, planJS.Proxy)
+		}
+	}
+	if !strings.Contains(strings.Join(planJS.ToolEnv["yarnberry"], " "), "YARN_NPM_REGISTRY_SERVER=http://127.0.0.1:7677/npm") {
+		t.Fatalf("expected YARN_NPM_REGISTRY_SERVER in yarnberry ToolEnv, got %v", planJS.ToolEnv["yarnberry"])
+	}
+	yarnCustomFacts := testFacts([]string{"HOME=/root"}, nil, "node", "yarn")
+	yarnCustomFacts.YarnRegistry = map[string]bool{"/root/.yarnrc.yml": true}
+	planYarnCustom := decide(t, proxyPol, dockerConfig{}, yarnCustomFacts)
+	if got := planYarnCustom.Proxy["yarnberry"]; got != proxySkipNpmrc {
+		t.Fatalf("expected yarnberry to respect image .yarnrc.yml, got %q (all=%+v)", got, planYarnCustom.Proxy)
+	}
+}
+
+func TestCountGoUpperWalkEmptyAndPopulated(t *testing.T) {
+	emptyDir := t.TempDir()
+	e, u, w, anyEntry := countGoUpperWalk(emptyDir)
+	if e != 0 || u != 0 || w != 0 || anyEntry {
+		t.Fatalf("empty upper: got (%d,%d,%d,%v), want (0,0,0,false)", e, u, w, anyEntry)
+	}
+	if err := os.WriteFile(filepath.Join(emptyDir, "trim.txt"), []byte("123456\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e, u, w, anyEntry = countGoUpperWalk(emptyDir)
+	if e != 0 || w != 0 || !anyEntry {
+		t.Fatalf("trim.txt only: got (%d,%d,%d,%v), want (0,*,0,true)", e, u, w, anyEntry)
+	}
+	shard := filepath.Join(emptyDir, "0a")
+	if err := os.MkdirAll(shard, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	validA := filepath.Join(shard, "0a"+strings.Repeat("b", 62)+"-a")
+	validD := filepath.Join(shard, "0a"+strings.Repeat("c", 62)+"-d")
+	ignored := filepath.Join(shard, "not-an-entry")
+	for _, p := range []string{validA, validD, ignored} {
+		if err := os.WriteFile(p, bytes.Repeat([]byte("z"), 4096), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, u, w, anyEntry = countGoUpperWalk(emptyDir)
+	if e != 2 || u == 0 || w != 0 || !anyEntry {
+		t.Fatalf("populated upper: got (%d,%d,%d,%v), want (2,>0,0,true)", e, u, w, anyEntry)
+	}
+}

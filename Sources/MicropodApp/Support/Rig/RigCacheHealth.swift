@@ -19,7 +19,7 @@ import SwiftUI
 /// them (an engine store of a scope, the shared L0 store every job reads, a
 /// Cuttlefish golden volume).
 enum RigCacheKind: String, CaseIterable, Identifiable, Sendable, Comparable {
-    case goMod, goBuild, npm, pnpm, yarn, python, rust, corepack, jvm, bun, playwright, toolcache, git
+    case goMod, goBuild, npm, pnpm, yarn, python, rust, corepack, jvm, bun, playwright, swiftpm, toolcache, git
 
     var id: String { rawValue }
 
@@ -36,6 +36,7 @@ enum RigCacheKind: String, CaseIterable, Identifiable, Sendable, Comparable {
         case .jvm: "JVM"
         case .bun: "Bun"
         case .playwright: "Playwright"
+        case .swiftpm: "SwiftPM"
         case .toolcache: "Toolcache"
         case .git: "Git"
         }
@@ -55,6 +56,7 @@ enum RigCacheKind: String, CaseIterable, Identifiable, Sendable, Comparable {
         case .jvm: "Maven and Gradle"
         case .bun: "Bun install cache"
         case .playwright: "Playwright browsers"
+        case .swiftpm: "Swift Package Manager cache"
         case .toolcache: "Actions toolcache, action downloads and linters (Cuttlefish tool volumes)"
         case .git: "Git mirrors (Cuttlefish tool volume)"
         }
@@ -74,6 +76,7 @@ enum RigCacheKind: String, CaseIterable, Identifiable, Sendable, Comparable {
         case "maven", "gradle": .jvm
         case "bun": .bun
         case "playwright": .playwright
+        case "swiftpm": .swiftpm
         default: nil
         }
     }
@@ -89,10 +92,12 @@ enum RigCacheKind: String, CaseIterable, Identifiable, Sendable, Comparable {
         case "yarn", "yarnberry": return .yarn
         case "pip", "uv": return .python
         case "cargo": return .rust
+        case "swiftpm", "swift": return .swiftpm
         default: break
         }
         let path = path ?? ""
         if path.hasSuffix("/ms-playwright") { return .playwright }
+        if path.hasSuffix("/org.swift.swiftpm") { return .swiftpm }
         if path.hasSuffix("/.cache/pip") || path.hasSuffix("/.cache/uv") { return .python }
         if path.hasSuffix("/.cache/yarn") || path.hasSuffix("/.yarn/berry") { return .yarn }
         if path.hasSuffix("/git") { return .git }

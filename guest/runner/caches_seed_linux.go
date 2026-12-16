@@ -130,6 +130,10 @@ type sealedSeeder struct {
 	// unpinnedSince: a key on disk the policies read from the file have not
 	// pinned, since when (collect's grace for a policy that pins nothing).
 	unpinnedSince map[string]time.Time
+	// demandRace records keys whose readers compiled with -race so std+modules
+	// for sealedConfigRace are seeded on demand when the policy did not pin an
+	// explicit configs list (zero cost on rigs that never run `go test -race`).
+	demandRace map[string]bool
 	// collectDue: a seed ended, so the next round collects.
 	collectDue atomic.Bool
 	wake       chan struct{}
@@ -154,7 +158,7 @@ var sealedSeed *sealedSeeder
 func newSealedSeeder(s *dockerEngine) *sealedSeeder {
 	q := &sealedSeeder{engine: s, keys: map[string]sealedKeyInfo{}, lastUse: map[string]map[string]int64{}, wake: make(chan struct{}, 1),
 		harvestRoot: filepath.Join(engineRoot, "sealed-harvest"), now: time.Now, lastRefused: map[string]string{}, unpinnedSince: map[string]time.Time{},
-		needFree: seedMaxOutput + seedMaxDownload}
+		demandRace: map[string]bool{}, needFree: seedMaxOutput + seedMaxDownload}
 	q.runner = func(ctx context.Context, spec seedPodSpec, mon *seedMonitor) (seedPodResult, error) {
 		return s.node.runSeedPod(ctx, spec, mon)
 	}
@@ -376,12 +380,20 @@ func (q *sealedSeeder) queueStd(set sealedSettings) {
 	for k, v := range q.keys {
 		keys[k] = v
 	}
+	demandRace := make(map[string]bool, len(q.demandRace))
+	for k, v := range q.demandRace {
+		demandRace[k] = v
+	}
 	q.mu.Unlock()
 	for key, info := range keys {
+		configs := set.configs
+		if !set.configsExplicit && set.mode == sealedModeModules && demandRace[key] && !slices.Contains(configs, sealedConfigRace) {
+			configs = append(append([]string(nil), configs...), sealedConfigRace)
+		}
 		var due []string
 		sealedStateMu.Lock()
 		st := loadSealedState(key)
-		for _, config := range set.configs {
+		for _, config := range configs {
 			id := seedBatchID("std", config, key, "", nil)
 			if b := st.Batches[id]; b == nil || b.Status != "published" && b.FailedUntil <= q.now().Unix() {
 				due = append(due, config)
@@ -1246,7 +1258,20 @@ func (q *sealedSeeder) readerExit(c *dockerContainer, held *heldBinds, v *goView
 	if why != "" {
 		return result(why)
 	}
-	config := readerSeedConfig(c)
+	config := readerSeedConfigFor(c, v.upper, set)
+	if config == sealedConfigRace && !set.configsExplicit && set.mode == sealedModeModules {
+		q.mu.Lock()
+		if q.demandRace == nil {
+			q.demandRace = map[string]bool{}
+		}
+		if !q.demandRace[key] {
+			q.demandRace[key] = true
+			q.mu.Unlock()
+			q.poke()
+		} else {
+			q.mu.Unlock()
+		}
+	}
 	q.stampUse(key, parsed.requires)
 	entries := uint64(0)
 	if v.UpperEntries != nil {
@@ -1311,14 +1336,48 @@ func hasSealedLower(lowers []string) bool {
 }
 
 // readerSeedConfig is the build configuration a reader's misses were built
-// in, as far as the engine can tell: CGO_ENABLED=0 in its environment
-// (request or image) is cgo0; the -trimpath the engine adds otherwise.
+// in, as far as the engine can tell from its environment and command alone:
+// CGO_ENABLED=0 is cgo0; -race in GOFLAGS or Cmd is race; the -trimpath
+// cgo1 build otherwise.
 func readerSeedConfig(c *dockerContainer) string {
 	env := append(append([]string{}, c.ImageEnv...), c.Config.Env...)
 	if v, ok := envLookup(env, "CGO_ENABLED", false); ok && strings.TrimSpace(v) == "0" {
 		return sealedConfigCgo0
 	}
+	if v, ok := envLookup(env, "GOFLAGS", false); ok && hasRaceFlag(v) {
+		return sealedConfigRace
+	}
+	for _, arg := range c.Config.Cmd {
+		if hasRaceFlag(arg) {
+			return sealedConfigRace
+		}
+	}
 	return sealedConfigCgo1
+}
+
+// readerSeedConfigFor extends readerSeedConfig with archive inspection of
+// upper so `go test -race` executed inside shell scripts is classified as
+// sealedConfigRace whenever the policy permits race seeding (explicitly in
+// configs or on demand under default configs in modules mode).
+func readerSeedConfigFor(c *dockerContainer, upper string, set sealedSettings) string {
+	cfg := readerSeedConfig(c)
+	allowRace := slices.Contains(set.configs, sealedConfigRace) || (!set.configsExplicit && set.mode == sealedModeModules)
+	if cfg == sealedConfigRace && !allowRace {
+		return sealedConfigCgo1
+	}
+	if cfg == sealedConfigCgo1 && allowRace && upperHasRaceArchives(upper) {
+		return sealedConfigRace
+	}
+	return cfg
+}
+
+func hasRaceFlag(s string) bool {
+	for _, f := range strings.Fields(s) {
+		if f == "-race" || f == "--race" {
+			return true
+		}
+	}
+	return false
 }
 
 // readerEnvPrivate names a variable of the reader's environment (request or
@@ -1490,8 +1549,20 @@ func (q *sealedSeeder) unknownPackages(key, digest, config string, pkgs []string
 			continue
 		}
 		if b.Status == "published" || b.FailedUntil > now {
+			var failedSet map[string]bool
+			if b.Status == "published" && len(b.FailedPackages) > 0 && b.Published < failedCutoff {
+				// Packages that failed during a partially-published batch expire
+				// after seedFailedFor so they can be retried once depproxy has
+				// their modules instead of remaining shadowed forever by Packages.
+				failedSet = make(map[string]bool, len(b.FailedPackages))
+				for _, fp := range b.FailedPackages {
+					failedSet[fp] = true
+				}
+			}
 			for _, p := range b.Packages {
-				have[p] = true
+				if !failedSet[p] {
+					have[p] = true
+				}
 			}
 		}
 		if b.FailedUntil > now || (b.Published > 0 && b.Published >= failedCutoff) {
@@ -1833,6 +1904,16 @@ func (s *dockerEngine) recordGoViewExit(c *dockerContainer, v *goViewState) {
 		}
 		return *p
 	}
+	entries := num(v.UpperEntries)
+	whiteouts := num(v.Whiteouts)
+	usedCopied := num(v.UsedCopied)
+	// Suppress noisy console MMIO lines for untouched non-writer views on
+	// non-Go images (e.g. shell/Node/Python containers that never invoked Go).
+	// Metrics above still record every view, and every Go image or active view
+	// still logs its full summary.
+	if !v.Writer && entries == 0 && whiteouts == 0 && usedCopied == 0 && v.SealedReason == "" && (c.Cache == nil || !c.Cache.GoImage) {
+		return
+	}
 	scope := ""
 	if c.Cache != nil {
 		scope = c.Cache.storeScope("gobuild")
@@ -1852,5 +1933,5 @@ func (s *dockerEngine) recordGoViewExit(c *dockerContainer, v *goViewState) {
 		extra += fmt.Sprintf(" used_copied=%d", *v.UsedCopied)
 	}
 	log.Printf("gobuild view exit container=%s scope=%s lowers=%s trim_stamp=%t upper_entries=%d upper_bytes=%d whiteouts=%d harvest=%s%s",
-		shortID(c.ID), scope, lowers, v.TrimStamp, num(v.UpperEntries), num(v.UpperBytes), num(v.Whiteouts), v.Harvest, extra)
+		shortID(c.ID), scope, lowers, v.TrimStamp, entries, num(v.UpperBytes), whiteouts, v.Harvest, extra)
 }

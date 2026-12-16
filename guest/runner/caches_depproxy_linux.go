@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -49,18 +51,21 @@ import (
 //     and bounded LRU eviction under disk pressure.
 
 const (
-	depProxyListenPort     = 7677
-	depProxyUnixSocket     = "/var/lib/micropod/depproxy.sock"
-	defaultGoUpstream      = "https://proxy.golang.org"
-	defaultNpmUpstream     = "https://registry.npmjs.org"
-	defaultSumdbUpstream   = "https://sum.golang.org"
-	depProxyPackumentTTL   = 60 * time.Second
-	depProxyGoListTTL      = 60 * time.Second
-	depProxySumdbLatestTTL = 30 * time.Second
-	depProxyMaxGoZip       = 512 << 20
-	depProxyMaxNpmTarball  = 256 << 20
-	depProxyMaxPackument   = 64 << 20
-	depProxyDefaultMaxSize = 4 << 30 // 4 GiB standing cap for proxy-owned dir
+	depProxyListenPort        = 7677
+	depProxyUnixSocket        = "/var/lib/micropod/depproxy.sock"
+	defaultGoUpstream         = "https://proxy.golang.org"
+	defaultNpmUpstream        = "https://registry.npmjs.org"
+	defaultSumdbUpstream      = "https://sum.golang.org"
+	depProxyPackumentTTL      = 180 * time.Second
+	depProxyGoListTTL         = 60 * time.Second
+	depProxySumdbLatestTTL    = 30 * time.Second
+	depProxyMaxGoZip          = 512 << 20
+	depProxyMaxNpmTarball     = 256 << 20
+	depProxyMaxPackument      = 64 << 20
+	depProxyDefaultMaxSize    = 4 << 30 // 4 GiB standing cap for proxy-owned dir
+	depProxyMemPackumentMax   = 256
+	depProxyMemPackumentBytes = 32 << 20
+	depProxyVerifiedSRIMax    = 16384
 )
 
 type depProxyStats struct {
@@ -84,6 +89,27 @@ type depFlightCall struct {
 	err  error
 }
 
+type cachedPackumentEntry struct {
+	key         string
+	host        string
+	upstream    string
+	etag        string
+	contentType string
+	fetchedUnix int64
+	raw         []byte
+	gzipped     []byte
+	lastUsed    int64
+}
+
+type verifiedSRIKey struct {
+	dev       uint64
+	ino       uint64
+	size      int64
+	mtimeSec  int64
+	mtimeNsec int64
+	integrity string
+}
+
 type depProxyServer struct {
 	proxyRoot     string // <cacheRoot>/proxy
 	scopesRoot    string // <cacheRoot>/scopes (read-through into existing gomod/npm stores)
@@ -104,6 +130,20 @@ type depProxyServer struct {
 	// packuments keyed by tarball URL path ("/<pkg>/-/<name>.tgz").
 	integrityMu        sync.RWMutex
 	integrityByTarball map[string]string
+
+	// Bounded in-memory cache of pre-rewritten (and lazily gzipped) hot npm
+	// packuments so concurrent npm/pnpm/yarn/bun installs skip repeated disk
+	// reads and multi-MB bytes.ReplaceAll passes.
+	packMemMu    sync.Mutex
+	packMem      map[string]*cachedPackumentEntry
+	packMemBytes int64
+	packMemClock int64
+
+	// Memoized SRI verifications for immutable npm _cacache blobs keyed by
+	// (dev, ino, size, mtime, integrity) so repeat read-through hits avoid
+	// re-hashing multi-MB tarballs on every request.
+	verifiedSRIMu sync.RWMutex
+	verifiedSRI   map[verifiedSRIKey]struct{}
 
 	// Atomic metrics.
 	requests          atomic.Uint64
@@ -157,6 +197,8 @@ func newDepProxyServer(cacheBase, goUpstream, npmUpstream, sumdbUpstream string)
 		},
 		flights:            map[string]*depFlightCall{},
 		integrityByTarball: map[string]string{},
+		packMem:            map[string]*cachedPackumentEntry{},
+		verifiedSRI:        map[verifiedSRIKey]struct{}{},
 	}
 }
 
@@ -281,14 +323,14 @@ func (p *depProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.requests.Add(1)
 		p.serveGo(w, r, strings.TrimPrefix(reqPath, "/cache-only/go/"), true)
 	case reqPath == "/go" || reqPath == "/go/":
-		p.requests.Add(1)
+		p.healthProbes.Add(1)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("micropod go proxy\n"))
 	case strings.HasPrefix(reqPath, "/go/"):
 		p.requests.Add(1)
 		p.serveGo(w, r, strings.TrimPrefix(reqPath, "/go/"), false)
 	case reqPath == "/npm" || reqPath == "/npm/":
-		p.requests.Add(1)
+		p.healthProbes.Add(1)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"micropod":"npm-proxy"}`))
 	case strings.HasPrefix(reqPath, "/npm/"):
@@ -759,7 +801,7 @@ func (p *depProxyServer) findInExistingNpmCacache(relPath string) string {
 			if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 				continue
 			}
-			if verifyFileSRI(blobPath, integrity) {
+			if p.verifyFileSRICached(blobPath, st, integrity) {
 				return blobPath
 			}
 		}
@@ -790,6 +832,40 @@ func lookupCacacheKeyIntegrity(idxPath, wantKey string) string {
 		}
 	}
 	return found
+}
+
+func (p *depProxyServer) verifyFileSRICached(filePath string, st os.FileInfo, integrity string) bool {
+	var key verifiedSRIKey
+	hasKey := false
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		key = verifiedSRIKey{
+			dev:       uint64(sys.Dev),
+			ino:       sys.Ino,
+			size:      sys.Size,
+			mtimeSec:  sys.Mtim.Sec,
+			mtimeNsec: sys.Mtim.Nsec,
+			integrity: integrity,
+		}
+		hasKey = true
+		p.verifiedSRIMu.RLock()
+		_, hit := p.verifiedSRI[key]
+		p.verifiedSRIMu.RUnlock()
+		if hit {
+			return true
+		}
+	}
+	if !verifyFileSRI(filePath, integrity) {
+		return false
+	}
+	if hasKey {
+		p.verifiedSRIMu.Lock()
+		if len(p.verifiedSRI) >= depProxyVerifiedSRIMax {
+			clear(p.verifiedSRI)
+		}
+		p.verifiedSRI[key] = struct{}{}
+		p.verifiedSRIMu.Unlock()
+	}
+	return true
 }
 
 func verifyFileSRI(filePath, integrity string) bool {
@@ -885,10 +961,33 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 	if corgi {
 		variant = "corgi"
 	}
-	keyHash := sha256.Sum256([]byte(variant + ":" + relPath))
+	memKey := variant + ":" + relPath
+	keyHash := sha256.Sum256([]byte(memKey))
 	hexKey := hex.EncodeToString(keyHash[:])
 	bodyPath := filepath.Join(p.proxyRoot, "npm", "packuments", hexKey[:2], hexKey+".json")
 	metaPath := bodyPath + ".meta"
+
+	reqHost := r.Host
+	if reqHost == "" {
+		reqHost = fmt.Sprintf("127.0.0.1:%d", depProxyListenPort)
+	}
+	npmUpstream := p.currentNpmUpstream()
+
+	// Fast path: check in-memory hot packument cache first (zero disk I/O,
+	// pre-rewritten URLs, optional pre-gzipped body, instant 304 Not Modified).
+	if entry := p.lookupMemPackument(memKey, reqHost, npmUpstream); entry != nil {
+		if time.Since(time.Unix(entry.fetchedUnix, 0)) < depProxyPackumentTTL {
+			p.npmHits.Add(1)
+			if etagMatches(r.Header.Get("If-None-Match"), entry.etag) {
+				p.npmNotModified.Add(1)
+				w.Header().Set("ETag", entry.etag)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			p.writeCachedPackument(w, r, entry)
+			return
+		}
+	}
 
 	var meta npmPackumentMeta
 	hasCached := false
@@ -900,17 +999,25 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if hasCached && time.Since(time.Unix(meta.FetchedUnix, 0)) < depProxyPackumentTTL {
+		if etagMatches(r.Header.Get("If-None-Match"), meta.ETag) {
+			p.npmHits.Add(1)
+			p.npmNotModified.Add(1)
+			w.Header().Set("ETag", meta.ETag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		if body, err := os.ReadFile(bodyPath); err == nil {
 			p.npmHits.Add(1)
-			p.writeRewrittenPackument(w, r, body, meta.ContentType, meta.ETag)
+			entry := p.storeMemPackument(memKey, reqHost, npmUpstream, body, meta)
+			p.writeCachedPackument(w, r, entry)
 			return
 		}
 	}
 
 	p.npmMisses.Add(1)
 	var status int
-	err := p.doSingleFlight("npm-pkg:"+variant+":"+relPath, func() error {
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, p.currentNpmUpstream()+relPath, nil)
+	err := p.doSingleFlight("npm-pkg:"+memKey, func() error {
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, npmUpstream+relPath, nil)
 		if err != nil {
 			return err
 		}
@@ -934,6 +1041,7 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 			if raw, err := json.Marshal(meta); err == nil {
 				_ = os.WriteFile(metaPath, raw, 0600)
 			}
+			p.refreshMemPackumentTime(memKey, meta.FetchedUnix)
 			return nil
 		}
 		if resp.StatusCode != http.StatusOK {
@@ -978,6 +1086,7 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 			_ = os.WriteFile(metaPath, raw, 0600)
 		}
 		meta = newMeta
+		p.storeMemPackument(memKey, reqHost, npmUpstream, body, newMeta)
 		p.bytesFetched.Add(uint64(len(body)))
 		return nil
 	})
@@ -997,12 +1106,186 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "npm registry upstream error", http.StatusBadGateway)
 		return
 	}
+	if etagMatches(r.Header.Get("If-None-Match"), meta.ETag) {
+		w.Header().Set("ETag", meta.ETag)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if entry := p.lookupMemPackument(memKey, reqHost, npmUpstream); entry != nil {
+		p.writeCachedPackument(w, r, entry)
+		return
+	}
 	body, err := os.ReadFile(bodyPath)
 	if err != nil {
 		http.Error(w, "packument read failed", http.StatusInternalServerError)
 		return
 	}
-	p.writeRewrittenPackument(w, r, body, meta.ContentType, meta.ETag)
+	entry := p.storeMemPackument(memKey, reqHost, npmUpstream, body, meta)
+	p.writeCachedPackument(w, r, entry)
+}
+
+func etagMatches(ifNoneMatch, etag string) bool {
+	if ifNoneMatch == "" || etag == "" {
+		return false
+	}
+	norm := func(s string) string {
+		s = strings.TrimSpace(s)
+		return strings.TrimPrefix(s, "W/")
+	}
+	want := norm(etag)
+	for _, part := range strings.Split(ifNoneMatch, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" || norm(p) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		enc, _, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if strings.EqualFold(strings.TrimSpace(enc), "gzip") {
+			return true
+		}
+	}
+	return false
+}
+
+func rewritePackumentBody(body []byte, host, npmUpstream string) []byte {
+	proxyBase := "http://" + host + "/npm"
+	rewritten := bytes.ReplaceAll(body, []byte(npmUpstream+"/"), []byte(proxyBase+"/"))
+	if npmUpstream != defaultNpmUpstream {
+		rewritten = bytes.ReplaceAll(rewritten, []byte(defaultNpmUpstream+"/"), []byte(proxyBase+"/"))
+	}
+	return rewritten
+}
+
+func (p *depProxyServer) lookupMemPackument(key, host, upstream string) *cachedPackumentEntry {
+	p.packMemMu.Lock()
+	defer p.packMemMu.Unlock()
+	e, ok := p.packMem[key]
+	if !ok || e.host != host || e.upstream != upstream {
+		return nil
+	}
+	p.packMemClock++
+	e.lastUsed = p.packMemClock
+	return e
+}
+
+func (p *depProxyServer) refreshMemPackumentTime(key string, fetchedUnix int64) {
+	p.packMemMu.Lock()
+	defer p.packMemMu.Unlock()
+	if e, ok := p.packMem[key]; ok {
+		e.fetchedUnix = fetchedUnix
+	}
+}
+
+func (p *depProxyServer) storeMemPackument(key, host, upstream string, body []byte, meta npmPackumentMeta) *cachedPackumentEntry {
+	rewritten := rewritePackumentBody(body, host, upstream)
+	ct := meta.ContentType
+	if ct == "" {
+		ct = "application/json"
+	}
+	entry := &cachedPackumentEntry{
+		key:         key,
+		host:        host,
+		upstream:    upstream,
+		etag:        meta.ETag,
+		contentType: ct,
+		fetchedUnix: meta.FetchedUnix,
+		raw:         rewritten,
+	}
+	// Skip storing oversized packuments in RAM so one huge package cannot flush
+	// the entire hot working set.
+	if int64(len(rewritten)) > depProxyMemPackumentBytes/4 {
+		return entry
+	}
+	p.packMemMu.Lock()
+	defer p.packMemMu.Unlock()
+	if old, ok := p.packMem[key]; ok {
+		p.packMemBytes -= int64(len(old.raw) + len(old.gzipped))
+		delete(p.packMem, key)
+	}
+	for len(p.packMem) >= depProxyMemPackumentMax || p.packMemBytes+int64(len(rewritten)) > depProxyMemPackumentBytes {
+		var oldestKey string
+		var oldestClock int64
+		first := true
+		for k, v := range p.packMem {
+			if first || v.lastUsed < oldestClock {
+				oldestKey, oldestClock, first = k, v.lastUsed, false
+			}
+		}
+		if first {
+			break
+		}
+		victim := p.packMem[oldestKey]
+		p.packMemBytes -= int64(len(victim.raw) + len(victim.gzipped))
+		delete(p.packMem, oldestKey)
+	}
+	p.packMemClock++
+	entry.lastUsed = p.packMemClock
+	p.packMem[key] = entry
+	p.packMemBytes += int64(len(rewritten))
+	return entry
+}
+
+func (p *depProxyServer) gzipForPackument(entry *cachedPackumentEntry) []byte {
+	if len(entry.raw) < 1024 {
+		return nil
+	}
+	p.packMemMu.Lock()
+	if entry.gzipped != nil {
+		gz := entry.gzipped
+		p.packMemMu.Unlock()
+		return gz
+	}
+	p.packMemMu.Unlock()
+
+	var buf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil
+	}
+	if _, err := gw.Write(entry.raw); err != nil {
+		_ = gw.Close()
+		return nil
+	}
+	if err := gw.Close(); err != nil {
+		return nil
+	}
+	gz := buf.Bytes()
+	if len(gz) >= len(entry.raw) {
+		return nil
+	}
+	p.packMemMu.Lock()
+	if cur, ok := p.packMem[entry.key]; ok && cur == entry && entry.gzipped == nil {
+		entry.gzipped = gz
+		p.packMemBytes += int64(len(gz))
+	}
+	p.packMemMu.Unlock()
+	return gz
+}
+
+func (p *depProxyServer) writeCachedPackument(w http.ResponseWriter, r *http.Request, entry *cachedPackumentEntry) {
+	w.Header().Set("Content-Type", entry.contentType)
+	if entry.etag != "" {
+		w.Header().Set("ETag", entry.etag)
+	}
+	w.Header().Add("Vary", "Accept-Encoding")
+	payload := entry.raw
+	if acceptsGzip(r) {
+		if gz := p.gzipForPackument(entry); len(gz) > 0 {
+			w.Header().Set("Content-Encoding", "gzip")
+			payload = gz
+		}
+	}
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(payload)
+	}
+	p.bytesServedCached.Add(uint64(len(payload)))
 }
 
 func (p *depProxyServer) learnPackumentIntegrities(body []byte) {
