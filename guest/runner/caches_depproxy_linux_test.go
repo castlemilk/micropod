@@ -561,3 +561,79 @@ func TestDepProxyPackumentMemCacheGzip304AndHealthProbes(t *testing.T) {
 type srvHolder struct {
 	srv *httptest.Server
 }
+
+func TestDepProxySyntheticETagWhenUpstreamOmitsETag(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := cacheRoot
+	cacheRoot = base
+	t.Cleanup(func() { cacheRoot = oldRoot })
+
+	var upstreamHits atomic.Int32
+	var sawUpstreamINM atomic.Bool
+	var upstream srvHolder
+	upstream.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		if r.Header.Get("If-None-Match") != "" {
+			sawUpstreamINM.Store(true)
+		}
+		// Simulate a local proxy (e.g. Cuttlefish host depproxy) that strips ETag.
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"name":"noetag","versions":{"1.0.0":{"dist":{"tarball":"%s/noetag/-/noetag-1.0.0.tgz"}}}}`, upstream.srv.URL)
+	}))
+	defer upstream.srv.Close()
+
+	dp := newDepProxyServer(base, upstream.srv.URL, upstream.srv.URL, "")
+	proxySrv := httptest.NewServer(dp)
+	defer proxySrv.Close()
+
+	resp, err := http.Get(proxySrv.URL + "/npm/noetag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	etag := resp.Header.Get("ETag")
+	if !strings.HasPrefix(etag, syntheticPackumentETagPrefix) {
+		t.Fatalf("expected synthetic ETag prefix %q, got %q", syntheticPackumentETagPrefix, etag)
+	}
+
+	// Client conditional GET using synthetic ETag returns instant 304 without upstream hit.
+	req, _ := http.NewRequest(http.MethodGet, proxySrv.URL+"/npm/noetag", nil)
+	req.Header.Set("If-None-Match", etag)
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusNotModified || len(body2) != 0 || upstreamHits.Load() != 1 {
+		t.Fatalf("synthetic ETag 304 failed: status=%d len=%d upstream=%d", resp2.StatusCode, len(body2), upstreamHits.Load())
+	}
+
+	// Expire TTL in memory + disk meta and confirm synthetic ETag is never sent upstream.
+	dp.packMemMu.Lock()
+	for _, e := range dp.packMem {
+		e.fetchedUnix = 1
+	}
+	dp.packMemMu.Unlock()
+	if err := filepath.Walk(filepath.Join(base, "proxy", "npm", "packuments"), func(p string, info os.FileInfo, err error) error {
+		if err == nil && strings.HasSuffix(p, ".meta") {
+			_ = os.WriteFile(p, []byte(fmt.Sprintf(`{"etag":%q,"contentType":"application/json","fetchedUnix":1}`, etag)), 0o600)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp3, err := http.Get(proxySrv.URL + "/npm/noetag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp3.Body)
+	resp3.Body.Close()
+	if upstreamHits.Load() != 2 {
+		t.Fatalf("expected upstream revalidation after TTL expiry, got %d hits", upstreamHits.Load())
+	}
+	if sawUpstreamINM.Load() {
+		t.Fatal("synthetic ETag was leaked to upstream If-None-Match")
+	}
+}

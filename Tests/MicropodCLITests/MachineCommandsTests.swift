@@ -237,6 +237,26 @@ final class MachineCommandsTests: XCTestCase {
                 + "is removed; named volumes never are)")
     }
 
+    func testEphemeralServiceTmpfsFlag() throws {
+        XCTAssertNil(HVFMachineCachePolicy().ephemeralServiceTmpfsBytes)
+        let on = try policy(["--ephemeral-service-tmpfs", "on"])
+        XCTAssertEqual(on.ephemeralServiceTmpfsBytes, 4 << 30)
+        XCTAssertEqual(try policy(["--ephemeral-service-tmpfs", "8g"]).ephemeralServiceTmpfsBytes, 8 << 30)
+        XCTAssertEqual(try policy(["--ephemeral-service-tmpfs", "512m"]).ephemeralServiceTmpfsBytes, 512 << 20)
+        for off in ["off", "OFF", "0", "none"] {
+            XCTAssertNil(try policy(["--ephemeral-service-tmpfs", off], from: on).ephemeralServiceTmpfsBytes, off)
+        }
+        XCTAssertEqual(
+            try policy(["--share-l0", "on"], from: on).ephemeralServiceTmpfsBytes, 4 << 30, "other flags keep it")
+        for bad in ["128m", "64g", "fast", ""] {
+            XCTAssertThrowsError(try policy(["--ephemeral-service-tmpfs", bad]), bad) { error in
+                XCTAssertTrue(error is UsageError, "\(bad): \(error)")
+            }
+        }
+        XCTAssertTrue(MachineCommands.ephemeralServiceTmpfsLine(HVFMachineCachePolicy()).contains("off (not set)"))
+        XCTAssertTrue(MachineCommands.ephemeralServiceTmpfsLine(on).contains("pool up to 4 GiB"))
+    }
+
     func testPrivilegedLineSaysWhatEachSettingMeans() {
         var policy = HVFMachineCachePolicy()
         XCTAssertEqual(

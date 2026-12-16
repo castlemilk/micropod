@@ -2489,7 +2489,7 @@ func (s *dockerEngine) openDockerMountWithSync(m dockerMount, createVolume bool,
 				return nil, nil, err
 			}
 		}
-		root = filepath.Join(volumeStore, "volumes")
+		root = volumeDirRoot(m.Source)
 		source = filepath.Join(root, m.Source)
 		if sub := m.subpath(); sub != "" {
 			f, err := openVolumeSubpath(root, m.Source, sub)

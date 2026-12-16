@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -181,17 +179,17 @@ func (s *dockerEngine) reapChild(ctx context.Context, c *dockerContainer) error 
 // familyVolumesLocked are the named volumes whose creator is one of those
 // created reports. Call with s.mu held.
 func (s *dockerEngine) familyVolumesLocked(created func(createdBy string) bool) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(volumeStore, "volumes"))
+	volNames, err := allVolumeNames()
 	if err != nil {
 		return nil, err
 	}
 	var names []string
-	for _, e := range entries {
-		if _, shared := sharedCachePath(e.Name()); !e.IsDir() || shared || !dockerName.MatchString(e.Name()) {
+	for _, vname := range volNames {
+		if _, shared := sharedCachePath(vname); shared || !dockerName.MatchString(vname) {
 			continue
 		}
-		if v, err := inspectVolume(e.Name()); err == nil && v.createdBy != "" && created(v.createdBy) {
-			names = append(names, e.Name())
+		if v, err := inspectVolume(vname); err == nil && v.createdBy != "" && created(v.createdBy) {
+			names = append(names, vname)
 		}
 	}
 	return names, nil

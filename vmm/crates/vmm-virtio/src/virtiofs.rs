@@ -188,12 +188,12 @@ const MAX_CACHED_DIR_FDS: usize = 1024;
 /// Most recently-opened read-only regular file handles pooled on a writable
 /// share to avoid repeat `openat`/`fstat`/`close` syscalls during hot scans
 /// (reclaimed automatically when the worker goes idle).
-const MAX_MUTABLE_RO_CACHE: usize = 4096;
+const MAX_MUTABLE_RO_CACHE: usize = 8192;
 /// Idle time before `mutable_ro_cache` releases its pooled host descriptors.
 /// Kept long enough to span compile/link/test pauses between consecutive file
 /// scans without thrashing the open-FD pool, while still releasing descriptors
 /// promptly when the workspace goes idle.
-const MUTABLE_RO_IDLE_FLUSH: Duration = Duration::from_millis(10_000);
+const MUTABLE_RO_IDLE_FLUSH: Duration = Duration::from_millis(30_000);
 
 /// Most nodes one share holds. The guest's FORGETs keep the table to what its
 /// inode cache references; this bounds a guest kernel that never forgets

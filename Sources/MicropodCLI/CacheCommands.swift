@@ -77,6 +77,7 @@ enum CacheCommands {
                                 [--docker-socket trusted|any] [--default-limits job|none]
                                 [--privileged off|host|trusted] [--image-names shared|family]
                                 [--prune-anonymous-volumes off|on|DURATION]
+                                [--ephemeral-service-tmpfs off|on|SIZE]
                                 [--go-trimpath on|off] [--pnpm-legacy-env on|off]
                                 [--register-buildx on|off]
                                 [--unit-cap 50%|SIZE|off|default] [--low-water 90%|default]
@@ -121,7 +122,10 @@ enum CacheCommands {
                                     --prune-anonymous-volumes on (1h) or a duration such as 6h has
                                     the engine remove an anonymous volume no container has
                                     referenced for that long (off, the default: kept until
-                                    docker volume prune, as Docker keeps them)
+                                    docker volume prune, as Docker keeps them);
+                                    --ephemeral-service-tmpfs on (4g) or SIZE backs ephemeral
+                                    postgres/redis/valkey/mongo/rabbitmq/clickhouse anonymous
+                                    volumes with a bounded in-memory tmpfs pool (off by default)
 
         Target resolution: uses MICROPOD_HVF_ROOT (~/.micropod/hvf) by default, or falls back
         to a running CI worker socket (MICROPOD_CI_HOME) when no HVF machine is serving.

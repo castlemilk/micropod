@@ -222,6 +222,37 @@ final class HVFCacheTrustTests: XCTestCase {
         }
     }
 
+    func testEphemeralServiceTmpfsIsOffUntilSetRenderedForTheGuestAndNamedInTheSummary() throws {
+        let shipped = HVFMachineCachePolicy()
+        XCTAssertNil(shipped.ephemeralServiceTmpfsBytes, "off by default so personal Macs keep ext4 durability")
+        XCTAssertNil(try rendered(shipped)["ephemeralServiceTmpfsBytes"])
+        let storedShipped = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(shipped)) as? [String: Any])
+        XCTAssertNil(storedShipped["ephemeralServiceTmpfsBytes"])
+
+        var on = shipped
+        on.ephemeralServiceTmpfsBytes = HVFMachineCachePolicy.defaultEphemeralServiceTmpfsBytes
+        XCTAssertEqual(on.ephemeralServiceTmpfsBytes, 4 << 30)
+        XCTAssertEqual(try rendered(on)["ephemeralServiceTmpfsBytes"] as? UInt64, 4 << 30)
+        let decoded = try JSONDecoder().decode(HVFMachineCachePolicy.self, from: JSONEncoder().encode(on))
+        XCTAssertEqual(decoded, on)
+        XCTAssertTrue(decoded.extra.isEmpty)
+        XCTAssertTrue(on.summary.contains("tmpfs pool up to 4 GiB"), on.summary)
+
+        for valid: UInt64 in [256 << 20, 4 << 30, 32 << 30] {
+            var policy = shipped
+            policy.ephemeralServiceTmpfsBytes = valid
+            XCTAssertNoThrow(try policy.render(), "\(valid)")
+        }
+        for invalid: UInt64 in [1, (256 << 20) - 1, (32 << 30) + 1] {
+            var policy = shipped
+            policy.ephemeralServiceTmpfsBytes = invalid
+            XCTAssertThrowsError(try policy.render(), "\(invalid)") { error in
+                XCTAssertTrue("\(error)".contains("ephemeralServiceTmpfsBytes"), "\(error)")
+            }
+        }
+    }
+
     func testAnUnknownDockerSocketIsRefused() {
         for raw in ["everyone", "ANY", "untrusted", ""] {
             XCTAssertThrowsError(

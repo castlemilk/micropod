@@ -1234,7 +1234,9 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	spec.ExposedPorts = mergeImageExposedPorts(spec.ExposedPorts, img.GetInfo()["info"])
 	// The image's VOLUMEs get their anonymous volumes once the cache plan
 	// and the project's volumes are known: they keep their paths.
-	imageVolumePaths := imageVolumes(img.GetInfo()["info"])
+	imgInfoJSON := img.GetInfo()["info"]
+	imageVolumePaths := imageVolumes(imgInfoJSON)
+	imgEntrypoint, imgCmd := imageEntrypointAndCmd(imgInfoJSON)
 	if err := s.configureDockerHealth(ctx, &spec, img.GetImage().GetId()); err != nil {
 		return nil, err
 	}
@@ -1311,7 +1313,8 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err := inheritedVolumesGone(spec); err != nil {
 		return nil, err
 	}
-	anonymous, anonCreated, err := s.makeAnonymousVolumesNoSyncLocked(ctx, spec)
+	useServiceTmpfs, serviceTmpfsCap := shouldUseServiceTmpfs(s.cachePolicy.get(), spec, imgEntrypoint, imgCmd)
+	anonymous, anonCreated, err := s.makeAnonymousVolumesWithBackingNoSyncLocked(ctx, spec, useServiceTmpfs, serviceTmpfsCap)
 	created := false
 	defer func() {
 		if !created {

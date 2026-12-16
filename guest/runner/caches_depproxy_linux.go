@@ -1026,7 +1026,7 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 		} else {
 			req.Header.Set("Accept", "application/json")
 		}
-		if hasCached && meta.ETag != "" {
+		if hasCached && meta.ETag != "" && !isSyntheticPackumentETag(meta.ETag) {
 			req.Header.Set("If-None-Match", meta.ETag)
 		}
 		resp, err := p.client.Do(req)
@@ -1077,8 +1077,12 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 			_ = os.Remove(tmpName)
 			return err
 		}
+		etag := strings.TrimSpace(resp.Header.Get("ETag"))
+		if etag == "" {
+			etag = syntheticPackumentETag(body)
+		}
 		newMeta := npmPackumentMeta{
-			ETag:        resp.Header.Get("ETag"),
+			ETag:        etag,
 			ContentType: resp.Header.Get("Content-Type"),
 			FetchedUnix: time.Now().Unix(),
 		}
@@ -1122,6 +1126,17 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 	}
 	entry := p.storeMemPackument(memKey, reqHost, npmUpstream, body, meta)
 	p.writeCachedPackument(w, r, entry)
+}
+
+const syntheticPackumentETagPrefix = `W/"mp-`
+
+func syntheticPackumentETag(body []byte) string {
+	sum := sha256.Sum256(body)
+	return syntheticPackumentETagPrefix + hex.EncodeToString(sum[:12]) + `"`
+}
+
+func isSyntheticPackumentETag(etag string) bool {
+	return strings.HasPrefix(strings.TrimSpace(etag), syntheticPackumentETagPrefix)
 }
 
 func etagMatches(ifNoneMatch, etag string) bool {
@@ -1187,11 +1202,15 @@ func (p *depProxyServer) storeMemPackument(key, host, upstream string, body []by
 	if ct == "" {
 		ct = "application/json"
 	}
+	etag := strings.TrimSpace(meta.ETag)
+	if etag == "" {
+		etag = syntheticPackumentETag(body)
+	}
 	entry := &cachedPackumentEntry{
 		key:         key,
 		host:        host,
 		upstream:    upstream,
-		etag:        meta.ETag,
+		etag:        etag,
 		contentType: ct,
 		fetchedUnix: meta.FetchedUnix,
 		raw:         rewritten,

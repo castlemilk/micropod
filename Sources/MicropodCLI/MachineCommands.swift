@@ -86,6 +86,7 @@ enum MachineCommands {
                                    [--docker-socket trusted|any] [--default-limits job|none]
                                    [--privileged off|host|trusted] [--image-names shared|family]
                                    [--prune-anonymous-volumes off|on|DURATION]
+                                   [--ephemeral-service-tmpfs off|on|SIZE]
                                    [--pnpm-legacy-env on|off] [--register-buildx on|off]
                                                   the dependency-cache policy every container on the
                                                   machine's Docker socket gets (machine.json `cache`);
@@ -96,7 +97,10 @@ enum MachineCommands {
                                                   --prune-anonymous-volumes on (1h) or a duration such
                                                   as 6h: the engine removes an anonymous volume no
                                                   container has referenced for that long (off, the
-                                                  default: kept until docker volume prune, as Docker)
+                                                  default: kept until docker volume prune, as Docker).
+                                                  --ephemeral-service-tmpfs on (4g) or SIZE: backs
+                                                  ephemeral postgres/redis/mongo/rabbitmq/clickhouse
+                                                  anonymous volumes with a bounded in-memory tmpfs pool
           micropod machine host-ports [show] | allow <port>… | deny <port>… [--json]
                                                   the Mac's loopback ports containers reach at
                                                   10.42.0.1:<port> (machine.json `allowHostPorts`);
@@ -814,6 +818,7 @@ enum MachineCommands {
         "--register-buildx", "--share-l0", "--go-proxy", "--npm-registry", "--max-bytes", "--max-age-days",
         "--min-free-bytes", "--default-trust", "--proxy-untrusted", "--docker-socket",
         "--default-limits", "--privileged", "--image-names", "--prune-anonymous-volumes",
+        "--ephemeral-service-tmpfs",
     ]).union(evictionValueFlags)
 
     /// `machine capacity`: the report `GetMachineCapacity` answers, read
@@ -890,6 +895,7 @@ enum MachineCommands {
                     + "[--default-trust trusted|untrusted] [--proxy-untrusted on|off] "
                     + "[--docker-socket trusted|any] [--default-limits job|none] [--privileged off|host|trusted] "
                     + "[--image-names shared|family] [--prune-anonymous-volumes off|on|DURATION] "
+                    + "[--ephemeral-service-tmpfs off|on|SIZE] "
                     + "[--go-trimpath on|off] [--pnpm-legacy-env on|off] [--register-buildx on|off] "
                     + "[--unit-cap 50%|SIZE|off] [--low-water 90%] [--target-free SIZE|auto] "
                     + "[--live-trim on|off] [--live-trim-idle 24h] [--cap-idle 6h] [--janitor-interval 5m] [--janitor-budget 2m] "
@@ -1030,6 +1036,9 @@ enum MachineCommands {
         if let raw = parsed.value("--prune-anonymous-volumes") {
             policy.pruneAnonymousVolumesAfterSeconds = try pruneAnonymousVolumesSeconds(raw)
         }
+        if let raw = parsed.value("--ephemeral-service-tmpfs") {
+            policy.ephemeralServiceTmpfsBytes = try ephemeralServiceTmpfsBytes(raw)
+        }
         if let raw = parsed.value("--go-proxy") {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
             policy.goProxy = ["off", "none", ""].contains(trimmed.lowercased()) ? nil : trimmed
@@ -1100,6 +1109,25 @@ enum MachineCommands {
                     + "minutes)")
         }
         return Int(seconds)
+    }
+
+    /// `--ephemeral-service-tmpfs`: nil for off, 4 GiB for on, else a byte
+    /// size (`512m`, `8g`) from 256 MiB to 32 GiB.
+    static func ephemeralServiceTmpfsBytes(_ raw: String) throws -> UInt64? {
+        let flag = "--ephemeral-service-tmpfs"
+        let trimmed = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        switch trimmed {
+        case "off", "none", "0", "false", "no": return nil
+        case "on", "true", "yes": return HVFMachineCachePolicy.defaultEphemeralServiceTmpfsBytes
+        default: break
+        }
+        let bytes = try parseCacheSizeBytes(trimmed, flag: flag)
+        let range = HVFMachineCachePolicy.ephemeralServiceTmpfsRange
+        guard range.contains(bytes) else {
+            throw UsageError(
+                message: "machine cache policy: \(flag) '\(raw)' is outside 256m to 32g")
+        }
+        return bytes
     }
 
     /// Parses human byte sizes like "20g", "512m", "1024k", or raw byte count.
@@ -1237,6 +1265,7 @@ enum MachineCommands {
         print(privilegedLine(policy))
         print(imageNamesLine(policy))
         print(pruneAnonymousVolumesLine(policy))
+        print(ephemeralServiceTmpfsLine(policy))
         if let gp = policy.goProxy { print("go proxy (L0):   \(gp)") }
         if let nr = policy.npmRegistry { print("npm proxy (L0):  \(nr)") }
         for line in evictionLines(policy) { print(line) }
@@ -1272,6 +1301,16 @@ enum MachineCommands {
         return "anon volumes:    removed after \(HVFAnonymousVolumes.duration(seconds)) unreferenced (an anonymous "
             + "volume no container has referenced for \(HVFAnonymousVolumes.duration(seconds)) is removed; named "
             + "volumes never are)"
+    }
+
+    /// The `service tmpfs:` line of `machine cache policy`.
+    static func ephemeralServiceTmpfsLine(_ policy: HVFMachineCachePolicy) -> String {
+        guard let bytes = policy.ephemeralServiceTmpfsBytes else {
+            return "service tmpfs:   off (not set) (ephemeral database/broker anonymous volumes stay on ext4)"
+        }
+        let formatted = HVFMachineCachePolicy.formatByteCap(bytes)
+        return "service tmpfs:   on (pool up to \(formatted); ephemeral postgres/redis/valkey/mongo/rabbitmq/"
+            + "clickhouse anonymous volumes run in tmpfs with ext4 fallback)"
     }
 
     /// The `privileged:` line of `machine cache policy`.
