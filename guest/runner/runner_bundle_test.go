@@ -97,6 +97,15 @@ func TestContainerdConfigStatsPeriodsAndRootlessTransform(t *testing.T) {
 	if got := tables[`[plugins."io.containerd.transfer.v1.local"]`]["max_concurrent_downloads"]; got != "6" {
 		t.Fatalf("transfer.v1.local max_concurrent_downloads = %q, want 6", got)
 	}
+	if got := tables[`[plugins."io.containerd.gc.v1.scheduler"]`]["pause_threshold"]; got != "0.002" {
+		t.Fatalf("gc.v1.scheduler pause_threshold = %q, want 0.002", got)
+	}
+	if got := tables[`[plugins."io.containerd.gc.v1.scheduler"]`]["mutation_threshold"]; got != "500" {
+		t.Fatalf("gc.v1.scheduler mutation_threshold = %q, want 500", got)
+	}
+	if got := tables[`[plugins."io.containerd.gc.v1.scheduler"]`]["schedule_delay"]; got != `"0ms"` {
+		t.Fatalf("gc.v1.scheduler schedule_delay = %q, want \"0ms\"", got)
+	}
 	// Verify rootless.sh transforms containerd.toml without duplicate table headers.
 	rootless, err := os.ReadFile("../../ci/runner/rootless.sh")
 	if err != nil {

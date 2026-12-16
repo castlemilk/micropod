@@ -12,6 +12,16 @@ version = 3
   max_concurrent_downloads = 6
   max_concurrent_uploaded_layers = 6
 
+[plugins."io.containerd.gc.v1.scheduler"]
+  # Coalesce background bbolt tricolor GC sweeps during container/snapshot
+  # bursts (default pause_threshold=0.02 runs up to 4x/s and accounted for
+  # ~23% of containerd allocations in live CI profiles). Keep schedule_delay
+  # at 0ms so explicit synchronous GC triggers (docker image prune) still run
+  # immediately.
+  pause_threshold = 0.002
+  mutation_threshold = 500
+  schedule_delay = "0ms"
+
 [plugins."io.containerd.cri.v1.runtime"]
   # Micropod reads steady-state container stats directly from cgroup v2 rather
   # than CRI's default 1 s background ttrpc shim poll.

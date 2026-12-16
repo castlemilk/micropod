@@ -710,7 +710,7 @@ func TestContainerListSizesSkipsWritableUsageRPCAndCachesUpperdir(t *testing.T) 
 	}
 }
 
-func TestImageBlobDigestCacheHitsAndInvalidatesOnDrop(t *testing.T) {
+func TestImageBlobDigestCachePersistsAcrossDropAndRespectsCap(t *testing.T) {
 	f := newDFFixture(t)
 	w1, body1 := f.df(t, "?type=image")
 	if w1.Code != http.StatusOK {
@@ -729,8 +729,98 @@ func TestImageBlobDigestCacheHitsAndInvalidatesOnDrop(t *testing.T) {
 	if w2.Code != http.StatusOK || string(body1["LayersSize"]) != string(body2["LayersSize"]) {
 		t.Fatalf("second image df mismatch: %s vs %s", body1["LayersSize"], body2["LayersSize"])
 	}
-	// Advancing drop generation invalidates the table.
-	if _, ok := f.engine.imageBlobDigests.get(dropGen+1, appTarget); ok {
-		t.Fatal("expected imageBlobDigests miss after dropGeneration advance")
+	// Content-addressed manifest digest lists remain valid across unrelated
+	// image drops (live blob existence is checked against content.List).
+	if digs, ok := f.engine.imageBlobDigests.get(dropGen+1, appTarget); !ok || len(digs) == 0 {
+		t.Fatal("expected content-addressed imageBlobDigests to persist across dropGeneration advance")
+	}
+}
+
+type dfSnapListStore struct {
+	snapshotStore
+	mu   sync.Mutex
+	keys []string
+}
+
+func (s *dfSnapListStore) List(context.Context, *snapshots.ListSnapshotsRequest, ...grpc.CallOption) (snapshots.Snapshots_ListClient, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	infos := make([]*snapshots.Info, 0, len(s.keys))
+	for _, k := range s.keys {
+		infos = append(infos, &snapshots.Info{Name: k, Kind: snapshots.Kind_COMMITTED})
+	}
+	return &snapList{items: [][]*snapshots.Info{infos}}, nil
+}
+
+func TestImmutableLayerSizeCacheVerifiedAcrossDrop(t *testing.T) {
+	kept := "sha256:" + strings.Repeat("a", 64)
+	gone := "sha256:" + strings.Repeat("b", 64)
+	snapStore := &dfSnapListStore{keys: []string{kept, gone}}
+	usage := &dfSnapshots{sizes: map[string]int64{kept: 4096, gone: 8192}}
+	var cache immutableLayerSizeCache
+	n := node{snapStore: snapStore, imageUsage: usage}
+
+	// Pass 1 (dropGen 0): measures both committed snapshots once.
+	l1 := newLayerUsageWithCache(n, &cache, 0)
+	if err := l1.prefetchSnapshots(context.Background(), []string{kept, gone}); err != nil {
+		t.Fatal(err)
+	}
+	if len(usage.calls) != 2 {
+		t.Fatalf("pass 1 usage calls = %d, want 2", len(usage.calls))
+	}
+
+	// Drop `gone` and advance dropGen -> 1: `kept` must hit persistent cache
+	// with 0 Usage RPCs, and `gone` (absent from catalog) must return 0 with
+	// 0 Usage RPCs.
+	snapStore.mu.Lock()
+	snapStore.keys = []string{kept}
+	snapStore.mu.Unlock()
+
+	l2 := newLayerUsageWithCache(n, &cache, 1)
+	if err := l2.prefetchSnapshots(context.Background(), []string{kept, gone}); err != nil {
+		t.Fatal(err)
+	}
+	if len(usage.calls) != 2 {
+		t.Fatalf("pass 2 triggered unexpected Usage RPCs: %v", usage.calls)
+	}
+	gotKept, err := l2.snapshot(context.Background(), kept)
+	if err != nil || gotKept != 4096 {
+		t.Fatalf("kept = (%d, %v), want (4096, nil)", gotKept, err)
+	}
+	gotGone, err := l2.snapshot(context.Background(), gone)
+	if err != nil || gotGone != 0 {
+		t.Fatalf("gone = (%d, %v), want (0, nil)", gotGone, err)
+	}
+}
+
+func TestStatsSamplerUsesRWLayerCacheInsteadOfContainerdUsage(t *testing.T) {
+	upper := t.TempDir()
+	if err := os.WriteFile(filepath.Join(upper, "a.bin"), make([]byte, 32<<10), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	layerKey := "cri-active-1"
+	snapClient := &dfMountSnapshots{uppers: map[string]string{layerKey: upper}}
+	usage := &dfSnapshots{sizes: map[string]int64{layerKey: 999999}}
+	eng := &dockerEngine{
+		node: node{
+			snapshots:  snapClient,
+			imageUsage: usage,
+		},
+	}
+	cs := newContainerStats(eng)
+	if cs.layerSize == nil {
+		t.Fatal("expected cs.layerSize to be configured")
+	}
+	sz1, err := cs.layerSize(context.Background(), layerKey)
+	if err != nil || sz1 < 32<<10 {
+		t.Fatalf("first layerSize = (%d, %v), want >= 32 KiB", sz1, err)
+	}
+	if len(usage.calls) != 0 {
+		t.Fatalf("stats sampler called containerd Usage RPC %v instead of local rwLayerSizes", usage.calls)
+	}
+	// Second call hits rwLayerSizes with 0 extra Mounts or Usage RPCs.
+	sz2, err := cs.layerSize(context.Background(), layerKey)
+	if err != nil || sz2 != sz1 || snapClient.mounts.Load() != 1 || len(usage.calls) != 0 {
+		t.Fatalf("second layerSize = (%d, %v) mounts=%d usage=%v", sz2, err, snapClient.mounts.Load(), usage.calls)
 	}
 }

@@ -2037,3 +2037,66 @@ exit 0
 		t.Fatalf("list-errored package missing from FailedPackages: %+v", res)
 	}
 }
+
+func TestMeasureSealedUsageMemoizesAndCountsHeld(t *testing.T) {
+	useSealed(t)
+	seriesDir := filepath.Join(sealedRoot(), "gobuild", testKey, sealedSeriesMod)
+	gen1 := filepath.Join(seriesDir, "gen-000001", "aa")
+	gen2 := filepath.Join(seriesDir, "gen-000002", "aa")
+	metaDir := filepath.Join(sealedRoot(), ".meta", testKey)
+	for _, d := range []string{gen1, gen2, metaDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := filepath.Join(gen2, "shared-a")
+	heldOnly := filepath.Join(gen1, "held-a")
+	metaFile := filepath.Join(metaDir, "state.json")
+	if err := os.WriteFile(shared, make([]byte, 8192), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(shared, filepath.Join(gen1, "shared-a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(heldOnly, make([]byte, 16384), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metaFile, []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("gen-000002", filepath.Join(seriesDir, "current")); err != nil {
+		t.Fatal(err)
+	}
+	invalidateSealedUsage()
+
+	cold := measureSealedUsageCold(sealedRoot())
+	u1 := measureSealedUsage()
+	if u1 != cold || u1.files != 3 || u1.bytes == 0 || u1.held == 0 || u1.held >= u1.bytes {
+		t.Fatalf("unexpected sealed usage: u1=%+v cold=%+v", u1, cold)
+	}
+	// Repeat call hits memoized sealedUsageCache with matching fingerprint.
+	u2 := measureSealedUsage()
+	if u2 != u1 {
+		t.Fatalf("memoized sealed usage mismatch: u2=%+v u1=%+v", u2, u1)
+	}
+	// Adding a .staging-* directory bypasses cache so active staging bytes are visible.
+	staging := filepath.Join(sealedRoot(), ".staging-test1234")
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "tmp.o"), make([]byte, 32768), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u3 := measureSealedUsage()
+	if u3.files != u1.files+1 || u3.bytes <= u1.bytes {
+		t.Fatalf("expected live staging bytes to be counted: u3=%+v u1=%+v", u3, u1)
+	}
+	if err := removeAllParallel(staging); err != nil {
+		t.Fatal(err)
+	}
+	invalidateSealedUsage()
+	u4 := measureSealedUsage()
+	if u4 != u1 {
+		t.Fatalf("post-staging cleanup usage mismatch: u4=%+v u1=%+v", u4, u1)
+	}
+}

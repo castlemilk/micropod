@@ -151,6 +151,7 @@ extension CIWorker {
         public let anonBytes: UInt64?
         public let memoryUsedPct: Double?
         public let oomKills: UInt64?
+        public let containerOomKills: UInt64?
         public let reclaimIdleRuns: UInt64?
         public let reclaimIdleBytes: UInt64?
         public let reclaimActiveRuns: UInt64?
@@ -168,6 +169,7 @@ extension CIWorker {
             anonBytes: UInt64? = nil,
             memoryUsedPct: Double?,
             oomKills: UInt64?,
+            containerOomKills: UInt64? = nil,
             reclaimIdleRuns: UInt64? = nil,
             reclaimIdleBytes: UInt64? = nil,
             reclaimActiveRuns: UInt64? = nil,
@@ -184,6 +186,7 @@ extension CIWorker {
             self.anonBytes = anonBytes
             self.memoryUsedPct = memoryUsedPct
             self.oomKills = oomKills
+            self.containerOomKills = containerOomKills
             self.reclaimIdleRuns = reclaimIdleRuns
             self.reclaimIdleBytes = reclaimIdleBytes
             self.reclaimActiveRuns = reclaimActiveRuns
@@ -923,8 +926,12 @@ extension CIWorker {
         }
 
         if let k = kernel {
-            if let oom = k.oomKills, oom > 0 {
-                escalate(.degraded, "Guest kernel recorded \(oom) OOM kill(s) since boot")
+            if let oom = k.oomKills {
+                let containerOOM = k.containerOomKills ?? 0
+                let globalOOM = oom > containerOOM ? oom - containerOOM : 0
+                if globalOOM > 0 {
+                    escalate(.degraded, "Guest kernel recorded \(globalOOM) OOM kill(s) since boot")
+                }
             }
             if let usedPct = k.memoryUsedPct, usedPct >= thresholds.memoryWarnPct {
                 escalate(.degraded, "Guest memory utilization is high (\(String(format: "%.1f", usedPct))%)")
@@ -1252,6 +1259,7 @@ extension CIWorker {
                 anonBytes: k.anonBytes,
                 memoryUsedPct: usedPct,
                 oomKills: k.oomKills,
+                containerOomKills: k.containerOomKills,
                 reclaimIdleRuns: k.reclaimIdleRuns,
                 reclaimIdleBytes: k.reclaimIdleBytes,
                 reclaimActiveRuns: k.reclaimActiveRuns,
@@ -1396,6 +1404,12 @@ extension CIWorker {
             lines.append("# HELP micropod_guest_oom_kills_total Guest Linux OOM kills since boot.")
             lines.append("# TYPE micropod_guest_oom_kills_total counter")
             lines.append("micropod_guest_oom_kills_total{worker=\"\(workerLabel)\"} \(oom)")
+        }
+        if let containerOOM = k.containerOomKills {
+            lines.append(
+                "# HELP micropod_guest_container_oom_kills_total Cumulative container cgroup OOM kills since boot.")
+            lines.append("# TYPE micropod_guest_container_oom_kills_total counter")
+            lines.append("micropod_guest_container_oom_kills_total{worker=\"\(workerLabel)\"} \(containerOOM)")
         }
         if k.reclaimIdleRuns != nil || k.reclaimActiveRuns != nil {
             lines.append("# HELP micropod_guest_reclaim_runs_total Guest init clean page-cache reclaim runs by mode.")

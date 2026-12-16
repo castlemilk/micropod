@@ -891,6 +891,28 @@ struct HVFWorkerTests {
         #expect(evalDeg.verdict == .degraded)
         #expect(evalDeg.warnings.count == 2)
 
+        // Container-cgroup OOM kills alone (containerOomKills == oomKills) must not
+        // degrade the overall VM engine verdict, while excess guest-global OOM kills do.
+        let containerOnlyOOM = CIWorker.KernelHealthSummary(
+            uptimeSeconds: 10, memoryBytes: 50_000_000_000, availableBytes: 42_000_000_000,
+            memoryUsedPct: 16.0, oomKills: 13, containerOomKills: 13,
+            cpuPressureSomeUsec: 0, memoryPressureSomeUsec: 0, ioPressureSomeUsec: 0)
+        let evalContainerOOM = CIWorker.evaluateHealth(
+            vmm: .hvf, hypervisor: hv, kernel: containerOnlyOOM, nativeOCI: nil, thresholds: obs.health)
+        #expect(evalContainerOOM.verdict == .healthy)
+        #expect(evalContainerOOM.warnings.isEmpty)
+
+        let mixedOOM = CIWorker.KernelHealthSummary(
+            uptimeSeconds: 10, memoryBytes: 50_000_000_000, availableBytes: 42_000_000_000,
+            memoryUsedPct: 16.0, oomKills: 15, containerOomKills: 13,
+            cpuPressureSomeUsec: 0, memoryPressureSomeUsec: 0, ioPressureSomeUsec: 0)
+        let evalMixedOOM = CIWorker.evaluateHealth(
+            vmm: .hvf, hypervisor: hv, kernel: mixedOOM, nativeOCI: nil, thresholds: obs.health)
+        #expect(evalMixedOOM.verdict == .degraded)
+        #expect(evalMixedOOM.warnings.contains { $0.contains("2 OOM kill(s)") })
+        let mixedLines = CIWorker.kernelPrometheusLines(mixedOOM, workerLabel: "w1")
+        #expect(mixedLines.contains("micropod_guest_container_oom_kills_total{worker=\"w1\"} 13"))
+
         let evalUnreachable = CIWorker.evaluateHealth(
             vmm: .hvf, hypervisor: nil, kernel: okKernel, nativeOCI: nil, thresholds: obs.health)
         #expect(evalUnreachable.verdict == .degraded)

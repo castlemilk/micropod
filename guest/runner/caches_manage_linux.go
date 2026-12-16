@@ -333,7 +333,8 @@ var (
 // so cache scans avoid O(N log N) sorting, []string/DirEntry/FileInfo heap
 // allocations, and full-path kernel dentry walks.
 func walkDirUsageCold(dir string, cutoff time.Time, viewed func(shard, name string) bool) (diskBytes, logicalBytes, files uint64, lastWritten int64, cold uint64) {
-	rootFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	rootFD, err := unix.Open(dir, dirFlags, 0)
 	if err != nil {
 		return 0, 0, 0, 0, 0
 	}
@@ -346,31 +347,25 @@ func walkDirUsageCold(dir string, cutoff time.Time, viewed func(shard, name stri
 	beforeCutoff := func(st *unix.Stat_t) bool {
 		return st.Mtim.Sec < cutoffSec || (st.Mtim.Sec == cutoffSec && st.Mtim.Nsec < cutoffNsec)
 	}
-	var depthBufs []*[]byte
-	defer func() {
-		for _, bp := range depthBufs {
-			dirWalkBufPool.Put(bp)
-		}
-	}()
-	bufForDepth := func(depth int) []byte {
-		for len(depthBufs) <= depth {
-			depthBufs = append(depthBufs, dirWalkBufPool.Get().(*[]byte))
-		}
-		return *depthBufs[depth]
+	var bufs dirBufStack
+	defer bufs.release()
+
+	type overflowDir struct {
+		path      string
+		treeDepth int
+		shard     string
+		underCold bool
 	}
-	var walkRec func(fd int, depth int, shard string, underCold bool)
-	walkRec = func(fd int, depth int, shard string, underCold bool) {
+	var (
+		overflow []overflowDir
+		segs     [maxDirWalkFDDepth][]byte
+		baseDir  = dir
+	)
+	var walkRec func(fd int, fdDepth, treeDepth int, shard string, underCold bool)
+	walkRec = func(fd int, fdDepth, treeDepth int, shard string, underCold bool) {
 		defer unix.Close(fd)
-		type subDir struct {
-			name      string
-			shard     string
-			underCold bool
-		}
-		var (
-			subDirs []subDir
-			st      unix.Stat_t
-		)
-		buf := bufForDepth(depth)
+		var st unix.Stat_t
+		buf := bufs.at(fdDepth)
 		forEachDirent(fd, buf, func(name, nameNul []byte, dType uint8) {
 			if dType == unix.DT_LNK {
 				return
@@ -386,18 +381,33 @@ func walkDirUsageCold(dir string, cutoff time.Time, viewed func(shard, name stri
 				if st.Mtim.Sec > lastWritten {
 					lastWritten = st.Mtim.Sec
 				}
-				nameStr := string(name)
 				childShard := shard
-				if depth == 0 {
-					childShard = nameStr
+				if treeDepth == 0 {
+					childShard = string(name)
 				}
 				childCold := underCold
-				if hasCutoff && !childCold && depth == 1 && len(shard) == 2 &&
+				if hasCutoff && !childCold && treeDepth == 1 && len(shard) == 2 &&
 					(bytes.HasSuffix(name, goActionSuffix) || bytes.HasSuffix(name, goDataSuffix)) &&
-					(viewed == nil || !viewed(shard, nameStr)) && beforeCutoff(&st) {
+					beforeCutoff(&st) && (viewed == nil || !viewed(shard, string(name))) {
 					childCold = true
 				}
-				subDirs = append(subDirs, subDir{name: nameStr, shard: childShard, underCold: childCold})
+				if fdDepth+1 < maxDirWalkFDDepth {
+					cfd, errno := openatRaw(fd, nameNul, dirFlags)
+					if errno == 0 {
+						segs[fdDepth] = name
+						walkRec(cfd, fdDepth+1, treeDepth+1, childShard, childCold)
+						return
+					}
+					if errno != unix.EMFILE && errno != unix.ENFILE {
+						return
+					}
+				}
+				overflow = append(overflow, overflowDir{
+					path:      joinPathSegs(baseDir, segs[:fdDepth], name),
+					treeDepth: treeDepth + 1,
+					shard:     childShard,
+					underCold: childCold,
+				})
 				return
 			}
 			if st.Mtim.Sec > lastWritten {
@@ -417,23 +427,26 @@ func walkDirUsageCold(dir string, cutoff time.Time, viewed func(shard, name stri
 			if hasCutoff {
 				if underCold {
 					cold += size
-				} else if depth == 1 && len(shard) == 2 &&
+				} else if treeDepth == 1 && len(shard) == 2 &&
 					(bytes.HasSuffix(name, goActionSuffix) || bytes.HasSuffix(name, goDataSuffix)) &&
 					beforeCutoff(&st) && (viewed == nil || !viewed(shard, string(name))) {
 					cold += size
 				}
 			}
 		})
-		// Recurse after finishing this dir's entries; subdirs open with O_NOFOLLOW.
-		for _, sub := range subDirs {
-			cfd, cerr := unix.Openat(fd, sub.name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-			if cerr != nil {
-				continue
-			}
-			walkRec(cfd, depth+1, sub.shard, sub.underCold)
-		}
 	}
-	walkRec(rootFD, 0, "", false)
+	walkRec(rootFD, 0, 0, "", false)
+	for len(overflow) > 0 {
+		last := len(overflow) - 1
+		item := overflow[last]
+		overflow = overflow[:last]
+		cfd, cerr := unix.Open(item.path, dirFlags, 0)
+		if cerr != nil {
+			continue
+		}
+		baseDir = item.path
+		walkRec(cfd, 0, item.treeDepth, item.shard, item.underCold)
+	}
 	return diskBytes, logicalBytes, files, lastWritten, cold
 }
 

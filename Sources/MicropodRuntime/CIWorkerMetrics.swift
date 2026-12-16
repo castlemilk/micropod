@@ -36,6 +36,7 @@ extension CIWorker {
         public let slabReclaimableBytes: UInt64?
         public let anonBytes: UInt64?
         public let oomKills: UInt64?
+        public let containerOomKills: UInt64?
         public let reclaimIdleRuns: UInt64?
         public let reclaimIdleBytes: UInt64?
         public let reclaimActiveRuns: UInt64?
@@ -54,6 +55,7 @@ extension CIWorker {
             slabReclaimableBytes: UInt64? = nil,
             anonBytes: UInt64? = nil,
             oomKills: UInt64?,
+            containerOomKills: UInt64? = nil,
             reclaimIdleRuns: UInt64? = nil,
             reclaimIdleBytes: UInt64? = nil,
             reclaimActiveRuns: UInt64? = nil,
@@ -71,6 +73,7 @@ extension CIWorker {
             self.slabReclaimableBytes = slabReclaimableBytes
             self.anonBytes = anonBytes
             self.oomKills = oomKills
+            self.containerOomKills = containerOomKills
             self.reclaimIdleRuns = reclaimIdleRuns
             self.reclaimIdleBytes = reclaimIdleBytes
             self.reclaimActiveRuns = reclaimActiveRuns

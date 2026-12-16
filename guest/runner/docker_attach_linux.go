@@ -305,7 +305,9 @@ func copyConsoleInput(ctx context.Context, console *dockerPID1, input io.Reader,
 		return false
 	case <-console.ready:
 	}
-	buf := make([]byte, 32<<10)
+	bp := dirWalkBufPool.Get().(*[]byte)
+	defer dirWalkBufPool.Put(bp)
+	buf := *bp
 	for {
 		n, err := input.Read(buf)
 		if n > 0 {
