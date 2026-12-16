@@ -8,7 +8,6 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -223,8 +222,8 @@ func (s *dockerEngine) pruneVolumes(w http.ResponseWriter, r *http.Request) erro
 		}
 		all = b
 	}
-	entries, err := os.ReadDir(volumePath(""))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	volNames, err := allVolumeNames()
+	if err != nil {
 		return err
 	}
 	takes := func(name string) bool {
@@ -235,9 +234,9 @@ func (s *dockerEngine) pruneVolumes(w http.ResponseWriter, r *http.Request) erro
 	// on a machine with thousands of volumes must not stall every other
 	// request for that long.
 	var candidates []string
-	for _, e := range entries {
-		if e.IsDir() && (all || anonymousVolume.MatchString(e.Name())) && takes(e.Name()) {
-			candidates = append(candidates, e.Name())
+	for _, name := range volNames {
+		if (all || anonymousVolume.MatchString(name)) && takes(name) {
+			candidates = append(candidates, name)
 		}
 	}
 	chunk := volumePruneChunk

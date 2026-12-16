@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sync"
 )
@@ -202,20 +200,17 @@ func (s *dockerEngine) pruneFamily(ctx context.Context, name string, dryRun bool
 // labelledVolumes are the named volumes the host created with
 // familyLabel=name.
 func labelledVolumes(name string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(volumeStore, "volumes"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	volNames, err := allVolumeNames()
 	if err != nil {
 		return nil, err
 	}
 	var names []string
-	for _, e := range entries {
-		if _, shared := sharedCachePath(e.Name()); !e.IsDir() || shared || !dockerName.MatchString(e.Name()) {
+	for _, vname := range volNames {
+		if _, shared := sharedCachePath(vname); shared || !dockerName.MatchString(vname) {
 			continue
 		}
-		if v, err := inspectVolume(e.Name()); err == nil && v.createdBy == "" && v.Labels[familyLabel] == name && len(names) < familyPruneLimit {
-			names = append(names, e.Name())
+		if v, err := inspectVolume(vname); err == nil && v.createdBy == "" && v.Labels[familyLabel] == name && len(names) < familyPruneLimit {
+			names = append(names, vname)
 		}
 	}
 	return names, nil

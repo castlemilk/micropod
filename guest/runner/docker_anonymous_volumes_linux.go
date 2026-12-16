@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -165,7 +163,7 @@ func (s *dockerEngine) sweepAnonymousVolumes(now time.Time) []string {
 		a.mu.Unlock()
 		return nil
 	}
-	entries, err := os.ReadDir(filepath.Join(volumeStore, "volumes"))
+	volNames, err := allVolumeNames()
 	if err != nil {
 		return nil
 	}
@@ -177,9 +175,8 @@ func (s *dockerEngine) sweepAnonymousVolumes(now time.Time) []string {
 	removal := s.volumeRemovalLocked()
 	dangling := map[string]bool{}
 	var due []string
-	for _, e := range entries {
-		name := e.Name()
-		if !e.IsDir() || !anonymousVolumeName(name) || removal.inUse(name) {
+	for _, name := range volNames {
+		if !anonymousVolumeName(name) || removal.inUse(name) {
 			continue
 		}
 		if _, shared := sharedCachePath(name); shared {

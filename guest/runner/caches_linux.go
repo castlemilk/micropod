@@ -956,6 +956,12 @@ type cachePolicy struct {
 	// (docker_anonymous_volumes_linux.go): 0, the shipped default, removes
 	// none, as dockerd removes none of its own accord. Host-owned.
 	PruneAnonymousVolumesAfterSeconds int64 `json:"pruneAnonymousVolumesAfterSeconds,omitempty"`
+	// EphemeralServiceTmpfsBytes caps the in-memory tmpfs pool backing
+	// anonymous image VOLUMEs of ephemeral database/broker service containers
+	// (postgres, redis, valkey, mongo, rabbitmq, clickhouse;
+	// docker_service_tmpfs_linux.go): 0, the shipped default, keeps all
+	// anonymous volumes on ext4. Host-owned.
+	EphemeralServiceTmpfsBytes uint64 `json:"ephemeralServiceTmpfsBytes,omitempty"`
 	// Eviction is the janitor's caps, watermarks, live trim, schedule and
 	// protected scopes (caches_eviction_policy_linux.go); nil is the
 	// defaults. Host-owned.
@@ -1083,6 +1089,7 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 		TrimStamp     *bool           `json:"goViewTrimStamp"`
 		Pressure      json.RawMessage `json:"memoryPressure"`
 		PruneAnon     json.RawMessage `json:"pruneAnonymousVolumesAfterSeconds"`
+		ServiceTmpfs  json.RawMessage `json:"ephemeralServiceTmpfsBytes"`
 		Eviction      json.RawMessage `json:"eviction"`
 	}
 	if err := json.Unmarshal(b, &wire); err != nil {
@@ -1163,6 +1170,13 @@ func parseCachePolicy(b []byte) (cachePolicy, error) {
 			log.Printf("cache policy: %v: anonymous volumes are kept, as on Docker (no removal of unreferenced ones)", err)
 		}
 		pol.PruneAnonymousVolumesAfterSeconds = grace
+	}
+	if wire.ServiceTmpfs != nil {
+		capBytes, err := parseEphemeralServiceTmpfsBytes(wire.ServiceTmpfs)
+		if err != nil {
+			log.Printf("cache policy: %v: ephemeral service volumes stay on ext4", err)
+		}
+		pol.EphemeralServiceTmpfsBytes = capBytes
 	}
 	if wire.Mode != nil {
 		switch *wire.Mode {
@@ -2447,28 +2461,8 @@ func isPureServiceContainer(spec dockerConfig, facts imageFacts, selection strin
 			return false
 		}
 	}
-	ep := spec.Entrypoint
-	if len(ep) == 0 {
-		ep = facts.Entrypoint
-	}
-	cmd := spec.Cmd
-	if len(cmd) == 0 && len(spec.Entrypoint) == 0 {
-		cmd = facts.Cmd
-	}
-	argv := make([]string, 0, len(ep)+len(cmd))
-	argv = append(argv, ep...)
-	argv = append(argv, cmd...)
-	for _, arg := range argv {
-		if arg == "" || strings.HasPrefix(arg, "-") {
-			continue
-		}
-		base := path.Base(arg)
-		if serviceEntrypointWrappers[base] {
-			continue
-		}
-		return pureServiceBinaries[base]
-	}
-	return false
+	base := serviceDaemonBinary(spec, facts.Entrypoint, facts.Cmd)
+	return pureServiceBinaries[base]
 }
 
 // shimFor returns the first missing directory on the way from HOME to target

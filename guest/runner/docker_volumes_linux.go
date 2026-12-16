@@ -32,8 +32,45 @@ type volumeInfo struct {
 // so tests can point it at a temporary directory.
 var volumeStore = engineRoot
 
-func volumePath(name string) string { return filepath.Join(volumeStore, "volumes", name) }
-func volumeMeta(name string) string { return filepath.Join(volumeStore, "volume-meta", name+".json") }
+func volumePath(name string) string {
+	if isTmpfsVolume(name) {
+		return filepath.Join(tmpfsVolumeStore, "volumes", name)
+	}
+	return filepath.Join(volumeStore, "volumes", name)
+}
+
+func volumeMeta(name string) string {
+	if isTmpfsVolume(name) {
+		return filepath.Join(tmpfsVolumeStore, "volume-meta", name+".json")
+	}
+	return filepath.Join(volumeStore, "volume-meta", name+".json")
+}
+
+// allVolumeNames lists every volume directory across the persistent ext4
+// volume store and the bounded in-memory service tmpfs pool.
+func allVolumeNames() ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(volumeStore, "volumes"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries)+4)
+	seen := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		names = append(names, name)
+		seen[name] = struct{}{}
+	}
+	for _, name := range activeTmpfsVolumeNames() {
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
 
 type volMetaEntry struct {
 	info    volumeInfo
@@ -467,7 +504,6 @@ func matchesLabels(labels map[string]string, filters []string) bool {
 	return true
 }
 func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path string) error {
-	root := filepath.Join(volumeStore, "volumes")
 	if path == "/prune" && r.Method == "POST" {
 		return s.pruneVolumes(w, r)
 	}
@@ -572,23 +608,20 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 			refs = s.volumeRefsLocked("")
 			s.mu.Unlock()
 		}
-		entries, err := os.ReadDir(root)
+		volNames, err := allVolumeNames()
 		if err != nil {
 			return err
 		}
 		hasNameFilter := len(filters["name"]) > 0
-		candidates := make([]volumeInfo, 0, len(entries))
-		for _, e := range entries {
-			if !e.IsDir() {
+		candidates := make([]volumeInfo, 0, len(volNames))
+		for _, vname := range volNames {
+			if hasNameFilter && !names.matches(vname) {
 				continue
 			}
-			if hasNameFilter && !names.matches(e.Name()) {
-				continue
-			}
-			v, inspectErr := inspectVolumeDirEntry(e.Name())
+			v, inspectErr := inspectVolumeDirEntry(vname)
 			if inspectErr != nil {
 				if os.IsNotExist(inspectErr) {
-					forgetVolume(e.Name())
+					forgetVolume(vname)
 					continue
 				}
 				return inspectErr
@@ -690,6 +723,7 @@ type volumeRemoval struct {
 type removedVolume struct {
 	name, data string
 	size       int64
+	tmpfs      bool
 	err        error
 }
 
@@ -712,6 +746,7 @@ func (r *volumeRemoval) remove(name string) error {
 	if r.inUse(name) {
 		return fail(409, "volume is in use")
 	}
+	tmpfs := isTmpfsVolume(name)
 	data, err := removeVolumeLocked(name)
 	if err != nil {
 		if data != "" {
@@ -719,20 +754,31 @@ func (r *volumeRemoval) remove(name string) error {
 		}
 		return err
 	}
-	r.removed = append(r.removed, removedVolume{name: name, data: data})
+	r.removed = append(r.removed, removedVolume{name: name, data: data, tmpfs: tmpfs})
 	return nil
 }
 
-// commit makes r's removals durable with one syncVolumeNames, then deletes
-// their data: before it returns with wait (in parallel; removedVolume.err),
-// else in the background, logging what fails. Call without s.mu, before any
-// of the removals is answered. It returns the sync's error; the data goes
-// even then, as the names are free already. A nil r commits nothing.
+// commit makes r's removals durable with one syncVolumeNames (skipped when
+// every removed volume lived on volatile tmpfs), then deletes their data:
+// before it returns with wait (in parallel; removedVolume.err), else in the
+// background, logging what fails. Call without s.mu, before any of the
+// removals is answered. It returns the sync's error; the data goes even then,
+// as the names are free already. A nil r commits nothing.
 func (r *volumeRemoval) commit(wait bool) error {
 	if r == nil || len(r.removed)+len(r.stray) == 0 {
 		return nil
 	}
-	err := syncVolumeNames()
+	needSync := len(r.stray) > 0
+	for _, v := range r.removed {
+		if !v.tmpfs {
+			needSync = true
+			break
+		}
+	}
+	var err error
+	if needSync {
+		err = syncVolumeNames()
+	}
 	for _, data := range r.stray {
 		go func() {
 			if err := discardVolumeData(data); err != nil {
@@ -745,7 +791,7 @@ func (r *volumeRemoval) commit(wait bool) error {
 			go func() {
 				if err := discardVolumeData(v.data); err != nil {
 					log.Printf("delete the data of removed volume %s: %v", v.name, err)
-				} else {
+				} else if !v.tmpfs {
 					osDiskReclaim.noteFreed(4 << 20)
 				}
 			}()
@@ -771,7 +817,7 @@ func (r *volumeRemoval) commit(wait bool) error {
 					v.size = treeDiskBytesWorkers(v.data, dirWorkers)
 				}
 				v.err = discardVolumeData(v.data)
-				if v.err == nil {
+				if v.err == nil && !v.tmpfs {
 					freed := uint64(4 << 20)
 					if v.size > 0 && uint64(v.size) > freed {
 						freed = uint64(v.size)
@@ -1157,6 +1203,9 @@ var makeVolumeTrash = func() error { return os.MkdirAll(volumeTrash(), 0700) }
 // start deletes what a crash left in volumeTrash (sweepVolumeTrash). Call
 // with s.mu held, through a volumeRemoval.
 func removeVolumeLocked(name string) (data string, err error) {
+	if isTmpfsVolume(name) {
+		return removeTmpfsVolumeLocked(name)
+	}
 	if err := makeVolumeTrash(); errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT) {
 		// The OS disk is full and the trash was never made (the engine makes
 		// it at start; this one could not). A new directory needs a block
@@ -1203,6 +1252,7 @@ func discardVolumeData(data string) error {
 // removal a stop or crash interrupted before it was deleted. Call before
 // anything removes a volume.
 func sweepVolumeTrash() {
+	recoverTmpfsVolumes()
 	trash := volumeTrash()
 	// Made now, while the disk has room: on a full OS disk the directory
 	// could not be made, and a removal could then not move a volume aside.

@@ -406,6 +406,26 @@ func imageVolumes(info string) []string {
 	return out
 }
 
+// imageEntrypointAndCmd extracts the OCI image's default Entrypoint and Cmd
+// from containerd's image info JSON without mounting the rootfs.
+func imageEntrypointAndCmd(info string) (ep, cmd []string) {
+	if info == "" {
+		return nil, nil
+	}
+	var details struct {
+		ImageSpec struct {
+			Config struct {
+				Entrypoint []string
+				Cmd        []string
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(info), &details); err != nil {
+		return nil, nil
+	}
+	return details.ImageSpec.Config.Entrypoint, details.ImageSpec.Config.Cmd
+}
+
 // withImageVolumes gives the container an anonymous volume at each of its
 // image's VOLUME paths, as dockerd gives every container (and as
 // normalizeDockerMounts gives the request's own -v PATH): named with 64 hex
@@ -495,38 +515,68 @@ func (s *dockerEngine) makeAnonymousVolumesLocked(ctx context.Context, spec dock
 // makeAnonymousVolumesNoSyncLocked creates every anonymous volume without
 // calling syncVolumeNames under s.mu; the caller syncs once after unlocking.
 func (s *dockerEngine) makeAnonymousVolumesNoSyncLocked(ctx context.Context, spec dockerConfig) ([]string, bool, error) {
+	return s.makeAnonymousVolumesWithBackingNoSyncLocked(ctx, spec, false, 0)
+}
+
+func (s *dockerEngine) makeAnonymousVolumesWithBackingNoSyncLocked(ctx context.Context, spec dockerConfig, useTmpfs bool, tmpfsCap uint64) ([]string, bool, error) {
 	createdBy := viewerOf(ctx)
 	if privateRootless() {
 		createdBy = ""
 	}
+	tmpfsReady := false
+	if useTmpfs && len(spec.AnonymousVolumes) > 0 && !privateRootless() {
+		if ensureTmpfsVolumeStore(tmpfsCap) {
+			if ok, why := tmpfsVolumeHeadroomFn(); ok {
+				tmpfsReady = true
+			} else {
+				serviceTmpfsFallbacks.Add(1)
+				warnServiceTmpfsFallback("%s", why)
+			}
+		} else {
+			serviceTmpfsFallbacks.Add(1)
+		}
+	}
 	var made []string
-	anyCreated := false
+	anyExt4Created := false
 	for _, name := range spec.AnonymousVolumes {
 		if !anonymousVolumeName(name) {
-			return made, anyCreated, fmt.Errorf("invalid anonymous volume name %q", name)
+			return made, anyExt4Created, fmt.Errorf("invalid anonymous volume name %q", name)
 		}
 		switch _, err := os.Lstat(volumePath(name)); {
 		case err == nil:
-			return made, anyCreated, fmt.Errorf("anonymous volume %s already exists", name)
+			return made, anyExt4Created, fmt.Errorf("anonymous volume %s already exists", name)
 		case !errors.Is(err, os.ErrNotExist):
-			return made, anyCreated, err
+			return made, anyExt4Created, err
 		}
 		labels := map[string]string{dockerAnonymousVolumeLabel: ""}
 		if createdBy == "" {
 			labels = stampFamily(ctx, labels)
 		}
+		if tmpfsReady {
+			_, span := lifecycleStep(ctx, "volume.create_anonymous_tmpfs")
+			_, err := ensureTmpfsVolumeLocked(name, labels, createdBy)
+			endStep(span, err)
+			if err == nil {
+				made = append(made, name)
+				continue
+			}
+			// Fall back to ext4 on tmpfs allocation error (e.g. ENOSPC).
+			serviceTmpfsFallbacks.Add(1)
+			warnServiceTmpfsFallback("create tmpfs volume %s: %v", name, err)
+			tmpfsReady = false
+		}
 		_, span := lifecycleStep(ctx, "volume.create_anonymous")
 		created, err := ensureVolumeNoSyncLocked(name, labels, createdBy)
 		endStep(span, err)
 		if err != nil {
-			return made, anyCreated, err
+			return made, anyExt4Created, err
 		}
 		if created {
-			anyCreated = true
+			anyExt4Created = true
 		}
 		made = append(made, name)
 	}
-	return made, anyCreated, nil
+	return made, anyExt4Created, nil
 }
 
 // discardAnonymousVolumesLocked removes the anonymous volumes a create that

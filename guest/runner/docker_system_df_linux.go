@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1162,13 +1161,10 @@ func (s *dockerEngine) containerListSizes(ctx context.Context, rows []dockerCont
 // modGen and root dir mtime, with per-volume singleflight coalescing so
 // polling or concurrent /system/df calls never repeatedly walk huge trees.
 func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
-	entries, _ := os.ReadDir(filepath.Join(volumeStore, "volumes"))
-	candidates := make([]volumeInfo, 0, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		v, err := inspectVolumeDirEntry(e.Name())
+	volNames, _ := allVolumeNames()
+	candidates := make([]volumeInfo, 0, len(volNames))
+	for _, name := range volNames {
+		v, err := inspectVolumeDirEntry(name)
 		if err != nil {
 			continue
 		}

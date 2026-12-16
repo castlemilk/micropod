@@ -424,6 +424,12 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// where nobody prunes. Host-owned like `privilegedContainers`: only
     /// the CLI and machine.json set it.
     public var pruneAnonymousVolumesAfterSeconds: Int?
+    /// In-memory tmpfs pool cap (bytes) for anonymous image VOLUMEs of
+    /// ephemeral database/broker service containers (postgres, redis, valkey,
+    /// mongo, rabbitmq, clickhouse). nil is not set: off, the shipped default,
+    /// keeping every anonymous volume on ext4. Host-owned like
+    /// `pruneAnonymousVolumesAfterSeconds`: only the CLI and machine.json set it.
+    public var ephemeralServiceTmpfsBytes: UInt64?
     /// The janitor's caps, watermarks, live trim, schedule and protected
     /// scopes (`Eviction`, HVFMachineCacheEviction.swift); nil is every
     /// default. Applies to a running machine within seconds.
@@ -440,6 +446,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         defaultLimits: DefaultLimits? = nil, privilegedContainers: PrivilegedContainers? = nil,
         imageNames: ImageNames? = nil, buildkit: BuildKit = BuildKit(), sealedGo: SealedGo? = nil,
         goViewTrimStamp: Bool? = nil, pruneAnonymousVolumesAfterSeconds: Int? = nil,
+        ephemeralServiceTmpfsBytes: UInt64? = nil,
         extra: [String: JSONValue] = [:]
     ) {
         self.version = version
@@ -465,6 +472,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         self.sealedGo = sealedGo
         self.goViewTrimStamp = goViewTrimStamp
         self.pruneAnonymousVolumesAfterSeconds = pruneAnonymousVolumesAfterSeconds
+        self.ephemeralServiceTmpfsBytes = ephemeralServiceTmpfsBytes
         self.extra = extra
     }
 
@@ -489,6 +497,12 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     /// (guest/runner docker_anonymous_volumes_linux.go): no shorter than the
     /// engine's 5-minute sweep, at most a year. It reads any other as off.
     public static let pruneAnonymousVolumesRange = 300...31_536_000
+    /// What `--ephemeral-service-tmpfs on` sets: 4 GiB (clamped by the guest
+    /// to at most half of VM RAM).
+    public static let defaultEphemeralServiceTmpfsBytes: UInt64 = 4 << 30
+    /// The values the guest accepts for `ephemeralServiceTmpfsBytes`
+    /// (guest/runner docker_service_tmpfs_linux.go): 256 MiB to 32 GiB.
+    public static let ephemeralServiceTmpfsRange: ClosedRange<UInt64> = (256 << 20)...(32 << 30)
 
     /// machine.json `cache.imageNames` read as the guest reads it
     /// (guest/runner caches_linux.go): absent, `null` or `""` is not set
@@ -524,7 +538,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         "version", "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv",
         "sharedL0", "goProxy", "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "defaultTrust",
         "proxyUntrusted", "dockerSocket", "defaultLimits", "privilegedContainers", "imageNames", "buildkit",
-        "sealedGo", "goViewTrimStamp", "pruneAnonymousVolumesAfterSeconds", "eviction",
+        "sealedGo", "goViewTrimStamp", "pruneAnonymousVolumesAfterSeconds", "ephemeralServiceTmpfsBytes", "eviction",
     ]
 
     /// Missing keys take their defaults, like the rest of machine.json.
@@ -601,6 +615,9 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         pruneAnonymousVolumesAfterSeconds = try c.decodeIfPresent(
             Int.self, forKey: key("pruneAnonymousVolumesAfterSeconds")
         ).flatMap { $0 > 0 ? $0 : nil }
+        ephemeralServiceTmpfsBytes = try c.decodeIfPresent(
+            UInt64.self, forKey: key("ephemeralServiceTmpfsBytes")
+        ).flatMap { $0 > 0 ? $0 : nil }
         eviction = try c.decodeIfPresent(Eviction.self, forKey: key("eviction")).flatMap { $0.isEmpty ? nil : $0 }
         extra = try HVFJSONKey.unknown(in: c, known: Self.knownKeys)
     }
@@ -638,6 +655,9 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
         try c.encodeIfPresent(goViewTrimStamp, forKey: HVFJSONKey("goViewTrimStamp"))
         if let pruneAnonymousVolumesAfterSeconds, pruneAnonymousVolumesAfterSeconds > 0 {
             try c.encode(pruneAnonymousVolumesAfterSeconds, forKey: HVFJSONKey("pruneAnonymousVolumesAfterSeconds"))
+        }
+        if let ephemeralServiceTmpfsBytes, ephemeralServiceTmpfsBytes > 0 {
+            try c.encode(ephemeralServiceTmpfsBytes, forKey: HVFJSONKey("ephemeralServiceTmpfsBytes"))
         }
         if let eviction, !eviction.isEmpty { try c.encode(eviction, forKey: HVFJSONKey("eviction")) }
         for (name, value) in extra where !Self.knownKeys.contains(name) {
@@ -760,6 +780,11 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
                 "pruneAnonymousVolumesAfterSeconds \(seconds) is outside \(Self.pruneAnonymousVolumesRange.lowerBound)..."
                     + "\(Self.pruneAnonymousVolumesRange.upperBound) (5 minutes to 365 days)")
         }
+        if let bytes = ephemeralServiceTmpfsBytes, !Self.ephemeralServiceTmpfsRange.contains(bytes) {
+            throw invalid(
+                "ephemeralServiceTmpfsBytes \(bytes) is outside \(Self.ephemeralServiceTmpfsRange.lowerBound)..."
+                    + "\(Self.ephemeralServiceTmpfsRange.upperBound) (256 MiB to 32 GiB)")
+        }
         try sealedGo?.validate()
         try eviction?.validate(maxBytes: maxBytes, minFreeBytes: minFreeBytes)
     }
@@ -792,6 +817,7 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
             + (effectiveDefaultLimits == .none ? "; \(Self.defaultLimitsNoneSummary)" : "")
             + (Self.privilegedContainersSummary(effectivePrivilegedContainers).map { "; \($0)" } ?? "")
             + (pruneAnonymousVolumesAfterSeconds.map { "; \(Self.pruneAnonymousVolumesSummary($0))" } ?? "")
+            + (ephemeralServiceTmpfsBytes.map { "; \(Self.ephemeralServiceTmpfsSummary($0))" } ?? "")
         switch mode {
         case .off: return "off\(socket)"
         case .auto:
@@ -869,6 +895,22 @@ public struct HVFMachineCachePolicy: Codable, Sendable, Equatable {
     public static func pruneAnonymousVolumesSummary(_ seconds: Int) -> String {
         "anonymous volumes no container has referenced for \(HVFAnonymousVolumes.duration(seconds)) are removed "
             + "(Docker keeps them until docker volume prune; named volumes are never removed)"
+    }
+
+    /// What `ephemeralServiceTmpfsBytes` accelerates, in one line.
+    public static func ephemeralServiceTmpfsSummary(_ bytes: UInt64) -> String {
+        "ephemeral database/broker service volumes backed by tmpfs pool up to \(Self.formatByteCap(bytes)) "
+            + "(clamped to 50% of VM RAM; falls back to ext4 under memory pressure)"
+    }
+
+    public static func formatByteCap(_ bytes: UInt64) -> String {
+        if bytes >= (1 << 30), bytes % (1 << 30) == 0 {
+            return "\(bytes >> 30) GiB"
+        }
+        if bytes >= (1 << 20), bytes % (1 << 20) == 0 {
+            return "\(bytes >> 20) MiB"
+        }
+        return String(format: "%.1f GiB", Double(bytes) / 1_073_741_824)
     }
 
     /// The summary's words for `setting`; nil for `off`, which says nothing.
