@@ -1518,6 +1518,8 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 		// own .npmrc, wherever a bind or a volume puts them.
 		req.projectNpmRegistry = s.projectNpmRegistry(probed, facts.WorkingDir, roots) ||
 			s.mountedConfigSets(probed, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
+		req.projectYarnRegistry = s.projectYarnRegistry(probed, facts.WorkingDir, roots) ||
+			s.mountedConfigSets(probed, yarnrcCandidates(env, facts.Passwd, user, wd), yarnrcSetsRegistry, roots)
 	}
 	if pol.GoProxy != "" && !off {
 		req.projectGoProxy = s.mountedConfigSets(probed, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
@@ -1637,6 +1639,14 @@ func (s *dockerEngine) openConfigFile(m dockerMount, p string, roots *childProbe
 // (below roots, openConfigFile) without following symlinks out of it; a
 // missing or unreadable file counts as no setting.
 func (s *dockerEngine) projectNpmRegistry(spec dockerConfig, imageWorkDir string, roots *childProbeRoots) bool {
+	return s.projectConfigFileMatches(spec, imageWorkDir, ".npmrc", npmrcSetsRegistry, roots)
+}
+
+func (s *dockerEngine) projectYarnRegistry(spec dockerConfig, imageWorkDir string, roots *childProbeRoots) bool {
+	return s.projectConfigFileMatches(spec, imageWorkDir, ".yarnrc.yml", yarnrcSetsRegistry, roots)
+}
+
+func (s *dockerEngine) projectConfigFileMatches(spec dockerConfig, imageWorkDir, fileName string, match func([]byte) bool, roots *childProbeRoots) bool {
 	wd := spec.WorkingDir
 	if wd == "" {
 		wd = imageWorkDir
@@ -1666,10 +1676,10 @@ func (s *dockerEngine) projectNpmRegistry(spec dockerConfig, imageWorkDir string
 	}
 	dir := filepath.Join(bind.Source, rel)
 	for i := 0; i < 32; i++ {
-		if f, err := s.openConfigFile(*bind, filepath.Join(dir, ".npmrc"), roots); err == nil {
+		if f, err := s.openConfigFile(*bind, filepath.Join(dir, fileName), roots); err == nil {
 			b := readNpmrc(f)
 			f.Close()
-			if npmrcSetsRegistry(b) {
+			if match(b) {
 				return true
 			}
 		}

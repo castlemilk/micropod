@@ -231,7 +231,7 @@ enum CacheTools {
     /// `HVFMachineCachePolicy.toolKinds`).
     static let cacheKinds: Set<String> = [
         "gomod", "gobuild", "golangcilint", "npm", "pnpm", "yarn", "yarnberry", "pip", "uv", "cargo", "corepack",
-        "maven", "gradle", "bun", "sccache", "playwright",
+        "maven", "gradle", "bun", "sccache", "playwright", "swiftpm",
     ]
 
     /// `scope/unit` (a scope name, then a cache kind or kind.u<uid>), or nil

@@ -466,6 +466,84 @@ func seedPackagesFirstLook(upper string, requires []modRequire) ([]string, bool)
 	return seedPackagesFromUpperBounded(upper, requires, seedFirstLookBytes, true)
 }
 
+// archiveTailHasRace reports whether the trailing Go object ABI flags in a
+// Go archive ("!<arch>\n") indicate compilation with -race (e.g. "\x00-race "
+// or "\x00-race\x00" in the compiler's goobj ABI trailer).
+func archiveTailHasRace(tail []byte) bool {
+	return bytes.Contains(tail, []byte("\x00-race ")) ||
+		bytes.Contains(tail, []byte("\x00-race\x00")) ||
+		bytes.Contains(tail, []byte(" -race ")) ||
+		bytes.Contains(tail, []byte(" -race\x00"))
+}
+
+// upperHasRaceArchives samples up to 8 Go package archives ("!<arch>\n") in
+// upper, reading only the 8-byte magic header and the last 256 bytes of each
+// file via Pread to detect builds compiled with -race (such as `go test -race`
+// invoked inside a CI script where -race is not in container Env or Cmd).
+func upperHasRaceArchives(upper string) bool {
+	if upper == "" {
+		return false
+	}
+	top, err := openDirNoFollowPath(upper)
+	if err != nil {
+		return false
+	}
+	defer top.Close()
+	shards, _ := readDirFd(top)
+	const maxSampleArchives = 8
+	var hdr [8]byte
+	var tail [256]byte
+	sampled := 0
+	for _, shard := range shards {
+		if sampled >= maxSampleArchives {
+			break
+		}
+		if !sealedShardName.MatchString(shard) {
+			continue
+		}
+		dir, err := openDirNoFollow(int(top.Fd()), shard, filepath.Join(upper, shard))
+		if err != nil {
+			continue
+		}
+		names, _ := readDirFd(dir)
+		for _, n := range names {
+			if sampled >= maxSampleArchives {
+				break
+			}
+			if !strings.HasSuffix(n, "-d") {
+				continue
+			}
+			fd, err := unix.Openat(int(dir.Fd()), n, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+			if err != nil {
+				continue
+			}
+			var st unix.Stat_t
+			if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size < 64 {
+				unix.Close(fd)
+				continue
+			}
+			hn, herr := unix.Pread(fd, hdr[:], 0)
+			if herr != nil || hn < 8 || !bytes.Equal(hdr[:], []byte("!<arch>\n")) {
+				unix.Close(fd)
+				continue
+			}
+			sampled++
+			off := st.Size - int64(len(tail))
+			if off < 8 {
+				off = 8
+			}
+			tn, terr := unix.Pread(fd, tail[:], off)
+			unix.Close(fd)
+			if terr == nil && tn > 0 && archiveTailHasRace(tail[:tn]) {
+				dir.Close()
+				return true
+			}
+		}
+		dir.Close()
+	}
+	return false
+}
+
 // filepathWalkArchives calls each with the size of every <hex>-d file of an
 // upper's shards, until each returns false.
 func filepathWalkArchives(upper string, each func(size int64) bool) error {

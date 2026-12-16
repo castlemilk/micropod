@@ -192,17 +192,21 @@ func (a *cacheAttachment) closeGoView(exit func(*goViewState) string) *goViewSta
 		if err := unmountCacheView(v.merged); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
 			log.Printf("cache view %s: unmount: %v", v.merged, err)
 		}
-		entries, used, whiteouts := countGoUpper(v.upper)
+		entries, used, whiteouts, anyUpper := countGoUpperWalk(v.upper)
 		v.UpperEntries, v.UpperBytes, v.Whiteouts = &entries, &used, &whiteouts
 		switch {
 		case v.Writer && v.store != nil:
-			var lowers []*os.File
-			for _, p := range a.sealedPins {
-				lowers = append(lowers, p.dir)
-			}
-			moved, err := harvestWriterUpper(v.upper, v.store, lowers)
-			if err != nil {
-				log.Printf("cache view %s: move into the store: %v", v.merged, err)
+			var moved uint64
+			if anyUpper {
+				var lowers []*os.File
+				for _, p := range a.sealedPins {
+					lowers = append(lowers, p.dir)
+				}
+				var err error
+				moved, err = harvestWriterUpper(v.upper, v.store, lowers)
+				if err != nil {
+					log.Printf("cache view %s: move into the store: %v", v.merged, err)
+				}
 			}
 			v.Moved = &moved
 		default:
@@ -210,7 +214,10 @@ func (a *cacheAttachment) closeGoView(exit func(*goViewState) string) *goViewSta
 			// exit hook may take the upper away and before release lets go
 			// of the store (and the live trim's record of this view).
 			if v.readerStore != nil {
-				n := copyViewUseTimes(v.upper, v.readerStore)
+				var n uint64
+				if entries > 0 {
+					n = copyViewUseTimes(v.upper, v.readerStore)
+				}
 				v.UsedCopied = &n
 			}
 			if exit != nil {
@@ -241,7 +248,7 @@ func copyViewUseTimes(upper string, store *os.File) uint64 {
 	var copied uint64
 	seen := 0
 	for _, name := range names {
-		if !sealedShardName.MatchString(name) || seen >= goUpperCountLimit {
+		if !isSealedShardString(name) || seen >= goUpperCountLimit {
 			continue
 		}
 		shard, err := openDirNoFollow(int(up.Fd()), name, filepath.Join(upper, name))
@@ -255,7 +262,7 @@ func copyViewUseTimes(upper string, store *os.File) uint64 {
 				break
 			}
 			seen++
-			if !sealedEntryName.MatchString(e) || e[:2] != name {
+			if !isSealedEntryString(e) || e[:2] != name {
 				continue
 			}
 			var est unix.Stat_t
@@ -291,27 +298,73 @@ func copyViewUseTimes(upper string, store *os.File) uint64 {
 	return copied
 }
 
+func isLowerHexByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+}
+
+func isSealedShardBytes(b []byte) bool {
+	return len(b) == 2 && isLowerHexByte(b[0]) && isLowerHexByte(b[1])
+}
+
+func isSealedShardString(s string) bool {
+	return len(s) == 2 && isLowerHexByte(s[0]) && isLowerHexByte(s[1])
+}
+
+func isSealedEntryBytes(b []byte) bool {
+	if len(b) != 66 || b[64] != '-' || (b[65] != 'a' && b[65] != 'd') {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		if !isLowerHexByte(b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSealedEntryString(s string) bool {
+	if len(s) != 66 || s[64] != '-' || (s[65] != 'a' && s[65] != 'd') {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		if !isLowerHexByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // countGoUpper counts a Go build-cache view's upper: entry files, the bytes
 // every regular file takes, whiteouts. It stops after goUpperCountLimit
 // files.
 func countGoUpper(upper string) (entries, used, whiteouts uint64) {
-	top, err := os.Open(upper)
+	entries, used, whiteouts, _ = countGoUpperWalk(upper)
+	return entries, used, whiteouts
+}
+
+// countGoUpperWalk walks a Go build-cache view's upper using raw getdents64
+// and fstatatRaw with pooled buffers (zero per-entry heap allocations) and
+// also reports whether any directory entry existed in upper at all.
+func countGoUpperWalk(upper string) (entries, used, whiteouts uint64, anyEntry bool) {
+	topFD, err := unix.Open(upper, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return 0, 0, 0
+		return 0, 0, 0, false
 	}
-	defer top.Close()
-	names, _ := top.Readdirnames(-1)
+	defer unix.Close(topFD)
+	var bufs dirBufStack
+	defer bufs.release()
 	seen := 0
-	account := func(dir *os.File, name string) {
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	account := func(dirFD int, name, nameNul []byte) {
 		seen++
 		var st unix.Stat_t
-		if unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		if fstatatRaw(dirFD, nameNul, &st, unix.AT_SYMLINK_NOFOLLOW) != 0 {
 			return
 		}
 		switch st.Mode & unix.S_IFMT {
 		case unix.S_IFREG:
 			used += uint64(st.Blocks) * 512
-			if sealedEntryName.MatchString(name) {
+			if isSealedEntryBytes(name) {
 				entries++
 			}
 		case unix.S_IFCHR:
@@ -320,29 +373,33 @@ func countGoUpper(upper string) (entries, used, whiteouts uint64) {
 			}
 		}
 	}
-	for _, name := range names {
+	forEachDirent(topFD, bufs.at(0), func(name, nameNul []byte, dType uint8) {
+		anyEntry = true
 		if seen >= goUpperCountLimit {
-			break
+			return
 		}
-		if !sealedShardName.MatchString(name) {
-			account(top, name)
-			continue
+		if !isSealedShardBytes(name) {
+			account(topFD, name, nameNul)
+			return
 		}
-		shard, err := openDirNoFollow(int(top.Fd()), name, filepath.Join(upper, name))
-		if err != nil {
-			account(top, name)
-			continue
+		if dType != unix.DT_DIR && dType != unix.DT_UNKNOWN {
+			account(topFD, name, nameNul)
+			return
 		}
-		list, _ := shard.Readdirnames(-1)
-		for _, e := range list {
+		shardFD, errno := openatRaw(topFD, nameNul, dirFlags)
+		if errno != 0 {
+			account(topFD, name, nameNul)
+			return
+		}
+		forEachDirent(shardFD, bufs.at(1), func(e, eNul []byte, _ uint8) {
 			if seen >= goUpperCountLimit {
-				break
+				return
 			}
-			account(shard, e)
-		}
-		shard.Close()
-	}
-	return entries, used, whiteouts
+			account(shardFD, e, eNul)
+		})
+		_ = unix.Close(shardFD)
+	})
+	return entries, used, whiteouts, anyEntry
 }
 
 const goUpperCountLimit = 1 << 20

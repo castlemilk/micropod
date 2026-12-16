@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -454,4 +455,109 @@ func TestDepProxyExistingStoreReadThroughRespectsBootDirtyFence(t *testing.T) {
 	if resp.StatusCode != 404 || upstreamHits.Load() != 1 {
 		t.Fatalf("prior-boot dirty npm unexpectedly hit existing cache: status=%d upstream=%d", resp.StatusCode, upstreamHits.Load())
 	}
+}
+
+func TestDepProxyPackumentMemCacheGzip304AndHealthProbes(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := cacheRoot
+	cacheRoot = base
+	t.Cleanup(func() { cacheRoot = oldRoot })
+
+	var upstreamHits atomic.Int32
+	var upstream srvHolder
+	padding := strings.Repeat("description-padding-", 64)
+	upstream.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("ETag", `"v1-etag"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"name":"demo","description":%q,"versions":{"1.0.0":{"dist":{"tarball":"%s/demo/-/demo-1.0.0.tgz"}}}}`, padding, upstream.srv.URL)
+	}))
+	defer upstream.srv.Close()
+
+	dp := newDepProxyServer(base, upstream.srv.URL, upstream.srv.URL, "")
+	proxySrv := httptest.NewServer(dp)
+	defer proxySrv.Close()
+
+	// 1. Health probes on /go, /go/, /npm, /npm/ return 200 and increment
+	//    HealthProbes rather than Requests.
+	for _, p := range []string{"/go", "/go/", "/npm", "/npm/"} {
+		resp, err := http.Get(proxySrv.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("probe %s returned %d", p, resp.StatusCode)
+		}
+	}
+	if st := dp.stats(); st.HealthProbes != 4 || st.Requests != 0 {
+		t.Fatalf("health probes inflated Requests: %+v", st)
+	}
+
+	// 2. Cold packument fetch rewrites tarball URL, sets ETag, and populates
+	//    the in-memory packument cache.
+	req, _ := http.NewRequest(http.MethodGet, proxySrv.URL+"/npm/demo", nil)
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(plainBody), proxySrv.URL+"/npm/demo/-/demo-1.0.0.tgz") {
+		t.Fatalf("cold packument unexpected: status=%d body=%s", resp.StatusCode, plainBody)
+	}
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag header on packument response")
+	}
+
+	// 3. Hot in-memory packument hit with Accept-Encoding: gzip serves
+	//    pre-compressed bytes without touching upstream.
+	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	gzReq, _ := http.NewRequest(http.MethodGet, proxySrv.URL+"/npm/demo", nil)
+	gzReq.Header.Set("Accept-Encoding", "gzip")
+	gzResp, err := client.Do(gzReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gzResp.Header.Get("Content-Encoding") != "gzip" || gzResp.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("expected gzip + Vary headers, got %v", gzResp.Header)
+	}
+	gzr, err := gzip.NewReader(gzResp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unzipped, err := io.ReadAll(gzr)
+	gzr.Close()
+	gzResp.Body.Close()
+	if err != nil || string(unzipped) != string(plainBody) {
+		t.Fatalf("gzipped packument mismatch: err=%v got=%s want=%s", err, unzipped, plainBody)
+	}
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("expected hot packument hit without upstream call, got %d upstream hits", upstreamHits.Load())
+	}
+
+	// 4. Client conditional GET with If-None-Match (exact and weak) returns
+	//    instant 304 Not Modified without body.
+	for _, inm := range []string{etag, "W/" + etag, `"other", ` + etag} {
+		cReq, _ := http.NewRequest(http.MethodGet, proxySrv.URL+"/npm/demo", nil)
+		cReq.Header.Set("If-None-Match", inm)
+		cResp, err := client.Do(cReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cBody, _ := io.ReadAll(cResp.Body)
+		cResp.Body.Close()
+		if cResp.StatusCode != http.StatusNotModified || len(cBody) != 0 {
+			t.Fatalf("If-None-Match %q: status=%d len=%d, want 304 empty", inm, cResp.StatusCode, len(cBody))
+		}
+	}
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("304 responses unexpectedly hit upstream: %d", upstreamHits.Load())
+	}
+}
+
+type srvHolder struct {
+	srv *httptest.Server
 }

@@ -14,7 +14,7 @@ root = "/var/lib/micropod/buildkit"
   networkMode = "cni"
   cniConfigPath = "/etc/cni/net.d/10-micropod.conflist"
   cniBinaryPath = "/opt/micropod-oci/runner/cni"
-  cniPoolSize = 0
+  cniPoolSize = 16
   # Build cache garbage collection (BuildKit v0.34). Without these rules the
   # upstream default deletes RUN --mount=type=cache contents unused for 48 h
   # once private build cache passes 512 MB, which drops warm Go/npm caches.

@@ -31,7 +31,7 @@ public enum ContainerCacheOptions {
     /// guest engine's cache kinds.
     public static let tools = [
         "go", "gomod", "gobuild", "golangcilint", "npm", "pnpm", "yarn", "yarnberry", "pip", "uv", "cargo", "corepack",
-        "maven", "gradle", "bun", "sccache", "playwright",
+        "maven", "gradle", "bun", "sccache", "playwright", "swiftpm",
     ]
 
     public struct Invalid: Error, Equatable, CustomStringConvertible {

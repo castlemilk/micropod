@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2098,5 +2099,135 @@ func TestMeasureSealedUsageMemoizesAndCountsHeld(t *testing.T) {
 	u4 := measureSealedUsage()
 	if u4 != u1 {
 		t.Fatalf("post-staging cleanup usage mismatch: u4=%+v u1=%+v", u4, u1)
+	}
+}
+
+func TestSealedRaceArchiveDetectionAndDemandQueue(t *testing.T) {
+	// 1. Archive tail detection: real Go -race archives embed "\x00-race " in
+	//    their trailing _go_.o ABI flags; normal archives do not.
+	raceUpper := t.TempDir()
+	shard := filepath.Join(raceUpper, "ab")
+	if err := os.MkdirAll(shard, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	normalArchive := append([]byte("!<arch>\n"), bytes.Repeat([]byte("a"), 300)...)
+	normalArchive = append(normalArchive, []byte("go object linux arm64 go1.27.4 X:nodwarf5\n")...)
+	if err := os.WriteFile(filepath.Join(shard, strings.Repeat("a", 64)+"-d"), normalArchive, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if upperHasRaceArchives(raceUpper) {
+		t.Fatal("normal archive falsely detected as -race")
+	}
+	raceArchive := append([]byte("!<arch>\n"), bytes.Repeat([]byte("r"), 300)...)
+	raceArchive = append(raceArchive, []byte("go object linux arm64 go1.27.4\x00-race -trimpath\n")...)
+	if err := os.WriteFile(filepath.Join(shard, strings.Repeat("b", 64)+"-d"), raceArchive, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !upperHasRaceArchives(raceUpper) {
+		t.Fatal("-race archive not detected in upper")
+	}
+
+	// 2. readerSeedConfigFor honors default-config on-demand race detection via
+	//    archive trailer, GOFLAGS, or Cmd, and respects explicit policy configs.
+	defaultSet := defaultCachePolicy().sealed()
+	defaultSet.mode = sealedModeModules
+	if got := readerSeedConfigFor(&dockerContainer{}, raceUpper, defaultSet); got != sealedConfigRace {
+		t.Fatalf("readerSeedConfigFor(raceUpper, default) = %q, want %q", got, sealedConfigRace)
+	}
+	if got := readerSeedConfigFor(&dockerContainer{dockerRecord: dockerRecord{Config: dockerConfig{Env: []string{"GOFLAGS=-race"}}}}, "", defaultSet); got != sealedConfigRace {
+		t.Fatalf("readerSeedConfigFor(GOFLAGS=-race) = %q, want %q", got, sealedConfigRace)
+	}
+	if got := readerSeedConfigFor(&dockerContainer{dockerRecord: dockerRecord{Config: dockerConfig{Cmd: []string{"go", "test", "-race", "./..."}}}}, "", defaultSet); got != sealedConfigRace {
+		t.Fatalf("readerSeedConfigFor(Cmd -race) = %q, want %q", got, sealedConfigRace)
+	}
+	explicitCgo1Only := defaultSet
+	explicitCgo1Only.configsExplicit = true
+	explicitCgo1Only.configs = []string{sealedConfigCgo1}
+	if got := readerSeedConfigFor(&dockerContainer{}, raceUpper, explicitCgo1Only); got != sealedConfigCgo1 {
+		t.Fatalf("explicit cgo1-only policy unexpectedly selected %q", got)
+	}
+
+	// 3. unknownPackages retries FailedPackages in a partially-published batch
+	//    after seedFailedFor (24h), while still suppressing fresh failures.
+	useCacheRoot(t)
+	now := time.Now()
+	q := newSealedSeeder(&dockerEngine{})
+	q.now = func() time.Time { return now }
+	sealedStateMu.Lock()
+	saveSealedState(testKey, sealedKeyState{Batches: map[string]*sealedBatch{
+		"b-fresh": {
+			ID: "b-fresh", Kind: "modules", Config: sealedConfigCgo1, Status: "published",
+			RequireDigest:  "d-retry",
+			Published:      now.Add(-time.Hour).Unix(),
+			Packages:       []string{"example.com/ok", "example.com/fail-fresh"},
+			FailedPackages: []string{"example.com/fail-fresh"},
+		},
+		"b-old": {
+			ID: "b-old", Kind: "modules", Config: sealedConfigCgo1, Status: "published",
+			RequireDigest:  "d-retry",
+			Published:      now.Add(-seedFailedFor - time.Hour).Unix(),
+			Packages:       []string{"example.com/ok2", "example.com/fail-old"},
+			FailedPackages: []string{"example.com/fail-old"},
+		},
+	}})
+	sealedStateMu.Unlock()
+	unk := q.unknownPackages(testKey, "d-retry", sealedConfigCgo1, []string{"example.com/ok", "example.com/fail-fresh", "example.com/ok2", "example.com/fail-old"})
+	if strings.Join(unk, ",") != "example.com/fail-old" {
+		t.Fatalf("unknownPackages = %v, want [example.com/fail-old]", unk)
+	}
+}
+
+func TestSealedHelperRetriesAfterTransitiveMod404(t *testing.T) {
+	bin := t.TempDir()
+	attemptsFile := filepath.Join(t.TempDir(), "attempts")
+	script := `#!/bin/sh
+case "$1" in
+env) echo go1.27.4 ;;
+list)
+  case "$*" in
+  *" -m "*) echo '{"Path":"example.com/good","Version":"v1.0.0"}' ;;
+  *)
+    echo x >>` + attemptsFile + `
+    if grep -q "example.com/poison" go.mod; then
+      echo '{"ImportPath":"example.com/good/pkg","Error":{"Err":"example.com/poison@v0.2.0 requires github.com/missing/winonly@v0.5.2: reading http://127.0.0.1:7677/go/github.com/missing/winonly/@v/v0.5.2.mod: 404 Not Found"}}'
+    else
+      echo '{"ImportPath":"example.com/good/pkg","Name":"pkg","GoFiles":["a.go"],"Module":{"Path":"example.com/good","Version":"v1.0.0"}}'
+    fi
+    ;;
+  esac ;;
+test|vet) exit 0 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	work := t.TempDir()
+	var res seedHelperResult
+	req := seedHelperRequest{
+		Kind:        "modules",
+		Config:      sealedConfigCgo1,
+		GoDirective: "1.25.0",
+		Requires: []modRequire{
+			{Path: "example.com/good", Version: "v1.0.0"},
+			{Path: "example.com/poison", Version: "v0.2.0", Indirect: true},
+		},
+		Packages: []string{"example.com/good/pkg"},
+		CPUs:     1,
+	}
+	if err := seedHelperRun(req, &res, work); err != nil {
+		t.Fatal(err)
+	}
+	if res.Selected != 1 || res.Compiled != 1 || len(res.FailedPackages) != 0 {
+		t.Fatalf("expected retry to salvage package after pruning poison module, got %+v", res)
+	}
+	b, _ := os.ReadFile(attemptsFile)
+	if lines := strings.Split(strings.TrimSpace(string(b)), "\n"); len(lines) != 2 {
+		t.Fatalf("expected exactly 2 go list attempts (initial + 1 retry), got %d", len(lines))
+	}
+	gotMod, _ := os.ReadFile(filepath.Join(work, "go.mod"))
+	if strings.Contains(string(gotMod), "example.com/poison") {
+		t.Fatalf("poison module still in retried go.mod:\n%s", gotMod)
 	}
 }

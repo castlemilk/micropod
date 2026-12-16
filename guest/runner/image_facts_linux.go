@@ -37,10 +37,11 @@ import (
 // 2: the mvn, gradle, bun, sccache and playwright binaries; 3: the npmrc
 // files that set a registry; 4: the go env files that set GOPROXY; 5: the go
 // binary, for the sealed Go build store's views; 6: the golangci-lint binary,
-// for persistent linter caches), so facts an older engine cached are probed
-// again.
+// for persistent linter caches; 7: swift/python3/pip/uv/npm/pnpm binaries,
+// .yarnrc.yml registries, and image Entrypoint/Cmd for service-image detection),
+// so facts an older engine cached are probed again.
 
-const factsVersion = 6
+const factsVersion = 7
 const probeRoot = "/run/micropod/probe"
 
 var imageFactsDir = filepath.Join(engineRoot, "image-facts")
@@ -72,6 +73,8 @@ type imageFacts struct {
 	Env        []string            `json:"env"`
 	User       string              `json:"user"`
 	WorkingDir string              `json:"workingDir"`
+	Entrypoint []string            `json:"entrypoint,omitempty"`
+	Cmd        []string            `json:"cmd,omitempty"`
 	Passwd     []passwdEntry       `json:"passwd"`
 	Group      []groupEntry        `json:"group"`
 	Paths      map[string]pathFact `json:"paths"`
@@ -79,6 +82,9 @@ type imageFacts struct {
 	// NpmRegistry lists the npmrc files of the image that set an unscoped
 	// registry (npmrcCandidates), which npm_config_registry would override.
 	NpmRegistry map[string]bool `json:"npmRegistry,omitempty"`
+	// YarnRegistry lists the .yarnrc.yml files of the image (yarnrcCandidates)
+	// that set npmRegistryServer, which YARN_NPM_REGISTRY_SERVER would override.
+	YarnRegistry map[string]bool `json:"yarnRegistry,omitempty"`
 	// GoEnvProxy lists the go env files of the image (goEnvCandidates) that
 	// set GOPROXY, which the GOPROXY variable would override.
 	GoEnvProxy map[string]bool `json:"goEnvProxy,omitempty"`
@@ -298,6 +304,32 @@ func npmrcCandidates(env []string, passwd []passwdEntry, user, workDir string) [
 	return out
 }
 
+// yarnrcCandidates are the .yarnrc.yml files of an image Yarn Berry would read
+// for a container: ~/.yarnrc.yml of plausible HOMEs and the working directory
+// or any ancestor directory.
+func yarnrcCandidates(env []string, passwd []passwdEntry, user, workDir string) []string {
+	set := map[string]bool{}
+	for _, h := range candidateHomes(env, passwd, user) {
+		if len(set) < 40 {
+			set[path.Join(h, ".yarnrc.yml")] = true
+		}
+	}
+	if path.IsAbs(workDir) {
+		for d := path.Clean(workDir); ; d = path.Dir(d) {
+			set[path.Join(d, ".yarnrc.yml")] = true
+			if d == "/" {
+				break
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // candidateHomes are the HOMEs a container of an image could run with: /root,
 // the environment's HOME, the configured user's passwd home and every login
 // user's (uid 0 or 1000 and above, nobody excepted), at most 40.
@@ -375,6 +407,31 @@ func (f *imageFacts) imageNpmRegistry(home, workDir string) bool {
 	return false
 }
 
+// imageYarnRegistry reports whether a .yarnrc.yml of the image that Yarn Berry
+// reads for this HOME and working directory sets npmRegistryServer.
+func (f *imageFacts) imageYarnRegistry(home, workDir string) bool {
+	if f == nil || len(f.YarnRegistry) == 0 {
+		return false
+	}
+	if f.YarnRegistry[path.Join(home, ".yarnrc.yml")] {
+		return true
+	}
+	if workDir == "" {
+		workDir = f.WorkingDir
+	}
+	if path.IsAbs(workDir) {
+		for d := path.Clean(workDir); ; d = path.Dir(d) {
+			if f.YarnRegistry[path.Join(d, ".yarnrc.yml")] {
+				return true
+			}
+			if d == "/" {
+				break
+			}
+		}
+	}
+	return false
+}
+
 // rootfsFacts reads everything the decision needs from a mounted rootfs.
 func rootfsFacts(dir string, f *imageFacts) error {
 	rootFd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -407,6 +464,14 @@ func rootfsFacts(dir string, f *imageFacts) error {
 			f.NpmRegistry[p] = true
 		}
 	}
+	for _, p := range yarnrcCandidates(f.Env, f.Passwd, f.User, f.WorkingDir) {
+		if yarnrcSetsRegistry(readInRoot(rootFd, p)) {
+			if f.YarnRegistry == nil {
+				f.YarnRegistry = map[string]bool{}
+			}
+			f.YarnRegistry[p] = true
+		}
+	}
 	for _, p := range goEnvCandidates(f.Env, f.Passwd, f.User) {
 		if goEnvSetsProxy(readInRoot(rootFd, p)) {
 			if f.GoEnvProxy == nil {
@@ -416,7 +481,7 @@ func rootfsFacts(dir string, f *imageFacts) error {
 		}
 	}
 	f.Binaries = map[string]bool{}
-	for _, name := range []string{"node", "yarn", "corepack", "cargo", "mvn", "gradle", "bun", "sccache", "playwright", "go", "golangci-lint"} {
+	for _, name := range []string{"node", "npm", "pnpm", "yarn", "corepack", "cargo", "mvn", "gradle", "bun", "sccache", "playwright", "go", "golangci-lint", "swift", "python3", "pip", "uv"} {
 		for _, d := range filepath.SplitList(searchPath) {
 			if !path.IsAbs(d) {
 				continue
@@ -445,6 +510,8 @@ func imageConfigFacts(ctx context.Context, images cri.ImageServiceClient, imageI
 			Config struct {
 				User, WorkingDir string
 				Env              []string
+				Entrypoint       []string
+				Cmd              []string
 			}
 		}
 	}
@@ -452,6 +519,7 @@ func imageConfigFacts(ctx context.Context, images cri.ImageServiceClient, imageI
 		return fmt.Errorf("decode image status: %w", err)
 	}
 	f.Env, f.User, f.WorkingDir = info.ImageSpec.Config.Env, info.ImageSpec.Config.User, info.ImageSpec.Config.WorkingDir
+	f.Entrypoint, f.Cmd = info.ImageSpec.Config.Entrypoint, info.ImageSpec.Config.Cmd
 	return nil
 }
 

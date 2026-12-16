@@ -1173,8 +1173,9 @@ pub struct VirtioBlk {
 }
 
 /// Default multi-queue count offered via `VIRTIO_BLK_F_MQ` so Linux `blk-mq` maps
-/// vCPUs across concurrent virtqueues and saturates Apple Silicon NVMe queue depth.
-pub const BLK_DEFAULT_QUEUES: usize = 8;
+/// vCPUs across concurrent virtqueues (clamped by `num_vcpus`) and saturates Apple
+/// Silicon NVMe queue depth without cross-vCPU tag contention on 16-vCPU rigs.
+pub const BLK_DEFAULT_QUEUES: usize = 16;
 
 const VIRTIO_BLK_F_SEG_MAX: u64 = 1 << 2;
 const VIRTIO_BLK_F_RO: u64 = 1 << 5;

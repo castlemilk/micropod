@@ -181,6 +181,7 @@ type sealedSettings struct {
 	mode              string
 	toolchains        []string
 	configs           []string
+	configsExplicit   bool
 	maxBytes          uint64
 	scopeQuotaBytes   uint64
 	seedCPUs          int
@@ -214,6 +215,7 @@ func (p cachePolicy) sealed() sealedSettings {
 	s.toolchains = g.Toolchains
 	if len(g.Configs) > 0 {
 		s.configs = g.Configs
+		s.configsExplicit = true
 	}
 	if g.MaxBytes > 0 {
 		s.maxBytes = g.MaxBytes
