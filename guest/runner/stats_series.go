@@ -836,8 +836,8 @@ func parseDecimalBytes(b []byte) (float64, bool) {
 // memoryEvents is a cgroup's memory.events counts the stats and the
 // memory-pressure rule use; ok when its "max" line was read.
 type memoryEvents struct {
-	max, oom, oomKill uint64
-	ok                bool
+	high, max, oom, oomKill uint64
+	ok                      bool
 }
 
 // parseMemoryEventsBytes reads memory.events ("low 0\nhigh 0\nmax 12\noom 0\n
@@ -846,6 +846,8 @@ func parseMemoryEventsBytes(b []byte) memoryEvents {
 	var ev memoryEvents
 	eachKV(b, func(k []byte, v uint64) {
 		switch string(k) {
+		case "high":
+			ev.high = v
 		case "max":
 			ev.max, ev.ok = v, true
 		case "oom":
