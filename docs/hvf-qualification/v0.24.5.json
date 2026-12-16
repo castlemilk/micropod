@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "afa563a358a5519a1eec4d323ab260957c1facf5",
+  "targetVersion": "0.24.5",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-16",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.24.5 CHANNEL=qualification: release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files, digest 2568cde711c74770...), qualification-appcast.xml item matches signed manifest (signature, length, source revision afa563a358a5519a1eec4d323ab260957c1facf5), sdk/go/v0.24.5 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.4 (c0f46715c369) to 0.24.5 (afa563a358a5) via `cuttle micropod upgrade --channel qualification --version 0.24.5 --yes --drain-timeout 5m`: Gamma-64GB completed in 3m35s (downloaded/verified 1m07s, installed 29.9s, verified 1m00s, reclaimed 1.2 GiB) and Gamma-128GB completed in 7m16s (downloaded/verified 37.6s, VM booted in 1.20s, verified 1m02s, brandbrain-flaresolverr restarted automatically, reclaimed 1.2 GiB). Both report Current and Known-good 0.24.5 (afa563a358a5), Previous 0.24.4 (c0f46715c369).",
+    "smokePassed": "Verified live under active CI execution on both upgraded Macs: on Gamma-128GB (6.2m uptime, 3,968 Docker API requests, 27.7 GiB blk writes / 11.8 GiB blk reads, 18 in-use cache units), verdict HEALTHY with warnings=[], errors5xx=0, notImplemented501=0, fsErrors=0 across 4,255 Virtio-FS requests; 2s `sample` of live `micropod-vmm` confirmed `vmm-blk-io` `swtch_pri` (`yield_now`) dropped 441 -> 0 (-100%) and `vmm-net-tx` `clock_gettime` dropped 40 -> 0 (-100%); live `pprof` confirmed `containerd` alloc rate fell from 23.88 MB/s (v0.24.4, 68.6% in `snapshotsSyncer.sync`) to 5.10 MB/s (5.38 MB/s steady-state delta, `snapshotsSyncer` gone) and guest runner alloc rate fell from 9.46 MB/s to 2.89 MB/s (3.26 MB/s steady-state delta); `GET /v1.47/containers/{id}/top?ps_args=-o+pcpu,rss,etime,comm` returned HTTP 200 in 1.44 ms (0.99 ms server, previously HTTP 500 under BusyBox ps); warm `GET /v1.47/system/df` completed in 7.32 ms (`type=build-cache` 0.66 ms vs 636.7 ms on v0.24.4, `type=container` 6.36 ms vs 63.0 ms, `type=image` 6.39 ms vs 43.5 ms, `type=volume` 1.26 ms vs 15.4 ms); warm `GET /v1.47/containers/json?size=1` completed in 1.07 ms and `GET /micropod/caches` in 1.02 ms across 431,945 files; Time Machine exclusions verified on `~/.micropod/hvf`, `disk.ext4`, and `caches.ext4` with `mds_stores` at 0.0% CPU; `sealedGo` intact (1.39 GiB, 26 published, 0 failed). On Gamma-64GB, `GET /v1.47/containers/{id}/top?ps_args=-o+pcpu,rss,etime,comm` returned HTTP 200 in 3.8 ms, `GET /v1.47/system/df` in 13.8 ms, verdict HEALTHY with warnings=[], and automatic `janitor-os` OS-disk reclaim triggered cleanly (`trigger: janitor-os`, discarded 3.30 GiB / 3,546,685,440 B across 40 ranges in 2,017 ms), shrinking `disk.ext4` on APFS from 34.5 GiB to 33.1 GiB.",
+    "rollbackPassed": "On Gamma-64GB (intake paused cleanly via `cuttle agent pause --wait 5m`), `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.4 (c0f46715c369, switchover 1418 ms) and ran container smoke (`rollback-v0.24.5-to-v0.24.4-ok`, kernel 7.3.5-micropod-cc). A second `micropod update hvf rollback --previous --force` returned to 0.24.5 (afa563a358a5, switchover 9045 ms), passed container smoke (`return-v0.24.4-to-v0.24.5-ok`, kernel 7.3.5-micropod-cc), verified caches.ext4 mounted (24.6 GiB free) and sealedGo modules intact (354.1 MiB, 3 published, 0 failed), and resumed Cuttlefish intake cleanly."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on shared CI rigs)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
