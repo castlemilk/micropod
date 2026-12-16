@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "495743849838e814b12cb7f7801968846a91626f",
+  "targetVersion": "0.24.6",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-16",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.24.6 CHANNEL=qualification: release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files, digest 9dee32ed1799b6ed...), qualification-appcast.xml item matches signed manifest (signature, length, source revision 495743849838e814b12cb7f7801968846a91626f), sdk/go/v0.24.6 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.5 (afa563a358a5) to 0.24.6 (495743849838) via `cuttle micropod upgrade --channel qualification --version 0.24.6 --yes --drain-timeout 5m`: Gamma-64GB completed in 2m43s (downloaded/verified 1m06s, installed 30.8s, verified 10.7s, reclaimed 1.2 GiB) and Gamma-128GB completed in 3m00s (downloaded/verified 49.4s, VM booted to ready Docker API in 808 ms, verified 4.3s, brandbrain-flaresolverr restarted automatically, reclaimed 1.2 GiB). Both report Current and Known-good 0.24.6 (495743849838), Previous 0.24.5 (afa563a358a5).",
+    "smokePassed": "Verified live under active CI execution on both upgraded Macs: on Gamma-128GB (250.5 s uptime, 5,076 Docker API requests, 50 container starts, 38 container deletes, 18.3 GiB blk writes / 12.8 GiB blk reads), verdict HEALTHY with warnings=[], errors5xx=0, fsErrors=0 across 3,879 Virtio-FS requests, kernel={oomKills: 0, containerOomKills: 0}; live `pprof` confirmed guest runner allocation rate dropped from 3.67 MB/s (v0.24.5, 3.2h baseline) and 9.46 MB/s (v0.24.4) to 1.30 MB/s total / 1.33 MB/s steady-state delta (2.8x lower than v0.24.5, 7.3x lower than v0.24.4; removeAllParallel, measureSealedUsage, treeDiskBytesWorkers, walkDirUsageCold, populateKernelStats, and copyConsoleInput all eliminated from top 10 allocators), and `containerd` steady-state allocation rate dropped from 3.73 MB/s (v0.24.5) and 23.88 MB/s (v0.24.4) to 2.32 MB/s steady-state delta (10.3x lower than v0.24.4; gcScheduler/Tricolor gone from top 10); `GET /v1.47/system/df` cold dropped from 9.28 s to 882.8 ms, warm 11.61 ms, and immediately after `docker tag` + `docker rmi` (`imageLock.drop`) stayed at 11.76 ms; `GET /v1.47/containers/{id}/stats?stream=0` returned HTTP 200 in 0.806 ms, `GET /v1.47/containers/{id}/top?ps_args=-o+pcpu,rss,etime,comm` in 1.78 ms avg, warm `GET /micropod/caches` in 1.20 ms, and `POST /containers/{id}/start` averaged 59.5 ms (max 253.3 ms vs 88.2 ms avg / 1,398.6 ms max on v0.24.5). On Gamma-64GB, `/micropod/capacity` reported `oom_kills=0 container_oom_kills=0`, `stats?stream=0` returned HTTP 200 in 7.34 ms, `top` in 4.35 ms, `DELETE /v1.47/volumes/{id}` of a 500-file volume completed in 9.02 ms, `GET /v1.47/system/df` in 8.74 ms, verdict HEALTHY with warnings=[].",
+    "rollbackPassed": "On Gamma-64GB (intake paused cleanly via `cuttle agent pause --wait 5m`), `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.5 (afa563a358a5, switchover 2761 ms) and ran container smoke (`rollback-v0.24.6-to-v0.24.5-ok`, kernel 7.3.5-micropod-cc). A second `micropod update hvf rollback --previous --force` returned to 0.24.6 (495743849838, switchover 7261 ms), passed container smoke (`return-v0.24.5-to-v0.24.6-ok`, kernel 7.3.5-micropod-cc), verified caches.ext4 mounted (24.6 GiB free) and sealedGo modules intact (354.1 MiB, 3 published, 0 failed), and resumed Cuttlefish intake cleanly."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on shared CI rigs)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
