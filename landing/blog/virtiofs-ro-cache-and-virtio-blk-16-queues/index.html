@@ -1,0 +1,1053 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>From 18.3% to 68.5%: Scaling Virtio-FS RO Caches, 16-Queue Virtio-Blk, and the Multi-Queue Trap: Micropod</title>
+  <meta name="description" content="Hypervisor I/O optimization journey across Micropod v0.24.5–v0.24.8 on Apple Silicon: 3.74x Virtio-FS read-only cache lift (18.3% to 68.5% across 1.20M FUSE requests), 16-queue Virtio-Blk scaling, why Mutex&lt;FsCore&gt; makes multi-queue Virtio-FS slower, and zero-overhead macOS host disk hygiene." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/blog/virtiofs-ro-cache-and-virtio-blk-16-queues/" />
+  <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
+  <link rel="icon" type="image/png" href="../../icon.png" />
+  <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/blog/virtiofs-ro-cache-and-virtio-blk-16-queues/" />
+  <meta property="og:title" content="From 18.3% to 68.5%: Scaling Virtio-FS RO Caches, 16-Queue Virtio-Blk, and the Multi-Queue Trap: Micropod" />
+  <meta property="og:description" content="Hypervisor I/O optimization journey across Micropod v0.24.5–v0.24.8 on Apple Silicon: 3.74x Virtio-FS read-only cache lift (18.3% to 68.5% across 1.20M FUSE requests), 16-queue Virtio-Blk scaling, why Mutex&lt;FsCore&gt; makes multi-queue Virtio-FS slower, and zero-overhead macOS host disk hygiene." />
+  <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/virtiofs-blk-queues-hero.webp" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../site.css" />
+  <style>
+    /* Blog long-form & figures built on Cobalt tokens */
+    .article {
+      max-width: 50rem;
+      margin: 0 auto;
+      padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+    }
+    .article-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      margin-bottom: var(--space-md);
+    }
+    .article h1 {
+      font-size: var(--text-display-s);
+      line-height: 1.08;
+    }
+    .standfirst {
+      margin-top: var(--space-md);
+      font-size: var(--text-lead);
+      line-height: 1.55;
+      color: var(--color-ink-2);
+    }
+    .tag {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-accent-deep);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-accent-wash);
+      border-radius: var(--radius-input);
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .article-body {
+      margin-top: var(--space-xl);
+    }
+    .article-body h2 {
+      font-size: var(--text-xl);
+      margin-top: var(--space-2xl);
+      margin-bottom: var(--space-sm);
+    }
+    .article-body h3 {
+      font-size: var(--text-lg);
+      margin-top: var(--space-xl);
+      margin-bottom: var(--space-xs);
+    }
+    .article-body p {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      color: var(--color-ink);
+      margin-top: var(--space-md);
+    }
+    .article-body p:first-child { margin-top: 0; }
+    .article-body ul, .article-body ol {
+      margin-top: var(--space-md);
+      padding-left: var(--space-lg);
+    }
+    .article-body li {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      margin-top: var(--space-2xs);
+      color: var(--color-ink);
+    }
+    .article-body code {
+      font-family: var(--font-outlier);
+      font-size: 0.875em;
+      color: var(--color-ink);
+      background: var(--color-paper-2);
+      border: var(--rule-hair) solid var(--color-rule);
+      padding: 0 var(--space-2xs);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+    .article-body pre {
+      margin-top: var(--space-md);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-graphite-rule);
+      background: var(--color-graphite);
+      overflow-x: auto;
+    }
+    .article-body pre code {
+      display: block;
+      padding: var(--space-md);
+      font-size: var(--text-xs);
+      line-height: 1.65;
+      color: var(--color-graphite-ink);
+      background: none;
+      border: none;
+    }
+    .article-body blockquote {
+      margin-top: var(--space-md);
+      padding: var(--space-sm) var(--space-md);
+      border-left: 2px solid var(--color-accent);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+    }
+    .article-body hr {
+      margin: var(--space-xl) 0;
+      border: none;
+      border-top: var(--rule-hair) solid var(--color-rule);
+    }
+
+    /* Figures (blog-components.jsx) */
+    .fig {
+      margin: var(--space-lg) 0 0;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-card);
+      background: var(--color-paper);
+      overflow: hidden;
+    }
+    .fig-title {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-md);
+      flex-wrap: wrap;
+    }
+    .dt-scroll { overflow-x: auto; }
+    .dt table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .dt th {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      color: var(--color-muted);
+      border-bottom: var(--rule-hair) solid var(--color-rule-2);
+    }
+    .dt td {
+      padding: var(--space-xs) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .dt td:first-child { white-space: normal; font-weight: 500; min-width: 8rem; }
+    .dt tbody tr:hover td { background: var(--color-accent-wash); }
+    .dt tbody tr:last-child td { border-bottom: none; }
+    .dt tfoot td {
+      border-top: var(--rule-hair) solid var(--color-rule-2);
+      border-bottom: none;
+      font-weight: 600;
+      background: var(--color-paper-2);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+    }
+
+    .pc-legend { display: inline-flex; gap: var(--space-md); font-weight: 500; }
+    .pc-key { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--color-ink-2); }
+    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .pc-swatch.pc-s0 { background: var(--color-accent); }
+    .pc-swatch.pc-s1 { background: var(--color-series-2); }
+    .pc-rows { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .pc-row {
+      display: grid;
+      grid-template-columns: 9rem minmax(0, 1fr) 5.5rem 3.5rem;
+      align-items: center;
+      gap: var(--space-sm);
+      border-radius: 4px;
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .pc-row:hover { background: var(--color-accent-wash); }
+    .pc-label { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
+    .pc-bars { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 2px; overflow: hidden; }
+    .pc-bar { height: 100%; min-width: 3px; }
+    .pc-bar.pc-s0 { background: var(--color-accent); }
+    .pc-bar.pc-s1 { background: var(--color-series-2); }
+    .pc-vals { display: flex; flex-direction: column; gap: var(--space-2xs); }
+    .pc-val {
+      display: block;
+      height: 10px;
+      line-height: 10px;
+      text-align: right;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pc-val.pc-win { color: var(--color-ink); font-weight: 600; }
+    .pc-ratio {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 40rem) {
+      .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
+    }
+
+    /* Bklit-inspired SVG chart components (.bc-*) */
+    .bc {
+      overflow: visible;
+    }
+    .bc-head {
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm) var(--space-md);
+      flex-wrap: wrap;
+    }
+    .bc-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bc-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.3;
+    }
+    .bc-subtitle {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.35;
+    }
+    .bc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .bc-legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+    }
+    .bc-legend-btn:hover,
+    .bc-legend-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .bc-legend-btn--dim {
+      opacity: 0.42;
+    }
+    .bc-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-stage {
+      position: relative;
+      padding: var(--space-sm) var(--space-sm) var(--space-xs);
+      background: var(--color-paper);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+    }
+    .bc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .bc-grid-line {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+    }
+    .bc-axis-line {
+      stroke: var(--color-rule-2);
+      stroke-width: 1;
+    }
+    .bc-row-sep {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      opacity: 0.65;
+    }
+    .bc-tick {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-unit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-cat-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-commit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-h-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-sub-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-val-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-val-lbl--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-h-val {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-h-val--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-track {
+      fill: var(--color-paper-3);
+      opacity: 0.72;
+    }
+    .bc-dumbbell-track {
+      stroke: var(--color-rule);
+      stroke-width: 1.5;
+      stroke-dasharray: 2 3;
+    }
+    .bc-hover-band {
+      fill: var(--color-accent-wash);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .bc-group {
+      cursor: pointer;
+      outline: none;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc[data-has-active="true"] .bc-group:not([data-active="true"]) {
+      opacity: var(--bc-faded, 0.28);
+    }
+    .bc-group[data-active="true"] .bc-hover-band,
+    .bc-group:focus-visible .bc-hover-band {
+      opacity: 0.78;
+    }
+    .bc-series-dim {
+      opacity: 0.16 !important;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc-pill {
+      stroke-width: 1;
+    }
+    .bc-pill--win {
+      fill: var(--color-accent-wash);
+      stroke: var(--color-accent-2);
+    }
+    .bc-pill--warn {
+      fill: oklch(95% 0.04 27);
+      stroke: oklch(78% 0.11 27);
+    }
+    .bc-pill--neutral {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule-2);
+    }
+    .bc-pill--muted {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule);
+    }
+    .bc-pill-txt {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-pill-txt--win { fill: var(--color-accent-deep); }
+    .bc-pill-txt--warn { fill: var(--color-error); }
+    .bc-pill-txt--neutral { fill: var(--color-ink-2); }
+    .bc-pill-txt--muted { fill: var(--color-muted); }
+
+    .bc-ref-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-crosshair {
+      stroke: var(--color-accent);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .bc-pt-dot, .bc-pt-halo {
+      transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .bc-group[data-active="true"] .bc-pt-dot {
+      transform: scale(1.25);
+    }
+    .bc-group[data-active="true"] .bc-pt-halo {
+      transform: scale(1.35);
+      opacity: 0.28;
+    }
+
+    /* Concentric Radial Ring Cards (MetricRings) */
+    .bc-ring-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-xs);
+      padding: var(--space-xs);
+    }
+    @media (max-width: 44rem) {
+      .bc-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bc-ring-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: var(--space-sm) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-input);
+      background: var(--color-paper);
+      transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+    .bc-ring-card[data-active="true"],
+    .bc-ring-card:focus-visible {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .bc-ring-svg {
+      width: 118px;
+      height: 118px;
+      display: block;
+    }
+    .bc-ring-val {
+      font-family: var(--font-display);
+      font-size: 21px;
+      font-weight: 600;
+      fill: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-sub {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-ring-title {
+      margin-top: 6px;
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.25;
+    }
+    .bc-ring-nums {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-before { color: var(--color-muted); }
+    .bc-ring-arrow { color: var(--color-rule-2); }
+    .bc-ring-after { color: var(--color-ink); font-weight: 600; }
+
+    /* Floating Bklit-style graphite tooltip */
+    .bc-tooltip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      min-width: 196px;
+      max-width: 290px;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+      border: 1px solid var(--color-graphite-rule);
+      box-shadow: 0 10px 28px -6px oklch(15% 0.03 262 / 0.36);
+      font-size: 12px;
+      line-height: 1.4;
+      transition: transform 90ms var(--ease-out);
+    }
+    .bc-tip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .bc-tip-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      color: var(--color-graphite-ink);
+    }
+    .bc-tip-badge {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-tip-badge--win {
+      background: oklch(52% 0.19 258 / 0.28);
+      color: oklch(86% 0.09 252);
+    }
+    .bc-tip-badge--warn {
+      background: oklch(54% 0.19 27 / 0.32);
+      color: oklch(88% 0.09 27);
+    }
+    .bc-tip-badge--neutral,
+    .bc-tip-badge--muted {
+      background: oklch(100% 0 0 / 0.09);
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-sub {
+      margin-top: 2px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-rows {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-graphite-rule);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bc-tip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bc-tip-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-graphite-muted);
+      font-size: 11.5px;
+    }
+    .bc-tip-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-tip-val {
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-graphite-ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .bc-tip-row--win .bc-tip-val {
+      font-weight: 600;
+      color: #fff;
+    }
+    .bc-tip-meta {
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-footer {
+      padding: var(--space-xs) var(--space-md);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+
+    /* Interactive FlameChart (.fc-*) built on Cobalt tokens */
+    .fc-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .fc-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+    .fc-tab:hover {
+      border-color: var(--color-accent-2);
+      color: var(--color-ink);
+    }
+    .fc-tab.is-active {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-weight: 600;
+    }
+    .fc-tab-badge {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-tab-badge--win {
+      background: oklch(92% 0.05 158);
+      color: oklch(34% 0.12 160);
+    }
+    .fc-tab-badge--warn {
+      background: oklch(94% 0.045 27);
+      color: oklch(46% 0.17 27);
+    }
+    .fc-tab-badge--neutral {
+      background: var(--color-paper-2);
+      color: var(--color-muted);
+    }
+    .fc-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-toolbar-left,
+    .fc-toolbar-right {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .fc-search {
+      width: 15.5rem;
+      max-width: 100%;
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      outline: none;
+    }
+    .fc-search:focus {
+      border-color: var(--color-accent);
+      background: var(--color-paper);
+    }
+    .fc-btn {
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .fc-btn:hover,
+    .fc-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .fc-match-pill {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-meta-readout {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      color: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-stage {
+      padding: 10px var(--space-sm) 8px;
+    }
+    .fc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      user-select: none;
+    }
+    .fc-frame {
+      cursor: pointer;
+      transition: opacity 110ms var(--ease-out);
+    }
+    .fc-frame rect {
+      transition: filter 110ms var(--ease-out);
+    }
+    .fc-frame:hover rect {
+      filter: brightness(1.1);
+    }
+    .fc-frame.is-dim {
+      opacity: 0.22;
+    }
+    .fc-frame.is-match rect {
+      stroke: var(--color-ink);
+      stroke-width: 1.5;
+    }
+    .fc-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: #fff;
+      pointer-events: none;
+      font-weight: 500;
+    }
+    .fc-legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 6px var(--space-md) 8px;
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .fc-cat-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-ink-2);
+    }
+    .fc-cat-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+    }
+    .fc-hint {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-muted);
+    }
+
+    /* Subtle calm entrance motion (respects reduced-motion) */
+    .bc--will-enter .bc-anim-v {
+      transform: scaleY(0);
+    }
+    .bc--entered .bc-anim-v {
+      transform: scaleY(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-anim-h {
+      transform: scaleX(0);
+    }
+    .bc--entered .bc-anim-h {
+      transform: scaleX(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-circ);
+    }
+    .bc--entered .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-off);
+      transition: stroke-dashoffset 520ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bc--will-enter .bc-anim-v,
+      .bc--will-enter .bc-anim-h { transform: none; }
+      .bc--will-enter .bc-ring-arc { stroke-dashoffset: var(--bc-ring-off); }
+    }
+
+    .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+    .sg-item {
+      padding: var(--space-md);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+      border-right: var(--rule-hair) solid var(--color-rule);
+    }
+    .sg-item:last-child { border-right: none; }
+    .sg-value {
+      font-family: var(--font-display);
+      font-size: var(--text-xl);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .sg-label { font-size: var(--text-xs); color: var(--color-muted); }
+
+    .flow-lanes { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .flow-lane { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+    .flow-seg { display: inline-flex; align-items: center; gap: var(--space-xs); }
+    .flow-node {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-ink-2);
+      padding: var(--space-2xs) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: 4px;
+      background: var(--color-paper-2);
+      white-space: nowrap;
+    }
+    .flow-node.accent {
+      color: var(--color-accent-deep);
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .flow-arrow { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); }
+
+    .callout {
+      margin: var(--space-lg) 0 0;
+      padding: var(--space-md);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-left: 2px solid var(--color-accent);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+    }
+    .callout-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+    }
+    .callout-body p { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+    .callout-warn { border-left-color: var(--color-warn); }
+    .callout-warn .callout-title { color: var(--color-warn); }
+
+    .post-hero {
+      margin-top: var(--space-lg);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule);
+      overflow: hidden;
+      line-height: 0;
+    }
+    .post-hero img { width: 100%; height: auto; display: block; }
+
+    .post-list { margin-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
+    .post-card {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: var(--space-lg);
+      align-items: start;
+      padding: var(--space-lg) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      color: var(--color-ink);
+      text-decoration: none;
+    }
+    .post-card--no-thumb { grid-template-columns: minmax(0, 1fr); }
+    .post-card:hover h2 { color: var(--color-accent); }
+    .post-card-thumb {
+      border-radius: var(--radius-input);
+      overflow: hidden;
+      border: var(--rule-hair) solid var(--color-rule);
+      line-height: 0;
+    }
+    .post-card-thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+    .post-card h2 { font-size: var(--text-title); margin-top: 0; }
+    .post-card p { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); line-height: 1.6; }
+    .post-date { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-muted); margin-bottom: var(--space-2xs); }
+    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+    @media (max-width: 40rem) {
+      .post-card { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../../#features">Features</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a class="nav-optional" href="../../api/">API</a>
+        <a href="../../blog/" aria-current="page">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="article">
+      <div class="article-meta">
+        <span>2026-12-17</span>
+        <span>10 min read</span>
+        <span class="tag">vmm</span><span class="tag">virtiofs</span><span class="tag">virtio-blk</span><span class="tag">rust</span><span class="tag">performance</span><span class="tag">hvf</span>
+      </div>
+      <h1>From 18.3% to 68.5%: Scaling Virtio-FS RO Caches, 16-Queue Virtio-Blk, and the Multi-Queue Trap</h1>
+      <p class="standfirst">How live VMM telemetry on Gamma-128GB guided Virtio-FS mutable_ro_cache from 18.3% to 68.5% hit rate across v0.24.6–v0.24.8, why Virtio-Blk scaled smoothly to 16 queues while 4-queue Virtio-FS regressed reads by +79%, and how we eliminated macOS host disk and Spotlight interference.</p>
+      <div class="post-hero"><img src="../assets/virtiofs-blk-queues-hero.webp" alt="From 18.3% to 68.5%: Scaling Virtio-FS RO Caches, 16-Queue Virtio-Blk, and the Multi-Queue Trap" width="1440" height="810" decoding="async" /></div>
+      <div class="article-body">
+<p>Performance work inside a custom Rust hypervisor gets interesting at the exact moment two seemingly identical scaling knobs behave in opposite directions.</p>
+<p>Between <code>v0.24.5</code> and <code>v0.24.8</code>, we spent three days profiling <code>micropod-vmm</code> under live GitHub Actions CI traffic on <code>Gamma-128GB</code> (Apple M5 Max, 18 cores, 16 vCPUs) and <code>Gamma-64GB</code> (12 cores, 8 vCPUs). Along the way, we doubled <code>VirtioBlk</code> hardware queues twice (<code>4 → 8 → 16</code>), tripled our <code>VirtioFs</code> read-only cache hit rate (<code>18.3% → 47.5% → 68.5%</code>), wiped out hot host-thread busy-spins (<code>swtch_pri</code> and <code>clock_gettime</code> → <code>0</code>), and eliminated macOS <code>mds_stores</code> / <code>FSEvents</code> background interference on our 128 GiB sparse VM disk images.</p>
+<p>We also hit a textbook systems trap: applying the exact same multi-queue intuition that made <code>VirtioBlk</code> fly caused <strong><code>VirtioFs</code> parallel reads to regress by <code>+79%</code></strong>. Publishing both what shipped and what we intentionally kept at <code>1</code> matters just as much as the final numbers.</p>
+<figure class="fig sg"><figcaption class="fig-title">Hypervisor I/O &amp; host hygiene gains across v0.24.5 → v0.24.8 on Gamma-128GB</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">68.5%</span><span class="sg-label">Live CI Virtio-FS ro_cache hit rate (up from 18.3% in v0.24.6 — 3.74× lift, 0 errors)</span></div><div class="sg-item"><span class="sg-value">16 queues</span><span class="sg-label">Virtio-Blk MQ per disk on 16-vCPU rigs (vda_mq=16, vdb_mq=16; auto-clamped to vCPUs)</span></div><div class="sg-item"><span class="sg-value">−100%</span><span class="sg-label">VMM thread busy-spins (vmm-blk-io swtch_pri 441 → 0; vmm-net-tx clock_gettime 40 → 0)</span></div><div class="sg-item"><span class="sg-value">0.0% CPU</span><span class="sg-label">macOS mds_stores Spotlight overhead on ~/.micropod after TM/Spotlight + F_RDAHEAD hardening</span></div></div></figure>
+<hr/>
+<h2>1. Why <code>VirtioFs</code> <code>mutable_ro_cache</code> thrashed at <code>18.3%</code> in live CI</h2>
+<p>When a Linux container inside <code>micropod-vmm</code> compiles a Go module, runs <code>tsc</code>, or checks out a repository from a host bind mount (<code>$HOME</code>), the guest kernel issues tens of thousands of FUSE <code>OPEN</code>, <code>READ</code>, and <code>RELEASE</code> operations over <code>VirtioFs</code>. To avoid repeated macOS <code>openat()</code> + <code>close()</code> syscalls on read-only workspace files, <code>vmm/crates/vmm-virtio/src/virtiofs.rs</code> maintains a <code>mutable_ro_cache</code> of open read-only host file descriptors (invalidated cleanly when host mutations occur).</p>
+<p>Until <code>v0.24.6</code>, <code>mutable_ro_cache</code> had three quiet defaults chosen for small single-project tests:</p>
+<ol>
+<li><strong><code>MAX_MUTABLE_RO_CACHE = 1024</code></strong> entries.</li>
+<li><strong>Full-clear eviction</strong>: the moment entry <code>#1025</code> arrived, the entire map was cleared at once — evicting hot Go stdlib/workspace headers alongside cold files.</li>
+<li><strong><code>MUTABLE_RO_IDLE_FLUSH = 3s</code></strong>: any idle gap of three seconds flushed the entire pool.</li>
+</ol>
+<p>Live VMM telemetry on <code>Gamma-128GB</code> (<code>v0.24.6</code>) showed what happened when real multi-repo CI jobs ran concurrently: the active workspace working set peaked at <strong>~6,242 nodes</strong> (<code>micropod_vmm_virtiofs_nodes_peak</code> reached <code>37,287</code> across a full soak). With a <code>1024</code>-slot full-clear cache, the pool reset constantly and averaged an <strong><code>18.3%</code> hit rate</strong> — four out of five read-only opens missed and paid a host <code>openat()</code> syscall.</p>
+<p>We fixed this in two measured steps across <a href="https://github.com/castlemilk/micropod/pull/467"><code>v0.24.7</code></a> and <a href="https://github.com/castlemilk/micropod/pull/471"><code>v0.24.8</code></a>:</p>
+<ul>
+<li><strong><code>v0.24.7</code> (PR #467)</strong>: replaced full-clear eviction with <strong>proper LRU eviction</strong> (keeping hot descriptors alive while evicting only the coldest entries), raised <code>MAX_MUTABLE_RO_CACHE</code> from <code>1024 → 4096</code>, and extended <code>MUTABLE_RO_IDLE_FLUSH</code> from <code>3s → 10s</code>. Live CI hit rate immediately jumped <strong><code>2.6×</code></strong> from <strong><code>18.3%</code> → <code>47.5%</code></strong>.</li>
+<li><strong><code>v0.24.8</code> (PR #471)</strong>: armed with live node-count telemetry showing the active working set sitting just above 4,096 files, we raised <code>MAX_MUTABLE_RO_CACHE</code> from <code>4096 → 8192</code> and <code>MUTABLE_RO_IDLE_FLUSH</code> from <code>10s → 30s</code>. Over a <strong>10h 50m live CI soak</strong> (<code>1,204,898</code> FUSE requests), <code>ro_cache</code> recorded <strong><code>111,864</code> hits vs <code>51,449</code> misses</strong> — pushing hit rate to <strong><code>68.5%</code></strong> (<strong><code>3.74×</code></strong> over <code>v0.24.6</code>) with <strong><code>0</code> FUSE errors</strong>.</li>
+</ul>
+<figure class="fig bc bc--progression" data-bklit-chart="progression" style="--bc-faded:0.35"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Live CI Virtio-FS mutable_ro_cache hit rate on Gamma-128GB (%, higher is better)</span><span class="bc-subtitle">Measured from micropod_vmm_virtiofs_ro_cache_{hits,misses}_total under production Cuttlefish CI load</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>RO Cache Hit Rate</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 285" role="img" aria-label="Live CI Virtio-FS mutable_ro_cache hit rate on Gamma-128GB (%, higher is better)"><defs><linearGradient id="bc-prog-8k4n6q-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="oklch(56% 0.18 258 / 0.24)"></stop><stop offset="100%" stop-color="oklch(56% 0.18 258 / 0.01)"></stop></linearGradient></defs><g class="bc-grid"><g><line x1="60" y1="227" x2="708" y2="227" class="bc-axis-line"></line><text x="50" y="231" text-anchor="end" class="bc-tick">0</text></g><g><line x1="60" y1="181.75" x2="708" y2="181.75" class="bc-grid-line"></line><text x="50" y="185.75" text-anchor="end" class="bc-tick">20</text></g><g><line x1="60" y1="136.5" x2="708" y2="136.5" class="bc-grid-line"></line><text x="50" y="140.5" text-anchor="end" class="bc-tick">40</text></g><g><line x1="60" y1="91.25" x2="708" y2="91.25" class="bc-grid-line"></line><text x="50" y="95.25" text-anchor="end" class="bc-tick">60</text></g><g><line x1="60" y1="46" x2="708" y2="46" class="bc-grid-line"></line><text x="50" y="50" text-anchor="end" class="bc-tick">80</text></g><text x="50" y="30" text-anchor="end" class="bc-unit-lbl">%</text></g><path d="M88.00,185.60 C186.67,163.57 285.33,138.46 384.00,119.53 C482.67,100.60 581.33,87.86 680.00,72.02 L680.00,227.00 L88.00,227.00 Z" fill="url(#bc-prog-8k4n6q-area)" class="bc-area-fill"></path><path d="M88.00,185.60 C186.67,163.57 285.33,138.46 384.00,119.53 C482.67,100.60 581.33,87.86 680.00,72.02" fill="none" stroke="oklch(52% 0.19 258)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="bc-line-path"></path><line x1="88" y1="42" x2="88" y2="227" class="bc-crosshair" hidden=""></line><g class="bc-group bc-point-group" tabindex="0" data-group="0" data-point-x="88" data-tooltip="{&quot;title&quot;:&quot;v0.24.6 (1024 clear / 3s)&quot;,&quot;sub&quot;:&quot;commit 495743849&quot;,&quot;badge&quot;:&quot;baseline&quot;,&quot;badgeTone&quot;:&quot;neutral&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;RO Cache Hit Rate&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;18.3 %&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;Full-clear eviction thrashing under ~6.2k active nodes&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.11891891891891893" data-anchor-y="0.6161271929824561"><circle cx="88" cy="185.59625" r="8" fill="oklch(52% 0.19 258)" opacity="0.12" class="bc-pt-halo"></circle><circle cx="88" cy="185.59625" r="4.5" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><text x="88" y="173.59625" text-anchor="middle" class="bc-val-lbl">18.3</text><text x="88" y="246" text-anchor="middle" class="bc-cat-lbl">v0.24.6 (1024 clear / 3s)</text><text x="88" y="262" text-anchor="middle" class="bc-commit-lbl">495743849</text><rect x="44" y="34" width="178" height="235" fill="transparent" class="bc-hit"></rect></g><g class="bc-group bc-point-group" tabindex="0" data-group="1" data-point-x="384" data-tooltip="{&quot;title&quot;:&quot;v0.24.7 (4096 LRU / 10s)&quot;,&quot;sub&quot;:&quot;commit 1541080de&quot;,&quot;badge&quot;:&quot;2.6× lift&quot;,&quot;badgeTone&quot;:&quot;neutral&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;RO Cache Hit Rate&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;47.5 %&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;LRU eviction + 4× cap across 106m live CI&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.518918918918919" data-anchor-y="0.3843201754385965"><circle cx="384" cy="119.53125" r="8" fill="oklch(52% 0.19 258)" opacity="0.12" class="bc-pt-halo"></circle><circle cx="384" cy="119.53125" r="4.5" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><text x="384" y="107.53125" text-anchor="middle" class="bc-val-lbl">47.5</text><text x="384" y="246" text-anchor="middle" class="bc-cat-lbl">v0.24.7 (4096 LRU / 10s)</text><text x="384" y="262" text-anchor="middle" class="bc-commit-lbl">1541080de</text><rect x="222" y="34" width="324" height="235" fill="transparent" class="bc-hit"></rect></g><g class="bc-group bc-point-group" tabindex="0" data-group="2" data-point-x="680" data-tooltip="{&quot;title&quot;:&quot;v0.24.8 (8192 LRU / 30s)&quot;,&quot;sub&quot;:&quot;commit b596183bd&quot;,&quot;badge&quot;:&quot;3.74× total&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;RO Cache Hit Rate&quot;,&quot;color&quot;:&quot;oklch(48% 0.14 156)&quot;,&quot;value&quot;:&quot;68.5 %&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;Note&quot;,&quot;color&quot;:&quot;transparent&quot;,&quot;value&quot;:&quot;111,864 hits / 51,449 misses over 1.20M FUSE reqs (0 errors)&quot;,&quot;meta&quot;:true}]}" data-anchor-x="0.918918918918919" data-anchor-y="0.21760964912280706"><circle cx="680" cy="72.01875000000001" r="11" fill="oklch(48% 0.14 156)" opacity="0.18" class="bc-pt-halo"></circle><circle cx="680" cy="72.01875000000001" r="5.5" fill="oklch(48% 0.14 156)" stroke="var(--color-paper)" stroke-width="2" class="bc-pt-dot"></circle><text x="680" y="60.01875000000001" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">68.5</text><text x="680" y="246" text-anchor="middle" class="bc-cat-lbl">v0.24.8 (8192 LRU / 30s)</text><text x="680" y="262" text-anchor="middle" class="bc-commit-lbl">b596183bd</text><rect x="518" y="34" width="178" height="235" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
+<hr/>
+<h2>2. Why <code>VirtioBlk</code> scaled cleanly to 16 queues — and why <code>VirtioFs</code> stayed at 1</h2>
+<p>When you own the VMM and watch a 16-vCPU guest saturate I/O, the obvious reflex is: <em>&quot;give every virtio device more hardware queues!&quot;</em></p>
+<p>For <strong><code>VirtioBlk</code></strong>, that intuition was dead right. After <a href="../async-virtio-blk-flush-and-v0242-telemetry/"><code>v0.24.2</code></a> moved <code>fsync()</code> onto the async <code>vmm-blk-flush</code> worker, every <code>vmm-blk-io-{q}</code> thread executes stateless, position-independent <code>preadv()</code> / <code>pwritev()</code> syscalls against a shared file descriptor with <strong>zero shared mutex on the hot path</strong> (only atomic <code>write_epoch</code> and a lock-free <code>AtomicBool</code> check for flush completions). Scaling <code>BLK_DEFAULT_QUEUES</code> from <code>4 → 8</code> (<code>v0.24.2</code>) and then <strong><code>8 → 16</code></strong> (<code>v0.24.7</code>, clamped to <code>num_vcpus</code> so 16-vCPU <code>Gamma-128GB</code> gets <code>vda_mq=16 vdb_mq=16</code> while 8-vCPU <code>Gamma-64GB</code> stays at <code>vda_mq=8 vdb_mq=8</code>) maps Linux <code>blk-mq</code> 1:1 to every vCPU with zero cross-vCPU software queue contention.</p>
+<p>For <strong><code>VirtioFs</code></strong>, the exact same change was a trap.</p>
+<p>When we tested raising <code>DEFAULT_RW_REQUEST_QUEUES</code> from <code>1</code> to <code>4</code> in an earlier VMM experiment (<code>bdd4d4837</code>), our paired workspace benchmark caught an ugly surprise immediately:</p>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">The Multi-Queue Virtio-FS trap: 4 queues vs 1 queue on host workspace (lower is better)</span><span class="bc-subtitle">Gamma-128GB (M5 Max, 512 workspace files / 32 MiB) — Mutex&lt;FsCore&gt; contention across host worker threads</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>4-queue Virtio-FS (reverted)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>1-queue Virtio-FS (shipped)</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 122" role="img" aria-label="The Multi-Queue Virtio-FS trap: 4 queues vs 1 queue on host workspace (lower is better)"><defs><linearGradient id="bc-bar-1ax6ldj-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-1ax6ldj-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;Workspace par8_read (512 files, 32 MiB)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;−45.6% (4Q was +79% slower)&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;4-queue Virtio-FS (reverted)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;75.4 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;1-queue Virtio-FS (shipped)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;41 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.2524590163934426"><rect x="6" y="16" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="62" x2="726" y2="62" class="bc-row-sep"></line><text x="14" y="34" class="bc-h-lbl"><tspan x="14" dy="0">Workspace par8_read</tspan><tspan x="14" dy="14">(512 files, 32 MiB)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="24" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,24 L562,24 Q566,24 566,28 L566,32 Q566,36 562,36 L186,36 Z" fill="url(#bc-bar-1ax6ldj-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 30px;--bc-delay:0ms"></path><text x="652" y="34" text-anchor="end" class="bc-h-val">75.4 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="40" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,40 L388.7869461395596,40 Q392.7869461395596,40 392.7869461395596,44 L392.7869461395596,48 Q392.7869461395596,52 388.7869461395596,52 L186,52 Z" fill="url(#bc-bar-1ax6ldj-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 46px;--bc-delay:20ms"></path><text x="652" y="50" text-anchor="end" class="bc-h-val bc-h-val--win">41 ms</text></g><g class="bc-delta-tag"><rect x="662" y="28" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="41.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">−45.6% (4Q was +79% slower)</text></g><rect x="6" y="14" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;Workspace write_128x4k&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;−60.7% (4Q was +152% slower)&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;4-queue Virtio-FS (reverted)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;45.3 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;1-queue Virtio-FS (shipped)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;17.8 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.6459016393442623"><rect x="6" y="64" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="90" class="bc-h-lbl"><tspan x="14" dy="0">Workspace write_128x4k</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="72" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,72 L562,72 Q566,72 566,76 L566,80 Q566,84 562,84 L186,84 Z" fill="url(#bc-bar-1ax6ldj-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 78px;--bc-delay:35ms"></path><text x="652" y="82" text-anchor="end" class="bc-h-val">45.3 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="88" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,88 L331.36658574266164,88 Q335.36658574266164,88 335.36658574266164,92 L335.36658574266164,96 Q335.36658574266164,100 331.36658574266164,100 L186,100 Z" fill="url(#bc-bar-1ax6ldj-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 94px;--bc-delay:55ms"></path><text x="652" y="98" text-anchor="end" class="bc-h-val bc-h-val--win">17.8 ms</text></g><g class="bc-delta-tag"><rect x="662" y="76" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="89.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">−60.7% (4Q was +152% slower)</text></g><rect x="6" y="62" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
+<p>Why did adding 3 worker threads make <code>VirtioFs</code> <strong>1.8× to 2.5× slower</strong>?</p>
+<p>Because unlike <code>VirtioBlk</code> (fixed-offset block reads/writes on a raw fd), every FUSE metadata operation (<code>LOOKUP</code>, <code>OPEN</code>, <code>RELEASE</code>, <code>GETATTR</code>, <code>READDIRPLUS</code>) must consult and mutate the FUSE inode/handle table (<code>FsCore</code>). Even with unlocked <code>pread</code>/<code>pwrite</code> data paths, four host threads servicing mixed metadata + open/read/close bursts immediately ping-ponged <strong><code>Mutex&lt;FsCore&gt;</code></strong> across macOS P-cores, turning cache-hot single-core lookups into futex contention and cross-core cache-line bouncing.</p>
+<figure class="fig flow"><figcaption class="fig-title">Lock topology decides whether multi-queue scales</figcaption><div class="flow-lanes"><div class="flow-lane"><span class="flow-seg"><span class="flow-node">VirtioBlk (16 queues)</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">1:1 vCPU → vmm-blk-io-{q}</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Lock-free preadv/pwritev + AtomicU64 epoch</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Scales linearly to 16 vCPUs</span></span></div><div class="flow-lane"><span class="flow-seg"><span class="flow-node">VirtioFs (4 queues — rejected)</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">4 worker threads compete on OPEN/LOOKUP</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Mutex&lt;FsCore&gt; cache-line bounce</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">+79% slower par8_read / +152% slower writes</span></span></div><div class="flow-lane"><span class="flow-seg"><span class="flow-node">VirtioFs (1 queue + 8192 LRU RO cache)</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Zero FsCore lock contention</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">68.5% hits skip host openat() completely</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">1.20M FUSE reqs, 0 errors</span></span></div></div></figure>
+<p>Keeping <code>DEFAULT_RW_REQUEST_QUEUES = 1</code> (while still offering <code>MICROPOD_VIRTIOFS_QUEUES=N</code> for exotic pure-read experiments) and attacking the <em>real</em> cost — avoiding host <code>openat()</code> syscalls via the <code>8192</code>-entry LRU <code>mutable_ro_cache</code> — delivered both faster single-file latency and <strong>3.74× higher cache hit rate</strong> without introducing lock contention.</p>
+<hr/>
+<h2>3. Killing hidden VMM busy-spins and macOS host interference (<code>v0.24.5</code>, PRs #458 &amp; #459)</h2>
+<p>Two more bottlenecks only showed up once we pointed macOS&#x27;s <code>sample</code> profiler and <code>fs_usage</code> directly at the live <code>micropod-vmm</code> process and host OS daemons on <code>Gamma-128GB</code>:</p>
+<h3>A. Zeroing <code>vmm-blk-io</code> <code>swtch_pri</code> and <code>vmm-net-tx</code> <code>clock_gettime</code> spins (<code>PR #459</code>)</h3>
+<p>A 2-second macOS <code>sample</code> capture of <code>micropod-vmm</code> under live CI on <code>v0.24.4</code> revealed two subtle CPU burns that never showed up in microbenchmarks:</p>
+<ul>
+<li><strong><code>vmm-blk-io</code> threads logged <code>441</code> samples in <code>swtch_pri</code> (<code>thread::yield_now()</code>)</strong>: our worker loop spun briefly yielding before parking on its condvar, waking the Mach scheduler hundreds of times per second across 8–16 queues.</li>
+<li><strong><code>vmm-net-tx</code> logged <code>40</code> samples in <code>clock_gettime</code></strong>: querying wall clock inside the hot TX ring drain loop.</li>
+</ul>
+<p>Removing those spins in <a href="https://github.com/castlemilk/micropod/pull/459">PR #459</a> (<code>afa563a35</code>) dropped both hot spots straight to <strong><code>0</code> (<code>−100%</code>)</strong> in the live <code>v0.24.5</code> verification <code>sample</code> capture.</p>
+<h3>B. Silencing macOS Spotlight (<code>mds_stores</code>), Time Machine, <code>FSEvents</code>, and double readahead (<code>PR #458</code>)</h3>
+<p>Running a Linux container engine on macOS means sharing the host APFS volume with macOS background daemons that have no idea <code>disk.ext4</code> and <code>caches.ext4</code> are 128 GiB sparse virtual block devices:</p>
+<ol>
+<li><strong>Spotlight (<code>mds_stores</code>) &amp; Time Machine</strong>: every time a sparse VM disk image changed or was recreated, macOS could inspect or snapshot it. <a href="https://github.com/castlemilk/micropod/pull/458">PR #458</a> (<code>abc193648</code>) hardened Time Machine exclusions (<code>NSURLIsExcludedFromBackupKey</code> / <code>com.apple.metadata:com_apple_backup_excludeItem</code>) across <code>~/.micropod/hvf</code>, <code>disk.ext4</code>, and <code>caches.ext4</code>, keeping <code>mds_stores</code> pinned at <strong><code>0.0%</code> CPU</strong> on both CI rigs.</li>
+<li><strong>Disabling host OS readahead (<code>fcntl(fd, F_RDAHEAD, 0)</code>) on VM disk images</strong>: Linux inside the guest <em>already</em> runs its own ext4/page-cache readahead. Having macOS run a second speculative readahead underneath random 4K container/database reads wasted NVMe bandwidth and polluted host page cache. Setting <code>F_RDAHEAD 0</code> on <code>disk.ext4</code> and <code>caches.ext4</code> leaves prefetching solely to the guest kernel that actually understands file boundaries.</li>
+<li><strong>Coalescing <code>FSEvents</code> invalidations</strong> and <strong>automatic OS-disk <code>FITRIM</code> reclaim (<code>janitor-os</code>)</strong>: instead of waiting for manual <code>fstrim</code>, the guest janitor now periodically trims freed OS-disk ranges back to APFS via <code>VIRTIO_BLK_T_DISCARD</code> (<code>F_PUNCHHOLE</code>). On live <code>Gamma-64GB</code>, <code>janitor-os</code> discarded <strong><code>3.30 GiB</code> across 40 ranges in <code>2,017 ms</code></strong>, shrinking <code>disk.ext4</code> on APFS from <code>34.5 GiB</code> to <code>33.1 GiB</code> while CI kept running; on <code>Gamma-128GB</code>, <code>janitor-os</code> reclaimed <strong><code>2.93 GiB</code> across 145 ranges in <code>1,022 ms</code></strong>.</li>
+</ol>
+<figure class="fig dt"><figcaption class="fig-title">VMM &amp; host-boundary optimization scorecard (v0.24.4 → v0.24.8)</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Subsystem</th><th style="text-align:right">Before</th><th style="text-align:right">After</th><th style="text-align:right">Version / PR</th></tr></thead><tbody><tr><td style="text-align:left">Virtio-FS mutable_ro_cache hit rate (live CI)</td><td style="text-align:right">18.3% (1024 clear / 3s)</td><td style="text-align:right">68.5% (8192 LRU / 30s)</td><td style="text-align:right">v0.24.7–v0.24.8 (#467, #471)</td></tr><tr><td style="text-align:left">Virtio-FS request queues (default)</td><td style="text-align:right">4Q test: 75.38 ms par8_read</td><td style="text-align:right">1Q kept: 41.02 ms (−45.6%)</td><td style="text-align:right">Kept at 1Q by measurement</td></tr><tr><td style="text-align:left">Virtio-Blk queues (16-vCPU host)</td><td style="text-align:right">4q (v0.24.1) → 8q (v0.24.2)</td><td style="text-align:right">16q (vda_mq=16, vdb_mq=16)</td><td style="text-align:right">v0.24.7 (#467)</td></tr><tr><td style="text-align:left">vmm-blk-io swtch_pri (2s sample)</td><td style="text-align:right">441 samples</td><td style="text-align:right">0 (−100%)</td><td style="text-align:right">v0.24.5 (#459)</td></tr><tr><td style="text-align:left">vmm-net-tx clock_gettime (2s sample)</td><td style="text-align:right">40 samples</td><td style="text-align:right">0 (−100%)</td><td style="text-align:right">v0.24.5 (#459)</td></tr><tr><td style="text-align:left">Host Spotlight mds_stores CPU on VM disks</td><td style="text-align:right">Periodic indexing spikes</td><td style="text-align:right">0.0% CPU (hardened TM/Spotlight)</td><td style="text-align:right">v0.24.5 (#458)</td></tr><tr><td style="text-align:left">Automatic OS-disk APFS reclaim (janitor-os)</td><td style="text-align:right">Manual fstrim only</td><td style="text-align:right">2.93–3.30 GiB / pass in 1–2 s</td><td style="text-align:right">v0.24.5 (#458)</td></tr></tbody></table></div></figure>
+<aside class="callout callout-note"><span class="callout-title">[ When could Virtio-FS ever use multiple queues? ]</span><div class="callout-body"><p>If a future change splits <code>FsCore</code> into a read-mostly lock-free / sharded inode map (e.g., <code>RwLock</code> or dashmap-style sharding) so <code>LOOKUP</code>/<code>GETATTR</code>/<code>OPEN</code> on distinct directories don&#x27;t serialize on one mutex, multi-queue <code>VirtioFs</code> becomes worth re-benchmarking. Until then, <code>1</code> uncontended queue backed by an <code>8192</code>-entry LRU <code>ro_cache</code> beats <code>4</code> contended queues on every real workload we tested.</p></div></aside>
+      </div>
+    </article>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../../">Home</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a href="../../api/">API Reference</a>
+        <a href="../../blog/">Blog</a>
+        <a href="../../llms.txt">llms.txt</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>macOS 26+ on Apple Silicon.</span>
+      </div>
+    </div>
+  </footer>
+  <script defer src="../../blog/charts.js"></script>
+</body>
+</html>

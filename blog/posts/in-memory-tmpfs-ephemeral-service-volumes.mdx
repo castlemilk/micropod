@@ -1,0 +1,183 @@
+---
+title: In-Memory tmpfs Service Volumes: Cutting a 524,000-Flush Postgres Storm to Zero
+date: 2026-12-17
+reading: 11 min read
+standfirst: How live CI telemetry caught ephemeral Postgres and Redis testcontainers burning 524,433 OS-disk flushes in two hours while 96% of VM RAM sat idle, the four design paths we ruled out, and how a bounded tmpfs volume pool doubled pgbench TPS while dropping /dev/vda flushes to zero.
+description: Controlled pgbench A/B benchmarks and a 10h 50m production CI soak for Micropod v0.24.8 in-memory tmpfs ephemeral service volumes on Apple Silicon: 2.01x to 3.92x faster Postgres commits, 100% elimination of per-test /dev/vda writes and flushes, and a 9.8x drop in fleet OS-disk flush rate.
+tags: [vmm, postgres, tmpfs, testcontainers, benchmarks, hvf]
+image: assets/service-tmpfs-hero.webp
+---
+
+In [`v0.24.2`](../async-virtio-blk-flush-and-v0242-telemetry/), moving host `fsync()` calls onto an async coalescing `vmm-blk-flush` worker stopped `disk.ext4` reads from stalling behind concurrent flushes. That made flush storms **survivable**. It did not explain why a shared Apple Silicon CI rig was still burning half a million flushes every two hours in the first place.
+
+When we sampled `/micropod/capacity` and `vmm-telemetry.sock` during normal weekday CI traffic on `Gamma-128GB` (`v0.24.7`), one pair of numbers looked completely upside down:
+
+- `/dev/vda` (`disk.ext4`) absorbed **`5,697,670` writes (`232.5 GB`)** and **`524,433` flushes** totalling **`435.2 seconds`** (7.25 minutes) of cumulative host flush wait in roughly two hours.
+- Inside the exact same Linux VM, **`49 GiB` of guest RAM sat 96% idle** (`4%` used).
+
+Almost none of those 524,433 flushes represented durable data anyone wanted to survive a reboot. They came from ephemeral Testcontainers and CI services (`postgres:16-alpine`, `postgres:17-alpine`, `redis:7-alpine`) declaring `VOLUME /var/lib/postgresql/data` or `VOLUME /data` in their OCI image config, creating an anonymous ext4 volume on `disk.ext4`, running `initdb`, migrating schemas, committing hundreds of test transactions with `fsync=on`, and getting `docker rm -v`'d sixty seconds later.
+
+In [`v0.24.8`](https://github.com/castlemilk/micropod/pull/471), we added an opt-in, RAM-bounded kernel `tmpfs` volume pool (`--ephemeral-service-tmpfs off|on|SIZE`) for ephemeral database and broker anonymous volumes. Every `fsync()` inside Postgres or Redis now hits Linux's `noop_fsync` on `tmpfs` without ever touching `/dev/vda` or macOS APFS, while keeping 100% of Docker volume semantics intact.
+
+<StatGrid
+  title="Measured v0.24.8 impact across Gamma-128GB (M5 Max) and Gamma-64GB"
+  items={[
+    { value: "2.01× → 3.92×", label: "Faster Postgres commits (9,291 TPS pgbench on Gamma-128GB; 3,710 TPS sequential on Gamma-64GB)" },
+    { value: "0 / 2,001", label: "OS-disk (/dev/vda) writes and flushes during 2,000 ACID pgbench txns (−100.0%)" },
+    { value: "−89.8%", label: "Fleet /dev/vda flush rate in 10h 50m live CI soak (~262k/hr → 26.7k/hr, 9.8× lower)" },
+    { value: "−21% to −30%", label: "Faster cold postgres:16-alpine initdb → SELECT 1 ready time (734 → 578 ms; 1,354 → 942 ms)" },
+  ]}
+/>
+
+---
+
+## 1. Why ephemeral test databases still hit ext4 (even with `overlayfs volatile`)
+
+A common misconception about Docker on Linux is that ephemeral containers already bypass disk durability when the root filesystem uses `overlayfs` with `volatile`. That only applies to writes landing in the container's upperdir.
+
+Official database images (`postgres`, `redis`, `valkey`, `mongo`, `rabbitmq`, `clickhouse`) explicitly declare `VOLUME` directives in their `Dockerfile` (for example, `VOLUME /var/lib/postgresql/data`). On `POST /containers/create`, the container engine must allocate a real volume directory for every declared `VOLUME` that the caller did not bind-mount explicitly, copy up any image files/ownership into it, and bind-mount that directory into the container.
+
+Because anonymous volumes live under `/var/lib/micropod/engine/volumes/<hash>` on `disk.ext4`, every `WAL` commit in Postgres issues a genuine ext4 journal barrier and a `VIRTIO_BLK_T_FLUSH` across the Virtio-Blk queue all the way to macOS `fsync()` or `F_BARRIERFSYNC` on `disk.ext4`. Even when the container lives for 12 seconds in a Go `testcontainers-go` integration test, the SSD pays full transactional durability for `initdb`, every `CREATE TABLE`, and every committed row.
+
+---
+
+## 2. Four optimization pathways we explored (and ruled out)
+
+Before writing a line of code for `v0.24.8`, we evaluated four simpler-sounding ideas and rejected each on concrete safety or compatibility grounds:
+
+1. **Disabling host flushes globally on `disk.ext4` (`--os-disk-flush=none`)**:
+   `disk.ext4` holds far more than test databases — it stores containerd's BoltDB metadata (`meta.db`), OCI image content blobs, overlayfs snapshots, and named persistent volumes. Dropping host flushes globally makes the entire engine unrecoverable after a Mac kernel panic or power loss.
+2. **Mounting a fresh per-container OCI `tmpfs` directly onto `/var/lib/postgresql/data`**:
+   Tempting because it is five lines of OCI spec mutation, and immediately broken for real Docker clients. Per-container OCI `tmpfs` mounts break `copyUpVolumes` (image-seeded files, uid/gid ownership, and permissions), disappear from `docker volume inspect` and `GET /volumes`, break `volumes-from` and `docker cp`, lose state across `docker stop` + `docker start` within the same boot, and — worst of all on a shared CI rig — lack a single shared RAM ceiling. Twenty parallel jobs each getting a `2 GiB` per-container `tmpfs` mount could demand `40 GiB` and OOM the guest.
+3. **Intercepting `fsync()` via `seccomp` or `LD_PRELOAD` (e.g. `libeatmydata`)**:
+   Fragile across static binaries (`musl`/`glibc` mismatches, Go/Rust direct syscalls), breaks `seccomp` profiles, and silently alters semantics inside images that callers expect to run unmodified.
+4. **Routing every image with a `VOLUME` onto `tmpfs` (including MySQL, MariaDB, and MinIO)**:
+   **Linux `tmpfs` rejects `open(..., O_DIRECT)` with `EINVAL`.** MySQL 8 and MariaDB InnoDB (`innodb_flush_method=O_DIRECT`) and MinIO can open data files with `O_DIRECT`. Putting them on `tmpfs` would crash real user containers at startup.
+
+---
+
+## 3. The winning design: one bounded `tmpfs` volume pool (`v0.24.8`, PR #471)
+
+Instead of special-casing container mounts, [PR #471](https://github.com/castlemilk/micropod/pull/471) (`b596183bd`) treats RAM-backed ephemeral service volumes as **first-class Docker volumes** stored in a second, kernel-bounded `tmpfs` store at `/run/micropod-oci/tmpfs-volumes/` alongside `/var/lib/micropod/engine/`.
+
+<Flow
+  title="Anonymous volume placement in Micropod v0.24.8 (PR #471)"
+  lanes={[
+    {
+      steps: [
+        "POST /containers/create",
+        "Inspect effective daemon binary",
+        "Allowlist + RestartPolicy != durable",
+        "Check headroom (>=20% pool & >=25% RAM)",
+      ],
+      accent: 1,
+    },
+    {
+      steps: [
+        "Eligible & headroom ok",
+        "Allocate in /run/micropod-oci/tmpfs-volumes",
+        "Skip ext4 syncVolumeNames()",
+        "Postgres fsync() → Linux noop_fsync (0 vda I/O)",
+      ],
+      accent: 3,
+    },
+    {
+      steps: [
+        "O_DIRECT / durable / pressure",
+        "Fallback to /var/lib/micropod/engine/volumes",
+        "Increment service_tmpfs_volumes.fallbacks",
+        "Standard ext4 durability preserved",
+      ],
+      accent: 1,
+    },
+  ]}
+/>
+
+Six engineering invariants make this safe to enable on multi-tenant CI rigs:
+
+1. **Strict buffered-I/O allowlist (`tmpfsSafeServiceDaemons`)**: only `postgres`, `redis-server`, `valkey-server`, `mongod`, `rabbitmq-server`, and `clickhouse-server` qualify automatically. We detect the effective daemon from image `Entrypoint` + `Cmd` — including flag-only overrides like `docker run postgres:16-alpine -c max_connections=200` — while rejecting shell overrides (`sh -c ...`), `mysqld`, `mariadbd`, `minio`, `kindest/node`, and `docker:dind`.
+2. **Never for durable containers**: any container with a `RestartPolicy` other than `""` or `"no"` (`always`, `unless-stopped`, `on-failure`) is forced onto `ext4`, even if labeled `io.micropod.service.tmpfs=on`. Named volumes (`-v pgdata:/var/lib/postgresql/data`) and bind mounts always stay on `ext4`/host storage; only anonymous volumes are eligible.
+3. **One shared kernel RAM cap + live resize**: configured via `micropod cache policy --ephemeral-service-tmpfs off|on|SIZE` (`256 MiB`–`32 GiB`, default `off`, `on` = `4 GiB`), clamped at runtime to **at most 50% of VM `MemTotal`**. On `Gamma-64GB` (~10 GiB VM RAM), setting `6g` automatically clamped `pool_bytes` to `5,247,094,784` bytes (`4.89 GiB`). Policy changes hot-reload in seconds and resize the live mount via `MS_REMOUNT`.
+4. **Automatic memory-pressure fallback**: before creating a `tmpfs` volume, the engine checks both `statfs(tmpfsVolumeStore)` (`>= 20%` pool free) and `/proc/meminfo` (`MemAvailable >= 25%` of `MemTotal`). Under memory pressure, new containers silently fall back to `ext4` and increment `service_tmpfs_volumes.fallbacks` in `GET /micropod/metrics`.
+5. **Zero ext4 metadata syncs on create or remove**: when a container only creates or removes `tmpfs` volumes, the engine skips `syncVolumeNames()` (ext4 directory `fsync`) and skips `osDiskReclaim.noteFreed()`, keeping both container lifecycle edges completely off `/dev/vda`.
+6. **Full Docker API transparency**: every `tmpfs`-backed volume is tagged with `io.micropod.volume.backing=tmpfs`, appears in `docker volume ls` / `inspect` / `system df`, works with `copyUpVolumes`, `docker cp`, `volumes-from`, family reaping, and `pruneAnonymousVolumes`, and recovers cleanly across daemon restarts. Per-container overrides work via `-l io.micropod.service.tmpfs=off|on`.
+
+---
+
+## 4. Controlled A/B benchmarks on both physical rigs (`ext4` vs `tmpfs`)
+
+We ran back-to-back paired benchmarks using `postgres:16-alpine` on both `Gamma-128GB` (`osDiskFlush=fsync`) and `Gamma-64GB` (`diskFlush=barrier`), toggling only `-l io.micropod.service.tmpfs=off` (`ext4`) vs default auto (`tmpfs`). To eliminate any polling-cache lag, `/dev/vda` write and flush deltas were read directly from the host VMM Prometheus socket (`~/.micropod/hvf/run/vmm-telemetry.sock`) strictly around the `pgbench -c 4 -j 4 -t 500` (2,000 ACID TPC-B transactions) window.
+
+<ComparisonChart
+  title="Postgres 16-alpine pgbench throughput: ext4 vs tmpfs (TPS, higher is better)"
+  subtitle="2,000 ACID TPC-B txns (pgbench -c 4 -j 4 -t 500) + 200 sequential autocommit INSERTs on live v0.24.8 rigs"
+  unit="TPS"
+  higherIsBetter={true}
+  seriesLabels={["tmpfs (v0.24.8 auto)", "ext4 (label=off)"]}
+  scale="row"
+  rows={[
+    { label: "Gamma-128GB pgbench (4 clients)", baseline: 4630.6, optimized: 9290.6, badge: "2.01× faster" },
+    { label: "Gamma-64GB pgbench (4 clients)", baseline: 1205.7, optimized: 2086.6, badge: "1.73× faster" },
+    { label: "Gamma-64GB 200 seq COMMITs", baseline: 946.5, optimized: 3709.9, badge: "3.92× faster" },
+  ]}
+/>
+
+<PerfChart
+  title="Postgres 16-alpine cold startup, init, and transaction wall time (ms, lower is better)"
+  subtitle="Same postgres:16-alpine image on live v0.24.8; only io.micropod.service.tmpfs toggled"
+  unit="ms"
+  columns={["ext4 (label=off)", "tmpfs (v0.24.8 auto)"]}
+  rows={[
+    { label: "Gamma-128GB: cold initdb → SELECT 1", values: [733.6, 578.1], badge: "−21.2%" },
+    { label: "Gamma-128GB: pgbench -i -s 1 (100k rows)", values: [111.0, 70.4], badge: "−36.6%" },
+    { label: "Gamma-128GB: 2,000 ACID TPC-B txns", values: [456.1, 238.3], badge: "−47.8%" },
+    { label: "Gamma-64GB: cold initdb → SELECT 1", values: [1354.3, 942.3], badge: "−30.4%" },
+    { label: "Gamma-64GB: pgbench -i -s 1 (100k rows)", values: [220.3, 147.4], badge: "−33.1%" },
+    { label: "Gamma-64GB: 2,000 ACID TPC-B txns", values: [1707.1, 1009.7], badge: "−40.9%" },
+    { label: "Gamma-64GB: 200 seq autocommit INSERTs", values: [211.3, 53.9], badge: "−74.5%" },
+  ]}
+/>
+
+<DataTable
+  title="Un-cached host VMM /dev/vda I/O during 2,000 ACID pgbench transactions"
+  columns={["Metric (pgbench -c 4 -j 4 -t 500)", "Gamma-128GB ext4", "Gamma-128GB tmpfs", "Gamma-64GB ext4", "Gamma-64GB tmpfs"]}
+  align={["left", "right", "right", "right", "right"]}
+  rows={[
+    ["Throughput (TPS)", "4,630.6", "9,290.6 (2.01×)", "1,205.7", "2,086.6 (1.73×)"],
+    ["Average transaction latency", "0.864 ms", "0.431 ms (−50.1%)", "3.318 ms", "1.917 ms (−42.2%)"],
+    ["OS disk (/dev/vda) writes", "2,001", "0 (−100%)", "2,001", "0 (−100%)"],
+    ["OS disk (/dev/vda) write volume", "16.7 MiB", "0.0 MiB (−100%)", "16.7 MiB", "0.0 MiB (−100%)"],
+    ["OS disk (/dev/vda) flushes", "2,001", "0 (−100%)", "2,001", "0 (−100%)"],
+    ["Host flush wait inside VMM", "60.17 ms", "0.00 ms (−100%)", "1,159.43 ms", "0.00 ms (−100%)"],
+    ["Active tmpfs RAM footprint", "0.0 MiB", "77.3 MiB", "0.0 MiB", "77.3 MiB"],
+  ]}
+/>
+
+Look at the `Gamma-64GB` row (`diskFlush=barrier`, where macOS executes full `F_BARRIERFSYNC` barriers on every guest flush): on `ext4`, **1,159.4 ms out of 1,707.1 ms (67.9% of total `pgbench` wall time!)** was spent waiting on 2,001 host NVMe flushes. On `tmpfs`, every single one of those 2,001 writes and 2,001 flushes vanished completely (`0` writes, `0` flushes, `0.00 ms` flush wait), consuming only `77.3 MiB` of RAM for the duration of the container and freeing back to `0` bytes immediately on `docker rm -v`.
+
+---
+
+## 5. 10 hours and 50 minutes of live CI soak on `Gamma-128GB`
+
+Synthetic `pgbench` proves the mechanism; production CI proves whether it actually moves fleet-level disk wear and holds up with zero memory leaks.
+
+We enabled `micropod cache policy --ephemeral-service-tmpfs 12g` on `Gamma-128GB` and let normal Cuttlefish GitHub Actions and test workloads run continuously for **10 hours and 50 minutes** (`2026-12-16T11:10:11Z` → `22:00:20Z`):
+
+- **139 ephemeral service volumes created in `tmpfs`**, **`138` cleanly reaped**, **`1` active (`38.3 MiB` used out of `12 GiB`)**, **`0` fallbacks**, **`0` leaked volumes**, **`0` VM or watchdog restarts**.
+- Live long-running test Postgres containers (`tel-receipts-619-pg16-dec17` up 8 hours with `778 MB` reads; `tel-service-sonar-609-pg17-dec16` up 9 hours with `1.07 GB` reads; active `postgres:15-alpine` Testcontainers) each recorded **`0` to `4 KiB` (`0–1` ops)** of block writes total.
+- **Fleet `/dev/vda` flush rate dropped ~9.8× (`−89.8%`)**: from **`~262,000 flushes/hr`** (`524,433` in ~2h on `v0.24.7`) down to **`26,700 flushes/hr`** (`289,286` over 10.83 hours on `v0.24.8`), and cumulative host flush wait dropped **`−68.6%` per hour** (`~218 s/hr` → `68.5 s/hr`).
+
+<Callout title="Opt-in by design and honest trade-offs" tone="note">
+  Because a `tmpfs`-backed anonymous volume does not survive a guest VM reboot, `--ephemeral-service-tmpfs` ships **off by default** on personal Macs and is explicitly opted into per machine (`micropod cache policy --ephemeral-service-tmpfs 12g`). Named volumes (`-v pgdata:...`), bind mounts, and containers with a `RestartPolicy` (`always` / `unless-stopped` / `on-failure`) always stay on `ext4`. If a specific anonymous Postgres container still needs crash durability across a VM restart, pass `--label io.micropod.service.tmpfs=off`.
+</Callout>
+
+To turn it on for your own CI rig or local testcontainer workflow on `v0.24.8+`:
+
+```bash
+# Enable with the 4 GiB default pool (or specify an explicit cap up to 32g; clamped to <=50% VM RAM)
+micropod cache policy --ephemeral-service-tmpfs on
+micropod cache policy --ephemeral-service-tmpfs 12g
+
+# Inspect live pool usage, active count, and fallback counters
+micropod cache policy | grep "service tmpfs"
+```

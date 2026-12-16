@@ -1,0 +1,122 @@
+{
+  "captured_at": "2026-12-16T22:00:20Z",
+  "version": "0.24.8",
+  "commit": "b596183bd8be7874d060c88206e933af425a7dee",
+  "hosts": {
+    "gamma_128gb": {
+      "hardware": "Apple M5 Max, 18 CPU cores, 128 GiB unified memory",
+      "os": "macOS 26.5.1",
+      "guest_kernel": "7.3.5-micropod-cc (aarch64, 16 KiB pages)",
+      "disk_flush": "os=fsync, cache=barrier",
+      "service_tmpfs_cap_bytes": 12884901888,
+      "service_tmpfs_pool_bytes": 12884901888
+    },
+    "gamma_64gb": {
+      "hardware": "Apple Silicon 12 CPU cores, 64 GiB unified memory",
+      "os": "macOS 26.5.1",
+      "guest_kernel": "7.3.5-micropod-cc (aarch64, 16 KiB pages)",
+      "disk_flush": "os=barrier, cache=barrier",
+      "service_tmpfs_cap_bytes": 6442450944,
+      "service_tmpfs_pool_bytes": 5247094784
+    }
+  },
+  "pgbench_acid_ab": {
+    "workload": "postgres:16-alpine, pgbench -i -s 1 + pgbench -c 4 -j 4 -t 500 (2,000 ACID TPC-B txns); /dev/vda deltas read un-cached from vmm-telemetry.sock",
+    "gamma_128gb": {
+      "ext4": {
+        "ready_ms": 733.6,
+        "pgbench_init_ms": 111.0,
+        "pgbench_wall_ms": 456.1,
+        "tps": 4630.57,
+        "latency_avg_ms": 0.864,
+        "os_disk_delta_writes": 2001,
+        "os_disk_delta_flushes": 2001,
+        "os_disk_delta_flush_syncs": 2001,
+        "os_disk_delta_flush_ms": 60.17,
+        "blk_delta_write_mib": 16.7,
+        "tmpfs_used_mib": 0.0
+      },
+      "tmpfs": {
+        "ready_ms": 578.1,
+        "pgbench_init_ms": 70.4,
+        "pgbench_wall_ms": 238.3,
+        "tps": 9290.62,
+        "latency_avg_ms": 0.431,
+        "os_disk_delta_writes": 0,
+        "os_disk_delta_flushes": 0,
+        "os_disk_delta_flush_syncs": 0,
+        "os_disk_delta_flush_ms": 0.0,
+        "blk_delta_write_mib": 0.0,
+        "tmpfs_used_mib": 77.3
+      }
+    },
+    "gamma_64gb": {
+      "ext4": {
+        "ready_ms": 1354.3,
+        "pgbench_init_ms": 220.3,
+        "pgbench_wall_ms": 1707.1,
+        "tps": 1205.73,
+        "latency_avg_ms": 3.318,
+        "os_disk_delta_writes": 2001,
+        "os_disk_delta_flushes": 2001,
+        "os_disk_delta_flush_syncs": 2001,
+        "os_disk_delta_flush_ms": 1159.43,
+        "blk_delta_write_mib": 16.7,
+        "tmpfs_used_mib": 0.0,
+        "seq_200_autocommit_ms": 211.3,
+        "seq_200_autocommit_tps": 946.5
+      },
+      "tmpfs": {
+        "ready_ms": 942.3,
+        "pgbench_init_ms": 147.4,
+        "pgbench_wall_ms": 1009.7,
+        "tps": 2086.57,
+        "latency_avg_ms": 1.917,
+        "os_disk_delta_writes": 0,
+        "os_disk_delta_flushes": 0,
+        "os_disk_delta_flush_syncs": 0,
+        "os_disk_delta_flush_ms": 0.0,
+        "blk_delta_write_mib": 0.0,
+        "tmpfs_used_mib": 77.3,
+        "seq_200_autocommit_ms": 53.9,
+        "seq_200_autocommit_tps": 3709.9
+      }
+    }
+  },
+  "production_soak_gamma_128gb": {
+    "started_utc": "2026-12-16T11:10:11Z",
+    "sampled_utc": "2026-12-16T22:00:20Z",
+    "uptime_hours": 10.83,
+    "restarts": 0,
+    "watchdog_restarts": 0,
+    "telemetry_verdict": "healthy",
+    "service_tmpfs_volumes": {
+      "created": 139,
+      "removed": 138,
+      "active": 1,
+      "used_bytes": 40157184,
+      "fallbacks": 0
+    },
+    "os_disk_io": {
+      "v0247_baseline_flushes_per_hour_approx": 262000,
+      "v0248_flushes_total": 289286,
+      "v0248_flushes_per_hour": 26700,
+      "v0248_flush_syncs_total": 273493,
+      "v0248_flush_sync_seconds_total": 741.92
+    },
+    "virtiofs": {
+      "requests_total": 1204898,
+      "nodes_peak": 37287,
+      "keep_cache_hits_total": 120712,
+      "ro_cache_hits_total": 111864,
+      "ro_cache_misses_total": 51449,
+      "ro_cache_hit_rate_pct": 68.5,
+      "errors_total": 0
+    },
+    "depproxy_synthetic_etag": [
+      { "package": "lodash", "etag": "W/\"mp-663984e1d5ab580b6738aefa\"", "conditional_status": 304 },
+      { "package": "express", "etag": "W/\"mp-965b4c351efcf606ce8d30bb\"", "conditional_status": 304 },
+      { "package": "chalk", "etag": "W/\"mp-25a7206ffe909853cdfd7439\"", "conditional_status": 304 }
+    ]
+  }
+}

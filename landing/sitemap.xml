@@ -68,6 +68,18 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://castlemilk.github.io/micropod/blog/in-memory-tmpfs-ephemeral-service-volumes/</loc>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://castlemilk.github.io/micropod/blog/virtiofs-ro-cache-and-virtio-blk-16-queues/</loc>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://castlemilk.github.io/micropod/blog/ci-cache-acceleration-depproxy-and-service-skip/</loc>
+    <priority>0.85</priority>
+  </url>
+  <url>
     <loc>https://castlemilk.github.io/micropod/blog/async-virtio-blk-flush-and-v0242-telemetry/</loc>
     <priority>0.85</priority>
   </url>

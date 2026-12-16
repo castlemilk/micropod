@@ -1,0 +1,1068 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>In-Memory tmpfs Service Volumes: Cutting a 524,000-Flush Postgres Storm to Zero: Micropod</title>
+  <meta name="description" content="Controlled pgbench A/B benchmarks and a 10h 50m production CI soak for Micropod v0.24.8 in-memory tmpfs ephemeral service volumes on Apple Silicon: 2.01x to 3.92x faster Postgres commits, 100% elimination of per-test /dev/vda writes and flushes, and a 9.8x drop in fleet OS-disk flush rate." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/blog/in-memory-tmpfs-ephemeral-service-volumes/" />
+  <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
+  <link rel="icon" type="image/png" href="../../icon.png" />
+  <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/blog/in-memory-tmpfs-ephemeral-service-volumes/" />
+  <meta property="og:title" content="In-Memory tmpfs Service Volumes: Cutting a 524,000-Flush Postgres Storm to Zero: Micropod" />
+  <meta property="og:description" content="Controlled pgbench A/B benchmarks and a 10h 50m production CI soak for Micropod v0.24.8 in-memory tmpfs ephemeral service volumes on Apple Silicon: 2.01x to 3.92x faster Postgres commits, 100% elimination of per-test /dev/vda writes and flushes, and a 9.8x drop in fleet OS-disk flush rate." />
+  <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/service-tmpfs-hero.webp" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../site.css" />
+  <style>
+    /* Blog long-form & figures built on Cobalt tokens */
+    .article {
+      max-width: 50rem;
+      margin: 0 auto;
+      padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+    }
+    .article-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      margin-bottom: var(--space-md);
+    }
+    .article h1 {
+      font-size: var(--text-display-s);
+      line-height: 1.08;
+    }
+    .standfirst {
+      margin-top: var(--space-md);
+      font-size: var(--text-lead);
+      line-height: 1.55;
+      color: var(--color-ink-2);
+    }
+    .tag {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-accent-deep);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-accent-wash);
+      border-radius: var(--radius-input);
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .article-body {
+      margin-top: var(--space-xl);
+    }
+    .article-body h2 {
+      font-size: var(--text-xl);
+      margin-top: var(--space-2xl);
+      margin-bottom: var(--space-sm);
+    }
+    .article-body h3 {
+      font-size: var(--text-lg);
+      margin-top: var(--space-xl);
+      margin-bottom: var(--space-xs);
+    }
+    .article-body p {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      color: var(--color-ink);
+      margin-top: var(--space-md);
+    }
+    .article-body p:first-child { margin-top: 0; }
+    .article-body ul, .article-body ol {
+      margin-top: var(--space-md);
+      padding-left: var(--space-lg);
+    }
+    .article-body li {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      margin-top: var(--space-2xs);
+      color: var(--color-ink);
+    }
+    .article-body code {
+      font-family: var(--font-outlier);
+      font-size: 0.875em;
+      color: var(--color-ink);
+      background: var(--color-paper-2);
+      border: var(--rule-hair) solid var(--color-rule);
+      padding: 0 var(--space-2xs);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+    .article-body pre {
+      margin-top: var(--space-md);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-graphite-rule);
+      background: var(--color-graphite);
+      overflow-x: auto;
+    }
+    .article-body pre code {
+      display: block;
+      padding: var(--space-md);
+      font-size: var(--text-xs);
+      line-height: 1.65;
+      color: var(--color-graphite-ink);
+      background: none;
+      border: none;
+    }
+    .article-body blockquote {
+      margin-top: var(--space-md);
+      padding: var(--space-sm) var(--space-md);
+      border-left: 2px solid var(--color-accent);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+    }
+    .article-body hr {
+      margin: var(--space-xl) 0;
+      border: none;
+      border-top: var(--rule-hair) solid var(--color-rule);
+    }
+
+    /* Figures (blog-components.jsx) */
+    .fig {
+      margin: var(--space-lg) 0 0;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-card);
+      background: var(--color-paper);
+      overflow: hidden;
+    }
+    .fig-title {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-md);
+      flex-wrap: wrap;
+    }
+    .dt-scroll { overflow-x: auto; }
+    .dt table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .dt th {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      color: var(--color-muted);
+      border-bottom: var(--rule-hair) solid var(--color-rule-2);
+    }
+    .dt td {
+      padding: var(--space-xs) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .dt td:first-child { white-space: normal; font-weight: 500; min-width: 8rem; }
+    .dt tbody tr:hover td { background: var(--color-accent-wash); }
+    .dt tbody tr:last-child td { border-bottom: none; }
+    .dt tfoot td {
+      border-top: var(--rule-hair) solid var(--color-rule-2);
+      border-bottom: none;
+      font-weight: 600;
+      background: var(--color-paper-2);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+    }
+
+    .pc-legend { display: inline-flex; gap: var(--space-md); font-weight: 500; }
+    .pc-key { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--color-ink-2); }
+    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .pc-swatch.pc-s0 { background: var(--color-accent); }
+    .pc-swatch.pc-s1 { background: var(--color-series-2); }
+    .pc-rows { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .pc-row {
+      display: grid;
+      grid-template-columns: 9rem minmax(0, 1fr) 5.5rem 3.5rem;
+      align-items: center;
+      gap: var(--space-sm);
+      border-radius: 4px;
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .pc-row:hover { background: var(--color-accent-wash); }
+    .pc-label { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
+    .pc-bars { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 2px; overflow: hidden; }
+    .pc-bar { height: 100%; min-width: 3px; }
+    .pc-bar.pc-s0 { background: var(--color-accent); }
+    .pc-bar.pc-s1 { background: var(--color-series-2); }
+    .pc-vals { display: flex; flex-direction: column; gap: var(--space-2xs); }
+    .pc-val {
+      display: block;
+      height: 10px;
+      line-height: 10px;
+      text-align: right;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pc-val.pc-win { color: var(--color-ink); font-weight: 600; }
+    .pc-ratio {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 40rem) {
+      .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
+    }
+
+    /* Bklit-inspired SVG chart components (.bc-*) */
+    .bc {
+      overflow: visible;
+    }
+    .bc-head {
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm) var(--space-md);
+      flex-wrap: wrap;
+    }
+    .bc-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bc-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.3;
+    }
+    .bc-subtitle {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.35;
+    }
+    .bc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .bc-legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+    }
+    .bc-legend-btn:hover,
+    .bc-legend-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .bc-legend-btn--dim {
+      opacity: 0.42;
+    }
+    .bc-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-stage {
+      position: relative;
+      padding: var(--space-sm) var(--space-sm) var(--space-xs);
+      background: var(--color-paper);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+    }
+    .bc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .bc-grid-line {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+    }
+    .bc-axis-line {
+      stroke: var(--color-rule-2);
+      stroke-width: 1;
+    }
+    .bc-row-sep {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      opacity: 0.65;
+    }
+    .bc-tick {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-unit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-cat-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-commit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-h-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-sub-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-val-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-val-lbl--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-h-val {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-h-val--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-track {
+      fill: var(--color-paper-3);
+      opacity: 0.72;
+    }
+    .bc-dumbbell-track {
+      stroke: var(--color-rule);
+      stroke-width: 1.5;
+      stroke-dasharray: 2 3;
+    }
+    .bc-hover-band {
+      fill: var(--color-accent-wash);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .bc-group {
+      cursor: pointer;
+      outline: none;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc[data-has-active="true"] .bc-group:not([data-active="true"]) {
+      opacity: var(--bc-faded, 0.28);
+    }
+    .bc-group[data-active="true"] .bc-hover-band,
+    .bc-group:focus-visible .bc-hover-band {
+      opacity: 0.78;
+    }
+    .bc-series-dim {
+      opacity: 0.16 !important;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc-pill {
+      stroke-width: 1;
+    }
+    .bc-pill--win {
+      fill: var(--color-accent-wash);
+      stroke: var(--color-accent-2);
+    }
+    .bc-pill--warn {
+      fill: oklch(95% 0.04 27);
+      stroke: oklch(78% 0.11 27);
+    }
+    .bc-pill--neutral {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule-2);
+    }
+    .bc-pill--muted {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule);
+    }
+    .bc-pill-txt {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-pill-txt--win { fill: var(--color-accent-deep); }
+    .bc-pill-txt--warn { fill: var(--color-error); }
+    .bc-pill-txt--neutral { fill: var(--color-ink-2); }
+    .bc-pill-txt--muted { fill: var(--color-muted); }
+
+    .bc-ref-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-crosshair {
+      stroke: var(--color-accent);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .bc-pt-dot, .bc-pt-halo {
+      transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .bc-group[data-active="true"] .bc-pt-dot {
+      transform: scale(1.25);
+    }
+    .bc-group[data-active="true"] .bc-pt-halo {
+      transform: scale(1.35);
+      opacity: 0.28;
+    }
+
+    /* Concentric Radial Ring Cards (MetricRings) */
+    .bc-ring-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-xs);
+      padding: var(--space-xs);
+    }
+    @media (max-width: 44rem) {
+      .bc-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bc-ring-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: var(--space-sm) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-input);
+      background: var(--color-paper);
+      transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+    .bc-ring-card[data-active="true"],
+    .bc-ring-card:focus-visible {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .bc-ring-svg {
+      width: 118px;
+      height: 118px;
+      display: block;
+    }
+    .bc-ring-val {
+      font-family: var(--font-display);
+      font-size: 21px;
+      font-weight: 600;
+      fill: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-sub {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-ring-title {
+      margin-top: 6px;
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.25;
+    }
+    .bc-ring-nums {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-before { color: var(--color-muted); }
+    .bc-ring-arrow { color: var(--color-rule-2); }
+    .bc-ring-after { color: var(--color-ink); font-weight: 600; }
+
+    /* Floating Bklit-style graphite tooltip */
+    .bc-tooltip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      min-width: 196px;
+      max-width: 290px;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+      border: 1px solid var(--color-graphite-rule);
+      box-shadow: 0 10px 28px -6px oklch(15% 0.03 262 / 0.36);
+      font-size: 12px;
+      line-height: 1.4;
+      transition: transform 90ms var(--ease-out);
+    }
+    .bc-tip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .bc-tip-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      color: var(--color-graphite-ink);
+    }
+    .bc-tip-badge {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-tip-badge--win {
+      background: oklch(52% 0.19 258 / 0.28);
+      color: oklch(86% 0.09 252);
+    }
+    .bc-tip-badge--warn {
+      background: oklch(54% 0.19 27 / 0.32);
+      color: oklch(88% 0.09 27);
+    }
+    .bc-tip-badge--neutral,
+    .bc-tip-badge--muted {
+      background: oklch(100% 0 0 / 0.09);
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-sub {
+      margin-top: 2px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-rows {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-graphite-rule);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bc-tip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bc-tip-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-graphite-muted);
+      font-size: 11.5px;
+    }
+    .bc-tip-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-tip-val {
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-graphite-ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .bc-tip-row--win .bc-tip-val {
+      font-weight: 600;
+      color: #fff;
+    }
+    .bc-tip-meta {
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-footer {
+      padding: var(--space-xs) var(--space-md);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+
+    /* Interactive FlameChart (.fc-*) built on Cobalt tokens */
+    .fc-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .fc-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+    .fc-tab:hover {
+      border-color: var(--color-accent-2);
+      color: var(--color-ink);
+    }
+    .fc-tab.is-active {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-weight: 600;
+    }
+    .fc-tab-badge {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-tab-badge--win {
+      background: oklch(92% 0.05 158);
+      color: oklch(34% 0.12 160);
+    }
+    .fc-tab-badge--warn {
+      background: oklch(94% 0.045 27);
+      color: oklch(46% 0.17 27);
+    }
+    .fc-tab-badge--neutral {
+      background: var(--color-paper-2);
+      color: var(--color-muted);
+    }
+    .fc-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-toolbar-left,
+    .fc-toolbar-right {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .fc-search {
+      width: 15.5rem;
+      max-width: 100%;
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      outline: none;
+    }
+    .fc-search:focus {
+      border-color: var(--color-accent);
+      background: var(--color-paper);
+    }
+    .fc-btn {
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .fc-btn:hover,
+    .fc-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .fc-match-pill {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-meta-readout {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      color: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-stage {
+      padding: 10px var(--space-sm) 8px;
+    }
+    .fc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      user-select: none;
+    }
+    .fc-frame {
+      cursor: pointer;
+      transition: opacity 110ms var(--ease-out);
+    }
+    .fc-frame rect {
+      transition: filter 110ms var(--ease-out);
+    }
+    .fc-frame:hover rect {
+      filter: brightness(1.1);
+    }
+    .fc-frame.is-dim {
+      opacity: 0.22;
+    }
+    .fc-frame.is-match rect {
+      stroke: var(--color-ink);
+      stroke-width: 1.5;
+    }
+    .fc-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: #fff;
+      pointer-events: none;
+      font-weight: 500;
+    }
+    .fc-legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 6px var(--space-md) 8px;
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .fc-cat-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-ink-2);
+    }
+    .fc-cat-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+    }
+    .fc-hint {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-muted);
+    }
+
+    /* Subtle calm entrance motion (respects reduced-motion) */
+    .bc--will-enter .bc-anim-v {
+      transform: scaleY(0);
+    }
+    .bc--entered .bc-anim-v {
+      transform: scaleY(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-anim-h {
+      transform: scaleX(0);
+    }
+    .bc--entered .bc-anim-h {
+      transform: scaleX(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-circ);
+    }
+    .bc--entered .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-off);
+      transition: stroke-dashoffset 520ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bc--will-enter .bc-anim-v,
+      .bc--will-enter .bc-anim-h { transform: none; }
+      .bc--will-enter .bc-ring-arc { stroke-dashoffset: var(--bc-ring-off); }
+    }
+
+    .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+    .sg-item {
+      padding: var(--space-md);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+      border-right: var(--rule-hair) solid var(--color-rule);
+    }
+    .sg-item:last-child { border-right: none; }
+    .sg-value {
+      font-family: var(--font-display);
+      font-size: var(--text-xl);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .sg-label { font-size: var(--text-xs); color: var(--color-muted); }
+
+    .flow-lanes { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .flow-lane { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+    .flow-seg { display: inline-flex; align-items: center; gap: var(--space-xs); }
+    .flow-node {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-ink-2);
+      padding: var(--space-2xs) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: 4px;
+      background: var(--color-paper-2);
+      white-space: nowrap;
+    }
+    .flow-node.accent {
+      color: var(--color-accent-deep);
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .flow-arrow { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); }
+
+    .callout {
+      margin: var(--space-lg) 0 0;
+      padding: var(--space-md);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-left: 2px solid var(--color-accent);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+    }
+    .callout-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+    }
+    .callout-body p { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+    .callout-warn { border-left-color: var(--color-warn); }
+    .callout-warn .callout-title { color: var(--color-warn); }
+
+    .post-hero {
+      margin-top: var(--space-lg);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule);
+      overflow: hidden;
+      line-height: 0;
+    }
+    .post-hero img { width: 100%; height: auto; display: block; }
+
+    .post-list { margin-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
+    .post-card {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: var(--space-lg);
+      align-items: start;
+      padding: var(--space-lg) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      color: var(--color-ink);
+      text-decoration: none;
+    }
+    .post-card--no-thumb { grid-template-columns: minmax(0, 1fr); }
+    .post-card:hover h2 { color: var(--color-accent); }
+    .post-card-thumb {
+      border-radius: var(--radius-input);
+      overflow: hidden;
+      border: var(--rule-hair) solid var(--color-rule);
+      line-height: 0;
+    }
+    .post-card-thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+    .post-card h2 { font-size: var(--text-title); margin-top: 0; }
+    .post-card p { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); line-height: 1.6; }
+    .post-date { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-muted); margin-bottom: var(--space-2xs); }
+    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+    @media (max-width: 40rem) {
+      .post-card { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../../#features">Features</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a class="nav-optional" href="../../api/">API</a>
+        <a href="../../blog/" aria-current="page">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="article">
+      <div class="article-meta">
+        <span>2026-12-17</span>
+        <span>11 min read</span>
+        <span class="tag">vmm</span><span class="tag">postgres</span><span class="tag">tmpfs</span><span class="tag">testcontainers</span><span class="tag">benchmarks</span><span class="tag">hvf</span>
+      </div>
+      <h1>In-Memory tmpfs Service Volumes: Cutting a 524,000-Flush Postgres Storm to Zero</h1>
+      <p class="standfirst">How live CI telemetry caught ephemeral Postgres and Redis testcontainers burning 524,433 OS-disk flushes in two hours while 96% of VM RAM sat idle, the four design paths we ruled out, and how a bounded tmpfs volume pool doubled pgbench TPS while dropping /dev/vda flushes to zero.</p>
+      <div class="post-hero"><img src="../assets/service-tmpfs-hero.webp" alt="In-Memory tmpfs Service Volumes: Cutting a 524,000-Flush Postgres Storm to Zero" width="1440" height="810" decoding="async" /></div>
+      <div class="article-body">
+<p>In <a href="../async-virtio-blk-flush-and-v0242-telemetry/"><code>v0.24.2</code></a>, moving host <code>fsync()</code> calls onto an async coalescing <code>vmm-blk-flush</code> worker stopped <code>disk.ext4</code> reads from stalling behind concurrent flushes. That made flush storms <strong>survivable</strong>. It did not explain why a shared Apple Silicon CI rig was still burning half a million flushes every two hours in the first place.</p>
+<p>When we sampled <code>/micropod/capacity</code> and <code>vmm-telemetry.sock</code> during normal weekday CI traffic on <code>Gamma-128GB</code> (<code>v0.24.7</code>), one pair of numbers looked completely upside down:</p>
+<ul>
+<li><code>/dev/vda</code> (<code>disk.ext4</code>) absorbed <strong><code>5,697,670</code> writes (<code>232.5 GB</code>)</strong> and <strong><code>524,433</code> flushes</strong> totalling <strong><code>435.2 seconds</code></strong> (7.25 minutes) of cumulative host flush wait in roughly two hours.</li>
+<li>Inside the exact same Linux VM, <strong><code>49 GiB</code> of guest RAM sat 96% idle</strong> (<code>4%</code> used).</li>
+</ul>
+<p>Almost none of those 524,433 flushes represented durable data anyone wanted to survive a reboot. They came from ephemeral Testcontainers and CI services (<code>postgres:16-alpine</code>, <code>postgres:17-alpine</code>, <code>redis:7-alpine</code>) declaring <code>VOLUME /var/lib/postgresql/data</code> or <code>VOLUME /data</code> in their OCI image config, creating an anonymous ext4 volume on <code>disk.ext4</code>, running <code>initdb</code>, migrating schemas, committing hundreds of test transactions with <code>fsync=on</code>, and getting <code>docker rm -v</code>&#x27;d sixty seconds later.</p>
+<p>In <a href="https://github.com/castlemilk/micropod/pull/471"><code>v0.24.8</code></a>, we added an opt-in, RAM-bounded kernel <code>tmpfs</code> volume pool (<code>--ephemeral-service-tmpfs off|on|SIZE</code>) for ephemeral database and broker anonymous volumes. Every <code>fsync()</code> inside Postgres or Redis now hits Linux&#x27;s <code>noop_fsync</code> on <code>tmpfs</code> without ever touching <code>/dev/vda</code> or macOS APFS, while keeping 100% of Docker volume semantics intact.</p>
+<figure class="fig sg"><figcaption class="fig-title">Measured v0.24.8 impact across Gamma-128GB (M5 Max) and Gamma-64GB</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">2.01× → 3.92×</span><span class="sg-label">Faster Postgres commits (9,291 TPS pgbench on Gamma-128GB; 3,710 TPS sequential on Gamma-64GB)</span></div><div class="sg-item"><span class="sg-value">0 / 2,001</span><span class="sg-label">OS-disk (/dev/vda) writes and flushes during 2,000 ACID pgbench txns (−100.0%)</span></div><div class="sg-item"><span class="sg-value">−89.8%</span><span class="sg-label">Fleet /dev/vda flush rate in 10h 50m live CI soak (~262k/hr → 26.7k/hr, 9.8× lower)</span></div><div class="sg-item"><span class="sg-value">−21% to −30%</span><span class="sg-label">Faster cold postgres:16-alpine initdb → SELECT 1 ready time (734 → 578 ms; 1,354 → 942 ms)</span></div></div></figure>
+<hr/>
+<h2>1. Why ephemeral test databases still hit ext4 (even with <code>overlayfs volatile</code>)</h2>
+<p>A common misconception about Docker on Linux is that ephemeral containers already bypass disk durability when the root filesystem uses <code>overlayfs</code> with <code>volatile</code>. That only applies to writes landing in the container&#x27;s upperdir.</p>
+<p>Official database images (<code>postgres</code>, <code>redis</code>, <code>valkey</code>, <code>mongo</code>, <code>rabbitmq</code>, <code>clickhouse</code>) explicitly declare <code>VOLUME</code> directives in their <code>Dockerfile</code> (for example, <code>VOLUME /var/lib/postgresql/data</code>). On <code>POST /containers/create</code>, the container engine must allocate a real volume directory for every declared <code>VOLUME</code> that the caller did not bind-mount explicitly, copy up any image files/ownership into it, and bind-mount that directory into the container.</p>
+<p>Because anonymous volumes live under <code>/var/lib/micropod/engine/volumes/&lt;hash&gt;</code> on <code>disk.ext4</code>, every <code>WAL</code> commit in Postgres issues a genuine ext4 journal barrier and a <code>VIRTIO_BLK_T_FLUSH</code> across the Virtio-Blk queue all the way to macOS <code>fsync()</code> or <code>F_BARRIERFSYNC</code> on <code>disk.ext4</code>. Even when the container lives for 12 seconds in a Go <code>testcontainers-go</code> integration test, the SSD pays full transactional durability for <code>initdb</code>, every <code>CREATE TABLE</code>, and every committed row.</p>
+<hr/>
+<h2>2. Four optimization pathways we explored (and ruled out)</h2>
+<p>Before writing a line of code for <code>v0.24.8</code>, we evaluated four simpler-sounding ideas and rejected each on concrete safety or compatibility grounds:</p>
+<ol>
+<li><strong>Disabling host flushes globally on <code>disk.ext4</code> (<code>--os-disk-flush=none</code>)</strong>:
+<code>disk.ext4</code> holds far more than test databases — it stores containerd&#x27;s BoltDB metadata (<code>meta.db</code>), OCI image content blobs, overlayfs snapshots, and named persistent volumes. Dropping host flushes globally makes the entire engine unrecoverable after a Mac kernel panic or power loss.</li>
+<li><strong>Mounting a fresh per-container OCI <code>tmpfs</code> directly onto <code>/var/lib/postgresql/data</code></strong>:
+Tempting because it is five lines of OCI spec mutation, and immediately broken for real Docker clients. Per-container OCI <code>tmpfs</code> mounts break <code>copyUpVolumes</code> (image-seeded files, uid/gid ownership, and permissions), disappear from <code>docker volume inspect</code> and <code>GET /volumes</code>, break <code>volumes-from</code> and <code>docker cp</code>, lose state across <code>docker stop</code> + <code>docker start</code> within the same boot, and — worst of all on a shared CI rig — lack a single shared RAM ceiling. Twenty parallel jobs each getting a <code>2 GiB</code> per-container <code>tmpfs</code> mount could demand <code>40 GiB</code> and OOM the guest.</li>
+<li><strong>Intercepting <code>fsync()</code> via <code>seccomp</code> or <code>LD_PRELOAD</code> (e.g. <code>libeatmydata</code>)</strong>:
+Fragile across static binaries (<code>musl</code>/<code>glibc</code> mismatches, Go/Rust direct syscalls), breaks <code>seccomp</code> profiles, and silently alters semantics inside images that callers expect to run unmodified.</li>
+<li><strong>Routing every image with a <code>VOLUME</code> onto <code>tmpfs</code> (including MySQL, MariaDB, and MinIO)</strong>:
+<strong>Linux <code>tmpfs</code> rejects <code>open(..., O_DIRECT)</code> with <code>EINVAL</code>.</strong> MySQL 8 and MariaDB InnoDB (<code>innodb_flush_method=O_DIRECT</code>) and MinIO can open data files with <code>O_DIRECT</code>. Putting them on <code>tmpfs</code> would crash real user containers at startup.</li>
+</ol>
+<hr/>
+<h2>3. The winning design: one bounded <code>tmpfs</code> volume pool (<code>v0.24.8</code>, PR #471)</h2>
+<p>Instead of special-casing container mounts, <a href="https://github.com/castlemilk/micropod/pull/471">PR #471</a> (<code>b596183bd</code>) treats RAM-backed ephemeral service volumes as <strong>first-class Docker volumes</strong> stored in a second, kernel-bounded <code>tmpfs</code> store at <code>/run/micropod-oci/tmpfs-volumes/</code> alongside <code>/var/lib/micropod/engine/</code>.</p>
+<figure class="fig flow"><figcaption class="fig-title">Anonymous volume placement in Micropod v0.24.8 (PR #471)</figcaption><div class="flow-lanes"><div class="flow-lane"><span class="flow-seg"><span class="flow-node">POST /containers/create</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Inspect effective daemon binary</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Allowlist + RestartPolicy != durable</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Check headroom (&gt;=20% pool &amp; &gt;=25% RAM)</span></span></div><div class="flow-lane"><span class="flow-seg"><span class="flow-node">Eligible &amp; headroom ok</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Allocate in /run/micropod-oci/tmpfs-volumes</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Skip ext4 syncVolumeNames()</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Postgres fsync() → Linux noop_fsync (0 vda I/O)</span></span></div><div class="flow-lane"><span class="flow-seg"><span class="flow-node">O_DIRECT / durable / pressure</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Fallback to /var/lib/micropod/engine/volumes</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Increment service_tmpfs_volumes.fallbacks</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Standard ext4 durability preserved</span></span></div></div></figure>
+<p>Six engineering invariants make this safe to enable on multi-tenant CI rigs:</p>
+<ol>
+<li><strong>Strict buffered-I/O allowlist (<code>tmpfsSafeServiceDaemons</code>)</strong>: only <code>postgres</code>, <code>redis-server</code>, <code>valkey-server</code>, <code>mongod</code>, <code>rabbitmq-server</code>, and <code>clickhouse-server</code> qualify automatically. We detect the effective daemon from image <code>Entrypoint</code> + <code>Cmd</code> — including flag-only overrides like <code>docker run postgres:16-alpine -c max_connections=200</code> — while rejecting shell overrides (<code>sh -c ...</code>), <code>mysqld</code>, <code>mariadbd</code>, <code>minio</code>, <code>kindest/node</code>, and <code>docker:dind</code>.</li>
+<li><strong>Never for durable containers</strong>: any container with a <code>RestartPolicy</code> other than <code>&quot;&quot;</code> or <code>&quot;no&quot;</code> (<code>always</code>, <code>unless-stopped</code>, <code>on-failure</code>) is forced onto <code>ext4</code>, even if labeled <code>io.micropod.service.tmpfs=on</code>. Named volumes (<code>-v pgdata:/var/lib/postgresql/data</code>) and bind mounts always stay on <code>ext4</code>/host storage; only anonymous volumes are eligible.</li>
+<li><strong>One shared kernel RAM cap + live resize</strong>: configured via <code>micropod cache policy --ephemeral-service-tmpfs off|on|SIZE</code> (<code>256 MiB</code>–<code>32 GiB</code>, default <code>off</code>, <code>on</code> = <code>4 GiB</code>), clamped at runtime to <strong>at most 50% of VM <code>MemTotal</code></strong>. On <code>Gamma-64GB</code> (~10 GiB VM RAM), setting <code>6g</code> automatically clamped <code>pool_bytes</code> to <code>5,247,094,784</code> bytes (<code>4.89 GiB</code>). Policy changes hot-reload in seconds and resize the live mount via <code>MS_REMOUNT</code>.</li>
+<li><strong>Automatic memory-pressure fallback</strong>: before creating a <code>tmpfs</code> volume, the engine checks both <code>statfs(tmpfsVolumeStore)</code> (<code>&gt;= 20%</code> pool free) and <code>/proc/meminfo</code> (<code>MemAvailable &gt;= 25%</code> of <code>MemTotal</code>). Under memory pressure, new containers silently fall back to <code>ext4</code> and increment <code>service_tmpfs_volumes.fallbacks</code> in <code>GET /micropod/metrics</code>.</li>
+<li><strong>Zero ext4 metadata syncs on create or remove</strong>: when a container only creates or removes <code>tmpfs</code> volumes, the engine skips <code>syncVolumeNames()</code> (ext4 directory <code>fsync</code>) and skips <code>osDiskReclaim.noteFreed()</code>, keeping both container lifecycle edges completely off <code>/dev/vda</code>.</li>
+<li><strong>Full Docker API transparency</strong>: every <code>tmpfs</code>-backed volume is tagged with <code>io.micropod.volume.backing=tmpfs</code>, appears in <code>docker volume ls</code> / <code>inspect</code> / <code>system df</code>, works with <code>copyUpVolumes</code>, <code>docker cp</code>, <code>volumes-from</code>, family reaping, and <code>pruneAnonymousVolumes</code>, and recovers cleanly across daemon restarts. Per-container overrides work via <code>-l io.micropod.service.tmpfs=off|on</code>.</li>
+</ol>
+<hr/>
+<h2>4. Controlled A/B benchmarks on both physical rigs (<code>ext4</code> vs <code>tmpfs</code>)</h2>
+<p>We ran back-to-back paired benchmarks using <code>postgres:16-alpine</code> on both <code>Gamma-128GB</code> (<code>osDiskFlush=fsync</code>) and <code>Gamma-64GB</code> (<code>diskFlush=barrier</code>), toggling only <code>-l io.micropod.service.tmpfs=off</code> (<code>ext4</code>) vs default auto (<code>tmpfs</code>). To eliminate any polling-cache lag, <code>/dev/vda</code> write and flush deltas were read directly from the host VMM Prometheus socket (<code>~/.micropod/hvf/run/vmm-telemetry.sock</code>) strictly around the <code>pgbench -c 4 -j 4 -t 500</code> (2,000 ACID TPC-B transactions) window.</p>
+<figure class="fig bc bc--comparison" data-bklit-chart="comparison" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Postgres 16-alpine pgbench throughput: ext4 vs tmpfs (TPS, higher is better)</span><span class="bc-subtitle">2,000 ACID TPC-B txns (pgbench -c 4 -j 4 -t 500) + 200 sequential autocommit INSERTs on live v0.24.8 rigs</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>tmpfs (v0.24.8 auto)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>ext4 (label=off)</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 232" role="img" aria-label="Postgres 16-alpine pgbench throughput: ext4 vs tmpfs (TPS, higher is better)"><defs><linearGradient id="bc-cmp-fpao9b-rail" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(52% 0.19 258)"></stop><stop offset="100%" stop-color="oklch(71% 0.016 254)"></stop></linearGradient></defs><g class="bc-grid"><line x1="214" y1="28" x2="214" y2="218" class="bc-axis-line"></line><line x1="319" y1="28" x2="319" y2="218" class="bc-grid-line"></line><line x1="424" y1="28" x2="424" y2="218" class="bc-grid-line"></line><line x1="529" y1="28" x2="529" y2="218" class="bc-grid-line"></line><line x1="634" y1="28" x2="634" y2="218" class="bc-grid-line"></line><text x="214" y="20" text-anchor="start" class="bc-unit-lbl">0 (per-row scale)</text><text x="634" y="20" text-anchor="end" class="bc-unit-lbl">higher wins → · dots = trials</text></g><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;Gamma-128GB pgbench (4 clients)&quot;,&quot;sub&quot;:null,&quot;badge&quot;:&quot;2.01× faster&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto) median&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;9,290.6 TPS&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;ext4 (label=off) median&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;4,630.6 TPS&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.658951502552281" data-anchor-y="0.1810344827586207"><rect x="6" y="33" width="728" height="56" rx="6" class="bc-hover-band"></rect><line x1="14" y1="92" x2="726" y2="92" class="bc-row-sep"></line><text x="16" y="67" class="bc-h-lbl">Gamma-128GB pgbench (4 clients)</text><line x1="214" y1="63" x2="634" y2="63" class="bc-dumbbell-track"></line><line x1="396.03083247302794" y1="63" x2="579.2173913043479" y2="63" stroke="url(#bc-cmp-fpao9b-rail)" stroke-width="4" stroke-linecap="round" class="bc-dumbbell-rail"></line><g data-series="1"><circle cx="396.03083247302794" cy="63" r="5.5" fill="var(--color-paper)" stroke="oklch(56% 0.020 256)" stroke-width="2.5"></circle><text x="396.03083247302794" y="51" text-anchor="middle" class="bc-val-lbl">4,630.6 TPS</text></g><g data-series="0"><circle cx="579.2173913043479" cy="63" r="10" fill="oklch(52% 0.19 258)" opacity="0.14"></circle><circle cx="579.2173913043479" cy="63" r="6" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2"></circle><text x="579.2173913043479" y="51" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">9,290.6 TPS</text></g><g class="bc-delta-tag"><rect x="642" y="52" width="82" height="22" rx="11" class="bc-pill bc-pill--win"></rect><text x="683" y="66.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.01× faster</text></g><rect x="6" y="30" width="728" height="62" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;Gamma-64GB pgbench (4 clients)&quot;,&quot;sub&quot;:null,&quot;badge&quot;:&quot;1.73× faster&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto) median&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;2,086.6 TPS&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;ext4 (label=off) median&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1,205.7 TPS&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.678547934371221" data-anchor-y="0.4482758620689655"><rect x="6" y="95" width="728" height="56" rx="6" class="bc-hover-band"></rect><line x1="14" y1="154" x2="726" y2="154" class="bc-row-sep"></line><text x="16" y="129" class="bc-h-lbl">Gamma-64GB pgbench (4 clients)</text><line x1="214" y1="125" x2="634" y2="125" class="bc-dumbbell-track"></line><line x1="425.0335515650591" y1="125" x2="579.2173913043479" y2="125" stroke="url(#bc-cmp-fpao9b-rail)" stroke-width="4" stroke-linecap="round" class="bc-dumbbell-rail"></line><g data-series="1"><circle cx="425.0335515650591" cy="125" r="5.5" fill="var(--color-paper)" stroke="oklch(56% 0.020 256)" stroke-width="2.5"></circle><text x="425.0335515650591" y="113" text-anchor="middle" class="bc-val-lbl">1,205.7 TPS</text></g><g data-series="0"><circle cx="579.2173913043479" cy="125" r="10" fill="oklch(52% 0.19 258)" opacity="0.14"></circle><circle cx="579.2173913043479" cy="125" r="6" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2"></circle><text x="579.2173913043479" y="113" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">2,086.6 TPS</text></g><g class="bc-delta-tag"><rect x="642" y="114" width="82" height="22" rx="11" class="bc-pill bc-pill--win"></rect><text x="683" y="128.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">1.73× faster</text></g><rect x="6" y="92" width="728" height="62" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;Gamma-64GB 200 seq COMMITs&quot;,&quot;sub&quot;:null,&quot;badge&quot;:&quot;3.92× faster&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto) median&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;3,709.9 TPS&quot;,&quot;win&quot;:true},{&quot;label&quot;:&quot;ext4 (label=off) median&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;946.5 TPS&quot;,&quot;win&quot;:false}]}" data-anchor-x="0.5989152947354094" data-anchor-y="0.7155172413793104"><rect x="6" y="157" width="728" height="56" rx="6" class="bc-hover-band"></rect><text x="16" y="191" class="bc-h-lbl">Gamma-64GB 200 seq COMMITs</text><line x1="214" y1="187" x2="634" y2="187" class="bc-dumbbell-track"></line><line x1="307.1772449040581" y1="187" x2="579.2173913043478" y2="187" stroke="url(#bc-cmp-fpao9b-rail)" stroke-width="4" stroke-linecap="round" class="bc-dumbbell-rail"></line><g data-series="1"><circle cx="307.1772449040581" cy="187" r="5.5" fill="var(--color-paper)" stroke="oklch(56% 0.020 256)" stroke-width="2.5"></circle><text x="307.1772449040581" y="175" text-anchor="middle" class="bc-val-lbl">946.5 TPS</text></g><g data-series="0"><circle cx="579.2173913043478" cy="187" r="10" fill="oklch(52% 0.19 258)" opacity="0.14"></circle><circle cx="579.2173913043478" cy="187" r="6" fill="oklch(52% 0.19 258)" stroke="var(--color-paper)" stroke-width="2"></circle><text x="579.2173913043478" y="175" text-anchor="middle" class="bc-val-lbl bc-val-lbl--win">3,709.9 TPS</text></g><g class="bc-delta-tag"><rect x="642" y="176" width="82" height="22" rx="11" class="bc-pill bc-pill--win"></rect><text x="683" y="190.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">3.92× faster</text></g><rect x="6" y="154" width="728" height="62" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Postgres 16-alpine cold startup, init, and transaction wall time (ms, lower is better)</span><span class="bc-subtitle">Same postgres:16-alpine image on live v0.24.8; only io.micropod.service.tmpfs toggled</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>ext4 (label=off)</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>tmpfs (v0.24.8 auto)</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 362" role="img" aria-label="Postgres 16-alpine cold startup, init, and transaction wall time (ms, lower is better)"><defs><linearGradient id="bc-bar-13039oa-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-13039oa-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;Gamma-128GB: cold initdb → SELECT 1&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;−21.2%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;ext4 (label=off)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;733.6 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;578.1 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.08508287292817679"><rect x="6" y="16" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="62" x2="726" y2="62" class="bc-row-sep"></line><text x="14" y="34" class="bc-h-lbl"><tspan x="14" dy="0">Gamma-128GB: cold</tspan><tspan x="14" dy="14">initdb → SELECT 1</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="24" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,24 L562,24 Q566,24 566,28 L566,32 Q566,36 562,36 L186,36 Z" fill="url(#bc-bar-13039oa-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 30px;--bc-delay:0ms"></path><text x="652" y="34" text-anchor="end" class="bc-h-val">733.6 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="40" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,40 L481.45201744820065,40 Q485.45201744820065,40 485.45201744820065,44 L485.45201744820065,48 Q485.45201744820065,52 481.45201744820065,52 L186,52 Z" fill="url(#bc-bar-13039oa-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 46px;--bc-delay:20ms"></path><text x="652" y="50" text-anchor="end" class="bc-h-val bc-h-val--win">578.1 ms</text></g><g class="bc-delta-tag"><rect x="662" y="28" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="41.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">−21.2%</text></g><rect x="6" y="14" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;Gamma-128GB: pgbench -i -s 1 (100k rows)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;−36.6%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;ext4 (label=off)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;111 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;70.4 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.2176795580110497"><rect x="6" y="64" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="110" x2="726" y2="110" class="bc-row-sep"></line><text x="14" y="82" class="bc-h-lbl"><tspan x="14" dy="0">Gamma-128GB: pgbench</tspan><tspan x="14" dy="14">-i -s 1 (100k rows)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="72" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,72 L562,72 Q566,72 566,76 L566,80 Q566,84 562,84 L186,84 Z" fill="url(#bc-bar-13039oa-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 78px;--bc-delay:35ms"></path><text x="652" y="82" text-anchor="end" class="bc-h-val">111 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="88" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,88 L423.00900900900905,88 Q427.00900900900905,88 427.00900900900905,92 L427.00900900900905,96 Q427.00900900900905,100 423.00900900900905,100 L186,100 Z" fill="url(#bc-bar-13039oa-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 94px;--bc-delay:55ms"></path><text x="652" y="98" text-anchor="end" class="bc-h-val bc-h-val--win">70.4 ms</text></g><g class="bc-delta-tag"><rect x="662" y="76" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="89.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">−36.6%</text></g><rect x="6" y="62" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;Gamma-128GB: 2,000 ACID TPC-B txns&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;−47.8%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;ext4 (label=off)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;456.1 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;238.3 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.35027624309392263"><rect x="6" y="112" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="158" x2="726" y2="158" class="bc-row-sep"></line><text x="14" y="130" class="bc-h-lbl"><tspan x="14" dy="0">Gamma-128GB: 2,000</tspan><tspan x="14" dy="14">ACID TPC-B txns</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="120" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,120 L562,120 Q566,120 566,124 L566,128 Q566,132 562,132 L186,132 Z" fill="url(#bc-bar-13039oa-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 126px;--bc-delay:70ms"></path><text x="652" y="130" text-anchor="end" class="bc-h-val">456.1 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="136" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,136 L380.5397939048454,136 Q384.5397939048454,136 384.5397939048454,140 L384.5397939048454,144 Q384.5397939048454,148 380.5397939048454,148 L186,148 Z" fill="url(#bc-bar-13039oa-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 142px;--bc-delay:90ms"></path><text x="652" y="146" text-anchor="end" class="bc-h-val bc-h-val--win">238.3 ms</text></g><g class="bc-delta-tag"><rect x="662" y="124" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="137.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">−47.8%</text></g><rect x="6" y="110" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;Gamma-64GB: cold initdb → SELECT 1&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;−30.4%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;ext4 (label=off)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;1,354.3 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;942.3 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.4828729281767956"><rect x="6" y="160" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="206" x2="726" y2="206" class="bc-row-sep"></line><text x="14" y="178" class="bc-h-lbl"><tspan x="14" dy="0">Gamma-64GB: cold</tspan><tspan x="14" dy="14">initdb → SELECT 1</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="168" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,168 L562,168 Q566,168 566,172 L566,176 Q566,180 562,180 L186,180 Z" fill="url(#bc-bar-13039oa-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 174px;--bc-delay:105ms"></path><text x="652" y="178" text-anchor="end" class="bc-h-val">1,354.3 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="184" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,184 L446.39784390460017,184 Q450.39784390460017,184 450.39784390460017,188 L450.39784390460017,192 Q450.39784390460017,196 446.39784390460017,196 L186,196 Z" fill="url(#bc-bar-13039oa-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 190px;--bc-delay:125ms"></path><text x="652" y="194" text-anchor="end" class="bc-h-val bc-h-val--win">942.3 ms</text></g><g class="bc-delta-tag"><rect x="662" y="172" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="185.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">−30.4%</text></g><rect x="6" y="158" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="4" data-tooltip="{&quot;title&quot;:&quot;Gamma-64GB: pgbench -i -s 1 (100k rows)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;−33.1%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;ext4 (label=off)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;220.3 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;147.4 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.6154696132596685"><rect x="6" y="208" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="254" x2="726" y2="254" class="bc-row-sep"></line><text x="14" y="226" class="bc-h-lbl"><tspan x="14" dy="0">Gamma-64GB: pgbench -i</tspan><tspan x="14" dy="14">-s 1 (100k rows)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="216" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,216 L562,216 Q566,216 566,220 L566,224 Q566,228 562,228 L186,228 Z" fill="url(#bc-bar-13039oa-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 222px;--bc-delay:140ms"></path><text x="652" y="226" text-anchor="end" class="bc-h-val">220.3 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="232" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,232 L436.25329096686335,232 Q440.25329096686335,232 440.25329096686335,236 L440.25329096686335,240 Q440.25329096686335,244 436.25329096686335,244 L186,244 Z" fill="url(#bc-bar-13039oa-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 238px;--bc-delay:160ms"></path><text x="652" y="242" text-anchor="end" class="bc-h-val bc-h-val--win">147.4 ms</text></g><g class="bc-delta-tag"><rect x="662" y="220" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="233.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">−33.1%</text></g><rect x="6" y="206" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="5" data-tooltip="{&quot;title&quot;:&quot;Gamma-64GB: 2,000 ACID TPC-B txns&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;−40.9%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;ext4 (label=off)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;1,707.1 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1,009.7 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.7480662983425415"><rect x="6" y="256" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="302" x2="726" y2="302" class="bc-row-sep"></line><text x="14" y="274" class="bc-h-lbl"><tspan x="14" dy="0">Gamma-64GB: 2,000 ACID</tspan><tspan x="14" dy="14">TPC-B txns</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="264" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,264 L562,264 Q566,264 566,268 L566,272 Q566,276 562,276 L186,276 Z" fill="url(#bc-bar-13039oa-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 270px;--bc-delay:175ms"></path><text x="652" y="274" text-anchor="end" class="bc-h-val">1,707.1 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="280" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,280 L406.75894792337886,280 Q410.75894792337886,280 410.75894792337886,284 L410.75894792337886,288 Q410.75894792337886,292 406.75894792337886,292 L186,292 Z" fill="url(#bc-bar-13039oa-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 286px;--bc-delay:195ms"></path><text x="652" y="290" text-anchor="end" class="bc-h-val bc-h-val--win">1,009.7 ms</text></g><g class="bc-delta-tag"><rect x="662" y="268" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="281.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">−40.9%</text></g><rect x="6" y="254" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="6" data-tooltip="{&quot;title&quot;:&quot;Gamma-64GB: 200 seq autocommit INSERTs&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;−74.5%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;ext4 (label=off)&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;211.3 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;tmpfs (v0.24.8 auto)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;53.9 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.8806629834254144"><rect x="6" y="304" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="322" class="bc-h-lbl"><tspan x="14" dy="0">Gamma-64GB: 200 seq</tspan><tspan x="14" dy="14">autocommit INSERTs</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="312" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,312 L562,312 Q566,312 566,316 L566,320 Q566,324 562,324 L186,324 Z" fill="url(#bc-bar-13039oa-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 318px;--bc-delay:210ms"></path><text x="652" y="322" text-anchor="end" class="bc-h-val">211.3 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="328" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,328 L278.9332702318978,328 Q282.9332702318978,328 282.9332702318978,332 L282.9332702318978,336 Q282.9332702318978,340 278.9332702318978,340 L186,340 Z" fill="url(#bc-bar-13039oa-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 334px;--bc-delay:230ms"></path><text x="652" y="338" text-anchor="end" class="bc-h-val bc-h-val--win">53.9 ms</text></g><g class="bc-delta-tag"><rect x="662" y="316" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="329.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">−74.5%</text></g><rect x="6" y="302" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
+<figure class="fig dt"><figcaption class="fig-title">Un-cached host VMM /dev/vda I/O during 2,000 ACID pgbench transactions</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Metric (pgbench -c 4 -j 4 -t 500)</th><th style="text-align:right">Gamma-128GB ext4</th><th style="text-align:right">Gamma-128GB tmpfs</th><th style="text-align:right">Gamma-64GB ext4</th><th style="text-align:right">Gamma-64GB tmpfs</th></tr></thead><tbody><tr><td style="text-align:left">Throughput (TPS)</td><td style="text-align:right">4,630.6</td><td style="text-align:right">9,290.6 (2.01×)</td><td style="text-align:right">1,205.7</td><td style="text-align:right">2,086.6 (1.73×)</td></tr><tr><td style="text-align:left">Average transaction latency</td><td style="text-align:right">0.864 ms</td><td style="text-align:right">0.431 ms (−50.1%)</td><td style="text-align:right">3.318 ms</td><td style="text-align:right">1.917 ms (−42.2%)</td></tr><tr><td style="text-align:left">OS disk (/dev/vda) writes</td><td style="text-align:right">2,001</td><td style="text-align:right">0 (−100%)</td><td style="text-align:right">2,001</td><td style="text-align:right">0 (−100%)</td></tr><tr><td style="text-align:left">OS disk (/dev/vda) write volume</td><td style="text-align:right">16.7 MiB</td><td style="text-align:right">0.0 MiB (−100%)</td><td style="text-align:right">16.7 MiB</td><td style="text-align:right">0.0 MiB (−100%)</td></tr><tr><td style="text-align:left">OS disk (/dev/vda) flushes</td><td style="text-align:right">2,001</td><td style="text-align:right">0 (−100%)</td><td style="text-align:right">2,001</td><td style="text-align:right">0 (−100%)</td></tr><tr><td style="text-align:left">Host flush wait inside VMM</td><td style="text-align:right">60.17 ms</td><td style="text-align:right">0.00 ms (−100%)</td><td style="text-align:right">1,159.43 ms</td><td style="text-align:right">0.00 ms (−100%)</td></tr><tr><td style="text-align:left">Active tmpfs RAM footprint</td><td style="text-align:right">0.0 MiB</td><td style="text-align:right">77.3 MiB</td><td style="text-align:right">0.0 MiB</td><td style="text-align:right">77.3 MiB</td></tr></tbody></table></div></figure>
+<p>Look at the <code>Gamma-64GB</code> row (<code>diskFlush=barrier</code>, where macOS executes full <code>F_BARRIERFSYNC</code> barriers on every guest flush): on <code>ext4</code>, <strong>1,159.4 ms out of 1,707.1 ms (67.9% of total <code>pgbench</code> wall time!)</strong> was spent waiting on 2,001 host NVMe flushes. On <code>tmpfs</code>, every single one of those 2,001 writes and 2,001 flushes vanished completely (<code>0</code> writes, <code>0</code> flushes, <code>0.00 ms</code> flush wait), consuming only <code>77.3 MiB</code> of RAM for the duration of the container and freeing back to <code>0</code> bytes immediately on <code>docker rm -v</code>.</p>
+<hr/>
+<h2>5. 10 hours and 50 minutes of live CI soak on <code>Gamma-128GB</code></h2>
+<p>Synthetic <code>pgbench</code> proves the mechanism; production CI proves whether it actually moves fleet-level disk wear and holds up with zero memory leaks.</p>
+<p>We enabled <code>micropod cache policy --ephemeral-service-tmpfs 12g</code> on <code>Gamma-128GB</code> and let normal Cuttlefish GitHub Actions and test workloads run continuously for <strong>10 hours and 50 minutes</strong> (<code>2026-12-16T11:10:11Z</code> → <code>22:00:20Z</code>):</p>
+<ul>
+<li><strong>139 ephemeral service volumes created in <code>tmpfs</code></strong>, <strong><code>138</code> cleanly reaped</strong>, <strong><code>1</code> active (<code>38.3 MiB</code> used out of <code>12 GiB</code>)</strong>, <strong><code>0</code> fallbacks</strong>, <strong><code>0</code> leaked volumes</strong>, <strong><code>0</code> VM or watchdog restarts</strong>.</li>
+<li>Live long-running test Postgres containers (<code>tel-receipts-619-pg16-dec17</code> up 8 hours with <code>778 MB</code> reads; <code>tel-service-sonar-609-pg17-dec16</code> up 9 hours with <code>1.07 GB</code> reads; active <code>postgres:15-alpine</code> Testcontainers) each recorded <strong><code>0</code> to <code>4 KiB</code> (<code>0–1</code> ops)</strong> of block writes total.</li>
+<li><strong>Fleet <code>/dev/vda</code> flush rate dropped ~9.8× (<code>−89.8%</code>)</strong>: from <strong><code>~262,000 flushes/hr</code></strong> (<code>524,433</code> in ~2h on <code>v0.24.7</code>) down to <strong><code>26,700 flushes/hr</code></strong> (<code>289,286</code> over 10.83 hours on <code>v0.24.8</code>), and cumulative host flush wait dropped <strong><code>−68.6%</code> per hour</strong> (<code>~218 s/hr</code> → <code>68.5 s/hr</code>).</li>
+</ul>
+<aside class="callout callout-note"><span class="callout-title">[ Opt-in by design and honest trade-offs ]</span><div class="callout-body"><p>Because a <code>tmpfs</code>-backed anonymous volume does not survive a guest VM reboot, <code>--ephemeral-service-tmpfs</code> ships <strong>off by default</strong> on personal Macs and is explicitly opted into per machine (<code>micropod cache policy --ephemeral-service-tmpfs 12g</code>). Named volumes (<code>-v pgdata:...</code>), bind mounts, and containers with a <code>RestartPolicy</code> (<code>always</code> / <code>unless-stopped</code> / <code>on-failure</code>) always stay on <code>ext4</code>. If a specific anonymous Postgres container still needs crash durability across a VM restart, pass <code>--label io.micropod.service.tmpfs=off</code>.</p></div></aside>
+<p>To turn it on for your own CI rig or local testcontainer workflow on <code>v0.24.8+</code>:</p>
+<pre><code class="language-bash"># Enable with the 4 GiB default pool (or specify an explicit cap up to 32g; clamped to &lt;=50% VM RAM)
+micropod cache policy --ephemeral-service-tmpfs on
+micropod cache policy --ephemeral-service-tmpfs 12g
+
+# Inspect live pool usage, active count, and fallback counters
+micropod cache policy | grep &quot;service tmpfs&quot;
+</code></pre>
+      </div>
+    </article>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../../">Home</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a href="../../api/">API Reference</a>
+        <a href="../../blog/">Blog</a>
+        <a href="../../llms.txt">llms.txt</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>macOS 26+ on Apple Silicon.</span>
+      </div>
+    </div>
+  </footer>
+  <script defer src="../../blog/charts.js"></script>
+</body>
+</html>
