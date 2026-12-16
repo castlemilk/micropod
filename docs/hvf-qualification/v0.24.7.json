@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "1541080de2cfaebaa682e81444c4528a8d28912f",
+  "targetVersion": "0.24.7",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-16",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.24.7 CHANNEL=qualification: release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files, digest b0925681af65f800...), qualification-appcast.xml item matches signed manifest (signature, length, source revision 1541080de2cfaebaa682e81444c4528a8d28912f), sdk/go/v0.24.7 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.6 (495743849838) to 0.24.7 (1541080de2cf) via `cuttle micropod upgrade --channel qualification --version 0.24.7 --yes --verbose`: Gamma-64GB completed in 4m01s (downloaded/verified 1m09s, installed 35.1s, verified 1m23s, reclaimed 1.2 GiB) and Gamma-128GB completed in 1m13s (downloaded/verified 39.9s, installed 15.7s, verified 5.2s, brandbrain-flaresolverr restarted automatically, GitHub runner pools restored, reclaimed 1.2 GiB). Enabled all 17 cache tools (`micropod cache policy --tools all`, activating golangcilint and swiftpm) on both rigs.",
+    "smokePassed": "Verified live under 31.6 minutes of active production CI execution on Gamma-128GB (1,897s uptime, 27,122 Docker API requests, 151 container starts, 146 teardowns, 43.3 GiB blk writes / 21.4 GiB blk reads, 15,297 Virtio-FS requests): verdict HEALTHY with warnings=[], runtimeFailures=0, fsErrors=0, kernel={oomKills: 0, containerOomKills: 0, memoryUsedPct: 2.8%}, start_p50_ms=51 ms, teardown avg=38.0 ms (max 300 ms), `/micropod/capacity` 0.44 ms, `/v1.47/system/df` 70.54 ms cold / 7.85 ms warm. Confirmed all v0.24.7 features live: (1) 16-queue Virtio-Blk MQ active on 16-vCPU Gamma-128GB (`vda_mq=16`, `vdb_mq=16`) and clamped to 8 on 8-vCPU Gamma-64GB; (2) pure service-image cache skip (`reason=service-image, stores=0`) verified on `postgres:16-alpine`, `testcontainers/ryuk:0.11.0`, and `registry.k8s.io/pause:3.10.2` (with explicit `--label io.micropod.cache=go` override verified), recording 25 real skips in live CI and cutting populated CI-scope `postgres:16-alpine` start latency by 29.1% (`48.79 ms -> 34.59 ms` median; total create+start+rm `53.15 ms -> 38.23 ms`); (3) untrusted non-Go container exit (`alpine:3.19`) emitted 0 `gobuild view exit` console lines (91 total console.log lines across 31.6m / 151 starts); (4) `depproxy` in-memory hot packument cache cut `lodash` (247.6 KiB) fetch latency 484x (`129.3 ms` cold -> `0.267 ms` warm plain, `0.716 ms` warm gzip at 53.0 KiB / 4.67x smaller), and Gamma-64GB verified `is-number` gzip (`36.2 KiB -> 9.7 KiB`, 3.73x smaller) + HTTP `304 Not Modified` on `If-None-Match` + `/go` & `/npm` 200 probes; (5) full JS/TS proxy injection (`gomod`, `npm`, `pnpm`, `yarn`, `yarnberry`) and `golangcilint` L1 attach verified on `node` and `golang:1.27.4` images; (6) BuildKit 4-step `RUN --no-cache` build succeeded with `cniPoolSize=16` in 2.53s.",
+    "rollbackPassed": "On Gamma-64GB (intake paused cleanly via `cuttle agent pause --wait 5m`), `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.6 (495743849838, switchover 4504 ms) and ran container smoke (`rollback-v0.24.7-to-v0.24.6-ok`, kernel 7.3.5-micropod-cc). A second `micropod update hvf rollback --previous --force` returned to 0.24.7 (1541080de2cf, switchover 6179 ms), passed container smoke (`return-v0.24.6-to-v0.24.7-ok`, kernel 7.3.5-micropod-cc), verified caches.ext4 mounted (24.6 GiB free) and sealedGo modules intact (354.1 MiB, 3 published, 0 failed), and resumed Cuttlefish intake cleanly."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
