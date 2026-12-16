@@ -977,6 +977,33 @@
       
       <div class="article-body">
 <div class="post-list">
+        <a class="post-card" href="./virtiofs-ro-cache-and-virtio-blk-16-queues/">
+          <div class="post-card-thumb"><img src="./assets/virtiofs-blk-queues-hero.webp" alt="From 18.3% to 68.5%: Scaling Virtio-FS RO Caches, 16-Queue Virtio-Blk, and the Multi-Queue Trap" width="1440" height="810" loading="lazy" decoding="async" /></div>
+          <div>
+            <p class="post-date">2026-12-17</p>
+            <h2>From 18.3% to 68.5%: Scaling Virtio-FS RO Caches, 16-Queue Virtio-Blk, and the Multi-Queue Trap</h2>
+            <p>How live VMM telemetry on Gamma-128GB guided Virtio-FS mutable_ro_cache from 18.3% to 68.5% hit rate across v0.24.6 to v0.24.8, why Virtio-Blk scaled smoothly to 16 queues while 4-queue Virtio-FS regressed reads by +79%, and how we eliminated macOS host disk and Spotlight interference.</p>
+            <div class="post-tags"><span class="tag">vmm</span><span class="tag">virtiofs</span><span class="tag">virtio-blk</span><span class="tag">rust</span><span class="tag">performance</span><span class="tag">hvf</span></div>
+          </div>
+        </a>
+        <a class="post-card" href="./in-memory-tmpfs-ephemeral-service-volumes/">
+          <div class="post-card-thumb"><img src="./assets/service-tmpfs-hero.webp" alt="In-Memory tmpfs Service Volumes: Cutting a 524,000-Flush Postgres Storm to Zero" width="1440" height="810" loading="lazy" decoding="async" /></div>
+          <div>
+            <p class="post-date">2026-12-17</p>
+            <h2>In-Memory tmpfs Service Volumes: Cutting a 524,000-Flush Postgres Storm to Zero</h2>
+            <p>How live CI telemetry caught ephemeral Postgres and Redis testcontainers burning 524,433 OS-disk flushes in two hours while 96% of VM RAM sat idle, the four design paths we ruled out, and how a bounded tmpfs volume pool doubled pgbench TPS while dropping /dev/vda flushes to zero.</p>
+            <div class="post-tags"><span class="tag">vmm</span><span class="tag">postgres</span><span class="tag">tmpfs</span><span class="tag">testcontainers</span><span class="tag">benchmarks</span><span class="tag">hvf</span></div>
+          </div>
+        </a>
+        <a class="post-card" href="./ci-cache-acceleration-depproxy-and-service-skip/">
+          <div class="post-card-thumb"><img src="./assets/ci-cache-depproxy-hero.webp" alt="10× Lower Daemon Allocations, 484× Faster depproxy, and 17-Ecosystem CI Cache Acceleration" width="1440" height="810" loading="lazy" decoding="async" /></div>
+          <div>
+            <p class="post-date">2026-12-17</p>
+            <h2>10× Lower Daemon Allocations, 484× Faster depproxy, and 17-Ecosystem CI Cache Acceleration</h2>
+            <p>How live Go pprof captures and CI cache instrumentation across v0.24.5 to v0.24.8 cut containerd allocations 10.3x and runner allocations 7.3x, sped up npm packument fetches 484x with synthetic ETags, shaved 29.1% off Postgres container starts, and unified 17 dependency cache ecosystems.</p>
+            <div class="post-tags"><span class="tag">caches</span><span class="tag">depproxy</span><span class="tag">pprof</span><span class="tag">golang</span><span class="tag">npm</span><span class="tag">swift</span><span class="tag">ci</span><span class="tag">benchmarks</span></div>
+          </div>
+        </a>
         <a class="post-card" href="./async-virtio-blk-flush-and-v0242-telemetry/">
           <div class="post-card-thumb"><img src="./assets/async-blk-flush-hero.webp" alt="Async coalescing Virtio-Blk flushes, 8-queue I/O, and live telemetry on v0.24.2" width="1600" height="900" loading="lazy" decoding="async" /></div>
           <div>

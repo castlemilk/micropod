@@ -1,0 +1,147 @@
+---
+title: 10× Lower Daemon Allocations, 484× Faster depproxy, and 17-Ecosystem CI Cache Acceleration
+date: 2026-12-17
+reading: 12 min read
+standfirst: How live Go pprof captures and CI cache instrumentation across v0.24.5–v0.24.8 cut containerd allocations 10.3x and runner allocations 7.3x, sped up npm packument fetches 484x with synthetic ETags, shaved 29.1% off Postgres container starts, and unified 17 dependency cache ecosystems.
+description: Production pprof profiles and live CI benchmarks across Micropod v0.24.5–v0.24.8: 10.3x lower containerd allocation rate, 7.3x lower guest runner allocations, 965x faster build-cache df, 484x faster warm depproxy npm packuments with synthetic content-hash ETags, and 29.1% faster service-container startup.
+tags: [caches, depproxy, pprof, golang, npm, swift, ci, benchmarks]
+image: assets/ci-cache-depproxy-hero.webp
+---
+
+When a CI machine runs dozens of Go, Node/pnpm, Swift, and Testcontainers jobs per hour on one persistent Linux VM, latency rarely dies from one dramatic bug. It dies from a thousand background cuts: `containerd` churning `23.9 MB/s` of heap allocations scanning snapshots nobody asked about, directory walkers allocating per-entry structs across 430,000 cached files, npm packuments round-tripping to an upstream proxy that stripped `ETag` headers, and Postgres containers mounting Go and npm caches they will never read.
+
+Across four rapid releases — [`v0.24.5`](https://github.com/castlemilk/micropod/pull/459), [`v0.24.6`](https://github.com/castlemilk/micropod/pull/463), [`v0.24.7`](https://github.com/castlemilk/micropod/pull/467), and [`v0.24.8`](https://github.com/castlemilk/micropod/pull/471) — we ran continuous live `pprof` captures and cache-hit instrumentation on `Gamma-128GB` and `Gamma-64GB`, eliminating each hidden tax one release at a time.
+
+<StatGrid
+  title="Measured control-plane & cache wins across v0.24.4 → v0.24.8 on Gamma-128GB"
+  items={[
+    { value: "10.3× lower", label: "containerd steady-state alloc rate (23.88 → 2.32 MB/s via pprof)" },
+    { value: "7.3× lower", label: "Guest runner alloc rate (9.46 → 1.30 MB/s; zero-alloc dirwalk & removeAll)" },
+    { value: "484× faster", label: "Warm depproxy /npm/lodash packument (129.3 ms → 0.267 ms; gzip 4.67× smaller)" },
+    { value: "−29.1%", label: "Populated CI-scope postgres:16-alpine start latency via service-image cache skip" },
+  ]}
+/>
+
+---
+
+## 1. Killing the `33 MB/s` background allocation tax (`v0.24.5` & `v0.24.6`)
+
+Before optimizing builds themselves, we took live `pprof` allocation profiles of both `containerd` and `micropod-runner` inside the Linux guest on `Gamma-128GB` (`v0.24.4`). Even between bursts of Docker API traffic, the two guest daemons were allocating **`33.34 MB/s` combined**:
+
+- **`containerd`: `23.88 MB/s`** — **68.6%** of it inside `snapshotsSyncer.sync` and BoltDB GC (`gcScheduler` / `Tricolor`), repeatedly walking snapshots and content metadata.
+- **`micropod-runner`: `9.46 MB/s`** — dominated by `filepath.WalkDir` / `os.ReadDir` allocations inside `treeDiskBytesWorkers`, `walkDirUsageCold`, `measureSealedUsage`, and `removeAllParallel` whenever `/system/df`, `/micropod/caches`, or container teardown ran across `431,945` cached files.
+
+In [PR #459](https://github.com/castlemilk/micropod/pull/459) (`v0.24.5`) and [PR #463](https://github.com/castlemilk/micropod/pull/463) (`v0.24.6`), we attacked both daemons directly:
+
+1. **Zero-allocation Linux `getdents64` directory walkers & parallel `removeAll`**: replaced Go's heap-heavy `os.ReadDir` / `filepath.WalkDir` on hot disk-usage and cleanup paths with reusable buffer `unix.Getdents` + `unix.Fstatat` / `unix.Unlinkat` walkers. `removeAllParallel`, `measureSealedUsage`, `treeDiskBytesWorkers`, `walkDirUsageCold`, `populateKernelStats`, and `copyConsoleInput` all disappeared completely from the top-10 `pprof` allocators.
+2. **Stopping `containerd` `Usage` and `snapshotsSyncer` walk storms**: disabled redundant snapshot sync churn and avoided triggering expensive `containerd` content/snapshot full scans on every `docker tag`, `docker rmi`, and `/system/df` poll (`imageLock.drop` kept `/system/df` warm at `11.76 ms` instead of forcing a 9-second cold rebuild).
+3. **Caching container `SizeRw` and `/system/df` sub-views**: cut `GET /v1.47/system/df?type=build-cache` from **`636.7 ms` → `0.66 ms` (`965×` faster)**, cold full `/system/df` from **`9.28 s` → `882.8 ms`** (`10.5×`), and warm `/system/df` to **`7.32–11.61 ms`**.
+
+<ProgressionChart
+  title="Live guest daemon allocation rate on Gamma-128GB via pprof (MB/s, lower is better)"
+  subtitle="Measured under active Cuttlefish CI load across v0.24.4 → v0.24.5 → v0.24.6"
+  unit="MB/s"
+  seriesLabel="containerd + runner combined"
+  points={[
+    { label: "v0.24.4 baseline", value: 33.34, commit: "c0f46715c", note: "containerd 23.88 MB/s + runner 9.46 MB/s" },
+    { label: "v0.24.5 (PR #459)", value: 7.99, commit: "afa563a35", badge: "4.2× lower", note: "containerd 5.10 MB/s + runner 2.89 MB/s; snapshotsSyncer gone" },
+    { label: "v0.24.6 (PR #463)", value: 3.62, commit: "495743849", tone: "win", badge: "9.2× lower", note: "containerd 2.32 MB/s (10.3×) + runner 1.30 MB/s (7.3×)" },
+  ]}
+/>
+
+<PerfChart
+  title="Control-plane & inspection latency after zero-alloc walkers & df caching (ms, lower is better)"
+  subtitle="Measured live on Gamma-128GB across v0.24.4 → v0.24.6 under active CI"
+  unit="ms"
+  columns={["v0.24.4", "v0.24.5 / v0.24.6"]}
+  rows={[
+    { label: "GET /system/df?type=build-cache (warm)", values: [636.7, 0.66], badge: "965× faster" },
+    { label: "GET /system/df?type=container (warm)", values: [63.0, 6.36], badge: "9.9× faster" },
+    { label: "GET /system/df?type=image (warm)", values: [43.5, 6.39], badge: "6.8× faster" },
+    { label: "GET /system/df?type=volume (warm)", values: [15.4, 1.26], badge: "12.2× faster" },
+    { label: "POST /containers/{id}/start (max tail)", values: [1398.6, 253.3], badge: "−81.9% tail" },
+  ]}
+/>
+
+On `v0.24.6`, live `GET /v1.47/containers/{id}/stats?stream=0` answered in **`0.806 ms`**, `GET /v1.47/containers/json?size=1` in **`1.07 ms`**, `GET /micropod/caches` across `431,945` files in **`1.02 ms`**, and `DELETE /v1.47/volumes/{id}` of a 500-file volume completed in **`9.02 ms`**. We also separated guest kernel OOMs from container cgroup OOMs in telemetry (`oomKills` vs `containerOomKills`) and fixed BusyBox `ps` compatibility so `GET /containers/{id}/top?ps_args=-o+pcpu,rss,etime,comm` returns HTTP `200` in `1.44 ms` instead of HTTP `500`.
+
+---
+
+## 2. `depproxy`: 484× faster hot npm packuments — and the stripped `ETag` mystery (`v0.24.7` & `v0.24.8`)
+
+Inside a shared CI rig, untrusted containers cannot write directly into shared dependency stores. Instead, Micropod's in-guest `depproxy` (`:7677` on the container bridge) proxies Go module (`GOPROXY`) and JS registry (`npm`, `pnpm`, `yarn`, `yarnberry`) traffic in front of the host cache proxy (`10.42.0.1:7677`), reading through sealed on-disk stores and caching responses in memory.
+
+Profiling Node/pnpm CI installs exposed two separate wastes:
+
+1. **Disk round-trips and uncompressed JSON on hot npm packuments (`v0.24.7`, PR #467)**:
+   Every `pnpm install` or `npm ci` fetches the exact same top-200 package metadata JSONs (`lodash`, `typescript`, `react`, `zod`, `express`) over and over. Adding a bounded in-memory hot packument cache (`256` entries / `32 MiB` max, pre-compressed `gzip` + plain variants, `180s` TTL) alongside full JS/TS proxy injection (`npm`, `pnpm`, `yarn`, `yarnberry`) transformed hot packument fetches on `Gamma-128GB`:
+   - Cold `/npm/lodash` (`247.6 KiB`): **`129.3 ms`**
+   - Warm plain `/npm/lodash`: **`0.267 ms` (`484×` faster)**
+   - Warm `gzip` `/npm/lodash`: **`0.716 ms` at `53.0 KiB` (`4.67×` smaller)**
+   - On `Gamma-64GB`, `/npm/is-number` shrank from `36.2 KiB` → **`9.7 KiB` (`3.73×` smaller)**.
+
+2. **Why `304 Not Modified` worked in unit tests — and silently missed on `Gamma-128GB` (`v0.24.8`, PR #471)**:
+   When we verified `If-None-Match` conditional revalidation live on `Gamma-128GB` after `v0.24.7` shipped, we noticed something surprising: `depproxy` served `lodash` in `0.267 ms`, **but returned no `ETag` header at all!**
+   Tracing the upstream response revealed why: Cuttlefish's host-side cache proxy (`10.42.0.1:7677`) strips upstream registry `ETag` headers on cached packuments. Because `depproxy` only echoed upstream ETags, every repeat npm/pnpm/yarn client had no `ETag` to send back in `If-None-Match` and had to download and parse the full packument body again.
+
+In [PR #471](https://github.com/castlemilk/micropod/pull/471), we added **synthetic content-hash weak ETags** (`W/"mp-<sha256[:12]>"`) inside `guest/runner/caches_depproxy_linux.go`:
+
+- Whenever an upstream packument arrives without an `ETag`, `depproxy` hashes the rewritten body and stamps `W/"mp-<sha256[:12]>"`.
+- On any conditional repeat request (`If-None-Match: W/"mp-..."`), `depproxy` answers **`HTTP/1.1 304 Not Modified`** in microseconds straight from RAM.
+- Crucially, `isSyntheticPackumentETag()` ensures `depproxy` **never leaks a synthetic `W/"mp-..."` `If-None-Match` header upstream** during cache refresh, preventing false cache mismatches with upstream registries.
+
+Verified live on `Gamma-128GB` immediately after `v0.24.8` deployed:
+
+```text
+pkg=lodash  etag=W/"mp-663984e1d5ab580b6738aefa" cond_status=304 Not Modified
+pkg=express etag=W/"mp-965b4c351efcf606ce8d30bb" cond_status=304 Not Modified
+pkg=chalk   etag=W/"mp-25a7206ffe909853cdfd7439" cond_status=304 Not Modified
+```
+
+---
+
+## 3. Pure service-image cache skipping, Go `-race` sealing, and 17 cache ecosystems (`v0.24.7`)
+
+Look closely at what happened previously whenever a CI workflow started `postgres:16-alpine`, `testcontainers/ryuk:0.14.0`, or `registry.k8s.io/pause:3.10.2` inside a populated CI cache scope:
+
+Micropod's automatic cache attachment saw the job's scope label and dutifully wired up Go/npm/pnpm cache bind mounts, copy-on-write overlay views, and `GOPROXY` environment variables **for a Postgres database container that would never invoke `go` or `node`**. Even worse, when an untrusted non-Go container exited, its cleanup path emitted noisy `gobuild view exit` log lines to the guest console.
+
+In [PR #467](https://github.com/castlemilk/micropod/pull/467) (`v0.24.7`), we closed four CI-workload gaps together:
+
+1. **Pure service-image cache skip (`reason=service-image, stores=0`)**: containers whose effective entrypoint/command is a pure service daemon (`postgres`, `redis-server`, `mysqld`, `ryuk`, `pause`, etc., with an escape hatch via `--label io.micropod.cache=go`) skip dependency-cache attachment completely. On live `Gamma-128GB`, this recorded `127` real skips over 106 minutes and cut populated CI-scope `postgres:16-alpine` start latency by **`−29.1%`** (**`48.79 ms` → `34.59 ms` median**; full `create + start + rm` `53.15 ms` → `38.23 ms`), while dropping untrusted non-Go `gobuild view exit` console noise to **`0` lines**.
+2. **Accelerated Go `-race` cache sealing + indirect module reuse (`PR #459`, `PR #467`)**: fixed `sealedGo` indirect dependency tracking and enabled fast sealing of `go test -race` standard-library/runtime build caches into the shared L0 tier so concurrent Go jobs stop recompiling the `-race` runtime from scratch.
+3. **All 17 cache ecosystems enabled (`+golangcilint`, `+swiftpm`)**: added first-class L1 cache support and live-trim eviction rules for `golangci-lint` (`GOLANGCI_LINT_CACHE`) and `SwiftPM` (`SWIFTPM_CACHE_PATH`), joining `gomod`, `gobuild`, `npm`, `pnpm`, `yarn`, `yarnberry`, `pip`, `uv`, `cargo`, `corepack`, `maven`, `gradle`, `bun`, `sccache`, and `playwright`.
+4. **BuildKit CNI pool scaling (`cniPoolSize=16`)**: doubled BuildKit's pre-warmed CNI network namespace pool so parallel `docker buildx` `RUN` steps stop waiting on fresh veth/bridge setup (verified live with a 4-step `RUN --no-cache` build completing in `2.53 s`).
+
+<DataTable
+  title="CI build, cache, and service-container acceleration summary (v0.24.5 → v0.24.8)"
+  columns={["Optimization", "Before", "After", "Measured Delta"]}
+  align={["left", "right", "right", "right"]}
+  rows={[
+    ["depproxy /npm/lodash packument (247.6 KiB)", "129.3 ms (cold)", "0.267 ms plain / 0.716 ms gzip", "484× faster / 4.67× smaller (53.0 KiB)"],
+    ["depproxy behind ETag-stripping proxy", "No ETag, full 200 resend", "Synthetic W/\"mp-...\" → 304", "Instant 304 Not Modified"],
+    ["Populated CI-scope postgres:16-alpine start", "48.79 ms median", "34.59 ms median (stores=0)", "−29.1% start (−28.1% create+start+rm)"],
+    ["containerd live alloc rate (pprof)", "23.88 MB/s (v0.24.4)", "2.32 MB/s (v0.24.6)", "10.3× lower"],
+    ["micropod-runner live alloc rate (pprof)", "9.46 MB/s (v0.24.4)", "1.30 MB/s (v0.24.6)", "7.3× lower"],
+    ["GET /system/df?type=build-cache", "636.7 ms", "0.66 ms", "965× faster"],
+    ["Auto-attached dependency cache tools", "15 ecosystems", "17 (+golangcilint, +swiftpm)", "Zero-config via --tools all"],
+  ]}
+/>
+
+---
+
+## 4. Putting the whole stack together
+
+Stepping back across `v0.24.1` through `v0.24.8`, a clear pattern emerges: **every big win came from measuring a live, multi-tenant CI rig first — never guessing from a synthetic microbenchmark.**
+
+- Per-disk Prometheus labels exposed the `8.4×` read stall → async coalescing `vmm-blk-flush` + 16-queue `VirtioBlk`.
+- Live `pprof` profiles exposed `33 MB/s` of background daemon churn → zero-alloc `getdents64` walkers and `10.3×` quieter `containerd`.
+- Live `VirtioFs` node-peak metrics exposed `18.3%` cache thrashing → `8192`-entry LRU `ro_cache` (`68.5%` hit rate) while keeping `1` uncontended queue.
+- Live `depproxy` header inspection caught stripped ETags → synthetic content-hash `W/"mp-..."` ETags + `484×` faster in-memory packuments.
+- Live `/dev/vda` flush counters caught `524,433` ephemeral Postgres flushes → bounded in-memory `tmpfs` service volumes (`0` `/dev/vda` flushes, `2.01×–3.92×` faster commits, `9.8×` lower fleet flush rate).
+
+All of these improvements ship in Micropod **`v0.24.8`**. Enable the full 17-tool cache stack and opt-in `tmpfs` service volumes on any HVF machine with:
+
+```bash
+micropod cache policy --tools all --ephemeral-service-tmpfs on
+```

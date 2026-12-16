@@ -1,0 +1,161 @@
+---
+title: From 18.3% to 68.5%: Scaling Virtio-FS RO Caches, 16-Queue Virtio-Blk, and the Multi-Queue Trap
+date: 2026-12-17
+reading: 10 min read
+standfirst: How live VMM telemetry on Gamma-128GB guided Virtio-FS mutable_ro_cache from 18.3% to 68.5% hit rate across v0.24.6–v0.24.8, why Virtio-Blk scaled smoothly to 16 queues while 4-queue Virtio-FS regressed reads by +79%, and how we eliminated macOS host disk and Spotlight interference.
+description: Hypervisor I/O optimization journey across Micropod v0.24.5–v0.24.8 on Apple Silicon: 3.74x Virtio-FS read-only cache lift (18.3% to 68.5% across 1.20M FUSE requests), 16-queue Virtio-Blk scaling, why Mutex<FsCore> makes multi-queue Virtio-FS slower, and zero-overhead macOS host disk hygiene.
+tags: [vmm, virtiofs, virtio-blk, rust, performance, hvf]
+image: assets/virtiofs-blk-queues-hero.webp
+---
+
+Performance work inside a custom Rust hypervisor gets interesting at the exact moment two seemingly identical scaling knobs behave in opposite directions.
+
+Between `v0.24.5` and `v0.24.8`, we spent three days profiling `micropod-vmm` under live GitHub Actions CI traffic on `Gamma-128GB` (Apple M5 Max, 18 cores, 16 vCPUs) and `Gamma-64GB` (12 cores, 8 vCPUs). Along the way, we doubled `VirtioBlk` hardware queues twice (`4 → 8 → 16`), tripled our `VirtioFs` read-only cache hit rate (`18.3% → 47.5% → 68.5%`), wiped out hot host-thread busy-spins (`swtch_pri` and `clock_gettime` → `0`), and eliminated macOS `mds_stores` / `FSEvents` background interference on our 128 GiB sparse VM disk images.
+
+We also hit a textbook systems trap: applying the exact same multi-queue intuition that made `VirtioBlk` fly caused **`VirtioFs` parallel reads to regress by `+79%`**. Publishing both what shipped and what we intentionally kept at `1` matters just as much as the final numbers.
+
+<StatGrid
+  title="Hypervisor I/O & host hygiene gains across v0.24.5 → v0.24.8 on Gamma-128GB"
+  items={[
+    { value: "68.5%", label: "Live CI Virtio-FS ro_cache hit rate (up from 18.3% in v0.24.6 — 3.74× lift, 0 errors)" },
+    { value: "16 queues", label: "Virtio-Blk MQ per disk on 16-vCPU rigs (vda_mq=16, vdb_mq=16; auto-clamped to vCPUs)" },
+    { value: "−100%", label: "VMM thread busy-spins (vmm-blk-io swtch_pri 441 → 0; vmm-net-tx clock_gettime 40 → 0)" },
+    { value: "0.0% CPU", label: "macOS mds_stores Spotlight overhead on ~/.micropod after TM/Spotlight + F_RDAHEAD hardening" },
+  ]}
+/>
+
+---
+
+## 1. Why `VirtioFs` `mutable_ro_cache` thrashed at `18.3%` in live CI
+
+When a Linux container inside `micropod-vmm` compiles a Go module, runs `tsc`, or checks out a repository from a host bind mount (`$HOME`), the guest kernel issues tens of thousands of FUSE `OPEN`, `READ`, and `RELEASE` operations over `VirtioFs`. To avoid repeated macOS `openat()` + `close()` syscalls on read-only workspace files, `vmm/crates/vmm-virtio/src/virtiofs.rs` maintains a `mutable_ro_cache` of open read-only host file descriptors (invalidated cleanly when host mutations occur).
+
+Until `v0.24.6`, `mutable_ro_cache` had three quiet defaults chosen for small single-project tests:
+
+1. **`MAX_MUTABLE_RO_CACHE = 1024`** entries.
+2. **Full-clear eviction**: the moment entry `#1025` arrived, the entire map was cleared at once — evicting hot Go stdlib/workspace headers alongside cold files.
+3. **`MUTABLE_RO_IDLE_FLUSH = 3s`**: any idle gap of three seconds flushed the entire pool.
+
+Live VMM telemetry on `Gamma-128GB` (`v0.24.6`) showed what happened when real multi-repo CI jobs ran concurrently: the active workspace working set peaked at **~6,242 nodes** (`micropod_vmm_virtiofs_nodes_peak` reached `37,287` across a full soak). With a `1024`-slot full-clear cache, the pool reset constantly and averaged an **`18.3%` hit rate** — four out of five read-only opens missed and paid a host `openat()` syscall.
+
+We fixed this in two measured steps across [`v0.24.7`](https://github.com/castlemilk/micropod/pull/467) and [`v0.24.8`](https://github.com/castlemilk/micropod/pull/471):
+
+- **`v0.24.7` (PR #467)**: replaced full-clear eviction with **proper LRU eviction** (keeping hot descriptors alive while evicting only the coldest entries), raised `MAX_MUTABLE_RO_CACHE` from `1024 → 4096`, and extended `MUTABLE_RO_IDLE_FLUSH` from `3s → 10s`. Live CI hit rate immediately jumped **`2.6×`** from **`18.3%` → `47.5%`**.
+- **`v0.24.8` (PR #471)**: armed with live node-count telemetry showing the active working set sitting just above 4,096 files, we raised `MAX_MUTABLE_RO_CACHE` from `4096 → 8192` and `MUTABLE_RO_IDLE_FLUSH` from `10s → 30s`. Over a **10h 50m live CI soak** (`1,204,898` FUSE requests), `ro_cache` recorded **`111,864` hits vs `51,449` misses** — pushing hit rate to **`68.5%`** (**`3.74×`** over `v0.24.6`) with **`0` FUSE errors**.
+
+<ProgressionChart
+  title="Live CI Virtio-FS mutable_ro_cache hit rate on Gamma-128GB (%, higher is better)"
+  subtitle="Measured from micropod_vmm_virtiofs_ro_cache_{hits,misses}_total under production Cuttlefish CI load"
+  unit="%"
+  seriesLabel="RO Cache Hit Rate"
+  higherIsBetter={true}
+  points={[
+    { label: "v0.24.6 (1024 clear / 3s)", value: 18.3, commit: "495743849", note: "Full-clear eviction thrashing under ~6.2k active nodes" },
+    { label: "v0.24.7 (4096 LRU / 10s)", value: 47.5, commit: "1541080de", badge: "2.6× lift", note: "LRU eviction + 4× cap across 106m live CI" },
+    { label: "v0.24.8 (8192 LRU / 30s)", value: 68.5, commit: "b596183bd", tone: "win", badge: "3.74× total", note: "111,864 hits / 51,449 misses over 1.20M FUSE reqs (0 errors)" },
+  ]}
+/>
+
+---
+
+## 2. Why `VirtioBlk` scaled cleanly to 16 queues — and why `VirtioFs` stayed at 1
+
+When you own the VMM and watch a 16-vCPU guest saturate I/O, the obvious reflex is: *"give every virtio device more hardware queues!"*
+
+For **`VirtioBlk`**, that intuition was dead right. After [`v0.24.2`](../async-virtio-blk-flush-and-v0242-telemetry/) moved `fsync()` onto the async `vmm-blk-flush` worker, every `vmm-blk-io-{q}` thread executes stateless, position-independent `preadv()` / `pwritev()` syscalls against a shared file descriptor with **zero shared mutex on the hot path** (only atomic `write_epoch` and a lock-free `AtomicBool` check for flush completions). Scaling `BLK_DEFAULT_QUEUES` from `4 → 8` (`v0.24.2`) and then **`8 → 16`** (`v0.24.7`, clamped to `num_vcpus` so 16-vCPU `Gamma-128GB` gets `vda_mq=16 vdb_mq=16` while 8-vCPU `Gamma-64GB` stays at `vda_mq=8 vdb_mq=8`) maps Linux `blk-mq` 1:1 to every vCPU with zero cross-vCPU software queue contention.
+
+For **`VirtioFs`**, the exact same change was a trap.
+
+When we tested raising `DEFAULT_RW_REQUEST_QUEUES` from `1` to `4` in an earlier VMM experiment (`bdd4d4837`), our paired workspace benchmark caught an ugly surprise immediately:
+
+<PerfChart
+  title="The Multi-Queue Virtio-FS trap: 4 queues vs 1 queue on host workspace (lower is better)"
+  subtitle="Gamma-128GB (M5 Max, 512 workspace files / 32 MiB) — Mutex<FsCore> contention across host worker threads"
+  unit="ms"
+  columns={["4-queue Virtio-FS (reverted)", "1-queue Virtio-FS (shipped)"]}
+  rows={[
+    { label: "Workspace par8_read (512 files, 32 MiB)", values: [75.38, 41.02], badge: "−45.6% (4Q was +79% slower)" },
+    { label: "Workspace write_128x4k", values: [45.31, 17.81], badge: "−60.7% (4Q was +152% slower)" },
+  ]}
+/>
+
+Why did adding 3 worker threads make `VirtioFs` **1.8× to 2.5× slower**?
+
+Because unlike `VirtioBlk` (fixed-offset block reads/writes on a raw fd), every FUSE metadata operation (`LOOKUP`, `OPEN`, `RELEASE`, `GETATTR`, `READDIRPLUS`) must consult and mutate the FUSE inode/handle table (`FsCore`). Even with unlocked `pread`/`pwrite` data paths, four host threads servicing mixed metadata + open/read/close bursts immediately ping-ponged **`Mutex<FsCore>`** across macOS P-cores, turning cache-hot single-core lookups into futex contention and cross-core cache-line bouncing.
+
+<Flow
+  title="Lock topology decides whether multi-queue scales"
+  lanes={[
+    {
+      steps: [
+        "VirtioBlk (16 queues)",
+        "1:1 vCPU → vmm-blk-io-{q}",
+        "Lock-free preadv/pwritev + AtomicU64 epoch",
+        "Scales linearly to 16 vCPUs",
+      ],
+      accent: 2,
+    },
+    {
+      steps: [
+        "VirtioFs (4 queues — rejected)",
+        "4 worker threads compete on OPEN/LOOKUP",
+        "Mutex<FsCore> cache-line bounce",
+        "+79% slower par8_read / +152% slower writes",
+      ],
+      accent: 2,
+    },
+    {
+      steps: [
+        "VirtioFs (1 queue + 8192 LRU RO cache)",
+        "Zero FsCore lock contention",
+        "68.5% hits skip host openat() completely",
+        "1.20M FUSE reqs, 0 errors",
+      ],
+      accent: 1,
+    },
+  ]}
+/>
+
+Keeping `DEFAULT_RW_REQUEST_QUEUES = 1` (while still offering `MICROPOD_VIRTIOFS_QUEUES=N` for exotic pure-read experiments) and attacking the *real* cost — avoiding host `openat()` syscalls via the `8192`-entry LRU `mutable_ro_cache` — delivered both faster single-file latency and **3.74× higher cache hit rate** without introducing lock contention.
+
+---
+
+## 3. Killing hidden VMM busy-spins and macOS host interference (`v0.24.5`, PRs #458 & #459)
+
+Two more bottlenecks only showed up once we pointed macOS's `sample` profiler and `fs_usage` directly at the live `micropod-vmm` process and host OS daemons on `Gamma-128GB`:
+
+### A. Zeroing `vmm-blk-io` `swtch_pri` and `vmm-net-tx` `clock_gettime` spins (`PR #459`)
+
+A 2-second macOS `sample` capture of `micropod-vmm` under live CI on `v0.24.4` revealed two subtle CPU burns that never showed up in microbenchmarks:
+
+- **`vmm-blk-io` threads logged `441` samples in `swtch_pri` (`thread::yield_now()`)**: our worker loop spun briefly yielding before parking on its condvar, waking the Mach scheduler hundreds of times per second across 8–16 queues.
+- **`vmm-net-tx` logged `40` samples in `clock_gettime`**: querying wall clock inside the hot TX ring drain loop.
+
+Removing those spins in [PR #459](https://github.com/castlemilk/micropod/pull/459) (`afa563a35`) dropped both hot spots straight to **`0` (`−100%`)** in the live `v0.24.5` verification `sample` capture.
+
+### B. Silencing macOS Spotlight (`mds_stores`), Time Machine, `FSEvents`, and double readahead (`PR #458`)
+
+Running a Linux container engine on macOS means sharing the host APFS volume with macOS background daemons that have no idea `disk.ext4` and `caches.ext4` are 128 GiB sparse virtual block devices:
+
+1. **Spotlight (`mds_stores`) & Time Machine**: every time a sparse VM disk image changed or was recreated, macOS could inspect or snapshot it. [PR #458](https://github.com/castlemilk/micropod/pull/458) (`abc193648`) hardened Time Machine exclusions (`NSURLIsExcludedFromBackupKey` / `com.apple.metadata:com_apple_backup_excludeItem`) across `~/.micropod/hvf`, `disk.ext4`, and `caches.ext4`, keeping `mds_stores` pinned at **`0.0%` CPU** on both CI rigs.
+2. **Disabling host OS readahead (`fcntl(fd, F_RDAHEAD, 0)`) on VM disk images**: Linux inside the guest *already* runs its own ext4/page-cache readahead. Having macOS run a second speculative readahead underneath random 4K container/database reads wasted NVMe bandwidth and polluted host page cache. Setting `F_RDAHEAD 0` on `disk.ext4` and `caches.ext4` leaves prefetching solely to the guest kernel that actually understands file boundaries.
+3. **Coalescing `FSEvents` invalidations** and **automatic OS-disk `FITRIM` reclaim (`janitor-os`)**: instead of waiting for manual `fstrim`, the guest janitor now periodically trims freed OS-disk ranges back to APFS via `VIRTIO_BLK_T_DISCARD` (`F_PUNCHHOLE`). On live `Gamma-64GB`, `janitor-os` discarded **`3.30 GiB` across 40 ranges in `2,017 ms`**, shrinking `disk.ext4` on APFS from `34.5 GiB` to `33.1 GiB` while CI kept running; on `Gamma-128GB`, `janitor-os` reclaimed **`2.93 GiB` across 145 ranges in `1,022 ms`**.
+
+<DataTable
+  title="VMM & host-boundary optimization scorecard (v0.24.4 → v0.24.8)"
+  columns={["Subsystem", "Before", "After", "Version / PR"]}
+  align={["left", "right", "right", "right"]}
+  rows={[
+    ["Virtio-FS mutable_ro_cache hit rate (live CI)", "18.3% (1024 clear / 3s)", "68.5% (8192 LRU / 30s)", "v0.24.7–v0.24.8 (#467, #471)"],
+    ["Virtio-FS request queues (default)", "4Q test: 75.38 ms par8_read", "1Q kept: 41.02 ms (−45.6%)", "Kept at 1Q by measurement"],
+    ["Virtio-Blk queues (16-vCPU host)", "4q (v0.24.1) → 8q (v0.24.2)", "16q (vda_mq=16, vdb_mq=16)", "v0.24.7 (#467)"],
+    ["vmm-blk-io swtch_pri (2s sample)", "441 samples", "0 (−100%)", "v0.24.5 (#459)"],
+    ["vmm-net-tx clock_gettime (2s sample)", "40 samples", "0 (−100%)", "v0.24.5 (#459)"],
+    ["Host Spotlight mds_stores CPU on VM disks", "Periodic indexing spikes", "0.0% CPU (hardened TM/Spotlight)", "v0.24.5 (#458)"],
+    ["Automatic OS-disk APFS reclaim (janitor-os)", "Manual fstrim only", "2.93–3.30 GiB / pass in 1–2 s", "v0.24.5 (#458)"],
+  ]}
+/>
+
+<Callout title="When could Virtio-FS ever use multiple queues?" tone="note">
+  If a future change splits `FsCore` into a read-mostly lock-free / sharded inode map (e.g., `RwLock` or dashmap-style sharding) so `LOOKUP`/`GETATTR`/`OPEN` on distinct directories don't serialize on one mutex, multi-queue `VirtioFs` becomes worth re-benchmarking. Until then, `1` uncontended queue backed by an `8192`-entry LRU `ro_cache` beats `4` contended queues on every real workload we tested.
+</Callout>
