@@ -799,6 +799,7 @@ public struct CIWorker: Sendable {
                 slabReclaimableBytes: guest.usage.memorySlabReclaimableBytes,
                 anonBytes: guest.usage.memoryAnonBytes,
                 oomKills: guest.usage.oomKills,
+                containerOomKills: guest.usage.containerOomKills,
                 reclaimIdleRuns: guest.reclaim?.idleRuns,
                 reclaimIdleBytes: guest.reclaim?.idleBytes,
                 reclaimActiveRuns: guest.reclaim?.activeRuns,

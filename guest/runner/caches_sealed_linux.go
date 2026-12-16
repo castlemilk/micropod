@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -691,6 +692,7 @@ type sealedPublish struct {
 // over current, then fsync of the series directory. The caller holds
 // seed.lock. It returns the new generation's name and manifest.
 func publishSealed(p sealedPublish) (sealedGenManifest, error) {
+	defer invalidateSealedUsage()
 	var man sealedGenManifest
 	seriesPath := filepath.Join(sealedRoot(), "gobuild", p.key, p.series)
 	if err := os.MkdirAll(seriesPath, 0700); err != nil {
@@ -1114,13 +1116,19 @@ func gcSealed(retire map[string]bool) []string {
 			}
 		}
 	}
+	if len(removed) > 0 {
+		invalidateSealedUsage()
+	}
 	return removed
 }
 
 func emptySealedTrash() {
 	entries, _ := os.ReadDir(filepath.Join(sealedRoot(), ".trash"))
 	for _, e := range entries {
-		os.RemoveAll(filepath.Join(sealedRoot(), ".trash", e.Name()))
+		_ = removeAllParallel(filepath.Join(sealedRoot(), ".trash", e.Name()))
+	}
+	if len(entries) > 0 {
+		invalidateSealedUsage()
 	}
 }
 
@@ -1174,6 +1182,9 @@ func sweepSealedStore() (removed []string) {
 		}
 	}
 	emptySealedTrash()
+	if len(removed) > 0 {
+		invalidateSealedUsage()
+	}
 	return removed
 }
 
@@ -1196,57 +1207,269 @@ type sealedUsage struct {
 	held uint64
 }
 
-func measureSealedUsage() sealedUsage {
-	var u sealedUsage
-	type ino struct{ dev, ino uint64 }
-	seen := map[ino]bool{}
-	current := map[ino]bool{}
-	// Current generations first, so a shared inode counts as current.
+type sealedDirStat struct {
+	dev      uint64
+	ino      uint64
+	mtimSec  int64
+	mtimNsec int64
+	exists   bool
+}
+
+type sealedSeriesFP struct {
+	key     string
+	series  string
+	current string
+	stat    sealedDirStat
+}
+
+type sealedUsageFP struct {
+	root    sealedDirStat
+	gobuild sealedDirStat
+	meta    sealedDirStat
+	trash   sealedDirStat
+	series  []sealedSeriesFP
+}
+
+func (a sealedUsageFP) equal(b sealedUsageFP) bool {
+	if a.root != b.root || a.gobuild != b.gobuild || a.meta != b.meta || a.trash != b.trash || len(a.series) != len(b.series) {
+		return false
+	}
+	for i := range a.series {
+		if a.series[i] != b.series[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func statSealedDir(path string) sealedDirStat {
+	var st unix.Stat_t
+	if unix.Lstat(path, &st) != nil {
+		return sealedDirStat{}
+	}
+	return sealedDirStat{
+		dev:      uint64(st.Dev),
+		ino:      st.Ino,
+		mtimSec:  st.Mtim.Sec,
+		mtimNsec: st.Mtim.Nsec,
+		exists:   true,
+	}
+}
+
+type sealedUsageCacheState struct {
+	mu    sync.Mutex
+	root  string
+	gen   uint64
+	fp    sealedUsageFP
+	usage sealedUsage
+	valid bool
+}
+
+var (
+	sealedUsageGen   atomic.Uint64
+	sealedUsageCache sealedUsageCacheState
+)
+
+// invalidateSealedUsage marks the memoized sealedUsage snapshot stale after
+// any publish, GC, staging cleanup, or trash removal under sealedRoot().
+func invalidateSealedUsage() {
+	sealedUsageGen.Add(1)
+}
+
+func sealedUsageFingerprint(root string) (sealedUsageFP, bool) {
+	var fp sealedUsageFP
+	fp.root = statSealedDir(root)
+	if !fp.root.exists {
+		return fp, true
+	}
+	// If any active .staging-* directory exists under sealedRoot(), skip
+	// caching so in-progress seed staging bytes are measured live.
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Open(root, dirFlags, 0)
+	if err != nil {
+		return fp, false
+	}
+	hasStaging := false
+	bp := dirWalkBufPool.Get().(*[]byte)
+	forEachDirent(fd, *bp, func(name, _ []byte, _ uint8) {
+		if bytes.HasPrefix(name, []byte(".staging-")) {
+			hasStaging = true
+		}
+	})
+	dirWalkBufPool.Put(bp)
+	_ = unix.Close(fd)
+	if hasStaging {
+		return fp, false
+	}
+	fp.gobuild = statSealedDir(filepath.Join(root, "gobuild"))
+	fp.meta = statSealedDir(filepath.Join(root, ".meta"))
+	fp.trash = statSealedDir(filepath.Join(root, ".trash"))
 	for _, key := range sealedKeysOnDisk() {
 		for _, series := range []string{sealedSeriesStd, sealedSeriesMod} {
-			seriesPath := filepath.Join(sealedRoot(), "gobuild", key, series)
+			seriesPath := filepath.Join(root, "gobuild", key, series)
+			st := statSealedDir(seriesPath)
+			cur, _ := os.Readlink(filepath.Join(seriesPath, "current"))
+			fp.series = append(fp.series, sealedSeriesFP{key: key, series: series, current: cur, stat: st})
+		}
+	}
+	return fp, true
+}
+
+func measureSealedUsage() sealedUsage {
+	root := sealedRoot()
+	gen := sealedUsageGen.Load()
+	fp, cacheable := sealedUsageFingerprint(root)
+	if cacheable {
+		if !fp.root.exists {
+			return sealedUsage{}
+		}
+		sealedUsageCache.mu.Lock()
+		if sealedUsageCache.valid && sealedUsageCache.root == root && sealedUsageCache.gen == gen && sealedUsageCache.fp.equal(fp) {
+			u := sealedUsageCache.usage
+			sealedUsageCache.mu.Unlock()
+			return u
+		}
+		sealedUsageCache.mu.Unlock()
+	}
+	u := measureSealedUsageCold(root)
+	if cacheable && sealedUsageGen.Load() == gen {
+		sealedUsageCache.mu.Lock()
+		if sealedUsageGen.Load() == gen {
+			sealedUsageCache.root = root
+			sealedUsageCache.gen = gen
+			sealedUsageCache.fp = fp
+			sealedUsageCache.usage = u
+			sealedUsageCache.valid = true
+		}
+		sealedUsageCache.mu.Unlock()
+	}
+	return u
+}
+
+func measureSealedUsageCold(root string) sealedUsage {
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	var u sealedUsage
+	type ino struct{ dev, ino uint64 }
+	seen := map[ino]struct{}{}
+	visitedCurrentDirs := map[ino]struct{}{}
+
+	var bufs dirBufStack
+	defer bufs.release()
+
+	type overflowItem struct {
+		path         string
+		underGobuild bool
+		isCurrent    bool
+	}
+	var (
+		overflow []overflowItem
+		segs     [maxDirWalkFDDepth][]byte
+		baseDir  string
+	)
+
+	var walkFD func(fd int, fdDepth int, underGobuild, isCurrent bool)
+	walkFD = func(fd int, fdDepth int, underGobuild, isCurrent bool) {
+		defer unix.Close(fd)
+		var st unix.Stat_t
+		buf := bufs.at(fdDepth)
+		forEachDirent(fd, buf, func(name, nameNul []byte, dType uint8) {
+			if dType == unix.DT_LNK {
+				return
+			}
+			if fstatatRaw(fd, nameNul, &st, unix.AT_SYMLINK_NOFOLLOW) != 0 {
+				return
+			}
+			typ := st.Mode & unix.S_IFMT
+			if typ == unix.S_IFLNK {
+				return
+			}
+			if typ == unix.S_IFDIR {
+				if !isCurrent {
+					if _, skip := visitedCurrentDirs[ino{uint64(st.Dev), st.Ino}]; skip {
+						return
+					}
+				}
+				childGobuild := underGobuild || (!isCurrent && fdDepth == 0 && baseDir == root && bytes.Equal(name, []byte("gobuild")))
+				if fdDepth+1 < maxDirWalkFDDepth {
+					cfd, errno := openatRaw(fd, nameNul, dirFlags)
+					if errno == 0 {
+						segs[fdDepth] = name
+						walkFD(cfd, fdDepth+1, childGobuild, isCurrent)
+						return
+					}
+					if errno != unix.EMFILE && errno != unix.ENFILE {
+						return
+					}
+				}
+				overflow = append(overflow, overflowItem{
+					path:         joinPathSegs(baseDir, segs[:fdDepth], name),
+					underGobuild: childGobuild,
+					isCurrent:    isCurrent,
+				})
+				return
+			}
+			k := ino{uint64(st.Dev), st.Ino}
+			if _, dup := seen[k]; dup {
+				return
+			}
+			seen[k] = struct{}{}
+			u.files++
+			b := uint64(st.Blocks) * 512
+			u.bytes += b
+			if !isCurrent && underGobuild {
+				u.held += b
+			}
+		})
+	}
+
+	drainOverflow := func() {
+		for len(overflow) > 0 {
+			last := len(overflow) - 1
+			item := overflow[last]
+			overflow = overflow[:last]
+			cfd, cerr := unix.Open(item.path, dirFlags, 0)
+			if cerr != nil {
+				continue
+			}
+			baseDir = item.path
+			walkFD(cfd, 0, item.underGobuild, item.isCurrent)
+		}
+	}
+
+	// Phase 1: walk current generations first so hardlinked inodes shared with
+	// older generations count as current rather than held, and record each
+	// current generation's dir inode so Phase 2 skips re-walking them.
+	for _, key := range sealedKeysOnDisk() {
+		for _, series := range []string{sealedSeriesStd, sealedSeriesMod} {
+			seriesPath := filepath.Join(root, "gobuild", key, series)
 			cur, err := os.Readlink(filepath.Join(seriesPath, "current"))
 			if err != nil || !sealedGenName.MatchString(cur) {
 				continue
 			}
-			_ = filepath.WalkDir(filepath.Join(seriesPath, cur), func(p string, d os.DirEntry, err error) error {
-				if err != nil || d.IsDir() {
-					return nil
-				}
-				if info, err := d.Info(); err == nil {
-					if st, ok := info.Sys().(*syscall.Stat_t); ok {
-						current[ino{uint64(st.Dev), st.Ino}] = true
-					}
-				}
-				return nil
-			})
+			curPath := filepath.Join(seriesPath, cur)
+			fd, err := unix.Open(curPath, dirFlags, 0)
+			if err != nil {
+				continue
+			}
+			var dirSt unix.Stat_t
+			if unix.Fstat(fd, &dirSt) == nil {
+				visitedCurrentDirs[ino{uint64(dirSt.Dev), dirSt.Ino}] = struct{}{}
+			}
+			baseDir = curPath
+			walkFD(fd, 0, true, true)
+			drainOverflow()
 		}
 	}
-	_ = filepath.WalkDir(sealedRoot(), func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			return nil
-		}
-		k := ino{uint64(st.Dev), st.Ino}
-		if seen[k] {
-			return nil
-		}
-		seen[k] = true
-		u.files++
-		b := uint64(st.Blocks) * 512
-		u.bytes += b
-		if strings.Contains(p, "/gobuild/") && !current[k] {
-			u.held += b
-		}
-		return nil
-	})
+
+	// Phase 2: walk remaining entries under sealedRoot(), skipping current
+	// generation trees already counted in Phase 1.
+	rootFD, err := unix.Open(root, dirFlags, 0)
+	if err != nil {
+		return u
+	}
+	baseDir = root
+	walkFD(rootFD, 0, false, false)
+	drainOverflow()
 	return u
 }
 

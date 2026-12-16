@@ -708,9 +708,11 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 		}
 	}
 	staging := filepath.Join(sealedRoot(), ".staging-"+randomHex(8))
+	invalidateSealedUsage()
 	defer func() {
 		unmountStagingViews(filepath.Join(staging, "view"))
-		os.RemoveAll(staging)
+		_ = removeAllParallel(staging)
+		invalidateSealedUsage()
 	}()
 	dirs := map[string]os.FileMode{"upper": 0777, "work": 0700, "in": 0755, "out": 0777, "gomod": 0777, "log": 0700}
 	if err := os.MkdirAll(staging, 0700); err != nil {

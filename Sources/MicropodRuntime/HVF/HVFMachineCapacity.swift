@@ -186,6 +186,7 @@ struct HVFGuestCapacity: Decodable, Sendable {
         var memorySlabReclaimableBytes: UInt64?
         var memoryAnonBytes: UInt64?
         var oomKills: UInt64?
+        var containerOomKills: UInt64?
         var swapUsedBytes: UInt64
         var openFiles: UInt64
         var conntrackEntries: UInt64

@@ -130,12 +130,31 @@ func TestCapacitySample(t *testing.T) {
 	if first.cpuBusyFraction != 0 || first.load1 != 1.5 || first.load15 != 0.25 || first.runnable != 3 || first.tasks != 412 ||
 		first.memTotal != 1<<30 || first.memAvailable != 512<<20 || first.swapTotal-first.swapFree != 1<<20 ||
 		!first.hasMemBreakdown || first.memFileCache != wantFileCache || first.memSlabReclaimable != 32<<20 || first.memAnon != 128<<20 ||
-		!first.hasOOMKills || first.oomKills != 2 ||
+		!first.hasOOMKills || first.oomKills != 2 || first.hasContainerOOMKills ||
 		first.reclaim == nil || first.reclaim.IdleRuns != 3 || first.reclaim.ActiveRuns != 5 || first.reclaim.ActiveBytes != 8192 ||
 		!first.hasPSI || first.psi["memory"].Some.Avg10 != 4 || first.psi["memory"].Some.TotalUsec != 4200 ||
 		first.psi["memory"].Full.Avg10 != 1 || first.psi["memory"].Full.TotalUsec != 900 ||
 		first.openFiles != 640 || first.openFilesMax != 99999 || first.pidMax != 4194304 {
 		t.Fatalf("%+v", first)
+	}
+	// Cumulative container cgroup OOM kills are summed from workload parent cgroups.
+	cg := t.TempDir()
+	for sub, ev := range map[string]string{
+		dockerRuntimeNamespace:   "low 0\nhigh 0\nmax 10\noom 2\noom_kill 2\n",
+		"micropod-distros.slice": "low 0\nhigh 0\nmax 0\noom 1\noom_kill 1\n",
+	} {
+		p := filepath.Join(cg, sub)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "memory.events"), []byte(ev), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.cgroup = cg
+	withCG := c.read(first)
+	if !withCG.hasContainerOOMKills || withCG.containerOOMKills != 3 {
+		t.Fatalf("expected containerOOMKills=3, got %+v", withCG)
 	}
 	if _, ok := first.psi["cpu"]; ok {
 		t.Fatal("a pressure file that is not there was reported")

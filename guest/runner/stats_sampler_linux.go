@@ -366,9 +366,9 @@ func newContainerStats(s *dockerEngine) *containerStats {
 	cs := &containerStats{engine: s, cgroupRoot: dockerRuntimeCgroupRoot, proc: "/proc", loader: statsPolicyLoader{path: path},
 		entries: map[string]*statsEntry{}, buf: make([]byte, 16<<10), disk: map[string]statsDiskSizes{},
 		diskDue: map[string]time.Time{}, diskSizes: map[string]statsMeasured{}}
-	if s.node.imageUsage != nil {
+	if s.node.imageUsage != nil || s.node.snapshots != nil {
 		cs.layerSize = func(ctx context.Context, key string) (int64, error) {
-			return newLayerUsage(s.node).snapshot(ctx, key)
+			return s.containerWritableLayerSizeE(ctx, newLayerUsage(s.node), key, 2)
 		}
 	}
 	pol := defaultStatsPolicy()
@@ -1000,8 +1000,19 @@ func (cs *containerStats) diskPass(ctx context.Context, now time.Time, pol stats
 			t0 := time.Now()
 			size := int64(-1)
 			if _, shared := sharedCachePath(name); !shared {
-				if v, err := inspectVolume(name); err == nil {
-					size = treeDiskBytes(v.Mountpoint)
+				if v, err := inspectVolumeDirEntry(name); err == nil {
+					gen := volumeModGen(name)
+					var st unix.Stat_t
+					if unix.Lstat(v.Mountpoint, &st) == nil {
+						if cached, ok := lookupCachedVolumeUsage(name, gen, st, t0); ok {
+							size = cached
+						} else {
+							size = measureVolumeUsageOnce(name, v.Mountpoint, 2)
+							storeCachedVolumeUsage(name, gen, st, size, time.Now())
+						}
+					} else {
+						size = measureVolumeUsageOnce(name, v.Mountpoint, 2)
+					}
 				}
 			}
 			done(key, size, time.Since(t0))

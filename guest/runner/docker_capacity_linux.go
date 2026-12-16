@@ -92,6 +92,8 @@ type kernelSample struct {
 	hasMemBreakdown         bool
 	oomKills                uint64
 	hasOOMKills             bool
+	containerOOMKills       uint64
+	hasContainerOOMKills    bool
 	reclaim                 *guestReclaimStats
 	swapTotal, swapFree     uint64
 	psi                     map[string]psiResource
@@ -108,7 +110,8 @@ type kernelSample struct {
 }
 
 type capacityState struct {
-	proc string // "/proc"; a directory of its shape in tests
+	proc   string // "/proc"; a directory of its shape in tests
+	cgroup string // "/sys/fs/cgroup"; optional override in tests
 
 	mu     sync.Mutex
 	sample kernelSample
@@ -311,6 +314,23 @@ func (c *capacityState) read(previous kernelSample) kernelSample {
 					s.hasOOMKills = true
 				}
 				break
+			}
+		}
+	}
+	cgRoot := c.cgroup
+	if cgRoot == "" && (c.proc == "" || c.proc == "/proc") {
+		cgRoot = "/sys/fs/cgroup"
+	}
+	if cgRoot != "" {
+		// Linux cgroup v2 parent memory.events monotonically sums oom_kill for
+		// every descendant container cgroup (even after child cgroups exit),
+		// letting host telemetry distinguish container-limit OOM kills from
+		// guest-VM-wide OOM kills in /proc/vmstat.
+		for _, sub := range []string{dockerRuntimeNamespace, "micropod-distros.slice", "micropod-oci"} {
+			if b, err := os.ReadFile(cgRoot + "/" + sub + "/memory.events"); err == nil {
+				ev := parseMemoryEventsBytes(b)
+				s.containerOOMKills += ev.oomKill
+				s.hasContainerOOMKills = true
 			}
 		}
 	}
@@ -728,6 +748,9 @@ func (s *dockerEngine) capacityReport() map[string]any {
 	}
 	if k.hasOOMKills {
 		usage["oom_kills"] = k.oomKills
+	}
+	if k.hasContainerOOMKills {
+		usage["container_oom_kills"] = k.containerOOMKills
 	}
 	report := map[string]any{
 		"sampled_unix_ms": k.at.UnixMilli(),

@@ -219,10 +219,20 @@ type layerSizeTable struct {
 
 // immutableLayerSizeCache memoizes positive containerd snapshot Usage() sizes
 // for immutable content-addressed image layer chainIDs ("sha256:...") across
-// GET /containers/json?size=1 and GET /system/df calls. Invalidated whenever
-// imageLock completes a drop. Uses atomic table swaps + sync.Map with no mutex.
+// GET /containers/json?size=1 and GET /system/df calls.
+//
+// Two lookup modes:
+//   - dropGen-scoped (get/put): invalidated whenever imageLock completes a drop
+//     (used when snapshot existence is not catalog-verified).
+//   - verified-persistent (getPersistent/putPersistent): retained across drops
+//     up to maxImmutableLayerSizeCache for callers that verify the committed
+//     snapshot still exists in containerd's snapshot catalog (1 fast List RPC),
+//     preventing single-image drops or job reaps from re-walking all untouched
+//     base image layers in containerd.
 type immutableLayerSizeCache struct {
-	table atomic.Pointer[layerSizeTable]
+	table           atomic.Pointer[layerSizeTable]
+	persistentCount atomic.Int32
+	persistent      sync.Map // string ("sha256:...") -> int64
 }
 
 func (c *immutableLayerSizeCache) get(dropGen uint64, key string) (int64, bool) {
@@ -260,20 +270,47 @@ func (c *immutableLayerSizeCache) put(dropGen uint64, key string, size int64) {
 	if _, existed := t.sizes.Swap(key, size); !existed {
 		t.count.Add(1)
 	}
+	c.putPersistent(key, size)
+}
+
+func (c *immutableLayerSizeCache) getPersistent(key string) (int64, bool) {
+	if c == nil || !strings.HasPrefix(key, "sha256:") {
+		return 0, false
+	}
+	v, ok := c.persistent.Load(key)
+	if !ok {
+		return 0, false
+	}
+	return v.(int64), true
+}
+
+func (c *immutableLayerSizeCache) putPersistent(key string, size int64) {
+	if c == nil || size <= 0 || !strings.HasPrefix(key, "sha256:") {
+		return
+	}
+	if c.persistentCount.Load() >= maxImmutableLayerSizeCache {
+		c.persistent.Clear()
+		c.persistentCount.Store(0)
+	}
+	if _, existed := c.persistent.Swap(key, size); !existed {
+		c.persistentCount.Add(1)
+	}
 }
 
 // layerUsage measures layer snapshots and content blobs, each once per
 // report, and remembers each image's unpacked size for SizeRootFs.
 type layerUsage struct {
-	node              node
-	cache             *immutableLayerSizeCache
-	dropGen           uint64
-	mu                sync.Mutex
-	snapshots         map[string]int64
-	blobs             map[string]int64
-	blobCatalog       map[string]int64
-	blobCatalogLoaded bool
-	unpacked          map[string]int64
+	node                  node
+	cache                 *immutableLayerSizeCache
+	dropGen               uint64
+	mu                    sync.Mutex
+	snapshots             map[string]int64
+	snapshotCatalog       map[string]struct{} // committed "sha256:..." snapshots currently in containerd
+	snapshotCatalogLoaded bool
+	blobs                 map[string]int64
+	blobCatalog           map[string]int64
+	blobCatalogLoaded     bool
+	unpacked              map[string]int64
 }
 
 func newLayerUsage(n node) *layerUsage {
@@ -286,6 +323,41 @@ func newLayerUsageWithCache(n node, cache *immutableLayerSizeCache, dropGen uint
 
 const dfConcurrency = 8
 
+// loadSnapshotCatalog populates snapshotCatalog with all committed snapshots
+// currently present in containerd via one streaming List RPC so verified
+// immutable "sha256:..." layer sizes stay cached across unrelated image drops
+// and absent layers avoid Usage RPC roundtrips.
+func (u *layerUsage) loadSnapshotCatalog(ctx context.Context) {
+	u.mu.Lock()
+	if u.snapshotCatalogLoaded {
+		u.mu.Unlock()
+		return
+	}
+	u.snapshotCatalogLoaded = true
+	u.mu.Unlock()
+	if u.node.snapStore == nil {
+		return
+	}
+	infos, err := (imageStoreClients{snapshots: u.node.snapStore}).snapshotInfos(dockerRootFSContext(ctx))
+	if err != nil || len(infos) == 0 {
+		return
+	}
+	cat := make(map[string]struct{}, len(infos))
+	for _, info := range infos {
+		if info.GetKind() == snapshots.Kind_COMMITTED {
+			if name := info.GetName(); name != "" {
+				cat[name] = struct{}{}
+			}
+		}
+	}
+	if len(cat) == 0 {
+		return
+	}
+	u.mu.Lock()
+	u.snapshotCatalog = cat
+	u.mu.Unlock()
+}
+
 // snapshot is the disk a layer snapshot (or a container's writable layer)
 // takes; 0 when there is none (a layer not unpacked here).
 func (u *layerUsage) snapshot(ctx context.Context, key string) (int64, error) {
@@ -294,8 +366,22 @@ func (u *layerUsage) snapshot(ctx context.Context, key string) (int64, error) {
 		u.mu.Unlock()
 		return size, nil
 	}
+	snapCat := u.snapshotCatalog
 	u.mu.Unlock()
-	if size, ok := u.cache.get(u.dropGen, key); ok {
+	if snapCat != nil && strings.HasPrefix(key, "sha256:") {
+		if _, exists := snapCat[key]; !exists {
+			u.mu.Lock()
+			u.snapshots[key] = 0
+			u.mu.Unlock()
+			return 0, nil
+		}
+		if size, ok := u.cache.getPersistent(key); ok {
+			u.mu.Lock()
+			u.snapshots[key] = size
+			u.mu.Unlock()
+			return size, nil
+		}
+	} else if size, ok := u.cache.get(u.dropGen, key); ok {
 		u.mu.Lock()
 		u.snapshots[key] = size
 		u.mu.Unlock()
@@ -318,8 +404,12 @@ func (u *layerUsage) snapshot(ctx context.Context, key string) (int64, error) {
 
 // prefetchSnapshots measures uncached snapshot keys with bounded concurrency.
 func (u *layerUsage) prefetchSnapshots(ctx context.Context, keys []string) error {
+	if len(keys) > 0 {
+		u.loadSnapshotCatalog(ctx)
+	}
 	var missing []string
 	u.mu.Lock()
+	snapCat := u.snapshotCatalog
 	seen := make(map[string]struct{}, len(keys))
 	for _, k := range keys {
 		if k == "" {
@@ -328,7 +418,16 @@ func (u *layerUsage) prefetchSnapshots(ctx context.Context, keys []string) error
 		if _, ok := u.snapshots[k]; ok {
 			continue
 		}
-		if size, ok := u.cache.get(u.dropGen, k); ok {
+		if snapCat != nil && strings.HasPrefix(k, "sha256:") {
+			if _, exists := snapCat[k]; !exists {
+				u.snapshots[k] = 0
+				continue
+			}
+			if size, ok := u.cache.getPersistent(k); ok {
+				u.snapshots[k] = size
+				continue
+			}
+		} else if size, ok := u.cache.get(u.dropGen, k); ok {
 			u.snapshots[k] = size
 			continue
 		}
@@ -449,55 +548,40 @@ type imageBlobDigestKey struct {
 	mediaType string
 }
 
-type imageBlobDigestTable struct {
-	dropGen uint64
+// imageBlobDigestCache memoizes resolved arm64 manifest + config + layer blob
+// digest lists per content-addressed target descriptor ("sha256:...") across
+// GET /system/df calls so warm df polls skip reading and SHA-256 verifying
+// every image's OCI index and manifest blobs on disk. Because the digest list
+// is a pure function of the target SHA-256 and live blob presence is checked
+// against content.List on every report, entries persist across unrelated image
+// drops up to maxImmutableLayerSizeCache.
+type imageBlobDigestCache struct {
 	count   atomic.Int32
 	entries sync.Map // imageBlobDigestKey -> []string
 }
 
-// imageBlobDigestCache memoizes resolved arm64 manifest + config + layer blob
-// digest lists per content-addressed target descriptor across GET /system/df
-// calls so warm df polls skip reading and SHA-256 verifying every image's OCI
-// index and manifest blobs on disk. Invalidated on imageLock drop.
-type imageBlobDigestCache struct {
-	table atomic.Pointer[imageBlobDigestTable]
-}
-
-func (c *imageBlobDigestCache) get(dropGen uint64, target *types.Descriptor) ([]string, bool) {
+func (c *imageBlobDigestCache) get(_ uint64, target *types.Descriptor) ([]string, bool) {
 	if c == nil || target == nil || !strings.HasPrefix(target.GetDigest(), "sha256:") {
 		return nil, false
 	}
-	t := c.table.Load()
-	if t == nil || t.dropGen != dropGen {
-		return nil, false
-	}
-	v, ok := t.entries.Load(imageBlobDigestKey{digest: target.GetDigest(), mediaType: target.GetMediaType()})
+	v, ok := c.entries.Load(imageBlobDigestKey{digest: target.GetDigest(), mediaType: target.GetMediaType()})
 	if !ok {
 		return nil, false
 	}
 	return v.([]string), true
 }
 
-func (c *imageBlobDigestCache) put(dropGen uint64, target *types.Descriptor, digests []string) {
+func (c *imageBlobDigestCache) put(_ uint64, target *types.Descriptor, digests []string) {
 	if c == nil || target == nil || len(digests) == 0 || !strings.HasPrefix(target.GetDigest(), "sha256:") {
 		return
 	}
-	var t *imageBlobDigestTable
-	for {
-		cur := c.table.Load()
-		if cur != nil && cur.dropGen == dropGen && cur.count.Load() < maxImmutableLayerSizeCache {
-			t = cur
-			break
-		}
-		next := &imageBlobDigestTable{dropGen: dropGen}
-		if c.table.CompareAndSwap(cur, next) {
-			t = next
-			break
-		}
+	if c.count.Load() >= maxImmutableLayerSizeCache {
+		c.entries.Clear()
+		c.count.Store(0)
 	}
 	key := imageBlobDigestKey{digest: target.GetDigest(), mediaType: target.GetMediaType()}
-	if _, existed := t.entries.Swap(key, digests); !existed {
-		t.count.Add(1)
+	if _, existed := c.entries.Swap(key, digests); !existed {
+		c.count.Add(1)
 	}
 }
 
@@ -797,6 +881,7 @@ type rwLayerSizeEntry struct {
 type rwLayerSizeCall struct {
 	done chan struct{}
 	size int64
+	err  error
 }
 
 // rwLayerSizeCache memoizes active container writable upperdir sizes across
@@ -862,7 +947,7 @@ func (c *rwLayerSizeCache) delete(key string) {
 	}
 }
 
-func (c *rwLayerSizeCache) measureOnce(key string, fn func() int64) int64 {
+func (c *rwLayerSizeCache) measureOnce(key string, fn func() (int64, error)) (int64, error) {
 	if c == nil || key == "" {
 		return fn()
 	}
@@ -870,14 +955,14 @@ func (c *rwLayerSizeCache) measureOnce(key string, fn func() int64) int64 {
 	if existing, loaded := c.flights.LoadOrStore(key, call); loaded {
 		other := existing.(*rwLayerSizeCall)
 		<-other.done
-		return other.size
+		return other.size, other.err
 	}
 	defer func() {
 		c.flights.Delete(key)
 		close(call.done)
 	}()
-	call.size = fn()
-	return call.size
+	call.size, call.err = fn()
+	return call.size, call.err
 }
 
 // containerWritableLayerSize measures an active container writable layer.
@@ -888,17 +973,22 @@ func (c *rwLayerSizeCache) measureOnce(key string, fn func() int64) int64 {
 // avoids both repeated containerd RPCs and redundant directory walks on polling
 // GET /containers/json?size=1 and GET /system/df calls.
 func (s *dockerEngine) containerWritableLayerSize(ctx context.Context, layers *layerUsage, key string, dirWorkers int) int64 {
+	n, _ := s.containerWritableLayerSizeE(ctx, layers, key, dirWorkers)
+	return n
+}
+
+func (s *dockerEngine) containerWritableLayerSizeE(ctx context.Context, layers *layerUsage, key string, dirWorkers int) (int64, error) {
 	if key == "" {
-		return 0
+		return 0, nil
 	}
 	now := time.Now()
 	if cached, ok := s.rwLayerSizes.get(key, now); ok {
-		return cached
+		return cached, nil
 	}
 	if client, ok := s.node.snapshots.(archiveSnapshotMountClient); ok {
-		return s.rwLayerSizes.measureOnce(key, func() int64 {
+		return s.rwLayerSizes.measureOnce(key, func() (int64, error) {
 			if cached, ok := s.rwLayerSizes.get(key, time.Now()); ok {
-				return cached
+				return cached, nil
 			}
 			res, err := client.Mounts(dockerRootFSContext(ctx), &snapshotsMountsRequest{Snapshotter: dockerRootFSSnapshotter, Key: key})
 			if err == nil {
@@ -909,21 +999,25 @@ func (s *dockerEngine) containerWritableLayerSize(ctx context.Context, layers *l
 							if unix.Lstat(upper, &st) == nil && (st.Mode&unix.S_IFMT) == unix.S_IFDIR {
 								sz := rwLayerWalkFn(upper, dirWorkers)
 								s.rwLayerSizes.put(key, upper, st, sz, time.Now())
-								return sz
+								return sz, nil
 							}
 						}
 					}
 				}
 			} else if status.Code(err) == codes.NotFound {
 				s.rwLayerSizes.delete(key)
-				return 0
+				return 0, nil
 			}
-			n, _ := layers.snapshot(ctx, key)
-			return n
+			if layers == nil {
+				return 0, err
+			}
+			return layers.snapshot(ctx, key)
 		})
 	}
-	n, _ := layers.snapshot(ctx, key)
-	return n
+	if layers == nil {
+		return 0, nil
+	}
+	return layers.snapshot(ctx, key)
 }
 
 // containerDiskUsage lists the containers viewer sees with their writable
@@ -1199,60 +1293,24 @@ func treeDiskBytesWorkers(dir string, workers int) int64 {
 		return false
 	}
 
-	// Unsorted getdents64 + dirfd-relative newfstatat walk with a bounded
-	// work-stealing stack so at most `workers` directory FDs are open and
-	// regular files allocate zero heap objects (no DirEntry, FileInfo, or
-	// full-path string copies).
+	// Unsorted getdents64 + dirfd-relative openatRaw/fstatatRaw walk with
+	// adaptive work-stealing: workers walk subtrees depth-first via openatRaw
+	// (zero path string copies, zero unix.BytePtrFromString allocations) and
+	// only materialize a subdirectory path onto the shared queue when another
+	// worker is idle (waiting > 0) or the FD depth cap is reached.
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 	var (
-		qMu    sync.Mutex
-		qCond  = sync.NewCond(&qMu)
-		queue  = []string{dir}
-		active int
+		qMu     sync.Mutex
+		qCond   = sync.NewCond(&qMu)
+		queue   = []string{dir}
+		active  int
+		waiting atomic.Int32
 	)
-	walkOne := func(cur string, buf []byte) {
-		fd, err := unix.Open(cur, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if err != nil {
-			return
-		}
-		var (
-			subdirs    []string
-			localTotal int64
-			st         unix.Stat_t
-		)
-		forEachDirent(fd, buf, func(name, nameNul []byte, dType uint8) {
-			switch dType {
-			case unix.DT_LNK:
-				return
-			case unix.DT_DIR:
-				subdirs = append(subdirs, cur+"/"+string(name))
-				return
-			}
-			if fstatatRaw(fd, nameNul, &st, unix.AT_SYMLINK_NOFOLLOW) != 0 {
-				return
-			}
-			typ := st.Mode & unix.S_IFMT
-			if typ == unix.S_IFLNK {
-				return
-			}
-			if typ == unix.S_IFDIR {
-				subdirs = append(subdirs, cur+"/"+string(name))
-				return
-			}
-			if st.Nlink > 1 && checkHardlink(uint64(st.Dev), st.Ino) {
-				return
-			}
-			localTotal += st.Blocks * 512
-		})
-		_ = unix.Close(fd)
-		if localTotal > 0 {
-			total.Add(localTotal)
-		}
-		if len(subdirs) > 0 {
-			qMu.Lock()
-			queue = append(queue, subdirs...)
-			qCond.Broadcast()
-			qMu.Unlock()
-		}
+	enqueuePath := func(p string) {
+		qMu.Lock()
+		queue = append(queue, p)
+		qCond.Signal()
+		qMu.Unlock()
 	}
 
 	if workers < 1 {
@@ -1261,13 +1319,84 @@ func treeDiskBytesWorkers(dir string, workers int) int64 {
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
-			bp := dirWalkBufPool.Get().(*[]byte)
-			defer dirWalkBufPool.Put(bp)
-			buf := *bp
+			var (
+				bufs       dirBufStack
+				segs       [maxDirWalkFDDepth][]byte
+				localTotal int64
+			)
+			defer func() {
+				bufs.release()
+				if localTotal > 0 {
+					total.Add(localTotal)
+				}
+			}()
+			var walkFD func(fd int, baseDir string, fdDepth int)
+			walkFD = func(fd int, baseDir string, fdDepth int) {
+				defer unix.Close(fd)
+				var st unix.Stat_t
+				buf := bufs.at(fdDepth)
+				forEachDirent(fd, buf, func(name, nameNul []byte, dType uint8) {
+					switch dType {
+					case unix.DT_LNK:
+						return
+					case unix.DT_DIR:
+						if workers > 1 && waiting.Load() > 0 {
+							enqueuePath(joinPathSegs(baseDir, segs[:fdDepth], name))
+							return
+						}
+						if fdDepth+1 < maxDirWalkFDDepth {
+							cfd, errno := openatRaw(fd, nameNul, dirFlags)
+							if errno == 0 {
+								segs[fdDepth] = name
+								walkFD(cfd, baseDir, fdDepth+1)
+								return
+							}
+							if errno != unix.EMFILE && errno != unix.ENFILE {
+								return
+							}
+						}
+						enqueuePath(joinPathSegs(baseDir, segs[:fdDepth], name))
+						return
+					}
+					if fstatatRaw(fd, nameNul, &st, unix.AT_SYMLINK_NOFOLLOW) != 0 {
+						return
+					}
+					typ := st.Mode & unix.S_IFMT
+					if typ == unix.S_IFLNK {
+						return
+					}
+					if typ == unix.S_IFDIR {
+						if workers > 1 && waiting.Load() > 0 {
+							enqueuePath(joinPathSegs(baseDir, segs[:fdDepth], name))
+							return
+						}
+						if fdDepth+1 < maxDirWalkFDDepth {
+							cfd, errno := openatRaw(fd, nameNul, dirFlags)
+							if errno == 0 {
+								segs[fdDepth] = name
+								walkFD(cfd, baseDir, fdDepth+1)
+								return
+							}
+							if errno != unix.EMFILE && errno != unix.ENFILE {
+								return
+							}
+						}
+						enqueuePath(joinPathSegs(baseDir, segs[:fdDepth], name))
+						return
+					}
+					if st.Nlink > 1 && checkHardlink(uint64(st.Dev), st.Ino) {
+						return
+					}
+					localTotal += st.Blocks * 512
+				})
+			}
+
 			for {
 				qMu.Lock()
 				for len(queue) == 0 && active > 0 {
+					waiting.Add(1)
 					qCond.Wait()
+					waiting.Add(-1)
 				}
 				if len(queue) == 0 {
 					qMu.Unlock()
@@ -1279,7 +1408,9 @@ func treeDiskBytesWorkers(dir string, workers int) int64 {
 				active++
 				qMu.Unlock()
 
-				walkOne(cur, buf)
+				if fd, err := unix.Open(cur, dirFlags, 0); err == nil {
+					walkFD(fd, cur, 0)
+				}
 
 				qMu.Lock()
 				active--

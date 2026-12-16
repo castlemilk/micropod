@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -145,5 +146,79 @@ func TestIdleCacheUnitStatCacheHitsAndInvalidates(t *testing.T) {
 	eng.invalidateCacheInspect()
 	if _, _, _, _, ok := lookupIdleCacheUnitStat(unitDir, usedPath, time.Now()); ok {
 		t.Fatal("expected idle cache unit miss after invalidateCacheInspect")
+	}
+}
+
+func TestDeepDirWalkAndRemoveAllParallelOverflow(t *testing.T) {
+	root := t.TempDir()
+	// Build a 60-level nested directory tree exceeding maxDirWalkFDDepth (48)
+	// plus a flat directory with 1,200 regular files and 0000/0555 subdirs.
+	deep := root
+	for i := 0; i < maxDirWalkFDDepth+12; i++ {
+		deep = filepath.Join(deep, fmt.Sprintf("d%02d", i))
+	}
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, 4096)
+	if err := os.WriteFile(filepath.Join(deep, "leaf.bin"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	flat := filepath.Join(root, "flat")
+	if err := os.MkdirAll(flat, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 1200; i++ {
+		if err := os.WriteFile(filepath.Join(flat, fmt.Sprintf("f-%04d", i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gotBytes1 := treeDiskBytesWorkers(root, 1)
+	gotBytes4 := treeDiskBytesWorkers(root, 4)
+	if gotBytes1 <= 0 || gotBytes1 != gotBytes4 {
+		t.Fatalf("treeDiskBytesWorkers mismatch on deep+flat tree: w1=%d w4=%d", gotBytes1, gotBytes4)
+	}
+	diskB, _, files, _, _ := walkDirUsageCold(root, time.Time{}, nil)
+	if files != 1201 || diskB == 0 {
+		t.Fatalf("walkDirUsageCold on deep+flat tree: files=%d diskB=%d, want 1201 and >0", files, diskB)
+	}
+
+	// Add an unreadable (0000) directory with a nested file and a 0555 read-only dir.
+	locked := filepath.Join(root, "locked", "inner")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "secret"), []byte("1"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(locked), 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeAllParallel(root); err != nil {
+		t.Fatalf("removeAllParallel(deep+flat+locked): %v", err)
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatalf("root still exists after removeAllParallel: %v", err)
+	}
+
+	// Single regular file, symlink, and non-existent path edge cases.
+	tmp := t.TempDir()
+	single := filepath.Join(tmp, "one.txt")
+	if err := os.WriteFile(single, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeAllParallel(single); err != nil {
+		t.Fatalf("removeAllParallel(single file): %v", err)
+	}
+	if _, err := os.Lstat(single); !os.IsNotExist(err) {
+		t.Fatalf("single file still exists: %v", err)
+	}
+	if err := removeAllParallel(filepath.Join(tmp, "does-not-exist")); err != nil {
+		t.Fatalf("removeAllParallel(non-existent): %v", err)
 	}
 }

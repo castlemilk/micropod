@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"log"
 	"maps"
 	"net/http"
@@ -818,157 +817,332 @@ func volumeTrash() string { return filepath.Join(volumeStore, "volume-trash") }
 // can see when it runs.
 var deleteVolumeData = removeAllParallel
 
-// removeAllParallel removes path and any children it contains, using bounded
-// concurrency across subdirectories to speed up large workspace trees
-// (node_modules, Go caches) while never following symlinks, lazily making
-// read-only (0555) directories writable so Go module caches stay parallel, and
-// falling back to os.RemoveAll on remaining permission errors.
+// removeAllParallel removes path and any children it contains using Linux
+// dirfd-relative openat + getdents64 + unlinkat with pooled 32 KiB buffers and
+// bounded concurrency across top-level subtrees. Regular files and symlinks
+// are unlinked directly via d_type without per-file Lstat, filepath.Join, or
+// string allocations; read-only (0555/0000) directories are lazily chmodded
+// via fchmod/fchmodat so Go module caches delete cleanly in parallel.
 func removeAllParallel(path string) error {
 	if path == "" {
 		return nil
 	}
-	info, err := os.Lstat(path)
+	const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	rootFD, err := unix.Open(path, dirFlags, 0)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, unix.ENOENT) {
 			return nil
 		}
-		return err
-	}
-	if !info.IsDir() {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return nil
-	}
-	sem := make(chan struct{}, dfConcurrency)
-	var removeDir func(dir string) error
-	removeDir = func(dir string) error {
-		var makeWritableOnce sync.Once
-		ensureWritable := func() {
-			makeWritableOnce.Do(func() {
-				_ = os.Chmod(dir, 0700)
-			})
-		}
-		f, err := os.Open(dir)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
+		if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+			if rerr := os.Remove(path); rerr != nil && !os.IsNotExist(rerr) {
+				return rerr
 			}
-			if errors.Is(err, os.ErrPermission) {
-				ensureWritable()
-				f, err = os.Open(dir)
-			}
+			return nil
+		}
+		if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
+			_ = os.Chmod(path, 0700)
+			rootFD, err = unix.Open(path, dirFlags, 0)
 			if err != nil {
-				if os.IsNotExist(err) {
+				if errors.Is(err, unix.ENOENT) {
 					return nil
 				}
-				if errors.Is(err, os.ErrPermission) {
-					return os.RemoveAll(dir)
-				}
-				return err
-			}
-		}
-		entries, readErr := f.ReadDir(-1)
-		f.Close()
-		var (
-			subdirs  []string
-			firstErr error
-			permErr  bool
-		)
-		for _, e := range entries {
-			child := filepath.Join(dir, e.Name())
-			if e.Type() == fs.ModeDir {
-				subdirs = append(subdirs, child)
-				continue
-			}
-			if e.Type() == 0 {
-				if st, serr := os.Lstat(child); serr == nil && st.IsDir() {
-					subdirs = append(subdirs, child)
-					continue
-				}
-			}
-			if err := os.Remove(child); err != nil && !os.IsNotExist(err) {
-				if errors.Is(err, os.ErrPermission) {
-					ensureWritable()
-					if retryErr := os.Remove(child); retryErr != nil && !os.IsNotExist(retryErr) {
-						if errors.Is(retryErr, os.ErrPermission) {
-							permErr = true
-						} else if firstErr == nil {
-							firstErr = retryErr
-						}
+				if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+					if rerr := os.Remove(path); rerr != nil && !os.IsNotExist(rerr) {
+						return rerr
 					}
-				} else if firstErr == nil {
-					firstErr = err
-				}
-			}
-		}
-		removeSub := func(sub string) error {
-			err := removeDir(sub)
-			if err != nil && errors.Is(err, os.ErrPermission) {
-				// Child emptied itself but its own os.Remove failed because dir
-				// (its parent) lacks write permission (e.g. 0555 Go mod tree).
-				ensureWritable()
-				if retryErr := os.Remove(sub); retryErr == nil || os.IsNotExist(retryErr) {
 					return nil
 				}
-				return os.RemoveAll(sub)
+				return os.RemoveAll(path)
 			}
+		} else {
 			return err
 		}
-		if len(subdirs) == 1 {
-			if err := removeSub(subdirs[0]); err != nil && firstErr == nil {
-				firstErr = err
+	}
+
+	sem := make(chan struct{}, dfConcurrency)
+	var (
+		overflowMu sync.Mutex
+		overflow   []string
+	)
+	addOverflow := func(p string) {
+		overflowMu.Lock()
+		overflow = append(overflow, p)
+		overflowMu.Unlock()
+	}
+
+	// removeSubtreeDF empties dirFD recursively via openatRaw + unlinkatRaw
+	// without allocating path strings or DirEntry slices.
+	var removeSubtreeDF func(dirFD int, basePath string, segs *[maxDirWalkFDDepth][]byte, depth int, bufs *dirBufStack) error
+	removeSubtreeDF = func(dirFD int, basePath string, segs *[maxDirWalkFDDepth][]byte, depth int, bufs *dirBufStack) error {
+		chmodded := false
+		ensureWritable := func() {
+			if !chmodded {
+				chmodded = true
+				_ = unix.Fchmod(dirFD, 0700)
 			}
-		} else if len(subdirs) > 1 {
-			var (
-				wg    sync.WaitGroup
-				errMu sync.Mutex
-			)
-			record := func(err error) {
-				if err == nil {
+		}
+		var (
+			firstErr error
+			st       unix.Stat_t
+		)
+		buf := bufs.at(depth)
+		forEachDirent(dirFD, buf, func(name, nameNul []byte, dType uint8) {
+			isDir := dType == unix.DT_DIR
+			if dType == unix.DT_UNKNOWN {
+				if fstatatRaw(dirFD, nameNul, &st, unix.AT_SYMLINK_NOFOLLOW) == 0 {
+					isDir = (st.Mode & unix.S_IFMT) == unix.S_IFDIR
+				}
+			}
+			if !isDir {
+				errno := unlinkatRaw(dirFD, nameNul, 0)
+				if errno == 0 || errno == unix.ENOENT {
 					return
 				}
-				errMu.Lock()
-				if firstErr == nil {
-					firstErr = err
+				if errno == unix.EACCES || errno == unix.EPERM {
+					ensureWritable()
+					errno = unlinkatRaw(dirFD, nameNul, 0)
+					if errno == 0 || errno == unix.ENOENT {
+						return
+					}
 				}
-				errMu.Unlock()
-			}
-			for _, sub := range subdirs[1:] {
-				select {
-				case sem <- struct{}{}:
-					wg.Go(func() {
-						defer func() { <-sem }()
-						record(removeSub(sub))
-					})
-				default:
-					record(removeSub(sub))
+				if errno == unix.EISDIR {
+					isDir = true
+				} else {
+					if firstErr == nil {
+						firstErr = errno
+					}
+					return
 				}
 			}
-			record(removeSub(subdirs[0]))
-			wg.Wait()
-		}
-		if permErr {
-			return os.RemoveAll(dir)
-		}
-		if readErr != nil && firstErr == nil {
-			firstErr = readErr
-		}
-		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
-			if errors.Is(err, unix.ENOTEMPTY) || errors.Is(err, unix.EEXIST) {
-				return os.RemoveAll(dir)
+			if depth+1 >= maxDirWalkFDDepth {
+				addOverflow(joinPathSegs(basePath, segs[:depth], name))
+				return
 			}
+			cfd, errno := openatRaw(dirFD, nameNul, dirFlags)
+			if errno == unix.EACCES || errno == unix.EPERM {
+				_ = unix.Fchmodat(dirFD, string(name), 0700, 0)
+				cfd, errno = openatRaw(dirFD, nameNul, dirFlags)
+			}
+			if errno == unix.ENOENT {
+				return
+			}
+			if errno == unix.ENOTDIR || errno == unix.ELOOP {
+				if uerr := unlinkatRaw(dirFD, nameNul, 0); uerr != 0 && uerr != unix.ENOENT && firstErr == nil {
+					firstErr = uerr
+				}
+				return
+			}
+			if errno == unix.EMFILE || errno == unix.ENFILE {
+				addOverflow(joinPathSegs(basePath, segs[:depth], name))
+				return
+			}
+			if errno != 0 {
+				addOverflow(joinPathSegs(basePath, segs[:depth], name))
+				return
+			}
+			segs[depth] = name
+			if err := removeSubtreeDF(cfd, basePath, segs, depth+1, bufs); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			_ = unix.Close(cfd)
+			uerr := unlinkatRaw(dirFD, nameNul, unix.AT_REMOVEDIR)
+			if uerr == unix.EACCES || uerr == unix.EPERM {
+				ensureWritable()
+				uerr = unlinkatRaw(dirFD, nameNul, unix.AT_REMOVEDIR)
+			}
+			if uerr == unix.ENOTEMPTY || uerr == unix.EEXIST {
+				addOverflow(joinPathSegs(basePath, segs[:depth], name))
+			} else if uerr != 0 && uerr != unix.ENOENT && firstErr == nil {
+				firstErr = uerr
+			}
+		})
+		return firstErr
+	}
+
+	// removeFanout empties dirFD while allowing up to `fanout` top levels to
+	// dispatch subdirectories across bounded parallel workers.
+	var removeFanout func(dirFD int, dirPath string, fanout int, bufs *dirBufStack) error
+	removeFanout = func(dirFD int, dirPath string, fanout int, bufs *dirBufStack) error {
+		var (
+			chmodOnce sync.Once
+			subNames  []string
+			firstErr  error
+			st        unix.Stat_t
+		)
+		ensureWritable := func() {
+			chmodOnce.Do(func() {
+				_ = unix.Fchmod(dirFD, 0700)
+			})
+		}
+		forEachDirent(dirFD, bufs.at(0), func(name, nameNul []byte, dType uint8) {
+			isDir := dType == unix.DT_DIR
+			if dType == unix.DT_UNKNOWN {
+				if fstatatRaw(dirFD, nameNul, &st, unix.AT_SYMLINK_NOFOLLOW) == 0 {
+					isDir = (st.Mode & unix.S_IFMT) == unix.S_IFDIR
+				}
+			}
+			if !isDir {
+				errno := unlinkatRaw(dirFD, nameNul, 0)
+				if errno == 0 || errno == unix.ENOENT {
+					return
+				}
+				if errno == unix.EACCES || errno == unix.EPERM {
+					ensureWritable()
+					errno = unlinkatRaw(dirFD, nameNul, 0)
+					if errno == 0 || errno == unix.ENOENT {
+						return
+					}
+				}
+				if errno == unix.EISDIR {
+					isDir = true
+				} else {
+					if firstErr == nil {
+						firstErr = errno
+					}
+					return
+				}
+			}
+			subNames = append(subNames, string(name))
+		})
+		if len(subNames) == 0 {
+			return firstErr
+		}
+		openChild := func(sub string) (int, error) {
+			cfd, cerr := unix.Openat(dirFD, sub, dirFlags, 0)
+			if cerr != nil && (errors.Is(cerr, unix.EACCES) || errors.Is(cerr, unix.EPERM)) {
+				_ = unix.Fchmodat(dirFD, sub, 0700, 0)
+				cfd, cerr = unix.Openat(dirFD, sub, dirFlags, 0)
+			}
+			return cfd, cerr
+		}
+		unlinkChildDir := func(sub, subPath string) error {
+			uerr := unix.Unlinkat(dirFD, sub, unix.AT_REMOVEDIR)
+			if uerr != nil && (errors.Is(uerr, unix.EACCES) || errors.Is(uerr, unix.EPERM)) {
+				ensureWritable()
+				uerr = unix.Unlinkat(dirFD, sub, unix.AT_REMOVEDIR)
+			}
+			if uerr == nil || errors.Is(uerr, unix.ENOENT) {
+				return nil
+			}
+			if errors.Is(uerr, unix.ENOTEMPTY) || errors.Is(uerr, unix.EEXIST) {
+				addOverflow(subPath)
+				return nil
+			}
+			return uerr
+		}
+		if len(subNames) == 1 {
+			sub := subNames[0]
+			subPath := dirPath + "/" + sub
+			cfd, cerr := openChild(sub)
+			if cerr != nil {
+				if errors.Is(cerr, unix.ENOENT) {
+					return firstErr
+				}
+				if errors.Is(cerr, unix.ENOTDIR) || errors.Is(cerr, unix.ELOOP) {
+					if uerr := unix.Unlinkat(dirFD, sub, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) && firstErr == nil {
+						firstErr = uerr
+					}
+					return firstErr
+				}
+				addOverflow(subPath)
+				return firstErr
+			}
+			var rerr error
+			if fanout > 1 {
+				rerr = removeFanout(cfd, subPath, fanout-1, bufs)
+			} else {
+				var segs [maxDirWalkFDDepth][]byte
+				rerr = removeSubtreeDF(cfd, subPath, &segs, 0, bufs)
+			}
+			_ = unix.Close(cfd)
+			if rerr != nil && firstErr == nil {
+				firstErr = rerr
+			}
+			if uerr := unlinkChildDir(sub, subPath); uerr != nil && firstErr == nil {
+				firstErr = uerr
+			}
+			return firstErr
+		}
+		// Multiple subdirectories: fan out across bounded worker slots, with
+		// each worker running zero-alloc depth-first openatRaw/unlinkatRaw.
+		var (
+			wg    sync.WaitGroup
+			errMu sync.Mutex
+		)
+		record := func(err error) {
+			if err == nil {
+				return
+			}
+			errMu.Lock()
 			if firstErr == nil {
 				firstErr = err
 			}
+			errMu.Unlock()
+		}
+		removeOneSub := func(sub string, wBufs *dirBufStack) {
+			subPath := dirPath + "/" + sub
+			cfd, cerr := openChild(sub)
+			if cerr != nil {
+				if errors.Is(cerr, unix.ENOENT) {
+					return
+				}
+				if errors.Is(cerr, unix.ENOTDIR) || errors.Is(cerr, unix.ELOOP) {
+					if uerr := unix.Unlinkat(dirFD, sub, 0); uerr != nil && !errors.Is(uerr, unix.ENOENT) {
+						record(uerr)
+					}
+					return
+				}
+				addOverflow(subPath)
+				return
+			}
+			var segs [maxDirWalkFDDepth][]byte
+			record(removeSubtreeDF(cfd, subPath, &segs, 0, wBufs))
+			_ = unix.Close(cfd)
+			record(unlinkChildDir(sub, subPath))
+		}
+		for _, sub := range subNames[1:] {
+			select {
+			case sem <- struct{}{}:
+				wg.Go(func() {
+					defer func() { <-sem }()
+					var wBufs dirBufStack
+					defer wBufs.release()
+					removeOneSub(sub, &wBufs)
+				})
+			default:
+				removeOneSub(sub, bufs)
+			}
+		}
+		removeOneSub(subNames[0], bufs)
+		wg.Wait()
+		return firstErr
+	}
+
+	var rootBufs dirBufStack
+	firstErr := removeFanout(rootFD, path, 3, &rootBufs)
+	rootBufs.release()
+	_ = unix.Close(rootFD)
+
+	if len(overflow) > 0 {
+		for _, p := range overflow {
+			if oerr := os.RemoveAll(p); oerr != nil && firstErr == nil {
+				firstErr = oerr
+			}
+		}
+		if oerr := os.RemoveAll(path); oerr != nil && firstErr == nil {
+			firstErr = oerr
 		}
 		return firstErr
 	}
-	err = removeDir(path)
-	if err != nil && errors.Is(err, os.ErrPermission) {
-		return os.RemoveAll(path)
+	if rerr := os.Remove(path); rerr != nil && !os.IsNotExist(rerr) {
+		if errors.Is(rerr, unix.ENOTEMPTY) || errors.Is(rerr, unix.EEXIST) || errors.Is(rerr, os.ErrPermission) {
+			return os.RemoveAll(path)
+		}
+		if firstErr == nil {
+			firstErr = rerr
+		}
 	}
-	return err
+	return firstErr
 }
 
 // makeVolumeTrash makes volumeTrash (tests make it fail).
@@ -1044,7 +1218,7 @@ func sweepVolumeTrash() {
 	}
 	go func() {
 		for _, e := range entries {
-			if err := os.RemoveAll(filepath.Join(trash, e.Name())); err != nil {
+			if err := removeAllParallel(filepath.Join(trash, e.Name())); err != nil {
 				log.Printf("delete a removed volume's data: %v", err)
 			}
 		}

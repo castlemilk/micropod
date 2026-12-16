@@ -10,13 +10,87 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const dirWalkBufSize = 32 << 10
+const (
+	dirWalkBufSize    = 32 << 10
+	maxDirWalkFDDepth = 48
+)
 
 var dirWalkBufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, dirWalkBufSize)
 		return &b
 	},
+}
+
+// dirBufStack leases one pooled 32 KiB getdents64 buffer per recursion depth
+// and returns every leased buffer in release(). Using distinct buffers per
+// depth lets callers recurse directly via openatRaw inside forEachDirent
+// without clobbering the parent directory's entry slice.
+type dirBufStack struct {
+	bufs []*[]byte
+}
+
+func (s *dirBufStack) at(depth int) []byte {
+	for len(s.bufs) <= depth {
+		s.bufs = append(s.bufs, dirWalkBufPool.Get().(*[]byte))
+	}
+	return *s.bufs[depth]
+}
+
+func (s *dirBufStack) release() {
+	for _, bp := range s.bufs {
+		dirWalkBufPool.Put(bp)
+	}
+	s.bufs = nil
+}
+
+// openatRaw invokes Linux openat directly on a NUL-terminated entry name slice
+// sitting in a getdents64 buffer (zero string or C-byte copy allocations).
+func openatRaw(dirFD int, nameNul []byte, flags int) (int, unix.Errno) {
+	if len(nameNul) == 0 {
+		return -1, unix.EINVAL
+	}
+	for {
+		fd, _, errno := unix.Syscall6(
+			unix.SYS_OPENAT,
+			uintptr(dirFD),
+			uintptr(unsafe.Pointer(&nameNul[0])),
+			uintptr(flags),
+			0,
+			0,
+			0,
+		)
+		runtime.KeepAlive(nameNul)
+		if errno != unix.EINTR {
+			if errno != 0 {
+				return -1, errno
+			}
+			return int(fd), 0
+		}
+	}
+}
+
+// unlinkatRaw invokes Linux unlinkat directly on a NUL-terminated entry name
+// slice sitting in a getdents64 buffer (zero string or C-byte copy allocations).
+func unlinkatRaw(dirFD int, nameNul []byte, flags int) unix.Errno {
+	if len(nameNul) == 0 {
+		return unix.EINVAL
+	}
+	for {
+		_, _, errno := unix.Syscall6(
+			unix.SYS_UNLINKAT,
+			uintptr(dirFD),
+			uintptr(unsafe.Pointer(&nameNul[0])),
+			uintptr(flags),
+			0,
+			0,
+			0,
+		)
+		runtime.KeepAlive(nameNul)
+		if errno != unix.EINTR {
+			return errno
+		}
+	}
 }
 
 // fstatatRaw invokes Linux newfstatat directly on a NUL-terminated entry name
@@ -83,4 +157,23 @@ func forEachDirent(fd int, buf []byte, fn func(name, nameNul []byte, dType uint8
 			fn(name, raw[:nul+1], dType)
 		}
 	}
+}
+
+// joinPathSegs builds a full path from base, ancestor entry segments, and a
+// leaf entry name. Only invoked on rare depth >= maxDirWalkFDDepth / EMFILE
+// overflow branches so normal directory walks allocate zero path strings.
+func joinPathSegs(base string, segs [][]byte, leaf []byte) string {
+	n := len(base) + 1 + len(leaf)
+	for _, seg := range segs {
+		n += 1 + len(seg)
+	}
+	b := make([]byte, 0, n)
+	b = append(b, base...)
+	for _, seg := range segs {
+		b = append(b, '/')
+		b = append(b, seg...)
+	}
+	b = append(b, '/')
+	b = append(b, leaf...)
+	return string(b)
 }
