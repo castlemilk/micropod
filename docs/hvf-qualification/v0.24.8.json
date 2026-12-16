@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "b596183bd8be7874d060c88206e933af425a7dee",
+  "targetVersion": "0.24.8",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-16",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:verify VERSION=0.24.8 CHANNEL=qualification: release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files, digest a04a0c5bbf0a7f9f...), qualification-appcast.xml item matches signed manifest (signature, length, source revision b596183bd8be7874d060c88206e933af425a7dee), sdk/go/v0.24.8 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.7 (1541080de2cf) to 0.24.8 (b596183bd8be) via `cuttle micropod upgrade --channel qualification --version 0.24.8 --yes --verbose`: Gamma-64GB completed in 2m38s (downloaded/verified 1m06s, applied 28.0s, verified 9.8s, intake resumed, reclaimed 1.2 GiB) and Gamma-128GB completed in 2m20s (downloaded/verified 1m12s, applied 13.0s, verified 3.1s, brandbrain-flaresolverr restarted automatically, GitHub runner pools released, reclaimed 1.2 GiB). Enabled opt-in tmpfs ephemeral service volumes live (`micropod cache policy --ephemeral-service-tmpfs 6g` on Gamma-64GB and `12g` on Gamma-128GB; automatically clamped to 50% of VM RAM on Gamma-64GB at 5,247,094,784 B).",
+    "smokePassed": "Verified across a 10h 50m live production CI soak on Gamma-128GB (`2026-12-16T11:10:11Z` to `22:00:20Z`, 0 restarts, 0 watchdog restarts, telemetry verdict healthy, issues none, 0 Virtio-FS errors across 1,204,898 FUSE requests) and live benchmarks on both rigs: (1) In-memory tmpfs ephemeral service volumes (`postgres:16-alpine`, `pgbench -c 4 -j 4 -t 500`, 2,000 ACID TPC-B transactions): on Gamma-128GB (`OS disk fsync`) cold `initdb` -> `SELECT 1` dropped 21.2% (`733.6 ms -> 578.1 ms`), `pgbench -i -s 1` dropped 36.6% (`111.0 ms -> 70.4 ms`), and 2,000 ACID txns sped up 2.01x (`456.1 ms / 4,630.6 TPS -> 238.3 ms / 9,290.6 TPS`, avg latency `0.864 ms -> 0.431 ms`) while eliminating 100% of OS-disk `/dev/vda` writes (`2,001 / 16.7 MiB -> 0 / 0.0 MiB`) and flushes (`2,001 / 60.2 ms -> 0 / 0.0 ms`); on Gamma-64GB (`barrier` both disks) cold `initdb` dropped 30.4% (`1,354.3 ms -> 942.3 ms`), `pgbench -i -s 1` dropped 33.1% (`220.3 ms -> 147.4 ms`), 2,000 ACID txns sped up 1.73x (`1,707.1 ms / 1,205.7 TPS -> 1,009.7 ms / 2,086.6 TPS`), 200 sequential autocommit INSERTs sped up 3.92x (`211.3 ms / 946.5 TPS -> 53.9 ms / 3,709.9 TPS`), and `/dev/vda` flushes dropped from `2,001 (1,159.4 ms wait)` to `0 (0.0 ms)`. Over 10h 50m of live CI on Gamma-128GB, 139 ephemeral service volumes ran in tmpfs (`138` cleanly reaped, `1` active at 38.3 MiB, `0` fallbacks), cutting fleet `/dev/vda` flushes/hr ~9.8x (`~262k/hr` on v0.24.7 -> `26.7k/hr` on v0.24.8); (2) `depproxy` synthetic content-hash ETag verified live on Gamma-128GB behind the ETag-stripping host proxy: `lodash`, `express`, and `chalk` all returned `W/\"mp-<sha256[:12]>\"` and instant `HTTP/1.1 304 Not Modified` on `If-None-Match`; (3) Virtio-FS `mutable_ro_cache` (`8192` entries / `30s` idle flush) raised live CI RO cache hit rate from 47.5% (v0.24.7) and 18.3% (v0.24.6) to 68.5% (`111,864` hits / `51,449` misses, `0` errors).",
+    "rollbackPassed": "On Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.7 (1541080de2cf, switchover 1001 ms) and passed container smoke (`rollback-ok`). A second `micropod update hvf rollback --previous --force` returned to 0.24.8 (b596183bd8be, switchover 803 ms), verified `Running VM: 0.24.8`, `caches.ext4` mounted (24.1 GiB free), `service_tmpfs_volumes.enabled: true`, and `telemetry health` verdict `healthy`."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
