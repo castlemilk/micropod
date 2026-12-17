@@ -14,12 +14,15 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	contentapi "github.com/containerd/containerd/api/services/content/v1"
 	images "github.com/containerd/containerd/api/services/images/v1"
+	snapshots "github.com/containerd/containerd/api/services/snapshots/v1"
 	streaming "github.com/containerd/containerd/api/services/streaming/v1"
 	transferapi "github.com/containerd/containerd/api/services/transfer/v1"
 	"github.com/containerd/containerd/api/types"
@@ -30,6 +33,7 @@ import (
 	dockerconfig "github.com/containerd/containerd/remotes/docker/config"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
+	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -507,7 +511,7 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return registryPullError(ref, err)
 	}
-	manifest, err := selectPlatformManifest(ctx, ref, root, want, fetch)
+	manifest, err := selectPlatformManifest(ctx, ref, root, want, s.node.storedFirst(fetch))
 	if err != nil {
 		return err
 	}
@@ -567,8 +571,21 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 	} else if status.Code(err) != codes.NotFound {
 		return fmt.Errorf("read the image record %s: %w", pinned, err)
 	}
-	if err := s.node.platformPull.pullPlatform(ctx, source, pinned, *manifestPlatform(manifest, want), auth, stored); err != nil {
-		return registryPullError(ref, err)
+	// Fast path: when containerd already holds the manifest, config, every
+	// layer blob and every committed layer snapshot locally, create/update the
+	// pinned record directly without invoking containerd's transfer service.
+	// When every blob and snapshot also predates imageSync.DurableBefore, skip
+	// the full-OS-disk syncfs too.
+	reused, allDurable, reuseErr := s.node.tryReuseLocalEmulatedImage(ctx, pinned, manifest, stored, imageSync.DurableBefore())
+	if reuseErr != nil {
+		return reuseErr
+	}
+	if reused {
+		log.Printf("reused local image %s as %s for %s (durable=%t)", source, pinned, platforms.Format(want), allDurable)
+	} else {
+		if err := s.node.platformPull.pullPlatform(ctx, source, pinned, *manifestPlatform(manifest, want), auth, stored); err != nil {
+			return registryPullError(ref, err)
+		}
 	}
 	// A record from an earlier pull keeps its labels: merge this pull's in.
 	if err := s.node.labelEmulatedImage(ctx, pinned, labels); err != nil {
@@ -598,12 +615,148 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 	}
 	releaseImage()
 	// The unpacked files are on the disk before the pull answers
-	// (image_durability_linux.go).
-	if err := imageSync.Sync(); err != nil {
-		return err
+	// (image_durability_linux.go). When every blob and snapshot was already
+	// durable before the last sync, the boltdb image record update alone needs
+	// no OS-disk syncfs.
+	if !reused || !allDurable {
+		if err := imageSync.Sync(); err != nil {
+			return err
+		}
+	} else {
+		imageSyncsSkipped.Add(1)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "Downloaded " + ref + " (" + platforms.Format(want) + ", " + manifest.Digest.String() + ")"})
 	return nil
+}
+
+// tryReuseLocalEmulatedImage checks whether manifest, its config, every layer
+// blob and every committed layer snapshot already exist in containerd. When
+// they do, it ensures the pinned image record exists with its labels (letting
+// CRI index it when newly created or not yet managed) and reports whether
+// every blob and snapshot was already committed strictly before durableBefore.
+func (n node) tryReuseLocalEmulatedImage(ctx context.Context, name string, manifest ocispec.Descriptor, labels map[string]string, durableBefore int64) (reused, allDurable bool, err error) {
+	if n.content == nil || n.snapshots == nil || n.imageStore == nil || n.images == nil {
+		return false, false, nil
+	}
+	storeCtx := imageMetadataContext(ctx)
+	checkBlob := func(desc ocispec.Descriptor) (durable, ok bool) {
+		if desc.Digest == "" {
+			return false, false
+		}
+		info, ierr := n.content.Info(storeCtx, &contentapi.InfoRequest{Digest: desc.Digest.String()})
+		if ierr != nil || info.GetInfo() == nil {
+			return false, false
+		}
+		if desc.Size > 0 && info.GetInfo().GetSize() != desc.Size {
+			return false, false
+		}
+		created := info.GetInfo().GetCreatedAt()
+		return durableBefore > 0 && created != nil && created.AsTime().UnixNano() < durableBefore, true
+	}
+	allDurable, ok := checkBlob(manifest)
+	if !ok {
+		return false, false, nil
+	}
+	manifestDesc := &types.Descriptor{MediaType: manifest.MediaType, Digest: manifest.Digest.String(), Size: manifest.Size}
+	rawManifest, rerr := n.readVerifiedImageBlob(storeCtx, manifestDesc, "image manifest")
+	if rerr != nil {
+		return false, false, nil
+	}
+	var parsedManifest ocispec.Manifest
+	if json.Unmarshal(rawManifest, &parsedManifest) != nil || parsedManifest.Config.Digest == "" {
+		return false, false, nil
+	}
+	if d, ok := checkBlob(parsedManifest.Config); !ok {
+		return false, false, nil
+	} else {
+		allDurable = allDurable && d
+	}
+	for _, layer := range parsedManifest.Layers {
+		if d, ok := checkBlob(layer); !ok {
+			return false, false, nil
+		} else {
+			allDurable = allDurable && d
+		}
+	}
+	configDesc := &types.Descriptor{
+		MediaType: parsedManifest.Config.MediaType,
+		Digest:    parsedManifest.Config.Digest.String(),
+		Size:      parsedManifest.Config.Size,
+	}
+	rawConfig, rerr := n.readVerifiedImageBlob(storeCtx, configDesc, "image config")
+	if rerr != nil {
+		return false, false, nil
+	}
+	var cfg ocispec.Image
+	if json.Unmarshal(rawConfig, &cfg) != nil {
+		return false, false, nil
+	}
+	snapCtx := dockerRootFSContext(ctx)
+	for _, chain := range identity.ChainIDs(slices.Clone(cfg.RootFS.DiffIDs)) {
+		st, serr := n.snapshots.Stat(snapCtx, &snapshots.StatSnapshotRequest{
+			Snapshotter: dockerRootFSSnapshotter,
+			Key:         chain.String(),
+		})
+		if serr != nil || st.GetInfo() == nil || st.GetInfo().GetKind() != snapshots.Kind_COMMITTED {
+			return false, false, nil
+		}
+		created := st.GetInfo().GetCreatedAt()
+		allDurable = allDurable && durableBefore > 0 && created != nil && created.AsTime().UnixNano() < durableBefore
+	}
+	// Strip CRI's managed label when creating or forcing a re-index so CRI's
+	// image event handler indexes the record and writes its config-ID record.
+	createLabels := maps.Clone(labels)
+	delete(createLabels, criManagedImage)
+	updateRecord := func() error {
+		paths := make([]string, 0, len(createLabels)+2)
+		paths = append(paths, "target", "labels."+criManagedImage)
+		for key := range createLabels {
+			paths = append(paths, "labels."+key)
+		}
+		_, uerr := n.imageStore.Update(storeCtx, &images.UpdateImageRequest{
+			Image:      &images.Image{Name: name, Target: manifestDesc, Labels: createLabels},
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: paths},
+		})
+		return uerr
+	}
+	existing, gerr := n.imageStore.Get(storeCtx, &images.GetImageRequest{Name: name})
+	if gerr == nil {
+		img := existing.GetImage()
+		t := img.GetTarget()
+		if t.GetDigest() == manifestDesc.Digest && t.GetMediaType() == manifestDesc.MediaType && t.GetSize() == manifestDesc.Size &&
+			img.GetLabels()[criManagedImage] == "managed" {
+			if lookup, lerr := n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: name}}); lerr == nil && lookup.GetImage().GetId() != "" {
+				return true, allDurable, nil
+			}
+		}
+		if uerr := updateRecord(); uerr != nil {
+			if ctx.Err() != nil {
+				return false, false, ctx.Err()
+			}
+			return false, false, nil
+		}
+		return true, allDurable, nil
+	}
+	if status.Code(gerr) != codes.NotFound {
+		if ctx.Err() != nil {
+			return false, false, ctx.Err()
+		}
+		return false, false, nil
+	}
+	if _, cerr := n.imageStore.Create(storeCtx, &images.CreateImageRequest{
+		Image: &images.Image{Name: name, Target: manifestDesc, Labels: createLabels},
+	}); cerr != nil {
+		if status.Code(cerr) == codes.AlreadyExists {
+			if uerr := updateRecord(); uerr == nil {
+				return true, allDurable, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return false, false, ctx.Err()
+		}
+		return false, false, nil
+	}
+	return true, allDurable, nil
 }
 
 func manifestPlatform(manifest ocispec.Descriptor, want ocispec.Platform) *ocispec.Platform {
