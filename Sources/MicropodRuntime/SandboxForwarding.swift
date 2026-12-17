@@ -150,6 +150,8 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     private var partner: GlueHandler?
     private var context: ChannelHandlerContext?
     private var pendingRead = false
+    private var drainFuture: EventLoopFuture<Void>?
+    private var closeFullAfterDrain = false
 
     static func matchedPair() -> (GlueHandler, GlueHandler) {
         let a = GlueHandler()
@@ -164,11 +166,46 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
     func handlerRemoved(context: ChannelHandlerContext) {
         self.context = nil
         partner = nil
+        drainFuture = nil
+    }
+
+    private func drainWrites(_ context: ChannelHandlerContext) -> EventLoopFuture<Void> {
+        if let drainFuture { return drainFuture }
+        // Queue a 0-byte write+flush strictly behind every buffered chunk in
+        // SwiftNIO's PendingWritesManager. Closing before it completes drops
+        // queued bytes when `inputShutdown == true` (SwiftNIO escalates
+        // `close(mode: .output)` to immediate `close(mode: .all)`).
+        let empty = context.channel.allocator.buffer(capacity: 0)
+        let future = context.writeAndFlush(NIOAny(empty))
+        drainFuture = future
+        return future
     }
 
     private func partnerWrite(_ data: NIOAny) { context?.write(data, promise: nil) }
     private func partnerFlush() { context?.flush() }
-    private func partnerWriteEOF() { context?.close(mode: .output, promise: nil) }
+    private func partnerWriteEOF() {
+        guard drainFuture == nil, let context else { return }
+        let channel = context.channel
+        drainWrites(context).whenComplete { _ in
+            if self.closeFullAfterDrain {
+                channel.close(promise: nil)
+            } else {
+                channel.close(mode: .output, promise: nil)
+            }
+        }
+    }
+    private func partnerCloseAfterDrain() {
+        guard let context else { return }
+        closeFullAfterDrain = true
+        let channel = context.channel
+        let hadDrain = drainFuture != nil
+        let future = drainWrites(context)
+        if !hadDrain {
+            future.whenComplete { _ in
+                channel.close(promise: nil)
+            }
+        }
+    }
     private func partnerCloseFull() { context?.close(promise: nil) }
     private var partnerWritable: Bool { context?.channel.isWritable ?? false }
 
@@ -181,7 +218,7 @@ final class GlueHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) { partner?.partnerWrite(data) }
     func channelReadComplete(context: ChannelHandlerContext) { partner?.partnerFlush() }
-    func channelInactive(context: ChannelHandlerContext) { partner?.partnerCloseFull() }
+    func channelInactive(context: ChannelHandlerContext) { partner?.partnerCloseAfterDrain() }
     func errorCaught(context: ChannelHandlerContext, error: Error) { partner?.partnerCloseFull() }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
