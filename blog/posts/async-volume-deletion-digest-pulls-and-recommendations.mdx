@@ -1,0 +1,172 @@
+---
+title: "From 7.5-Second Volume Deletes to 1.6 ms: Eliminating Sync Tail Latency and Building a Live Acceleration Advisor"
+date: 2026-12-17
+reading: 12 min read
+standfirst: How profiling our Apple Silicon CI fleet after tmpfs volume acceleration uncovered a 7,462 ms volume deletion stall, multi-arch pull sync misses, an overlayfs index=Y hardlink trap in Go 1.27.5 seeding, and led to Micropod's live Acceleration Recommendations engine and macOS UI in v0.24.9 and v0.24.10.
+description: Measured v0.24.9 and v0.24.10 performance results on Gamma-128GB and Gamma-64GB: 4,550x faster DELETE /volumes (7,462.7 ms to 1.64 ms), 536x-692x faster warm digest pulls (1,396 ms to 2.02-2.74 ms HTTP), 78.0 GiB APFS reclaim, overlayfs index=off seeding fix, and the Acceleration Recommendations engine and SwiftUI Accelerate tab.
+tags: [hvf, performance, storage, caches, ui, benchmarks]
+image: assets/async-volume-digest-advisor-hero.webp
+---
+
+Once [`v0.24.8`](../in-memory-tmpfs-ephemeral-service-volumes/) moved ephemeral Postgres and Redis testcontainers into RAM `tmpfs` and cut `/dev/vda` flush rates by `89.8%`, the next layer of tail latency on our shared Apple Silicon CI rigs stopped hiding behind disk stalls.
+
+Sampling `/micropod/metrics` across `36,235` live Docker Engine API requests on `Gamma-128GB` (`v0.24.8` → `v0.24.9`) showed zero `5xx` errors — and three glaring latency cliffs:
+
+1. **`DELETE /volumes/{id}` spiked to `7,462.7 ms`** while synchronously unlinking multi-thousand-file workspace or database volumes inside the HTTP handler.
+2. **`POST /images/create` averaged `1,753 ms` (`43.83 s` across 25 pulls, max `4,531 ms`)** because Docker Hub multi-arch `arm64/v8` indexes and attestation manifests broke our local durability check, and immutable `@sha256:` digest pulls still hit remote registries on every job start.
+3. **`DELETE /containers/{id}` spiked to `4,483 ms`** during job family teardown (`reapFamilyResources`) because family volume cleanup still ran synchronous unlinks and serial network removal, while container retirement issued two back-to-back ordered ext4 journal commits on `/dev/vda`.
+
+In [`v0.24.9`](https://github.com/castlemilk/micropod/pull/476) and [`v0.24.10`](https://github.com/castlemilk/micropod/pull/480), we eliminated all three latency cliffs, fixed a real production `overlayfs` `index=Y` seeding bug caught live when pinning `golang:1.27.5`, and built a zero-walk **Acceleration Recommendations** engine, CLI, and native macOS SwiftUI **Accelerate** UI so operators see version fragmentation and tuning opportunities directly from live rig telemetry.
+
+<StatGrid
+  title="Measured v0.24.9 → v0.24.10 results across Gamma-128GB (M5 Max) and Gamma-64GB"
+  items={[
+    { value: "1.64 ms", label: "DELETE /volumes/{id} on 3,001-file volume (down from 7,462.7 ms — 4,550× faster)" },
+    { value: "2.02–2.74 ms", label: "Warm @sha256: digest pull HTTP fast-path (down from 1,396–1,469 ms — 536×–692× faster)" },
+    { value: "78.0 GiB", label: "Reclaimed back to macOS APFS via FITRIM (46.3 GiB caches.ext4 + 31.6 GiB disk.ext4)" },
+    { value: "4.19 ms", label: "GET /micropod/recommendations zero-walk watch route on live Gamma-128GB" },
+  ]}
+/>
+
+---
+
+## 1. Atomic rename-to-trash: cutting `DELETE /volumes/{id}` from `7,462.7 ms` to `1.64 ms`
+
+Docker's durability contract for `DELETE /volumes/{id}` requires that once HTTP `204` returns, the volume name is gone even after a sudden VM power loss, and an immediate `POST /volumes/create` with the exact same name starts from an empty directory. It does **not** require the caller to wait seven seconds while ext4 recursively unlinks 50,000 files.
+
+In `v0.24.9`, we replaced synchronous deletion with a two-phase crash-safe trash queue (`guest/runner/docker_volumes_linux.go`):
+
+<Flow
+  title="Crash-safe async volume deletion in Micropod v0.24.9–v0.24.10"
+  lanes={[
+    {
+      steps: [
+        "Hold engine lock briefly",
+        "os.Rename(volumes/name → volume-trash/tmp)",
+        "Remove volume-meta/name.json",
+        "Release engine lock",
+      ],
+      accent: 1,
+    },
+    {
+      steps: [
+        "syncHookedDirs(volumes, volume-meta, volume-trash)",
+        "Return HTTP 204 (~1.6–3.7 ms)",
+        "Immediate recreate safe",
+        "Crash recovery sweeps volume-trash/",
+      ],
+      accent: 3,
+    },
+    {
+      steps: [
+        "Enqueue volume-trash/tmp on async worker",
+        "Parallel removeAllParallel() unlink",
+        "osDiskReclaim.noteFreed() triggers FITRIM",
+        "Zero API or lock contention",
+      ],
+      accent: 2,
+    },
+  ]}
+/>
+
+On `v0.24.10` ([PR #480](https://github.com/castlemilk/micropod/pull/480)), we closed the last two remaining sync paths on `/dev/vda`:
+
+- **Async family reap + parallel network teardown (`docker_family_linux.go`):** `reapFamilyResources` now commits removed family volumes with `removal.commit(false)` (syncing the renamed directories and metadata durably before `awaitFamily` returns, then unlinking multi-GiB trees asynchronously) and tears down multi-network families concurrently instead of serially.
+- **Single journal commit on container retirement (`docker_engine_linux.go`):** `retireContainerLocked` previously synced the container record directory and then synced the anonymous volume directories in a second separate pass. Coalescing both into a single `syncHookedDirs(syncRecordDir, syncDir, volume-meta, volumes, containersDir[, retired])` barrier cuts two ordered ext4 journal commits on `/dev/vda` down to one.
+
+---
+
+## 2. Reuse-aware stale volume hygiene and `78.0 GiB` reclaimed to APFS
+
+Not all unreferenced named volumes are equal. On a Cuttlefish CI rig, `cf-cache-*` and labeled `cuttle.kind=cache` volumes save minutes of rebuild time on the next job, whereas abandoned test fixture volumes (`tel-*`, one-off `cuttlefish-*` attempt volumes) quietly consume tens of gigabytes on `disk.ext4` forever.
+
+In `v0.24.9`, we added zero-walk volume reuse tracking (`volReuse` `sync.Map`) and two host-facing management routes:
+
+- **`GET /micropod/volumes/stale?unused_for=72h&measure=0`**: classifies every unreferenced named volume into `stale` vs `reusable_caches` in **`1.02–1.44 ms`** (reading cached size hints with zero disk walks).
+- **`POST /micropod/volumes/prune?unused_for=72h&keep_caches=1&dry_run=1`**: safely prunes abandoned non-cache volumes through the async trash queue while preserving every reusable cache volume (`55–56` reusable caches totaling `10.09–10.89 GiB` on `Gamma-128GB`, `27` totaling `4.10 GiB` on `Gamma-64GB`).
+
+Paired with warm-floor guest page-cache reclaim (replacing 5-minute full `drop_caches=3` wipes with a `2 GiB` warm-floor LRU trim) and automatic FITRIM discard passes, `Gamma-128GB` cleanly returned **`78.0 GiB`** (`46.3 GiB` on `caches.ext4` + `31.6 GiB` on `disk.ext4`) back to macOS APFS without interrupting a single running CI job.
+
+---
+
+## 3. Fixing `arm64/v8` durability detection and the `< 3 ms` digest pull fast-path
+
+Profiling `POST /images/create` on `v0.24.9` revealed two separate causes behind `1,753 ms` average pull latency:
+
+1. **OCI platform variant mismatch and attestation descriptors:** Docker Hub multi-arch image indexes publish Linux ARM64 descriptors as `os=linux, architecture=arm64, variant=v8` alongside `unknown/unknown` provenance/SBOM attestation manifests. Our durability check compared raw `m.Platform.Variant` against `runtime.GOARCH` without `platforms.Normalize` and walked non-manifest descriptors, causing `pulledImageAlreadyDurable` to return `false` and force an unnecessary full `unix.Syncfs` on every repeated pull.
+2. **Remote registry round-trips on immutable `@sha256:` pulls:** CI harnesses frequently pull pinned images (`image@sha256:...`). Because a content digest is cryptographically immutable, once the manifest, blobs, and unpacked snapshots are already present and durable locally, asking an upstream registry over HTTPS whether the digest still exists wastes `300–1,000 ms` per container start.
+
+In `v0.24.10`, `verifyLocalImageState` (`guest/runner/docker_image_scope_linux.go`) filters descriptors via `isManifestDescriptor(m.MediaType)` and normalizes platforms via `platforms.Normalize(*m.Platform)`. On the host-facing Docker socket, `localDigestImageReady` verifies local content and unpack completeness and answers immediately with `0` CRI `PullImage` RPCs and `0` `unix.Syncfs` calls (tracked via `image_pulls_local_digest_hits` in `/micropod/metrics`), while delegated job sockets retain full CRI pull policy checks.
+
+<PerfChart
+  title="Measured pull and volume-delete latencies on live v0.24.9–v0.24.10 rigs (ms, lower is better)"
+  subtitle="Measured live on Gamma-128GB (M5 Max) and Gamma-64GB"
+  unit="ms"
+  columns={["Before (v0.24.8 / tag pull)", "After (v0.24.9–v0.24.10)"]}
+  rows={[
+    { label: "Gamma-128GB: DELETE /volumes (3,001 files)", values: [7462.7, 1.64], badge: "4,550× faster" },
+    { label: "Gamma-64GB: DELETE /volumes (3,001 files)", values: [7462.7, 3.70], badge: "2,017× faster" },
+    { label: "Gamma-128GB: warm @sha256: pull (CLI)", values: [1396.5, 38.9], badge: "35.9× faster" },
+    { label: "Gamma-128GB: warm @sha256: pull (HTTP)", values: [1396.5, 2.02], badge: "692× faster" },
+    { label: "Gamma-64GB: warm @sha256: pull (HTTP)", values: [1469.3, 2.74], badge: "536× faster" },
+  ]}
+/>
+
+<DataTable
+  title="Live v0.24.10 telemetry snapshot immediately after rollout"
+  columns={["Signal", "Gamma-128GB (M5 Max)", "Gamma-64GB"]}
+  align={["left", "right", "right"]}
+  rows={[
+    ["GET /micropod/recommendations HTTP latency", "4.19 ms", "zero-walk"],
+    ["Warm arm64/v8 tag pull (image_syncs_skipped)", "+1 skipped (0 syncfs)", "+1 skipped (0 syncfs)"],
+    ["Warm @sha256: digest pull (HTTP / CLI)", "2.02 ms / 38.9 ms", "2.74 ms / 53.8 ms"],
+    ["DELETE /volumes/{id} (3,001 files, ~48 MiB)", "1.64 ms", "3.70 ms"],
+    ["GET /micropod/volumes/stale (zero-walk)", "1.44 ms (55 caches kept)", "1.02 ms (27 caches kept)"],
+    ["Active tmpfs DB volumes (fallbacks)", "0 fallbacks (12 GiB cap)", "5 served / 0 fallbacks"],
+    ["Teardown histogram max (post-boot)", "24 ms (4/4 <= 25 ms)", "healthy"],
+    ["Telemetry verdict / 5xx errors", "healthy / 0", "healthy / 0"],
+  ]}
+/>
+
+---
+
+## 4. Catching a live `overlayfs` `index=Y` bug in `go1.27.5` sealed-Go seeding
+
+Live production telemetry also caught a subtle kernel interaction the moment we pinned `golang:1.27.5` into `sealedGo.toolchains` on `Gamma-128GB`. `cgo1` (`3,838` files) and `cgo0` (`234` files) published cleanly, while `notrimpath` failed with:
+
+```text
+staged batch refused: f3/f3cc73a4b54099f557e731d93292503fdea88b5bfcbb7d349ddd4395e2e2619c-a has 2 links
+```
+
+Why did a brand-new `overlayfs` staging upperdir contain a file with `st_nlink == 2`?
+
+1. When `cgo0` published `gen-000002`, it hardlinked unchanged entries from `gen-000001` (`st_nlink == 2` while a running job still pinned `gen-000001`).
+2. `notrimpath` mounted its seed staging overlay over `gen-000002` inheriting the guest kernel's defaults (`index=Y, metacopy=Y`).
+3. When `go` touched an existing action entry in the lower layer, Linux `overlayfs` copied it up into `staging/upper` **and** created an index hardlink in `staging/work/index/<origin_fh>` because the lower inode had `nlink > 1`.
+4. After unmounting `merged`, `validateSealedStaging` inspected `staging/upper` while `staging/work/index/` still held link #2, refusing the entire batch as a deterministic failure.
+
+In `v0.24.10`, seed staging mounts pass `index=off,metacopy=off` (`docker_config_linux.go`), remove `staging/work` immediately after unmount before validating `staging/upper`, and `queueStd` automatically heals prior single-failure `"has 2 links"` refusals on startup (`caches_seed_linux.go`). Moments after `Gamma-128GB` booted `v0.24.10`, the seeder re-queued the previously refused `go1.27.5` `notrimpath` batch automatically (`queue 1`).
+
+---
+
+## 5. Closing the loop: the Acceleration Recommendations engine, CLI, and macOS UI
+
+Even with every engine accelerator enabled, live telemetry kept showing a human problem no kernel flag can solve alone: **version sprawl across repositories**. On `Gamma-128GB`, projects simultaneously pulled `go1.27.5`, `go1.27.4`, `node:26.13.1`, `node:24-bookworm`, `node:22`, `postgres:17-alpine`, `postgres:16-alpine`, and three Alpine minors (`3.21`, `3.20`, `3.19`). Every extra runtime version splits OCI image layers, doubles Go toolchain seeding, and fragments L1 build caches.
+
+In `v0.24.10`, we wired a zero-walk **Acceleration Recommendations** engine directly into the guest, CLI, and native macOS app:
+
+- **Engine watch route (`GET /micropod/recommendations`):** computes a `0–100` acceleration score, active accelerator statuses, a per-ecosystem **Runtime & Toolchain Version Alignment** matrix (`go`, `node`, `python`, `rust`, `postgres`, `redis`, `valkey`, `alpine`, `debian`, `ubuntu`, `golangci-lint`), and impact-ranked recommendations with evidence chips and copyable CLI commands — answering in **`4.19 ms`** on live `Gamma-128GB`.
+- **CLI (`micropod cache recommendations [--json]` + sealed-Go policy flags):** operators can inspect recommendations from any terminal or CI script, and manage pinned toolchains directly via `micropod cache policy --sealed-go-mode`, `--sealed-go-add <repo@sha256:...>`, and `--sealed-go-rm`.
+- **Native macOS SwiftUI `Accelerate` tab (`MicropodApp`):** surfaces the live acceleration score ring, depproxy/sync-skip/digest-hit/tmpfs/sealed-Go savings counters, category-filtered recommendation cards (`All`, `Toolchains & Versions`, `Caches`, `Storage`, `Runtime`) with `Current → Recommended` alignment and one-click **Copy**, a Version Alignment matrix, and compact summary cards inside both the `Rig` and `Cache` tabs.
+
+```bash
+# Inspect live acceleration score, version fragmentation, and copyable fixes
+micropod cache recommendations
+
+# Pin an additional Go toolchain digest without editing JSON by hand
+micropod cache policy --sealed-go-add docker.io/library/golang@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
+```
+
+<Callout title="Every recommendation comes from live counters, never guesses" tone="note">
+  `GET /micropod/recommendations` reads only in-memory counters, active container specs, containerd's image metadata store, and cached volume reuse hints. It performs zero filesystem walks and never mutates policy automatically — every tuning command is shown explicitly for the operator to review and run.
+</Callout>
