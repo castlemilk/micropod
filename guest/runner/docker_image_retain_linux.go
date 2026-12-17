@@ -85,6 +85,12 @@ type pulledLeaseClient interface {
 // retainNow is the clock retention dates its leases by (tests set it).
 var retainNow = time.Now
 
+// pulledRetainRenewAfter skips deleting and rebuilding an already-complete
+// retention lease when it was renewed within this window (out of 24 hours).
+// Warm CI bursts that reuse the same service image seconds apart then avoid
+// 20-30 sequential BoltDB fdatasync() transactions per pull.
+var pulledRetainRenewAfter = 15 * time.Minute
+
 // pulledLeaseMu serialises every change to the retention leases. Family
 // pulls of one image answer together (containerd fetches its blobs once and
 // the waiters find them), and each then renews the image's one lease by
@@ -114,6 +120,34 @@ func pulledRetentionYields(total, free uint64) bool {
 // pulledLeaseID is the lease that keeps what the root descriptor names.
 func pulledLeaseID(root digest.Digest) string { return pulledLeasePrefix + root.Encoded() }
 
+// hasFreshPulledLeaseLocked reports whether lease id already exists in
+// containerd for the same image name with a remaining expiry inside the
+// pulledRetainRenewAfter window, so a warm burst need not delete and re-add
+// every blob and snapshot resource in BoltDB. Caller holds pulledLeaseMu.
+func (n node) hasFreshPulledLeaseLocked(ctx context.Context, id, name string) bool {
+	if pulledRetainRenewAfter <= 0 {
+		return false
+	}
+	listed, err := n.pulledLeases.List(ctx, &leases.ListRequest{Filters: []string{"id==" + id}})
+	if err != nil {
+		return false
+	}
+	wantName := truncateLabel(name)
+	freshCutoff := retainNow().UTC().Add(pulledRetainFor - pulledRetainRenewAfter)
+	for _, l := range listed.GetLeases() {
+		if l.GetID() != id {
+			continue
+		}
+		lbl := l.GetLabels()
+		if lbl[pulledLeaseName] != wantName || lbl[pulledLeaseBytes] == "" {
+			return false
+		}
+		exp, err := time.Parse(time.RFC3339, lbl[containerdGCExpire])
+		return err == nil && exp.After(freshCutoff)
+	}
+	return false
+}
+
 // retainPulled keeps what a family's anonymous pull of name stored, from
 // root (an index or a manifest) down to the platform manifest it pulled, its
 // config, its layers and the snapshots they unpack to, for pulledRetainFor.
@@ -132,6 +166,15 @@ func (n node) retainPulled(ctx context.Context, name string, root, manifest ocis
 		}
 		return nil
 	}
+	storeCtx := imageMetadataContext(ctx)
+	id := pulledLeaseID(root.Digest)
+	pulledLeaseMu.Lock()
+	if n.hasFreshPulledLeaseLocked(storeCtx, id, name) {
+		pulledLeaseMu.Unlock()
+		return nil
+	}
+	pulledLeaseMu.Unlock()
+
 	raw, err := fetch(ctx, manifest)
 	if err != nil {
 		return fmt.Errorf("read the manifest: %w", err)
@@ -176,10 +219,11 @@ func (n node) retainPulled(ctx context.Context, name string, root, manifest ocis
 	if bytes > pulledRetainBytes {
 		return nil
 	}
-	storeCtx := imageMetadataContext(ctx)
-	id := pulledLeaseID(root.Digest)
 	pulledLeaseMu.Lock()
 	defer pulledLeaseMu.Unlock()
+	if n.hasFreshPulledLeaseLocked(storeCtx, id, name) {
+		return nil
+	}
 	// The family's record holds everything until the pull's answer, so the
 	// moment between the old lease and the new one loses nothing.
 	if _, err := n.pulledLeases.Delete(storeCtx, &leases.DeleteRequest{ID: id}); err != nil && status.Code(err) != codes.NotFound {

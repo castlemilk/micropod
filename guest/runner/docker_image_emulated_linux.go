@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -107,6 +108,172 @@ func registryHostDir() string {
 	return ""
 }
 
+// sharedRegistryTransport pools TCP/TLS/HTTP2 connections across registry
+// resolves and reads (registry-1.docker.io, auth.docker.io, ghcr.io, etc.) so
+// warm pulls do not pay fresh DNS + TCP + TLS handshakes on every request.
+// Hosts with custom CA certs, client certs, or skipVerify keep their own
+// cloned transport from containerd's ConfigureHosts.
+var sharedRegistryTransport = &http.Transport{
+	Proxy: http.ProxyFromEnvironment,
+	DialContext: (&net.Dialer{
+		Timeout:       30 * time.Second,
+		KeepAlive:     30 * time.Second,
+		FallbackDelay: 300 * time.Millisecond,
+	}).DialContext,
+	ForceAttemptHTTP2:     true,
+	MaxIdleConns:          64,
+	MaxIdleConnsPerHost:   16,
+	IdleConnTimeout:       120 * time.Second,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ExpectContinueTimeout: 5 * time.Second,
+}
+
+func useSharedRegistryTransport(c *http.Client) error {
+	if tr, ok := c.Transport.(*http.Transport); ok && (tr.TLSClientConfig == nil ||
+		(tr.TLSClientConfig.RootCAs == nil && len(tr.TLSClientConfig.Certificates) == 0 && !tr.TLSClientConfig.InsecureSkipVerify)) {
+		c.Transport = sharedRegistryTransport
+	}
+	return nil
+}
+
+const (
+	// anonRegistryHostTTL bounds how long anonymous RegistryHost entries (and
+	// their dockerAuthorizer bearer-token caches) stay cached before refreshing
+	// hosts.toml and auth handlers. Shorter than Docker Hub's 5-minute token TTL.
+	anonRegistryHostTTL = 4 * time.Minute
+	anonRegistryHostMax = 32
+	// anonResolveTimeout bounds a singleflight leader resolve so a canceled
+	// waiter never aborts peers sharing the same in-flight HEAD.
+	anonResolveTimeout = 30 * time.Second
+)
+
+type anonRegistryHostKey struct {
+	hostDir string
+	host    string
+}
+
+type anonRegistryHostEntry struct {
+	hosts     []docker.RegistryHost
+	expiresAt time.Time
+}
+
+type anonRegistryHostStore struct {
+	mu      sync.Mutex
+	entries map[anonRegistryHostKey]anonRegistryHostEntry
+	now     func() time.Time
+}
+
+var anonRegistryHosts = &anonRegistryHostStore{
+	entries: map[anonRegistryHostKey]anonRegistryHostEntry{},
+	now:     time.Now,
+}
+
+func (c *anonRegistryHostStore) getOrBuild(hostDir, host string, build func(string) ([]docker.RegistryHost, error)) ([]docker.RegistryHost, error) {
+	now := c.now()
+	key := anonRegistryHostKey{hostDir: hostDir, host: host}
+	c.mu.Lock()
+	if entry, ok := c.entries[key]; ok && now.Before(entry.expiresAt) {
+		c.mu.Unlock()
+		return entry.hosts, nil
+	}
+	c.mu.Unlock()
+
+	hosts, err := build(host)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if entry, ok := c.entries[key]; ok && now.Before(entry.expiresAt) {
+		c.mu.Unlock()
+		return entry.hosts, nil
+	}
+	if len(c.entries) >= anonRegistryHostMax {
+		for k, e := range c.entries {
+			if !now.Before(e.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= anonRegistryHostMax {
+			var oldestKey anonRegistryHostKey
+			var oldestExp time.Time
+			first := true
+			for k, e := range c.entries {
+				if first || e.expiresAt.Before(oldestExp) {
+					oldestKey, oldestExp, first = k, e.expiresAt, false
+				}
+			}
+			if !first {
+				delete(c.entries, oldestKey)
+			}
+		}
+	}
+	c.entries[key] = anonRegistryHostEntry{hosts: hosts, expiresAt: now.Add(anonRegistryHostTTL)}
+	c.mu.Unlock()
+	return hosts, nil
+}
+
+func (c *anonRegistryHostStore) evict(hostDir, host string) {
+	c.mu.Lock()
+	delete(c.entries, anonRegistryHostKey{hostDir: hostDir, host: host})
+	c.mu.Unlock()
+}
+
+type anonResolveKey struct {
+	hostDir string
+	ref     string
+}
+
+type anonResolveFlight struct {
+	done  chan struct{}
+	root  ocispec.Descriptor
+	fetch registryFetch
+	err   error
+}
+
+type anonResolveCoalescer struct {
+	mu      sync.Mutex
+	flights map[anonResolveKey]*anonResolveFlight
+}
+
+var anonResolveInFlight = &anonResolveCoalescer{
+	flights: map[anonResolveKey]*anonResolveFlight{},
+}
+
+func (c *anonResolveCoalescer) do(ctx context.Context, key anonResolveKey, fn func(context.Context) (ocispec.Descriptor, registryFetch, error)) (ocispec.Descriptor, registryFetch, error) {
+	c.mu.Lock()
+	if flight, ok := c.flights[key]; ok {
+		c.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.root, flight.fetch, flight.err
+		case <-ctx.Done():
+			return ocispec.Descriptor{}, nil, ctx.Err()
+		}
+	}
+	flight := &anonResolveFlight{done: make(chan struct{})}
+	c.flights[key] = flight
+	c.mu.Unlock()
+
+	go func() {
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), anonResolveTimeout)
+		defer cancel()
+		defer func() {
+			c.mu.Lock()
+			delete(c.flights, key)
+			c.mu.Unlock()
+			close(flight.done)
+		}()
+		flight.root, flight.fetch, flight.err = fn(runCtx)
+	}()
+
+	select {
+	case <-flight.done:
+		return flight.root, flight.fetch, flight.err
+	case <-ctx.Done():
+		return ocispec.Descriptor{}, nil, ctx.Err()
+	}
+}
+
 // dockerRegistryResolver is containerd's own registry client, configured as
 // CRI configures its pulls: the same hosts directory, Docker Hub's host
 // mapping and the request's credentials for the reference's registry only.
@@ -116,6 +283,13 @@ func (dockerRegistryResolver) resolve(ctx context.Context, ref string, auth *cri
 	named, err := reference.ParseNormalizedNamed(ref)
 	if err != nil {
 		return ocispec.Descriptor{}, nil, err
+	}
+	if auth == nil {
+		hostDir := registryHostDir()
+		domain := reference.Domain(named)
+		return anonResolveInFlight.do(ctx, anonResolveKey{hostDir: hostDir, ref: named.String()}, func(runCtx context.Context) (ocispec.Descriptor, registryFetch, error) {
+			return resolveAnonymousRegistry(runCtx, named, hostDir, domain)
+		})
 	}
 	resolver := newRegistryResolver(ctx, named, auth, nil)
 	name, root, err := resolver.Resolve(ctx, named.String())
@@ -128,6 +302,55 @@ func (dockerRegistryResolver) resolve(ctx context.Context, ref string, auth *cri
 	}
 	return root, func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
 		return fetchRegistryBlob(ctx, fetcher, desc)
+	}, nil
+}
+
+func resolveAnonymousRegistry(ctx context.Context, named reference.Named, hostDir, domain string) (ocispec.Descriptor, registryFetch, error) {
+	options := dockerconfig.HostOptions{
+		UpdateClient: useSharedRegistryTransport,
+	}
+	if hostDir != "" {
+		options.HostDir = dockerconfig.HostDirFromRoot(hostDir)
+	}
+	baseHosts := dockerconfig.ConfigureHosts(context.Background(), options)
+	var touchedMu sync.Mutex
+	touched := []string{domain}
+	evictTouched := func() {
+		touchedMu.Lock()
+		hosts := append([]string(nil), touched...)
+		touchedMu.Unlock()
+		for _, h := range hosts {
+			anonRegistryHosts.evict(hostDir, h)
+		}
+	}
+	resolver := docker.NewResolver(docker.ResolverOptions{
+		Hosts: func(host string) ([]docker.RegistryHost, error) {
+			touchedMu.Lock()
+			if host != domain {
+				touched = append(touched, host)
+			}
+			touchedMu.Unlock()
+			return anonRegistryHosts.getOrBuild(hostDir, host, baseHosts)
+		},
+	})
+	name, root, err := resolver.Resolve(ctx, named.String())
+	if err != nil {
+		// Evict cached authorizer/hosts on error: containerd's dockerAuthorizer
+		// caches failed bearer-token attempts without an expiration timestamp.
+		evictTouched()
+		return ocispec.Descriptor{}, nil, err
+	}
+	fetcher, err := resolver.Fetcher(ctx, name)
+	if err != nil {
+		evictTouched()
+		return ocispec.Descriptor{}, nil, err
+	}
+	return root, func(ctx context.Context, desc ocispec.Descriptor) ([]byte, error) {
+		data, ferr := fetchRegistryBlob(ctx, fetcher, desc)
+		if ferr != nil {
+			evictTouched()
+		}
+		return data, ferr
 	}, nil
 }
 
@@ -152,7 +375,15 @@ func newRegistryResolver(ctx context.Context, named reference.Named, auth *cri.A
 	if dir := registryHostDir(); dir != "" {
 		options.HostDir = dockerconfig.HostDirFromRoot(dir)
 	}
-	options.UpdateClient = update
+	options.UpdateClient = func(c *http.Client) error {
+		if err := useSharedRegistryTransport(c); err != nil {
+			return err
+		}
+		if update != nil {
+			return update(c)
+		}
+		return nil
+	}
 	return docker.NewResolver(docker.ResolverOptions{Hosts: dockerconfig.ConfigureHosts(ctx, options)})
 }
 

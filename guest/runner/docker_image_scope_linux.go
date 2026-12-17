@@ -807,6 +807,30 @@ func (n node) pulledImageAlreadyDurable(ctx context.Context, rawRef, imageRef st
 	return durable
 }
 
+// isAnonymousDigestImage reports whether the canonical digest record for rawRef
+// was previously verified by a live anonymous (credential-free) pull. Private
+// digest images pulled with credentials never carry pulledAnonymousLabel, so
+// unauthenticated job-family sockets still go to the registry for auth checks.
+func (n node) isAnonymousDigestImage(ctx context.Context, rawRef string) bool {
+	if n.imageStore == nil {
+		return false
+	}
+	named, err := reference.ParseNormalizedNamed(rawRef)
+	if err != nil {
+		return false
+	}
+	canonical, ok := named.(reference.Canonical)
+	if !ok {
+		return false
+	}
+	canonicalName := named.Name() + "@" + canonical.Digest().String()
+	got, err := n.imageStore.Get(imageMetadataContext(ctx), &images.GetImageRequest{Name: canonicalName})
+	if err != nil {
+		return false
+	}
+	return got.GetImage().GetLabels()[pulledAnonymousLabel] == "1"
+}
+
 // localDigestImageReady reports whether a digest-pinned reference (e.g.
 // repo@sha256:... or repo:tag@sha256:...) is already completely present,
 // content-verified, unpacked into committed native snapshots, and indexed in

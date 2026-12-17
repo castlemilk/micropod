@@ -906,11 +906,13 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		}
 		releaseImage := sync.OnceFunc(release)
 		defer releaseImage()
-		// A digest-pinned image on the host-facing socket is cryptographically
-		// immutable: when containerd already holds every verified blob and
-		// committed native snapshot and CRI has indexed it, skip the remote
-		// registry round-trip (and skip syncfs when already durable).
-		if cacheOriginOf(r.Context()).hostFacing {
+		// A digest-pinned image is cryptographically immutable: when containerd
+		// already holds every verified blob and committed native snapshot and
+		// CRI has indexed it, skip the remote registry round-trip (and skip
+		// syncfs when already durable). Allowed unconditionally on the trusted
+		// host-facing socket, and on job-family sockets only for anonymous
+		// pulls of a digest previously proven publicly pullable (auth == nil).
+		if cacheOriginOf(r.Context()).hostFacing || (auth == nil && s.node.isAnonymousDigestImage(r.Context(), ref)) {
 			if localReady, localDurable := s.node.localDigestImageReady(r.Context(), ref, imageSync.DurableBefore()); localReady {
 				if err := s.node.rememberPulledTag(r.Context(), ref); err != nil {
 					log.Printf("pull %s: remember its tag: %v", ref, err)
@@ -938,9 +940,11 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		// and how long it took.
 		log.Printf("pulled %s in %s", ref, time.Since(started).Round(time.Millisecond))
 		// A tag the reference named with its digest is kept beside it
-		// (pulledTagLabel); without it the image is still whole and usable.
-		if err := s.node.rememberPulledTag(r.Context(), ref); err != nil {
-			log.Printf("pull %s: remember its tag: %v", ref, err)
+		// (pulledTagLabel), and anonymous digest pulls are marked publicly
+		// reusable (pulledAnonymousLabel); without them the image is still
+		// whole and usable.
+		if err := s.node.rememberPulledMetadata(r.Context(), ref, auth == nil); err != nil {
+			log.Printf("pull %s: remember its metadata: %v", ref, err)
 		}
 		alreadyDurable := s.node.pulledImageAlreadyDurable(r.Context(), ref, pulled.GetImageRef(), imageSync.DurableBefore())
 		releaseImage()
