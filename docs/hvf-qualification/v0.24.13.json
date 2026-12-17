@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "67ecaf38683934fd807803297623186212822766",
+  "targetVersion": "0.24.13",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-18",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "Qualification publication run 50064162756 (HVF payload run 50054997061, SHA-256 d4bb57f9be593af27bde18f75c9e6d255d15d387fd4aa445afb2d89e1bb1ad53; signed/notarized qualification run 50056726131): release-manifest.json Ed25519 signature valid, qualification-appcast.xml item matches signed manifest (source revision 67ecaf38683934fd807803297623186212822766), v0.24.13 and sdk/go/v0.24.13 tags present.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.12 (0a7c29eb120c) to 0.24.13 (67ecaf386839) via `cuttle micropod upgrade --channel qualification --version 0.24.13 --yes --wait-for-drain`: Gamma-64GB completed in 1m17s (downloaded/verified 45.0s, installed 18.6s, verified 3.2s, reclaimed 1.2 GiB) and Gamma-128GB completed in 1m00s (downloaded/verified 34.6s, verified 2.2s, brandbrain-flaresolverr restarted automatically, reclaimed 1.2 GiB).",
+    "smokePassed": "Verified live on both Gamma-128GB (17,815 API reqs, 0 5xx) and Gamma-64GB with `telemetry health` verdict `healthy` and zero warnings: (1) Sealed-Go `staleIndexRefusal` `retryDue` self-heal: on boot on Gamma-128GB, the previously stuck `go1.27.5/notrimpath` std batch immediately dequeued (`queueDepth: 0`), compiled, and published cleanly (`157.1 MiB`, `2,671` files, all 4 `go1.27.5` std configs published); (2) Warm `--platform linux/amd64` pull reuse + `storedFirst` + skip-`syncfs`: on Gamma-128GB, warm pulls of `alpine:3.21` (`linux/amd64`) dropped from `2,080.2-2,410.6 ms` on `v0.24.12` to `302.4-318.5 ms` (`6.9-7.9x` faster, `image_syncs` delta `0`, `image_syncs_skipped` +1 per warm pull); (3) Empty/absent `path`-mode CoW bypass, fresh-`baseDir` unmount skip, and parallel held-store mount setup: on Gamma-128GB alongside 4 active Cuttlefish CI containers, untrusted 10-tool `gha-job` CoW container start dropped from `39.2-42.1 ms` idle on `v0.24.12` to `25.3-28.4 ms` (`+1.6-2.5 ms` over `cache=off` median `25.9 ms`, an ~8x reduction in CoW mount overhead).",
+    "rollbackPassed": "On idle Gamma-64GB (`0/2` Cuttlefish slots leased, standby listener `Listening for Jobs`), `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.12 (0a7c29eb120c, switchover `808 ms`, `Running VM: 0.24.12`). `micropod update hvf rollback --previous` (without `--force`, while idle) then staged, booted, and restored 0.24.13 (67ecaf386839, switchover `9,732 ms`, `Running VM: 0.24.13`), followed by passing `telemetry health` (`verdict: healthy`, `warnings: []`)."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
