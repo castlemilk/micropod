@@ -81,6 +81,11 @@
   },
   {
     "method": "GET",
+    "path": "/v1/caches/recommendations",
+    "description": "Zero-walk live acceleration score, active accelerators, prioritized tuning recommendations, and toolchain/service version fragmentation analysis (?category=...&impact=...)."
+  },
+  {
+    "method": "GET",
     "path": "/v1/caches/explain",
     "description": "Why one cache unit is or is not evictable now (?scope=S&unit=U): in use, live trim and its holders, dirty, protected, cap and age."
   },
@@ -313,6 +318,16 @@
     "method": "DELETE",
     "path": "/v1/images/{ref}",
     "description": "Delete an image."
+  },
+  {
+    "method": "GET",
+    "path": "/v1/volumes/stale",
+    "description": "Reuse-aware unreferenced named volume analysis separating abandoned stale volumes from reusable caches (?unused_for=72h&measure=1)."
+  },
+  {
+    "method": "POST",
+    "path": "/v1/volumes/prune",
+    "description": "Safely prune abandoned unreferenced non-cache named volumes while preserving reusable caches by default (dry run unless apply is true)."
   },
   {
     "method": "GET",

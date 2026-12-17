@@ -57,9 +57,11 @@ var (
 	// checks its time and its context between ranges, and the device's one
 	// worker serves other I/O between them.
 	reclaimRange uint64 = 256 << 20
-	// reclaimMinExtent is the janitor's FITRIM minlen: free extents smaller
-	// than it are left (fewer, larger discards); a requested reclaim takes
-	// every free block.
+	// reclaimMinExtent is the default FITRIM minlen for both janitor and live
+	// requested reclaims: free extents smaller than 1 MiB are left so FITRIM
+	// avoids emitting tens of thousands of tiny 4 KiB F_PUNCHHOLE syscalls
+	// that contend on APFS extent-tree locks and stall concurrent host fsync().
+	// Callers may override via POST /micropod/caches/reclaim {"minExtentBytes"}.
 	reclaimMinExtent uint64 = 1 << 20
 	// reclaimYieldIOFullPct pauses background auto-FITRIM when guest IO full
 	// stall avg10 reaches this percentage, avoiding disk contention with builds.
@@ -175,14 +177,14 @@ var errReclaimRunning = errors.New("a reclaim is running")
 // wait for every other request to the disk). janitor marks the janitor's own
 // run (it restarts the count of what passes freed).
 func (r *reclaimer) reclaim(ctx context.Context, disks []diskReclaim, budget time.Duration, janitor bool) ([]diskReclaim, error) {
-	return r.reclaimWithYield(ctx, disks, budget, janitor, nil)
+	return r.reclaimWithMinExtent(ctx, disks, budget, janitor, reclaimMinExtent, nil)
 }
 
 func (r *reclaimer) reclaimWithYield(ctx context.Context, disks []diskReclaim, budget time.Duration, janitor bool, shouldYield func() bool) ([]diskReclaim, error) {
-	var minlen uint64
-	if janitor {
-		minlen = reclaimMinExtent
-	}
+	return r.reclaimWithMinExtent(ctx, disks, budget, janitor, reclaimMinExtent, shouldYield)
+}
+
+func (r *reclaimer) reclaimWithMinExtent(ctx context.Context, disks []diskReclaim, budget time.Duration, janitor bool, minlen uint64, shouldYield func() bool) ([]diskReclaim, error) {
 	if !r.running.TryLock() {
 		return nil, errReclaimRunning
 	}
@@ -419,10 +421,12 @@ func (m *cacheMetrics) latestReclaim() *cacheReclaimRecord {
 
 // cacheReclaimRequest is POST /micropod/caches/reclaim's body: system also
 // trims the OS disk; budgetSeconds bounds it (default and most: the policy's
-// pass budget).
+// pass budget); minExtentBytes optionally overrides the default 1 MiB minimum
+// free extent length.
 type cacheReclaimRequest struct {
-	System        bool  `json:"system,omitempty"`
-	BudgetSeconds int64 `json:"budgetSeconds,omitempty"`
+	System         bool    `json:"system,omitempty"`
+	BudgetSeconds  int64   `json:"budgetSeconds,omitempty"`
+	MinExtentBytes *uint64 `json:"minExtentBytes,omitempty"`
 }
 
 // cacheReclaimResult is its answer.
@@ -440,7 +444,7 @@ func (s *dockerEngine) handleCacheReclaim(w http.ResponseWriter, r *http.Request
 		dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			return fail(400, "a reclaim takes {\"system\": bool, \"budgetSeconds\": n}: "+err.Error())
+			return fail(400, "a reclaim takes {\"system\": bool, \"budgetSeconds\": n, \"minExtentBytes\": n}: "+err.Error())
 		}
 	}
 	budget := s.cachePolicy.get().eviction().passBudget()
@@ -460,7 +464,11 @@ func (s *dockerEngine) handleCacheReclaim(w http.ResponseWriter, r *http.Request
 	if len(disks) == 0 {
 		return fail(http.StatusServiceUnavailable, "no cache disk this boot (`system: true` reclaims the OS disk)")
 	}
-	res, err := cacheReclaim.reclaim(r.Context(), disks, budget, false)
+	minlen := reclaimMinExtent
+	if req.MinExtentBytes != nil {
+		minlen = *req.MinExtentBytes
+	}
+	res, err := cacheReclaim.reclaimWithMinExtent(r.Context(), disks, budget, false, minlen, nil)
 	if err != nil {
 		return fail(http.StatusConflict, err.Error()+"; try again when it ends")
 	}

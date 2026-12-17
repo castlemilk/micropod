@@ -68,9 +68,10 @@ Read before you change a host:
   refuse|allow` (both at the next restart, which they never do themselves; no API route changes either).
 - Update settings: `micropod update policy`, `update channel`, `update auto`.
 - The MCP tools that make the same changes: `machine_control` (stop, restart), `rig_drain` (drain, release),
-  `update_apply`, `update_hvf_apply`, `update_hvf_rollback`, `delete`, `cache_prune` and `cache_trim` with `apply`,
-  `cache_policy_set`, `runtime_mode` with a `mode`, `runtime_set_default`, `runtime_update`, `machine_volume_share`,
-  `machine_volume_grant`, `machine_volume_revoke`, `volume_policy_set`, `k8s_down`.
+  `update_apply`, `update_hvf_apply`, `update_hvf_rollback`, `delete`, `cache_prune`, `cache_trim`, and
+  `volume_prune_stale` with `apply`, `cache_policy_set`, `runtime_mode` with a `mode`, `runtime_set_default`,
+  `runtime_update`, `machine_volume_share`, `machine_volume_grant`, `machine_volume_revoke`, `volume_policy_set`,
+  `k8s_down`.
 - On a Cuttlefish rig, updates belong to Cuttlefish: `cuttle micropod upgrade`, never `micropod update apply`.
 
 ### Never
@@ -119,7 +120,7 @@ networks. Details: [docs/docker-api-coverage.md](docs/docker-api-coverage.md) an
 
 ### MCP tools by task
 
-The MCP server (`micropod-mcp`, 84 tools) answers through the Micropod API daemon (`~/.micropod/api.sock`). Without
+The MCP server (`micropod-mcp`, 87 tools) answers through the Micropod API daemon (`~/.micropod/api.sock`). Without
 the daemon, the engine, cache, volume, payload and telemetry tools return an error, and the container, image and
 sandbox tools fall back to Apple's runtime and the `micropod` CLI.
 
@@ -130,10 +131,10 @@ sandbox tools fall back to Apple's runtime and the `micropod` CLI.
 | Drain | `rig_drain` | `micropod machine drain status\|start\|release` |
 | Engines | `runtimes`, `runtime_set_default`, `runtime_update` | `micropod runtime ls\|use\|enable\|disable\|endpoint` |
 | Containers | `list_containers`, `run`, `start`, `stop`, `restart`, `kill`, `delete`, `exec`, `logs`, `inspect`, `stats` | `micropod ps`, `run`, `start`, `stop`, `restart`, `kill`, `rm --force`, `exec`, `logs`, `inspect`, `stats` |
-| Images, volumes, networks | `list_images`, `pull`, `push`, `list_volumes`, `list_networks`, `df` | `micropod images`, `pull`, `push`, `volumes`, `networks`, `df` |
+| Images, volumes, networks | `list_images`, `pull`, `push`, `list_volumes`, `volume_stale`, `volume_prune_stale` (dry run unless `apply`), `list_networks`, `df` | `micropod images`, `pull`, `push`, `volumes`, `networks`, `df` |
 | Compose | `compose_up`, `compose_down`, `compose_ps` | `micropod compose up\|down\|ps` |
 | Extra volumes | `machine_volumes`, `machine_volume_share`, `machine_volume_grant`, `machine_volume_revoke`, `machine_volume_explain` | `micropod machine volume ls\|share\|grant\|revoke\|explain` |
-| Dependency caches | `cache_status`, `cache_ls`, `cache_explain`, `cache_pressure`, `cache_dedupe`, `cache_prune` (a dry run unless `apply`), `cache_trim` (to a target; a dry run unless `apply`), `cache_reclaim` (gives the Mac back the space the caches freed), `cache_policy`, `cache_policy_set` | `micropod cache status\|ls\|explain\|pressure\|dedupe\|prune\|reclaim\|policy` (`cache prune` evicts unless `--dry-run`) |
+| Dependency caches | `cache_status`, `cache_ls`, `cache_explain`, `cache_recommendations`, `cache_pressure`, `cache_dedupe`, `cache_prune` (a dry run unless `apply`), `cache_trim` (to a target; a dry run unless `apply`), `cache_reclaim` (gives the Mac back the space the caches freed), `cache_policy`, `cache_policy_set` | `micropod cache status\|ls\|explain\|recommendations\|pressure\|dedupe\|prune\|reclaim\|policy` (`cache prune` evicts unless `--dry-run`) |
 | Engine payload | `update_hvf_status`, `update_hvf_apply`, `update_hvf_rollback` | `micropod update hvf status\|apply\|rollback` (`--previous` has no tool) |
 | App updates (need the app running) | `update_status`, `update_check`, `update_apply` | `micropod update status\|check\|apply` |
 | Telemetry | `telemetry_health`, `telemetry_issues`, `telemetry_traces`, `metrics_history` | `micropod telemetry health\|issues\|trace dump`, `micropod metrics` |

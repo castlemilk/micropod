@@ -78,6 +78,27 @@ extension APIHandlers {
                         $0.warnings = saved.warnings
                     }, binary: binary)
 
+            case "GetCacheRecommendations":
+                let req = try decode(Micropod_V1_GetCacheRecommendationsRequest.self, body, binary: binary)
+                let report = try await cacheRecommendations(
+                    category: req.hasCategory ? req.category : nil,
+                    impact: req.hasImpact ? req.impact : nil)
+                return unary(CacheProto.recommendations(report), binary: binary)
+
+            case "GetStaleVolumes":
+                let req = try decode(Micropod_V1_GetStaleVolumesRequest.self, body, binary: binary)
+                let report = try await staleVolumes(
+                    unusedFor: req.hasUnusedFor ? req.unusedFor : nil, measure: req.measure)
+                return unary(CacheProto.staleVolumes(report), binary: binary)
+
+            case "PruneStaleVolumes":
+                let req = try decode(Micropod_V1_PruneStaleVolumesRequest.self, body, binary: binary)
+                let result = try await pruneStaleVolumes(
+                    unusedFor: req.hasUnusedFor ? req.unusedFor : nil,
+                    keepCaches: req.hasKeepCaches ? req.keepCaches : true,
+                    apply: req.apply)
+                return unary(CacheProto.pruneStaleVolumes(result), binary: binary)
+
             default:
                 return nil
             }
@@ -133,7 +154,47 @@ extension APIHandlers {
         // A guest without the feature is failedPrecondition (its message's
         // prefix), with nothing sent.
         return try await hvfMachineClient().reclaimCacheDisks(
-            system: request.system, budgetSeconds: request.budgetSeconds, timeout: passWait())
+            system: request.system, budgetSeconds: request.budgetSeconds, minExtentBytes: request.minExtentBytes,
+            timeout: passWait())
+    }
+
+    static let recommendationCategories: Set<String> = ["toolchains", "caches", "storage", "runtime"]
+    static let recommendationImpacts: Set<String> = ["high", "medium", "low"]
+
+    /// `GET /v1/caches/recommendations`: zero-walk acceleration recommendations
+    /// and version fragmentation analysis from the live guest engine.
+    func cacheRecommendations(category: String?, impact: String?) async throws -> HVFRecommendationsReport {
+        let cat = category?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let imp = impact?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if !cat.isEmpty, !Self.recommendationCategories.contains(cat) {
+            throw BadRequest(
+                message: "cache recommendations: category must be toolchains, caches, storage or runtime, got '\(cat)'")
+        }
+        if !imp.isEmpty, !Self.recommendationImpacts.contains(imp) {
+            throw BadRequest(message: "cache recommendations: impact must be high, medium or low, got '\(imp)'")
+        }
+        let report = try await hvfMachineClient().recommendations()
+        return report.filtered(category: cat.isEmpty ? nil : cat, impact: imp.isEmpty ? nil : imp)
+    }
+
+    /// `GET /v1/volumes/stale`: reuse-aware unreferenced named volume analysis.
+    func staleVolumes(unusedFor: String?, measure: Bool) async throws -> HVFStaleVolumesReport {
+        try await hvfMachineClient().staleVolumes(
+            unusedFor: unusedFor, measure: measure, timeout: measure ? .seconds(120) : .seconds(30))
+    }
+
+    /// `POST /v1/volumes/prune`: reuse-aware stale volume prune (dry run unless
+    /// `apply` is true; real prune requires the owner's private API socket).
+    func pruneStaleVolumes(unusedFor: String?, keepCaches: Bool, apply: Bool) async throws
+        -> HVFStaleVolumesPruneResult
+    {
+        if apply, !RequestOrigin.ownerSocket {
+            throw OwnerSocketOnly(
+                message: "volume prune: applying stale volume deletion is allowed only on the owner's private API "
+                    + "socket; nothing was pruned")
+        }
+        return try await hvfMachineClient().pruneStaleVolumes(
+            unusedFor: unusedFor, keepCaches: keepCaches, apply: apply, timeout: passWait())
     }
 
     /// How long a prune, trim or reclaim may take: the policy's pass budget
@@ -180,7 +241,7 @@ extension APIHandlers {
         ("imageNames", "--image-names shared|family"), ("defaultTrust", "--default-trust trusted|untrusted"),
         ("proxyUntrusted", "--proxy-untrusted on|off"), ("goProxy", "--go-proxy URL|off"),
         ("npmRegistry", "--npm-registry URL|off"), ("allowedScopes", "--allow-scopes a,b*"),
-        ("defaultScope", "--default-scope S|none"),
+        ("defaultScope", "--default-scope S|none"), ("sealedGo", "--sealed-go-mode off|std|modules"),
     ]
 
     /// `PUT /v1/caches/policy`'s body: checked before machine.json is read,
@@ -312,6 +373,7 @@ extension APIHandlers {
         var body: [String: Any] = [:]
         if req.hasSystem { body["system"] = req.system }
         if req.hasBudgetSeconds { body["budgetSeconds"] = req.budgetSeconds }
+        if req.hasMinExtentBytes { body["minExtentBytes"] = req.minExtentBytes }
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
     }
 
@@ -337,6 +399,10 @@ extension APIHandlers {
         if req.hasMaxAgeDays { body["maxAgeDays"] = req.maxAgeDays }
         if req.hasMinFreeBytes { body["minFreeBytes"] = req.minFreeBytes }
         if req.hasEviction { body["eviction"] = ControlPlaneJSON.eviction(req.eviction) }
+        if req.hasEphemeralServiceTmpfsBytes {
+            body["ephemeralServiceTmpfsBytes"] = req.ephemeralServiceTmpfsBytes
+        }
+        if req.hasSealedGo { body["sealedGo"] = ControlPlaneJSON.sealedGoPolicy(req.sealedGo) }
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
     }
 }
@@ -755,6 +821,108 @@ enum CacheProto {
             // Decoding keeps only the keys it does not know in `extra`.
             if !p.extra.isEmpty { $0.extra = ControlPlaneJSON.structValue(p.extra) }
             if let e = p.eviction, !e.isEmpty { $0.eviction = eviction(e) }
+            if let bytes = p.ephemeralServiceTmpfsBytes, bytes > 0 { $0.ephemeralServiceTmpfsBytes = bytes }
+            if let sg = p.sealedGo { $0.sealedGo = sealedGo(sg) }
+        }
+    }
+
+    static func sealedGo(_ s: HVFMachineCachePolicy.SealedGo) -> Micropod_V1_CacheSealedGoPolicy {
+        .with {
+            $0.mode = s.mode.rawValue
+            $0.toolchains = s.toolchains
+            $0.configs = s.configs ?? []
+            if let v = s.maxBytes { $0.maxBytes = v }
+            if let v = s.scopeQuotaBytes { $0.scopeQuotaBytes = v }
+            if let v = s.seedCPUs { $0.seedCpus = Int32(clamping: v) }
+            if let v = s.seedIdleBusyCPUs { $0.seedIdleBusyCpus = Int32(clamping: v) }
+            if let v = s.seedFreezeBusyCPUs { $0.seedFreezeBusyCpus = Int32(clamping: v) }
+            if let v = s.seedsPerHour { $0.seedsPerHour = Int32(clamping: v) }
+            if let v = s.seedsPerScopeHour { $0.seedsPerScopeHour = Int32(clamping: v) }
+            if !s.extra.isEmpty { $0.extra = ControlPlaneJSON.structValue(s.extra) }
+        }
+    }
+
+    static func recommendations(_ r: HVFRecommendationsReport) -> Micropod_V1_CacheRecommendations {
+        .with {
+            $0.generatedAt = r.generatedAt
+            $0.score = Int32(clamping: r.score)
+            $0.activeAccelerators = r.activeAccelerators.map { a in
+                .with {
+                    $0.id = a.id
+                    $0.title = a.title
+                    $0.status = a.status
+                    $0.detail = a.detail
+                }
+            }
+            $0.recommendations = r.recommendations.map { rec in
+                .with {
+                    $0.id = rec.id
+                    $0.category = rec.category
+                    $0.impact = rec.impact
+                    $0.title = rec.title
+                    $0.summary = rec.summary
+                    $0.current = rec.current
+                    $0.recommended = rec.recommended
+                    $0.evidence = rec.evidence ?? []
+                    if let cmd = rec.command { $0.command = cmd }
+                    $0.affected = rec.affected ?? []
+                }
+            }
+            $0.versionGroups = r.versionGroups.map { g in
+                .with {
+                    $0.ecosystem = g.ecosystem
+                    $0.dominantVersion = g.dominantVersion
+                    $0.fragmented = g.fragmented
+                    $0.versions = g.versions.map { row in
+                        .with {
+                            $0.version = row.version
+                            $0.count = Int32(clamping: row.count)
+                            $0.images = row.images ?? []
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static func staleVolumeRow(_ v: HVFStaleVolumeRow) -> Micropod_V1_StaleVolumeRow {
+        .with {
+            $0.name = v.name
+            $0.sizeBytes = v.sizeBytes
+            $0.sizeCached = v.sizeCached
+            $0.unusedSeconds = v.unusedSeconds
+            $0.useCount = v.useCount
+            if let created = v.createdAt { $0.createdAt = created }
+            if let active = v.lastActiveAt { $0.lastActiveAt = active }
+            $0.reusableCache = v.reusableCache
+            $0.labels = v.labels ?? [:]
+        }
+    }
+
+    static func staleVolumes(_ r: HVFStaleVolumesReport) -> Micropod_V1_StaleVolumesReport {
+        .with {
+            $0.unusedForSeconds = r.unusedForSeconds
+            $0.unreferencedNamed = Int32(clamping: r.unreferencedNamed)
+            $0.staleCount = Int32(clamping: r.staleCount)
+            $0.staleBytes = r.staleBytes
+            $0.reusableCacheCount = Int32(clamping: r.reusableCacheCount)
+            $0.reusableCacheBytes = r.reusableCacheBytes
+            $0.recentCount = Int32(clamping: r.recentCount)
+            $0.recentBytes = r.recentBytes
+            $0.stale = r.stale.map(staleVolumeRow)
+            $0.reusableCaches = r.reusableCaches.map(staleVolumeRow)
+        }
+    }
+
+    static func pruneStaleVolumes(_ r: HVFStaleVolumesPruneResult) -> Micropod_V1_PruneStaleVolumesResponse {
+        .with {
+            $0.dryRun = r.dryRun
+            $0.unusedForSeconds = r.unusedForSeconds
+            $0.keepCaches = r.keepCaches
+            $0.pruned = r.pruned.map(staleVolumeRow)
+            $0.reclaimedBytes = r.reclaimedBytes
+            $0.keptReusableCaches = Int32(clamping: r.keptReusableCaches)
+            $0.keptReusableBytes = r.keptReusableBytes
         }
     }
 

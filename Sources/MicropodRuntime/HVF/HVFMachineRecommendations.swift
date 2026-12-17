@@ -113,6 +113,142 @@ public struct HVFRecommendationsReport: Codable, Sendable, Equatable {
         self.recommendations = recommendations
         self.versionGroups = versionGroups
     }
+
+    /// Return a copy whose `recommendations` are filtered by optional category
+    /// (`toolchains`, `caches`, `storage`, `runtime`) and/or impact (`high`,
+    /// `medium`, `low`).
+    public func filtered(category: String? = nil, impact: String? = nil) -> HVFRecommendationsReport {
+        let cat = category?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let imp = impact?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard !cat.isEmpty || !imp.isEmpty else { return self }
+        let kept = recommendations.filter { rec in
+            (cat.isEmpty || rec.category.lowercased() == cat)
+                && (imp.isEmpty || rec.impact.lowercased() == imp)
+        }
+        return HVFRecommendationsReport(
+            generatedAt: generatedAt, score: score, activeAccelerators: activeAccelerators,
+            recommendations: kept, versionGroups: versionGroups)
+    }
+}
+
+/// One unreferenced named volume row returned by `GET /micropod/volumes/stale`
+/// and `POST /micropod/volumes/prune`.
+public struct HVFStaleVolumeRow: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { name }
+    public let name: String
+    public let sizeBytes: Int64
+    public let sizeCached: Bool
+    public let unusedSeconds: Int64
+    public let useCount: UInt64
+    public let createdAt: String?
+    public let lastActiveAt: String?
+    public let reusableCache: Bool
+    public let labels: [String: String]?
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case sizeBytes = "size_bytes"
+        case sizeCached = "size_cached"
+        case unusedSeconds = "unused_seconds"
+        case useCount = "use_count"
+        case createdAt = "created_at"
+        case lastActiveAt = "last_active_at"
+        case reusableCache = "reusable_cache"
+        case labels
+    }
+
+    public init(
+        name: String, sizeBytes: Int64, sizeCached: Bool, unusedSeconds: Int64, useCount: UInt64,
+        createdAt: String? = nil, lastActiveAt: String? = nil, reusableCache: Bool, labels: [String: String]? = nil
+    ) {
+        self.name = name
+        self.sizeBytes = sizeBytes
+        self.sizeCached = sizeCached
+        self.unusedSeconds = unusedSeconds
+        self.useCount = useCount
+        self.createdAt = createdAt
+        self.lastActiveAt = lastActiveAt
+        self.reusableCache = reusableCache
+        self.labels = labels
+    }
+}
+
+/// Reuse-aware unreferenced named volume classification (`GET /micropod/volumes/stale`).
+public struct HVFStaleVolumesReport: Codable, Sendable, Equatable {
+    public let unusedForSeconds: Int64
+    public let unreferencedNamed: Int
+    public let staleCount: Int
+    public let staleBytes: Int64
+    public let reusableCacheCount: Int
+    public let reusableCacheBytes: Int64
+    public let recentCount: Int
+    public let recentBytes: Int64
+    public let stale: [HVFStaleVolumeRow]
+    public let reusableCaches: [HVFStaleVolumeRow]
+
+    private enum CodingKeys: String, CodingKey {
+        case unusedForSeconds = "unused_for_seconds"
+        case unreferencedNamed = "unreferenced_named"
+        case staleCount = "stale_count"
+        case staleBytes = "stale_bytes"
+        case reusableCacheCount = "reusable_cache_count"
+        case reusableCacheBytes = "reusable_cache_bytes"
+        case recentCount = "recent_count"
+        case recentBytes = "recent_bytes"
+        case stale
+        case reusableCaches = "reusable_caches"
+    }
+
+    public init(
+        unusedForSeconds: Int64, unreferencedNamed: Int, staleCount: Int, staleBytes: Int64,
+        reusableCacheCount: Int, reusableCacheBytes: Int64, recentCount: Int, recentBytes: Int64,
+        stale: [HVFStaleVolumeRow], reusableCaches: [HVFStaleVolumeRow]
+    ) {
+        self.unusedForSeconds = unusedForSeconds
+        self.unreferencedNamed = unreferencedNamed
+        self.staleCount = staleCount
+        self.staleBytes = staleBytes
+        self.reusableCacheCount = reusableCacheCount
+        self.reusableCacheBytes = reusableCacheBytes
+        self.recentCount = recentCount
+        self.recentBytes = recentBytes
+        self.stale = stale
+        self.reusableCaches = reusableCaches
+    }
+}
+
+/// Reuse-aware stale volume prune response (`POST /micropod/volumes/prune`).
+public struct HVFStaleVolumesPruneResult: Codable, Sendable, Equatable {
+    public let dryRun: Bool
+    public let unusedForSeconds: Int64
+    public let keepCaches: Bool
+    public let pruned: [HVFStaleVolumeRow]
+    public let reclaimedBytes: Int64
+    public let keptReusableCaches: Int
+    public let keptReusableBytes: Int64
+
+    private enum CodingKeys: String, CodingKey {
+        case dryRun = "dry_run"
+        case unusedForSeconds = "unused_for_seconds"
+        case keepCaches = "keep_caches"
+        case pruned
+        case reclaimedBytes = "reclaimed_bytes"
+        case keptReusableCaches = "kept_reusable_caches"
+        case keptReusableBytes = "kept_reusable_bytes"
+    }
+
+    public init(
+        dryRun: Bool, unusedForSeconds: Int64, keepCaches: Bool, pruned: [HVFStaleVolumeRow],
+        reclaimedBytes: Int64, keptReusableCaches: Int, keptReusableBytes: Int64
+    ) {
+        self.dryRun = dryRun
+        self.unusedForSeconds = unusedForSeconds
+        self.keepCaches = keepCaches
+        self.pruned = pruned
+        self.reclaimedBytes = reclaimedBytes
+        self.keptReusableCaches = keptReusableCaches
+        self.keptReusableBytes = keptReusableBytes
+    }
 }
 
 extension HVFMachineClient {
@@ -130,5 +266,56 @@ extension HVFMachineClient {
                 "guest recommendations failed (HTTP \(resp.status)): \(String(decoding: resp.body, as: UTF8.self))")
         }
         return try JSONDecoder().decode(HVFRecommendationsReport.self, from: resp.body)
+    }
+
+    /// Inspect reuse-aware unreferenced named volumes (`GET /micropod/volumes/stale`).
+    public func staleVolumes(
+        unusedFor: String? = nil, measure: Bool = false, timeout: Duration = .seconds(30)
+    ) async throws -> HVFStaleVolumesReport {
+        guard FileManager.default.fileExists(atPath: layout.dockerSocket.path) else {
+            throw MicropodError.message(
+                "failedPrecondition: hvf machine is not running (no socket at \(layout.dockerSocket.path)); "
+                    + "start with `micropod machine start`")
+        }
+        var query: [String: String] = [:]
+        if let unusedFor, !unusedFor.isEmpty { query["unused_for"] = unusedFor }
+        if measure { query["measure"] = "1" }
+        let resp = try await docker.request("GET", "/micropod/volumes/stale", query: query, timeout: timeout)
+        guard resp.status == 200 else {
+            let body = String(decoding: resp.body, as: UTF8.self)
+            if resp.status == 400 {
+                throw MicropodError.message("invalidArgument: \(body)")
+            }
+            throw MicropodError.message("guest stale volumes failed (HTTP \(resp.status)): \(body)")
+        }
+        return try JSONDecoder().decode(HVFStaleVolumesReport.self, from: resp.body)
+    }
+
+    /// Prune abandoned unreferenced named volumes while keeping reusable caches
+    /// by default (`POST /micropod/volumes/prune`). Defaults to a dry run unless
+    /// `apply` is true.
+    public func pruneStaleVolumes(
+        unusedFor: String? = nil, keepCaches: Bool = true, apply: Bool = false, timeout: Duration = .seconds(120)
+    ) async throws -> HVFStaleVolumesPruneResult {
+        guard FileManager.default.fileExists(atPath: layout.dockerSocket.path) else {
+            throw MicropodError.message(
+                "failedPrecondition: hvf machine is not running (no socket at \(layout.dockerSocket.path)); "
+                    + "start with `micropod machine start`")
+        }
+        var query: [String: String] = [
+            "keep_caches": keepCaches ? "1" : "0",
+            "dry_run": apply ? "0" : "1",
+        ]
+        if apply { query["apply"] = "1" }
+        if let unusedFor, !unusedFor.isEmpty { query["unused_for"] = unusedFor }
+        let resp = try await docker.request("POST", "/micropod/volumes/prune", query: query, timeout: timeout)
+        guard resp.status == 200 else {
+            let body = String(decoding: resp.body, as: UTF8.self)
+            if resp.status == 400 {
+                throw MicropodError.message("invalidArgument: \(body)")
+            }
+            throw MicropodError.message("guest stale volume prune failed (HTTP \(resp.status)): \(body)")
+        }
+        return try JSONDecoder().decode(HVFStaleVolumesPruneResult.self, from: resp.body)
     }
 }

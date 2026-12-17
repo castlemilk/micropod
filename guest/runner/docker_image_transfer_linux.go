@@ -151,14 +151,58 @@ func (s *dockerEngine) importImages(w http.ResponseWriter, r *http.Request, sc i
 	if err != nil {
 		return fail(400, fmt.Sprintf("image import: %s: %v", sc.publicText(text), err))
 	}
+	// Check whether every imported image's blobs and unpacked snapshots already
+	// predate the last OS-disk sync before releasing the image lock. When all
+	// imported layers were already durable on disk (repeated docker load or
+	// buildx --load), skip the multi-second full-filesystem syncfs.
+	importedRefs := importedRefsFromCtrOutput(text)
+	alreadyDurable := false
+	if len(importedRefs) > 0 {
+		if durableBefore := imageSync.DurableBefore(); durableBefore > 0 {
+			alreadyDurable = true
+			for _, ref := range importedRefs {
+				if !s.node.pulledImageAlreadyDurable(ctx, ref, "", durableBefore) {
+					alreadyDurable = false
+					break
+				}
+			}
+		}
+	}
 	releaseImage()
 	// ctr unpacked what it imported: on the disk before the load answers
 	// (image_durability_linux.go).
-	if err := imageSync.Sync(); err != nil {
-		return err
+	if !alreadyDurable {
+		if err := imageSync.Sync(); err != nil {
+			return err
+		}
+	} else {
+		imageSyncsSkipped.Add(1)
 	}
 	writeJSON(w, 200, map[string]string{"stream": sc.publicText(text)})
 	return nil
+}
+
+// importedRefsFromCtrOutput parses the canonical image names from `ctr images
+// import` stdout (`unpacking <ref> (<digest>)...done`). Returns nil when no
+// recognized unpacking lines appear so callers conservatively run syncfs.
+func importedRefsFromCtrOutput(text string) []string {
+	var refs []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		rest, ok := strings.CutPrefix(line, "unpacking ")
+		if !ok {
+			continue
+		}
+		ref, _, _ := strings.Cut(rest, " ")
+		ref = strings.TrimSpace(ref)
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		refs = append(refs, ref)
+	}
+	return refs
 }
 
 // machineImageNames are the records under the machine's names, by name: every

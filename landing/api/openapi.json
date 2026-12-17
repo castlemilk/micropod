@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Micropod Local REST API",
-    "version": "0.23.3",
+    "version": "0.24.9",
     "description": "Local HTTP/JSON REST endpoints exposed by micropod-api over ~/.micropod/api.sock and http://127.0.0.1:45454. Connect/gRPC protobuf services are published alongside under ./micropod/v1/*.openapi.json.",
     "contact": {
       "name": "Micropod",
@@ -401,6 +401,26 @@
     "/v1/caches/pressure": {
       "get": {
         "summary": "The cache disk's pressure (ok, warn, critical), what a pass could free now and what is pinned and why (?measure=1 measures the stores now).",
+        "tags": [
+          "caches"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/caches/recommendations": {
+      "get": {
+        "summary": "Zero-walk live acceleration score, active accelerators, prioritized tuning recommendations, and toolchain/service version fragmentation analysis (?category=...&impact=...).",
         "tags": [
           "caches"
         ],
@@ -1700,6 +1720,56 @@
             }
           }
         ]
+      }
+    },
+    "/v1/volumes/stale": {
+      "get": {
+        "summary": "Reuse-aware unreferenced named volume analysis separating abandoned stale volumes from reusable caches (?unused_for=72h&measure=1).",
+        "tags": [
+          "volumes"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/volumes/prune": {
+      "post": {
+        "summary": "Safely prune abandoned unreferenced non-cache named volumes while preserving reusable caches by default (dry run unless apply is true).",
+        "tags": [
+          "volumes"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/volumes": {

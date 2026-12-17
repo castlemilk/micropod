@@ -433,8 +433,59 @@ enum MCPToolCatalog {
                     "budget_seconds",
                     "How long it may run (seconds, or e.g. 90s); the default and the most is the janitor's pass "
                         + "budget."),
+                .size(
+                    "min_extent_bytes",
+                    "Minimum free extent length to discard (default 1 MiB to avoid APFS extent-lock storms on tiny "
+                        + "4 KiB holes; set e.g. 4k for an offline deep trim)."),
             ],
             annotations: .mutating(idempotent: true)),
+        MCPTool(
+            name: "cache_recommendations",
+            description: """
+                Zero-walk live acceleration recommendations and version alignment analysis from the HVF guest engine: \
+                returns the 0-100 acceleration score, active accelerators (sealed Go stdlib/modules, shared L0, \
+                service tmpfs, local digest fast-path, reuse-aware volume tracking, parallel virtio-blk), prioritized \
+                actionable recommendations with evidence and CLI commands, and runtime/service version fragmentation \
+                across Go, Node.js, Python, Rust, PostgreSQL, Redis, Valkey, Alpine, Debian, and Ubuntu images.
+                """,
+            parameters: [
+                .choice(
+                    "category", ["toolchains", "caches", "storage", "runtime"],
+                    "Filter recommendations to one category."),
+                .choice("impact", ["high", "medium", "low"], "Filter recommendations to one impact level."),
+            ],
+            annotations: .readOnly()),
+        MCPTool(
+            name: "volume_stale",
+            description: """
+                Reuse-aware unreferenced named volume analysis on the HVF machine: separates abandoned non-cache \
+                volumes untouched for at least unused_for (default 72h) from reusable dependency/tool cache volumes \
+                (cuttle.kind=cache, io.micropod.cache.*, micropod-ci-scoped-*) so operators and agents can inspect \
+                reclaimable bytes without risking hot caches.
+                """,
+            parameters: [
+                .string(
+                    "unused_for",
+                    "Minimum idle age before a volume counts as stale, e.g. 72h or 168h (default 72h)."),
+                .boolean("measure", "Walk volumes missing a cached size hint to report exact bytes (default false)."),
+            ],
+            annotations: .readOnly()),
+        MCPTool(
+            name: "volume_prune_stale",
+            description: """
+                Safely prune abandoned unreferenced named volumes untouched for at least unused_for (default 72h) \
+                while preserving reusable cache volumes by default. Always a dry run reporting candidates and bytes \
+                unless apply is true. Real deletion requires the owner's private API socket.
+                """,
+            parameters: [
+                .boolean("apply", "Prune for real (default false: a dry run)."),
+                .boolean("dry_run", "Report only (the default); contradicts apply: true."),
+                .string(
+                    "unused_for",
+                    "Minimum idle age before a volume is eligible, e.g. 72h or 168h (default 72h)."),
+                .boolean("keep_caches", "Preserve reusable cache volumes (default true)."),
+            ],
+            annotations: .destructive(idempotent: true)),
         MCPTool(
             name: "cache_policy",
             description:
@@ -446,6 +497,10 @@ enum MCPToolCatalog {
                 "Update HVF cache policy live. Only the settings given change; a call naming none writes nothing.",
             parameters: [
                 .choice("mode", ["auto", "off"], "Attach caches to every container (auto) or none (off)."),
+                .boolean(
+                    "go_trimpath",
+                    "Inject -trimpath into GOFLAGS so cross-project and cross-checkout Go builds share compiled "
+                        + "cache entries."),
                 .boolean("shared_l0", "Share the gomod, npm and pnpm stores across scopes (fleet L0)."),
                 .choice(
                     "default_trust", ["trusted", "untrusted"],
@@ -483,6 +538,30 @@ enum MCPToolCatalog {
                 .size("max_bytes", "Janitor byte ceiling, e.g. 50g; 0 clears it."),
                 .integer("max_age_days", "Janitor idle-age cap in days; 0 clears it.", in: 0...36_500),
                 .size("min_free_bytes", "The floor: below this much free the janitor starts on its own; 0 clears it."),
+                .size(
+                    "ephemeral_service_tmpfs_bytes",
+                    "Shared tmpfs pool size for anonymous ephemeral service volumes (PostgreSQL, Redis, MySQL, etc.; "
+                        + "256 MiB to 32 GiB, e.g. 12g); 0 disables it."),
+                .choice(
+                    "sealed_go_mode", ["off", "std", "modules"],
+                    "Sealed rig-wide Go build store mode (off, std, or modules). Accepted only over the owner's API "
+                        + "socket."),
+                .list(
+                    "sealed_go_toolchains",
+                    "Replace pinned sealed-Go toolchain digest references (repository@sha256:..., at most 4; none "
+                        + "clears). Accepted only over the owner's API socket."),
+                .list(
+                    "sealed_go_add",
+                    "Append digest-pinned Go toolchain references to sealedGo.toolchains without removing existing "
+                        + "pins. Accepted only over the owner's API socket."),
+                .list(
+                    "sealed_go_rm",
+                    "Remove digest-pinned Go toolchain references from sealedGo.toolchains. Accepted only over the "
+                        + "owner's API socket."),
+                .list(
+                    "sealed_go_configs",
+                    "Sealed-Go build configurations (cgo1, cgo0, notrimpath, race; default restores defaults). "
+                        + "Accepted only over the owner's API socket."),
                 .string("unit_cap", "The most one unit may hold: a share such as 50% of the budget, a size, or off."),
                 .integer("low_water_pct", "A pass over the ceiling trims the stores to this share of it.", in: 50...99),
                 .size("target_free_bytes", "What a pass started below the floor frees up to; 0 is automatic."),

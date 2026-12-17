@@ -301,6 +301,35 @@ final class CacheRoutesTests: XCTestCase {
         XCTAssertEqual(try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy.dockerSocket, .trusted)
     }
 
+    func testSealedGoPolicyRequiresOwnerSocketAndEphemeralTmpfsPersists() async throws {
+        let saved = try writeConfig(HVFMachineConfig())
+        let api = await makeHandlers()
+        let digest = "docker.io/library/golang@sha256:" + String(repeating: "d", count: 64)
+
+        // Loopback TCP cannot modify host-owned sealedGo.
+        var reply = await send(
+            api, .put, "/v1/caches/policy", #"{"sealedGo": {"mode": "std", "toolchains": ["\#(digest)"]}}"#)
+        XCTAssertEqual(reply.status, 403, "\(reply.body)")
+        XCTAssertEqual(try Data(contentsOf: layout.config), saved)
+
+        // Owner socket updates sealedGo and ephemeralServiceTmpfsBytes together.
+        reply = await RequestOrigin.$ownerSocket.withValue(true) {
+            await send(
+                api, .put, "/v1/caches/policy",
+                #"{"ephemeralServiceTmpfsBytes": 8589934592, "sealedGo": {"mode": "modules", "toolchains": ["\#(digest)"]}}"#
+            )
+        }
+        XCTAssertEqual(reply.status, 200, "\(reply.body)")
+        let loaded = try HVFMachineConfig.load(from: layout.config).effectiveCachePolicy
+        XCTAssertEqual(loaded.ephemeralServiceTmpfsBytes, 8 << 30)
+        XCTAssertEqual(loaded.sealedGo?.mode, .modules)
+        XCTAssertEqual(loaded.sealedGo?.toolchains, [digest])
+
+        // Applying stale volume prune over loopback TCP is also refused.
+        reply = await send(api, .post, "/v1/volumes/prune", #"{"apply": true}"#)
+        XCTAssertEqual(reply.status, 403, "\(reply.body)")
+    }
+
     /// Whose image names a job writes is the owner's to say, like the socket
     /// policy: written only by a request on the owner's private socket, and
     /// shown by GET as Cuttlefish's shared-engine check reads it.
@@ -829,5 +858,80 @@ final class CacheObservabilityModelTests: XCTestCase {
         XCTAssertEqual(target.hvfLayout?.root.path, layout.root.path)
         XCTAssertEqual(target.dockerSocket.path, layout.dockerSocket.path)
         XCTAssertEqual(target.telemetrySocket.path, layout.vmmTelemetrySocket.path)
+    }
+
+    func testRecommendationsAndStaleVolumesProtoRoundTripMatchesRESTJSON() throws {
+        let report = HVFRecommendationsReport(
+            generatedAt: "2026-12-17T06:00:00Z",
+            score: 88,
+            activeAccelerators: [
+                .init(id: "sealed-go", title: "Sealed Go", status: "active", detail: "modules")
+            ],
+            recommendations: [
+                .init(
+                    id: "enable-go-trimpath", category: "caches", impact: "high",
+                    title: "Enable Go -trimpath", summary: "Share build outputs across workspaces.",
+                    current: "goTrimpath=false", recommended: "goTrimpath=true",
+                    evidence: ["go builds observed"], command: "micropod cache policy --go-trimpath")
+            ],
+            versionGroups: [
+                .init(
+                    ecosystem: "go", dominantVersion: "1.27.5",
+                    versions: [.init(version: "1.27.5", count: 2, images: ["golang:1.27.5"])],
+                    fragmented: false)
+            ])
+        let proto = CacheProto.recommendations(report)
+        let json = ControlPlaneJSON.recommendations(proto)
+        XCTAssertEqual(json["score"] as? Int, 88)
+        XCTAssertEqual(json["generated_at"] as? String, "2026-12-17T06:00:00Z")
+        let recs = json["recommendations"] as? [[String: Any]]
+        XCTAssertEqual(recs?.first?["id"] as? String, "enable-go-trimpath")
+        XCTAssertEqual(recs?.first?["command"] as? String, "micropod cache policy --go-trimpath")
+
+        let filtered = report.filtered(category: "toolchains")
+        XCTAssertTrue(filtered.recommendations.isEmpty)
+
+        let stale = HVFStaleVolumesReport(
+            unusedForSeconds: 259_200, unreferencedNamed: 2, staleCount: 1, staleBytes: 4096,
+            reusableCacheCount: 1, reusableCacheBytes: 8192, recentCount: 0, recentBytes: 0,
+            stale: [
+                .init(
+                    name: "tel-old", sizeBytes: 4096, sizeCached: true, unusedSeconds: 300_000, useCount: 1,
+                    createdAt: "2026-12-10T00:00:00Z", lastActiveAt: "2026-12-10T01:00:00Z",
+                    reusableCache: false, labels: ["env": "test"])
+            ],
+            reusableCaches: [
+                .init(
+                    name: "cuttle-go-cache", sizeBytes: 8192, sizeCached: true, unusedSeconds: 100, useCount: 12,
+                    reusableCache: true, labels: ["cuttle.kind": "cache"])
+            ])
+        let staleJSON = ControlPlaneJSON.staleVolumes(CacheProto.staleVolumes(stale))
+        XCTAssertEqual(staleJSON["stale_count"] as? Int, 1)
+        XCTAssertEqual(staleJSON["reusable_cache_count"] as? Int, 1)
+        XCTAssertEqual((staleJSON["stale"] as? [[String: Any]])?.first?["name"] as? String, "tel-old")
+
+        let prune = HVFStaleVolumesPruneResult(
+            dryRun: true, unusedForSeconds: 259_200, keepCaches: true, pruned: stale.stale,
+            reclaimedBytes: 4096, keptReusableCaches: 1, keptReusableBytes: 8192)
+        let pruneJSON = ControlPlaneJSON.pruneStaleVolumes(CacheProto.pruneStaleVolumes(prune))
+        XCTAssertEqual(pruneJSON["dry_run"] as? Bool, true)
+        XCTAssertEqual(pruneJSON["reclaimed_bytes"] as? Int64, 4096)
+    }
+
+    func testCachePolicyProtoRoundTripsServiceTmpfsAndSealedGo() throws {
+        let digest = "docker.io/library/golang@sha256:" + String(repeating: "c", count: 64)
+        let policy = HVFMachineCachePolicy(
+            goTrimpath: true,
+            sealedGo: .init(mode: .modules, toolchains: [digest], configs: ["cgo1", "notrimpath"]),
+            ephemeralServiceTmpfsBytes: 12 << 30)
+        let proto = CacheProto.policy(policy)
+        XCTAssertEqual(proto.ephemeralServiceTmpfsBytes, 12 << 30)
+        XCTAssertEqual(proto.sealedGo.mode, "modules")
+        XCTAssertEqual(proto.sealedGo.toolchains, [digest])
+        let json = ControlPlaneJSON.policy(proto)
+        XCTAssertEqual(json["ephemeralServiceTmpfsBytes"] as? UInt64, 12 << 30)
+        let sg = json["sealedGo"] as? [String: Any]
+        XCTAssertEqual(sg?["mode"] as? String, "modules")
+        XCTAssertEqual(sg?["toolchains"] as? [String], [digest])
     }
 }

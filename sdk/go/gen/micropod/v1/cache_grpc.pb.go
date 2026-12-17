@@ -19,17 +19,20 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	CacheService_GetCacheStatus_FullMethodName        = "/micropod.v1.CacheService/GetCacheStatus"
-	CacheService_ListCacheUnits_FullMethodName        = "/micropod.v1.CacheService/ListCacheUnits"
-	CacheService_ExplainContainerCache_FullMethodName = "/micropod.v1.CacheService/ExplainContainerCache"
-	CacheService_SampleCacheDedupe_FullMethodName     = "/micropod.v1.CacheService/SampleCacheDedupe"
-	CacheService_PruneCaches_FullMethodName           = "/micropod.v1.CacheService/PruneCaches"
-	CacheService_GetCachePolicy_FullMethodName        = "/micropod.v1.CacheService/GetCachePolicy"
-	CacheService_SetCachePolicy_FullMethodName        = "/micropod.v1.CacheService/SetCachePolicy"
-	CacheService_GetCachePressure_FullMethodName      = "/micropod.v1.CacheService/GetCachePressure"
-	CacheService_ExplainCacheUnit_FullMethodName      = "/micropod.v1.CacheService/ExplainCacheUnit"
-	CacheService_TrimCaches_FullMethodName            = "/micropod.v1.CacheService/TrimCaches"
-	CacheService_ReclaimCacheDisks_FullMethodName     = "/micropod.v1.CacheService/ReclaimCacheDisks"
+	CacheService_GetCacheStatus_FullMethodName          = "/micropod.v1.CacheService/GetCacheStatus"
+	CacheService_ListCacheUnits_FullMethodName          = "/micropod.v1.CacheService/ListCacheUnits"
+	CacheService_ExplainContainerCache_FullMethodName   = "/micropod.v1.CacheService/ExplainContainerCache"
+	CacheService_SampleCacheDedupe_FullMethodName       = "/micropod.v1.CacheService/SampleCacheDedupe"
+	CacheService_PruneCaches_FullMethodName             = "/micropod.v1.CacheService/PruneCaches"
+	CacheService_GetCachePolicy_FullMethodName          = "/micropod.v1.CacheService/GetCachePolicy"
+	CacheService_SetCachePolicy_FullMethodName          = "/micropod.v1.CacheService/SetCachePolicy"
+	CacheService_GetCachePressure_FullMethodName        = "/micropod.v1.CacheService/GetCachePressure"
+	CacheService_ExplainCacheUnit_FullMethodName        = "/micropod.v1.CacheService/ExplainCacheUnit"
+	CacheService_TrimCaches_FullMethodName              = "/micropod.v1.CacheService/TrimCaches"
+	CacheService_ReclaimCacheDisks_FullMethodName       = "/micropod.v1.CacheService/ReclaimCacheDisks"
+	CacheService_GetCacheRecommendations_FullMethodName = "/micropod.v1.CacheService/GetCacheRecommendations"
+	CacheService_GetStaleVolumes_FullMethodName         = "/micropod.v1.CacheService/GetStaleVolumes"
+	CacheService_PruneStaleVolumes_FullMethodName       = "/micropod.v1.CacheService/PruneStaleVolumes"
 )
 
 // CacheServiceClient is the client API for CacheService service.
@@ -93,6 +96,16 @@ type CacheServiceClient interface {
 	// guest only when the guest names the `cache-reclaim` feature
 	// (`failed_precondition` otherwise, with nothing sent).
 	ReclaimCacheDisks(ctx context.Context, in *ReclaimCacheDisksRequest, opts ...grpc.CallOption) (*ReclaimCacheDisksResponse, error)
+	// Zero-walk live acceleration recommendations and version fragmentation
+	// analysis from the guest engine (GET /v1/caches/recommendations).
+	GetCacheRecommendations(ctx context.Context, in *GetCacheRecommendationsRequest, opts ...grpc.CallOption) (*CacheRecommendations, error)
+	// Reuse-aware unreferenced named volume analysis: separates abandoned stale
+	// volumes from reusable dependency/tool caches (GET /v1/volumes/stale).
+	GetStaleVolumes(ctx context.Context, in *GetStaleVolumesRequest, opts ...grpc.CallOption) (*StaleVolumesReport, error)
+	// Safely prune abandoned non-cache named volumes untouched for at least
+	// `unused_for` (default 72h), preserving reusable cache volumes by default
+	// (POST /v1/volumes/prune). A dry run unless `apply` is true.
+	PruneStaleVolumes(ctx context.Context, in *PruneStaleVolumesRequest, opts ...grpc.CallOption) (*PruneStaleVolumesResponse, error)
 }
 
 type cacheServiceClient struct {
@@ -213,6 +226,36 @@ func (c *cacheServiceClient) ReclaimCacheDisks(ctx context.Context, in *ReclaimC
 	return out, nil
 }
 
+func (c *cacheServiceClient) GetCacheRecommendations(ctx context.Context, in *GetCacheRecommendationsRequest, opts ...grpc.CallOption) (*CacheRecommendations, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CacheRecommendations)
+	err := c.cc.Invoke(ctx, CacheService_GetCacheRecommendations_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *cacheServiceClient) GetStaleVolumes(ctx context.Context, in *GetStaleVolumesRequest, opts ...grpc.CallOption) (*StaleVolumesReport, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StaleVolumesReport)
+	err := c.cc.Invoke(ctx, CacheService_GetStaleVolumes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *cacheServiceClient) PruneStaleVolumes(ctx context.Context, in *PruneStaleVolumesRequest, opts ...grpc.CallOption) (*PruneStaleVolumesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PruneStaleVolumesResponse)
+	err := c.cc.Invoke(ctx, CacheService_PruneStaleVolumes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CacheServiceServer is the server API for CacheService service.
 // All implementations must embed UnimplementedCacheServiceServer
 // for forward compatibility.
@@ -274,6 +317,16 @@ type CacheServiceServer interface {
 	// guest only when the guest names the `cache-reclaim` feature
 	// (`failed_precondition` otherwise, with nothing sent).
 	ReclaimCacheDisks(context.Context, *ReclaimCacheDisksRequest) (*ReclaimCacheDisksResponse, error)
+	// Zero-walk live acceleration recommendations and version fragmentation
+	// analysis from the guest engine (GET /v1/caches/recommendations).
+	GetCacheRecommendations(context.Context, *GetCacheRecommendationsRequest) (*CacheRecommendations, error)
+	// Reuse-aware unreferenced named volume analysis: separates abandoned stale
+	// volumes from reusable dependency/tool caches (GET /v1/volumes/stale).
+	GetStaleVolumes(context.Context, *GetStaleVolumesRequest) (*StaleVolumesReport, error)
+	// Safely prune abandoned non-cache named volumes untouched for at least
+	// `unused_for` (default 72h), preserving reusable cache volumes by default
+	// (POST /v1/volumes/prune). A dry run unless `apply` is true.
+	PruneStaleVolumes(context.Context, *PruneStaleVolumesRequest) (*PruneStaleVolumesResponse, error)
 	mustEmbedUnimplementedCacheServiceServer()
 }
 
@@ -316,6 +369,15 @@ func (UnimplementedCacheServiceServer) TrimCaches(context.Context, *TrimCachesRe
 }
 func (UnimplementedCacheServiceServer) ReclaimCacheDisks(context.Context, *ReclaimCacheDisksRequest) (*ReclaimCacheDisksResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReclaimCacheDisks not implemented")
+}
+func (UnimplementedCacheServiceServer) GetCacheRecommendations(context.Context, *GetCacheRecommendationsRequest) (*CacheRecommendations, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCacheRecommendations not implemented")
+}
+func (UnimplementedCacheServiceServer) GetStaleVolumes(context.Context, *GetStaleVolumesRequest) (*StaleVolumesReport, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetStaleVolumes not implemented")
+}
+func (UnimplementedCacheServiceServer) PruneStaleVolumes(context.Context, *PruneStaleVolumesRequest) (*PruneStaleVolumesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PruneStaleVolumes not implemented")
 }
 func (UnimplementedCacheServiceServer) mustEmbedUnimplementedCacheServiceServer() {}
 func (UnimplementedCacheServiceServer) testEmbeddedByValue()                      {}
@@ -536,6 +598,60 @@ func _CacheService_ReclaimCacheDisks_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CacheService_GetCacheRecommendations_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCacheRecommendationsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CacheServiceServer).GetCacheRecommendations(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CacheService_GetCacheRecommendations_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CacheServiceServer).GetCacheRecommendations(ctx, req.(*GetCacheRecommendationsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CacheService_GetStaleVolumes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetStaleVolumesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CacheServiceServer).GetStaleVolumes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CacheService_GetStaleVolumes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CacheServiceServer).GetStaleVolumes(ctx, req.(*GetStaleVolumesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _CacheService_PruneStaleVolumes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PruneStaleVolumesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CacheServiceServer).PruneStaleVolumes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CacheService_PruneStaleVolumes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CacheServiceServer).PruneStaleVolumes(ctx, req.(*PruneStaleVolumesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CacheService_ServiceDesc is the grpc.ServiceDesc for CacheService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -586,6 +702,18 @@ var CacheService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReclaimCacheDisks",
 			Handler:    _CacheService_ReclaimCacheDisks_Handler,
+		},
+		{
+			MethodName: "GetCacheRecommendations",
+			Handler:    _CacheService_GetCacheRecommendations_Handler,
+		},
+		{
+			MethodName: "GetStaleVolumes",
+			Handler:    _CacheService_GetStaleVolumes_Handler,
+		},
+		{
+			MethodName: "PruneStaleVolumes",
+			Handler:    _CacheService_PruneStaleVolumes_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -66,6 +66,16 @@ service CacheService {
   // guest only when the guest names the `cache-reclaim` feature
   // (`failed_precondition` otherwise, with nothing sent).
   rpc ReclaimCacheDisks(ReclaimCacheDisksRequest) returns (ReclaimCacheDisksResponse);
+  // Zero-walk live acceleration recommendations and version fragmentation
+  // analysis from the guest engine (GET /v1/caches/recommendations).
+  rpc GetCacheRecommendations(GetCacheRecommendationsRequest) returns (CacheRecommendations);
+  // Reuse-aware unreferenced named volume analysis: separates abandoned stale
+  // volumes from reusable dependency/tool caches (GET /v1/volumes/stale).
+  rpc GetStaleVolumes(GetStaleVolumesRequest) returns (StaleVolumesReport);
+  // Safely prune abandoned non-cache named volumes untouched for at least
+  // `unused_for` (default 72h), preserving reusable cache volumes by default
+  // (POST /v1/volumes/prune). A dry run unless `apply` is true.
+  rpc PruneStaleVolumes(PruneStaleVolumesRequest) returns (PruneStaleVolumesResponse);
 }
 
 message GetCacheStatusRequest {
@@ -287,6 +297,30 @@ message CachePolicy {
   // max_age_days included): its value, and whether that is the default or
   // set in machine.json.
   repeated CacheEvictionSetting eviction_settings = 23;
+  // Shared tmpfs pool budget for anonymous ephemeral service volumes
+  // (PostgreSQL, Redis, MySQL, etc.). Unset when disabled.
+  optional uint64 ephemeral_service_tmpfs_bytes = 24;
+  // Sealed rig-wide Go build store settings (mode, digest-pinned toolchains,
+  // configs, budgets). Host-owned: changed only on the owner's private socket.
+  optional CacheSealedGoPolicy sealed_go = 25;
+}
+
+// machine.json `cache.sealedGo`: host-owned sealed Go build store settings.
+message CacheSealedGoPolicy {
+  // off, std or modules.
+  string mode = 1;
+  // Digest-pinned Go toolchain references (repository@sha256:...).
+  repeated string toolchains = 2;
+  // Build configurations (cgo1, cgo0, notrimpath, race).
+  repeated string configs = 3;
+  optional uint64 max_bytes = 4;
+  optional uint64 scope_quota_bytes = 5;
+  optional int32 seed_cpus = 6;
+  optional int32 seed_idle_busy_cpus = 7;
+  optional int32 seed_freeze_busy_cpus = 8;
+  optional int32 seeds_per_hour = 9;
+  optional int32 seeds_per_scope_hour = 10;
+  google.protobuf.Struct extra = 11;
 }
 
 // machine.json `cache.eviction`. Every field is optional; unset is its
@@ -665,6 +699,9 @@ message ReclaimCacheDisksRequest {
   // budget (eviction.pass_budget_seconds, 120 by default). A disk it does
   // not finish is resumed where it stopped by the next reclaim.
   optional int64 budget_seconds = 2 [(buf.validate.field).int64.gt = 0];
+  // Minimum free extent length in bytes to discard (default 1 MiB on the guest
+  // to avoid APFS extent-lock storms on thousands of tiny 4 KiB holes).
+  optional uint64 min_extent_bytes = 3;
 }
 
 message ReclaimCacheDisksResponse {
@@ -762,6 +799,12 @@ message SetCachePolicyRequest {
   // a host that predates it drops the unknown field silently (and answers
   // with no features), so the call would change nothing it was asked to.
   optional CacheEvictionPolicy eviction = 18;
+  // Shared tmpfs pool budget for anonymous ephemeral service volumes (256 MiB
+  // to 32 GiB); 0 clears/disables it.
+  optional uint64 ephemeral_service_tmpfs_bytes = 19;
+  // Sealed rig-wide Go build store settings. Changed only on the owner's
+  // private socket.
+  optional CacheSealedGoPolicy sealed_go = 20;
 }
 
 message SetCachePolicyResponse {
@@ -810,4 +853,108 @@ message ContainerCacheTool {
   optional string scope = 5;
   // copy-on-write or read-only; unset is the store itself.
   optional string access = 6;
+}
+
+message GetCacheRecommendationsRequest {
+  // Optional category filter: toolchains, caches, storage or runtime.
+  optional string category = 1 [(buf.validate.field).string = {in: ["", "toolchains", "caches", "storage", "runtime"]}];
+  // Optional impact filter: high, medium or low.
+  optional string impact = 2 [(buf.validate.field).string = {in: ["", "high", "medium", "low"]}];
+}
+
+message ActiveAccelerator {
+  string id = 1;
+  string title = 2;
+  // active, partial or off.
+  string status = 3;
+  string detail = 4;
+}
+
+message AccelerationRecommendation {
+  string id = 1;
+  // toolchains, caches, storage or runtime.
+  string category = 2;
+  // high, medium or low.
+  string impact = 3;
+  string title = 4;
+  string summary = 5;
+  string current = 6;
+  string recommended = 7;
+  repeated string evidence = 8;
+  optional string command = 9;
+  repeated string affected = 10;
+}
+
+message VersionUsageRow {
+  string version = 1;
+  int32 count = 2;
+  repeated string images = 3;
+}
+
+message VersionAlignmentGroup {
+  string ecosystem = 1;
+  string dominant_version = 2;
+  repeated VersionUsageRow versions = 3;
+  bool fragmented = 4;
+}
+
+message CacheRecommendations {
+  string generated_at = 1;
+  int32 score = 2;
+  repeated ActiveAccelerator active_accelerators = 3;
+  repeated AccelerationRecommendation recommendations = 4;
+  repeated VersionAlignmentGroup version_groups = 5;
+}
+
+message GetStaleVolumesRequest {
+  // Minimum idle duration before an unreferenced non-cache volume counts as
+  // stale (Go duration syntax such as "72h", default "72h").
+  optional string unused_for = 1;
+  // Measure sizes for volumes lacking a cached size hint.
+  bool measure = 2;
+}
+
+message StaleVolumeRow {
+  string name = 1;
+  int64 size_bytes = 2;
+  bool size_cached = 3;
+  int64 unused_seconds = 4;
+  uint64 use_count = 5;
+  optional string created_at = 6;
+  optional string last_active_at = 7;
+  bool reusable_cache = 8;
+  map<string, string> labels = 9;
+}
+
+message StaleVolumesReport {
+  int64 unused_for_seconds = 1;
+  int32 unreferenced_named = 2;
+  int32 stale_count = 3;
+  int64 stale_bytes = 4;
+  int32 reusable_cache_count = 5;
+  int64 reusable_cache_bytes = 6;
+  int32 recent_count = 7;
+  int64 recent_bytes = 8;
+  repeated StaleVolumeRow stale = 9;
+  repeated StaleVolumeRow reusable_caches = 10;
+}
+
+message PruneStaleVolumesRequest {
+  // Prune for real. Default (false) is a dry run that only reports what
+  // would be pruned.
+  bool apply = 1;
+  // Minimum idle duration (default "72h").
+  optional string unused_for = 2;
+  // Preserve reusable cache volumes (default true when unset).
+  optional bool keep_caches = 3;
+}
+
+message PruneStaleVolumesResponse {
+  bool dry_run = 1;
+  int64 unused_for_seconds = 2;
+  bool keep_caches = 3;
+  repeated StaleVolumeRow pruned = 4;
+  int64 reclaimed_bytes = 5;
+  int32 kept_reusable_caches = 6;
+  int64 kept_reusable_bytes = 7;
 }
