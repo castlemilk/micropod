@@ -416,8 +416,9 @@ func (m *dockerMetrics) snapshot() map[string]any {
 		"record_commits": recordCommits.Load(), "record_writes": recordWrites.Load(),
 		"journal_commits_coalesced": journalCommitsCoalesced.Load(),
 		"image_syncs":               imageSyncs.Load(), "image_syncs_skipped": imageSyncsSkipped.Load(),
-		"image_sync_usec_total":    imageSyncUS.Load(),
-		"image_sync_fs_usec_total": imageSyncFSUS.Load()}
+		"image_pulls_local_digest_hits": imagePullsLocalDigestHits.Load(),
+		"image_sync_usec_total":         imageSyncUS.Load(),
+		"image_sync_fs_usec_total":      imageSyncFSUS.Load()}
 	for k, v := range m.cache.snapshot() {
 		out[k] = v
 	}

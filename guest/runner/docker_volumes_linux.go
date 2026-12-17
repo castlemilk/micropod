@@ -820,26 +820,29 @@ func (r *volumeRemoval) remove(name string) error {
 	return nil
 }
 
-// commit makes r's removals durable with one syncVolumeNames (skipped when
-// every removed volume lived on volatile tmpfs), then deletes their data:
-// before it returns with wait (in parallel; removedVolume.err), else in the
-// background, logging what fails. Call without s.mu, before any of the
-// removals is answered. It returns the sync's error; the data goes even then,
-// as the names are free already. A nil r commits nothing.
-func (r *volumeRemoval) commit(wait bool) error {
+// needsSync reports whether r contains any non-tmpfs volume removals or stray
+// directories whose metadata/name deletion requires an ext4 directory sync.
+func (r *volumeRemoval) needsSync() bool {
 	if r == nil || len(r.removed)+len(r.stray) == 0 {
-		return nil
+		return false
 	}
-	needSync := len(r.stray) > 0
+	if len(r.stray) > 0 {
+		return true
+	}
 	for _, v := range r.removed {
 		if !v.tmpfs {
-			needSync = true
-			break
+			return true
 		}
 	}
-	var err error
-	if needSync {
-		err = syncVolumeNames()
+	return false
+}
+
+// discardAsync launches background volume-trash/ deletion and osDiskReclaim
+// notifications for r after the caller has already durably synced the volume
+// store directories (for example, coalesced with a container retire commit).
+func (r *volumeRemoval) discardAsync() {
+	if r == nil || len(r.removed)+len(r.stray) == 0 {
+		return
 	}
 	// Capture hooks synchronously before spawning background goroutines so
 	// concurrent hook swaps in tests never race with async trash deletion.
@@ -855,25 +858,55 @@ func (r *volumeRemoval) commit(wait bool) error {
 			}
 		}(data)
 	}
+	for _, v := range r.removed {
+		go func(v removedVolume) {
+			var derr error
+			if v.data != "" {
+				derr = delFn(v.data)
+			}
+			if derr != nil {
+				log.Printf("delete the data of removed volume %s: %v", v.name, derr)
+			} else if !v.tmpfs && reclaim != nil {
+				freed := uint64(4 << 20)
+				if v.hintSize > 0 && uint64(v.hintSize) > freed {
+					freed = uint64(v.hintSize)
+				}
+				reclaim.noteFreed(freed)
+			}
+		}(v)
+	}
+}
+
+// commit makes r's removals durable with one syncVolumeNames (skipped when
+// every removed volume lived on volatile tmpfs), then deletes their data:
+// before it returns with wait (in parallel; removedVolume.err), else in the
+// background, logging what fails. Call without s.mu, before any of the
+// removals is answered. It returns the sync's error; the data goes even then,
+// as the names are free already. A nil r commits nothing.
+func (r *volumeRemoval) commit(wait bool) error {
+	if r == nil || len(r.removed)+len(r.stray) == 0 {
+		return nil
+	}
+	var err error
+	if r.needsSync() {
+		err = syncVolumeNames()
+	}
 	if !wait {
-		for _, v := range r.removed {
-			go func(v removedVolume) {
-				var derr error
-				if v.data != "" {
-					derr = delFn(v.data)
-				}
-				if derr != nil {
-					log.Printf("delete the data of removed volume %s: %v", v.name, derr)
-				} else if !v.tmpfs && reclaim != nil {
-					freed := uint64(4 << 20)
-					if v.hintSize > 0 && uint64(v.hintSize) > freed {
-						freed = uint64(v.hintSize)
-					}
-					reclaim.noteFreed(freed)
-				}
-			}(v)
-		}
+		r.discardAsync()
 		return err
+	}
+	// Capture hooks synchronously before spawning background goroutines so
+	// concurrent hook swaps in tests never race with async trash deletion.
+	delFn := deleteVolumeData
+	for _, data := range r.stray {
+		if data == "" {
+			continue
+		}
+		go func(p string) {
+			if err := delFn(p); err != nil {
+				log.Printf("delete a removed volume's data: %v", err)
+			}
+		}(data)
 	}
 	if len(r.removed) == 0 {
 		return err

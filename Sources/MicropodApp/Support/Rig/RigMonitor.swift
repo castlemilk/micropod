@@ -39,7 +39,7 @@ extension RigSourced: Equatable where Value: Equatable {
 final class RigMonitor {
     enum Source: String, CaseIterable, Sendable {
         case record, containers, capacity, version, metrics, caches, update, diskUsage, stats, cacheHistory,
-            engineStats, sizing
+            engineStats, sizing, recommendations
 
         /// Seconds between reads while the panel or window shows, and while
         /// neither does (nil: not read then). The icon needs the record, the
@@ -70,6 +70,9 @@ final class RigMonitor {
             // and the guest's capacity answer, which the engine keeps in
             // memory. What it reports changes when someone resizes.
             case .sizing: (30, nil)
+            // Acceleration recommendations (`GET /micropod/recommendations`):
+            // zero-walk watch route from in-memory counters, policy and image store.
+            case .recommendations: (30, nil)
             }
         }
 
@@ -79,7 +82,7 @@ final class RigMonitor {
         /// API keep in memory. The cache inventory and `/system/df` walk the
         /// disks, and the agent's records are read only while shown: those
         /// wait for the panel.
-        var readOnceHidden: Bool { [.metrics, .update, .engineStats, .sizing].contains(self) }
+        var readOnceHidden: Bool { [.metrics, .update, .engineStats, .sizing, .recommendations].contains(self) }
 
         /// Needs the guest engine (skipped while the machine does not serve).
         /// The agent's history is on the Mac and outlives the machine, and a
@@ -133,6 +136,8 @@ final class RigMonitor {
     private(set) var engineStatsSupport = EngineStatsSupport.unknown
     /// The machine's size, what waits for a restart and the bounds.
     private(set) var sizing = RigSourced<Micropod_V1_MachineResources>()
+    /// Live engine acceleration recommendations (`GET /micropod/recommendations`).
+    private(set) var recommendations = RigSourced<HVFRecommendationsReport>()
     /// Cache sizes as this process has seen them, for growth.
     private(set) var cacheGrowth = RigCacheGrowth()
     private(set) var usage: [String: RigContainerUsage] = [:]
@@ -233,6 +238,7 @@ final class RigMonitor {
         case .cacheHistory: cacheHistory.updatedAt
         case .engineStats: resources.updatedAt
         case .sizing: sizing.updatedAt
+        case .recommendations: recommendations.updatedAt
         case .stats: nil
         }
     }
@@ -278,6 +284,19 @@ final class RigMonitor {
         if !history { report.history = .off }
         healthMemo = (key, now, report)
         return (report, now)
+    }
+
+    /// Acceleration recommendations: uses the live engine report when present
+    /// and falls back cleanly to deriving recommendations from local signals.
+    func accelerationRecommendations() -> RigRecommendationsSnapshot {
+        RigRecommendations.derive(
+            live: recommendations.value, metrics: metrics.value, caches: caches.value,
+            containers: containers.value, diskUsage: diskUsage.value)
+    }
+
+    var openRecommendationCount: Int? {
+        let count = accelerationRecommendations().recommendations.count
+        return count > 0 ? count : nil
     }
 
     /// The running count for the icon: the engine's listing, else the API's.
@@ -361,6 +380,7 @@ final class RigMonitor {
             case .cacheHistory: cacheHistory = succeeded(cacheHistory, try await readCacheHistory())
             case .engineStats: try await readEngineStats()
             case .sizing: sizing = succeeded(sizing, try await reader.machineResources())
+            case .recommendations: recommendations = succeeded(recommendations, try await reader.recommendations())
             }
         } catch {
             let message = MachineModel.describe(error)
@@ -376,6 +396,7 @@ final class RigMonitor {
             case .cacheHistory: cacheHistory = failed(cacheHistory, message)
             case .engineStats: resources = failed(resources, message)
             case .sizing: sizing = failed(sizing, message)
+            case .recommendations: recommendations = failed(recommendations, message)
             case .stats: break
             }
             let failures = failureCount(source)
@@ -403,6 +424,7 @@ final class RigMonitor {
         case .cacheHistory: cacheHistory.failures
         case .engineStats: resources.failures
         case .sizing: sizing.failures
+        case .recommendations: recommendations.failures
         case .stats: 0
         }
     }
@@ -561,10 +583,12 @@ final class RigMonitor {
         usage: [String: RigContainerUsage] = [:], activity: [RigActivity] = [], containersError: String? = nil,
         cacheHistory: RigCacheHistoryWindow? = nil, cacheHistoryError: String? = nil,
         cacheGrowth: RigCacheGrowth? = nil, resources: RigResourceSnapshot? = nil,
-        sizing: Micropod_V1_MachineResources? = nil
+        sizing: Micropod_V1_MachineResources? = nil,
+        recommendations: HVFRecommendationsReport? = nil
     ) {
         let now = clock()
         self.sizing = RigSourced(value: sizing, updatedAt: sizing == nil ? nil : now)
+        self.recommendations = RigSourced(value: recommendations, updatedAt: recommendations == nil ? nil : now)
         self.record = RigSourced(value: record, updatedAt: record == nil ? nil : now)
         self.containers = RigSourced(
             value: containers, updatedAt: containers == nil ? nil : now, error: containersError,

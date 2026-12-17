@@ -803,8 +803,48 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 // PullImage wrote no new content blobs or unpacked snapshot files, so the
 // ~1 s full-OS-disk unix.Syncfs can be safely skipped.
 func (n node) pulledImageAlreadyDurable(ctx context.Context, rawRef, imageRef string, durableBefore int64) bool {
-	if durableBefore <= 0 || n.content == nil || n.snapshots == nil || n.imageStore == nil {
-		return false
+	_, durable := n.verifyLocalImageState(ctx, rawRef, imageRef, durableBefore)
+	return durable
+}
+
+// localDigestImageReady reports whether a digest-pinned reference (e.g.
+// repo@sha256:... or repo:tag@sha256:...) is already completely present,
+// content-verified, unpacked into committed native snapshots, and indexed in
+// CRI, along with whether every blob and snapshot predates durableBefore.
+// Because digest-pinned images are cryptographically immutable, a host-socket
+// pull can answer immediately without a remote registry round-trip.
+func (n node) localDigestImageReady(ctx context.Context, rawRef string, durableBefore int64) (ready, durable bool) {
+	if n.images == nil {
+		return false, false
+	}
+	named, err := reference.ParseNormalizedNamed(rawRef)
+	if err != nil {
+		return false, false
+	}
+	canonical, ok := named.(reference.Canonical)
+	if !ok {
+		return false, false
+	}
+	canonicalName := named.Name() + "@" + canonical.Digest().String()
+	present, allDurable := n.verifyLocalImageState(ctx, canonicalName, "", durableBefore)
+	if !present {
+		return false, false
+	}
+	st, err := n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: canonicalName}})
+	if err != nil || st.GetImage().GetId() == "" {
+		return false, false
+	}
+	return true, allDurable
+}
+
+// verifyLocalImageState verifies that the image named by rawRef (or imageRef)
+// has its root descriptor, native manifest (normalizing arm64/v8 variants and
+// skipping attestation manifests), config, every layer blob (matching digest
+// and size), and every committed native layer snapshot present in containerd,
+// and reports whether every blob and snapshot also predates durableBefore.
+func (n node) verifyLocalImageState(ctx context.Context, rawRef, imageRef string, durableBefore int64) (present, durable bool) {
+	if n.content == nil || n.snapshots == nil || n.imageStore == nil {
+		return false, false
 	}
 	storeCtx := imageMetadataContext(ctx)
 	var names []string
@@ -828,8 +868,9 @@ func (n node) pulledImageAlreadyDurable(ctx context.Context, rawRef, imageRef st
 		}
 	}
 	if root == nil || root.GetDigest() == "" {
-		return false
+		return false, false
 	}
+	allDurable := durableBefore > 0
 	checkBlob := func(digest string, size int64) bool {
 		if digest == "" {
 			return false
@@ -842,53 +883,69 @@ func (n node) pulledImageAlreadyDurable(ctx context.Context, rawRef, imageRef st
 			return false
 		}
 		created := info.GetInfo().GetCreatedAt()
-		return created != nil && created.AsTime().UnixNano() < durableBefore
+		if created == nil || created.AsTime().UnixNano() >= durableBefore {
+			allDurable = false
+		}
+		return true
 	}
 	if !checkBlob(root.GetDigest(), root.GetSize()) {
-		return false
+		return false, false
 	}
 	manifestDesc := root
 	switch root.GetMediaType() {
 	case ocispec.MediaTypeImageIndex, "application/vnd.docker.distribution.manifest.list.v2+json":
 		rawIdx, err := n.readVerifiedImageBlob(storeCtx, root, "image index")
 		if err != nil {
-			return false
+			return false, false
 		}
 		var idx ocispec.Index
 		if json.Unmarshal(rawIdx, &idx) != nil {
-			return false
+			return false, false
 		}
 		matcher := platforms.Only(platforms.DefaultSpec())
 		var picked *ocispec.Descriptor
+		var fallback *ocispec.Descriptor
 		for i := range idx.Manifests {
 			m := &idx.Manifests[i]
-			if m.Platform == nil || matcher.Match(*m.Platform) {
+			if !isManifestDescriptor(m.MediaType) {
+				continue
+			}
+			if m.Platform == nil {
+				if fallback == nil {
+					fallback = m
+				}
+				continue
+			}
+			norm := platforms.Normalize(*m.Platform)
+			if matcher.Match(norm) && (picked == nil || matcher.Less(norm, platforms.Normalize(*picked.Platform))) {
 				picked = m
-				break
 			}
 		}
+		if picked == nil {
+			picked = fallback
+		}
 		if picked == nil || picked.Digest == "" {
-			return false
+			return false, false
 		}
 		if !checkBlob(picked.Digest.String(), picked.Size) {
-			return false
+			return false, false
 		}
 		manifestDesc = &types.Descriptor{MediaType: picked.MediaType, Digest: picked.Digest.String(), Size: picked.Size}
 	}
 	rawManifest, err := n.readVerifiedImageBlob(storeCtx, manifestDesc, "image manifest")
 	if err != nil {
-		return false
+		return false, false
 	}
 	var parsed ocispec.Manifest
 	if json.Unmarshal(rawManifest, &parsed) != nil || parsed.Config.Digest == "" {
-		return false
+		return false, false
 	}
 	if !checkBlob(parsed.Config.Digest.String(), parsed.Config.Size) {
-		return false
+		return false, false
 	}
 	for _, layer := range parsed.Layers {
 		if !checkBlob(layer.Digest.String(), layer.Size) {
-			return false
+			return false, false
 		}
 	}
 	configDesc := &types.Descriptor{
@@ -898,11 +955,11 @@ func (n node) pulledImageAlreadyDurable(ctx context.Context, rawRef, imageRef st
 	}
 	rawCfg, err := n.readVerifiedImageBlob(storeCtx, configDesc, "image config")
 	if err != nil {
-		return false
+		return false, false
 	}
 	var cfg ocispec.Image
 	if json.Unmarshal(rawCfg, &cfg) != nil {
-		return false
+		return false, false
 	}
 	snapCtx := dockerRootFSContext(ctx)
 	for _, chain := range identity.ChainIDs(slices.Clone(cfg.RootFS.DiffIDs)) {
@@ -911,14 +968,14 @@ func (n node) pulledImageAlreadyDurable(ctx context.Context, rawRef, imageRef st
 			Key:         chain.String(),
 		})
 		if err != nil || st.GetInfo() == nil || st.GetInfo().GetKind() != snapshots.Kind_COMMITTED {
-			return false
+			return false, false
 		}
 		created := st.GetInfo().GetCreatedAt()
 		if created == nil || created.AsTime().UnixNano() >= durableBefore {
-			return false
+			allDurable = false
 		}
 	}
-	return true
+	return true, allDurable
 }
 
 // tryReuseLocalFamilyImage checks whether root, manifest, config, every layer

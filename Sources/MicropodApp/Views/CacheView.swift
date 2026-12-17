@@ -22,6 +22,9 @@ struct CacheView: View {
             VStack(alignment: .leading, spacing: Tokens.Spacing.xl) {
                 header
                 if store.hvfMachine.isShown || hvfCache.isAvailable {
+                    RigRecommendationsSummaryCard(monitor: store.rig) {
+                        store.activeTab = .recommendations
+                    }
                     hvfSharedCachesSection
                 }
                 if let error = cache.error {

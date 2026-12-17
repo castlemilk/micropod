@@ -148,7 +148,7 @@ struct MicropodApp: App {
         case .build: "7"
         case .compose: "8"
         case .environments: "9"
-        case .machines, .storage, .workloads, .cache: nil
+        case .machines, .storage, .workloads, .cache, .recommendations: nil
         case .settings: "0"
         }
     }

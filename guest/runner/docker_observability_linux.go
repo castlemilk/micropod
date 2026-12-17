@@ -204,6 +204,7 @@ var micropodRouteKeys = map[string]bool{
 	"micropod/debug/ebpf/capture":      true,
 	"micropod/debug/residue":           true,
 	"micropod/metrics":                 true,
+	"micropod/recommendations":         true,
 	"micropod/registry/blob":           true,
 	"micropod/registry/manifest":       true,
 	"micropod/stats/containers":        true,
@@ -214,6 +215,8 @@ var micropodRouteKeys = map[string]bool{
 	"micropod/traces/clear":            true,
 	"micropod/volumes/anonymous":       true,
 	"micropod/volumes/policy":          true,
+	"micropod/volumes/prune":           true,
+	"micropod/volumes/stale":           true,
 }
 
 // watchRequest reports whether a request only reads the engine's own state:
@@ -234,7 +237,7 @@ func watchRequest(method, route string) bool {
 	switch route {
 	case "/micropod/metrics", "/micropod/capacity", "/micropod/traces", "/micropod/traces/clear":
 		return true
-	case "/micropod/buildkit", "/micropod/storage", "/micropod/caches", "/micropod/caches/pressure":
+	case "/micropod/buildkit", "/micropod/storage", "/micropod/caches", "/micropod/caches/pressure", "/micropod/recommendations", "/micropod/volumes/stale":
 		return method == http.MethodGet
 	}
 	return false

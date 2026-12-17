@@ -93,12 +93,27 @@ func (s *dockerEngine) reapFamilyResources(ctx context.Context, owner string) er
 		}
 	}
 	s.mu.Unlock()
-	for _, id := range networks {
+	if len(networks) == 1 {
+		id := networks[0]
 		err := s.removeNetwork(id, func(n *workerNetwork) bool { return n.ID == id && n.CreatedBy == owner })
 		var api apiError
 		if err != nil && !(errors.As(err, &api) && api.code == 404) {
 			errs = append(errs, fmt.Errorf("network %.12s: %w", id, err))
 		}
+	} else if len(networks) > 1 {
+		netErrs := make([]error, len(networks))
+		var netWG sync.WaitGroup
+		for i, id := range networks {
+			netWG.Go(func() {
+				err := s.removeNetwork(id, func(n *workerNetwork) bool { return n.ID == id && n.CreatedBy == owner })
+				var api apiError
+				if err != nil && !(errors.As(err, &api) && api.code == 404) {
+					netErrs[i] = fmt.Errorf("network %.12s: %w", id, err)
+				}
+			})
+		}
+		netWG.Wait()
+		errs = append(errs, netErrs...)
 	}
 	s.mu.Lock()
 	volumes, err := s.familyVolumesLocked(func(createdBy string) bool { return createdBy == owner })
@@ -110,16 +125,11 @@ func (s *dockerEngine) reapFamilyResources(ctx context.Context, owner string) er
 		}
 	}
 	s.mu.Unlock()
-	// The names are free, and on the disk before the owner's removal is
-	// answered (awaitFamily); their data goes in parallel without the
-	// engine's lock.
-	if err := removal.commit(true); err != nil {
+	// The names are free and synced durably on disk before the owner's removal
+	// is answered (awaitFamily); recursive volume-trash/ unlinking runs
+	// asynchronously without blocking DELETE /containers/{id}.
+	if err := removal.commit(false); err != nil {
 		errs = append(errs, fmt.Errorf("volumes: %w", err))
-	}
-	for _, v := range removal.removed {
-		if v.err != nil {
-			errs = append(errs, fmt.Errorf("volume %s: %w", v.name, v.err))
-		}
 	}
 	return errors.Join(errs...)
 }

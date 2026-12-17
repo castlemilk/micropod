@@ -257,6 +257,68 @@ final class MachineCommandsTests: XCTestCase {
         XCTAssertTrue(MachineCommands.ephemeralServiceTmpfsLine(on).contains("pool up to 4 GiB"))
     }
 
+    func testSealedGoPolicyFlagsAndRecommendationsFormatting() throws {
+        let digest1 = "sha256:" + String(repeating: "a", count: 64)
+        let digest2 = "sha256:" + String(repeating: "b", count: 64)
+
+        let added = try policy(["--sealed-go-add", "golang@\(digest1)"])
+        XCTAssertEqual(added.sealedGo?.mode, .modules)
+        XCTAssertEqual(added.sealedGo?.toolchains, ["docker.io/library/golang@\(digest1)"])
+
+        // Adding a duplicate normalized reference is idempotent; adding a second appends cleanly.
+        let addedTwo = try policy(
+            ["--sealed-go-add", "docker.io/library/golang@\(digest1),golang@\(digest2)"], from: added)
+        XCTAssertEqual(
+            addedTwo.sealedGo?.toolchains,
+            ["docker.io/library/golang@\(digest1)", "docker.io/library/golang@\(digest2)"])
+
+        let stdOnly = try policy(["--sealed-go-mode", "std"], from: addedTwo)
+        XCTAssertEqual(stdOnly.sealedGo?.mode, .std)
+        XCTAssertTrue(MachineCommands.sealedGoLine(stdOnly).contains("std (2 pinned toolchains)"))
+
+        // Removing both toolchains automatically disables sealedGo mode so validation passes.
+        let removed = try policy(["--sealed-go-rm", "golang@\(digest1),golang@\(digest2)"], from: stdOnly)
+        XCTAssertEqual(removed.sealedGo?.mode, .off)
+        XCTAssertEqual(removed.sealedGo?.toolchains, [])
+
+        for bad in ["golang:1.27.5", "not-a-digest", ""] {
+            XCTAssertThrowsError(try policy(["--sealed-go-add", bad]), bad) { error in
+                XCTAssertTrue(error is UsageError, "\(bad): \(error)")
+            }
+        }
+
+        let report = HVFRecommendationsReport(
+            generatedAt: "2026-12-17T00:00:00Z",
+            score: 73,
+            activeAccelerators: [
+                .init(id: "sealed-go", title: "Sealed Go Build Store", status: "active", detail: "modules mode")
+            ],
+            recommendations: [
+                .init(
+                    id: "align-versions-postgres",
+                    category: "toolchains",
+                    impact: "medium",
+                    title: "Standardize PostgreSQL builds on 16-alpine",
+                    summary: "2 versions active.",
+                    current: "2 versions (16-alpine, 17-alpine)",
+                    recommended: "Align on postgres:16-alpine",
+                    evidence: ["16-alpine (3)", "17-alpine (1)"],
+                    command: nil,
+                    affected: ["16-alpine", "17-alpine"])
+            ],
+            versionGroups: [
+                .init(
+                    ecosystem: "postgres",
+                    dominantVersion: "16-alpine",
+                    versions: [.init(version: "16-alpine", count: 3), .init(version: "17-alpine", count: 1)],
+                    fragmented: true)
+            ])
+        let lines = CacheCommands.recommendationLines(report).joined(separator: "\n")
+        XCTAssertTrue(lines.contains("ACCELERATION SCORE: 73/100"))
+        XCTAssertTrue(lines.contains("CONSOLIDATE -> 16-alpine"))
+        XCTAssertTrue(lines.contains("[MEDIUM/toolchains] Standardize PostgreSQL builds on 16-alpine"))
+    }
+
     func testPrivilegedLineSaysWhatEachSettingMeans() {
         var policy = HVFMachineCachePolicy()
         XCTAssertEqual(
