@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "ab7fd6474cecad50ad846b1b27c31f9869b65c31",
+  "targetVersion": "0.24.9",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-17",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:publish VERSION=0.24.9 (run 49955256296): release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files, digest 56e3ed6fb2d2e72d...), qualification-appcast.xml item matches signed manifest (signature, length, source revision ab7fd6474cecad50ad846b1b27c31f9869b65c31), sdk/go/v0.24.9 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.8 (b596183bd8be) to 0.24.9 (ab7fd6474cec) via `cuttle micropod upgrade --channel qualification --version 0.24.9 --yes --drain-timeout 3m --verbose`: Gamma-64GB completed in 1m41s (downloaded/verified 1m00s, drained cleanly with 0 interrupted jobs in 4.6s, applied 27.2s, verified 5.0s, intake restored, reclaimed 1.2 GiB) and Gamma-128GB completed in 1m15s (downloaded/verified 44.4s, applied 9.0s, verified 2.4s, brandbrain-flaresolverr restarted automatically, GitHub runner pools released, reclaimed 1.2 GiB).",
+    "smokePassed": "Verified live on both Gamma-128GB and Gamma-64GB with `telemetry health` verdict `healthy` and zero warnings on both rigs: (1) Async `DELETE /volumes/{id}` with durable metadata sync before HTTP 204 and background `volume-trash/` unlink: deleting a 3,001-file (~48 MiB) volume returned in `1.64 ms` on Gamma-128GB (`immediate_recreate_ms: 1.51 ms`, `df_volume_warm_ms: 1.19 ms`) and `3.70 ms` on Gamma-64GB (`df_volume_warm_ms: 0.76 ms`), vs `7,462.7 ms` on v0.24.8; (2) Reuse-aware stale volume API: `GET /micropod/volumes/stale?unused_for=72h&measure=0` answered in `1.44 ms` on Gamma-128GB (`64` unreferenced named volumes: `56` reusable caches totaling `10.89 GiB` preserved, `8` recent, `0` stale) and `1.02 ms` on Gamma-64GB (`20` unreferenced named volumes: `18` reusable caches totaling `2.70 GiB` preserved, `2` recent, `0` stale), and `POST /micropod/volumes/prune?unused_for=72h&dry_run=1` answered in `0.84-0.91 ms` with `keep_caches: true`; (3) Stale-while-revalidate active `SizeRw` and 60s negative image inspect cache: `GET /containers/json?all=1&size=1` answered in `3.66-3.81 ms` warm on Gamma-128GB and `0.49-0.64 ms` on Gamma-64GB; repeated `GET /images/{missing}/json` 404 probes hit cache at `0.348 ms` median on Gamma-128GB and `0.688 ms` median on Gamma-64GB; (4) Guest page-cache reclaim & APFS FITRIM: Gamma-128GB executed a single `2.15 GiB` active trim and a `10.12 GiB` warm-floor LRU idle reclaim (`2 GiB` floor preserved) instead of 5-minute full `drop_caches=3` wipes, and `lastReclaim` cleanly FITRIMmed `78.0 GiB` (`46.3 GiB` cache disk + `31.6 GiB` OS disk) back to APFS; (5) Scoped family pulls skipped redundant `unix.Syncfs` (`image_syncs_skipped: 1` live on Gamma-128GB, average `syncfs` `18.1 ms`), ephemeral service `tmpfs` volumes continued operating cleanly (`created: 2, removed: 2, fallbacks: 0` on Gamma-128GB), and sealed Go metrics (`cache_sealed_unpinned_go_versions`, `cache_sealed_unpinned_matched_go_versions`) reported cleanly on `/micropod/metrics`.",
+    "rollbackPassed": "On Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.8 (b596183bd8be, switchover 2,620.5 ms, `Running VM: 0.24.8`). A second `micropod update hvf rollback --previous --force` restored 0.24.9 (ab7fd6474cec, switchover 10,729.0 ms, `Running VM: 0.24.9`), followed by passing live volume, pull, container-size, and `telemetry health` (`healthy`) checks."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
