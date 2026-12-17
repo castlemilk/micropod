@@ -69,6 +69,11 @@ var (
 	// reclaimYieldCPUFrac pauses background auto-FITRIM when guest CPU busy
 	// fraction reaches this threshold.
 	reclaimYieldCPUFrac = 0.5
+	// reclaimBusyPause is the cooperative pause inserted between non-empty
+	// FITRIM ranges on an explicitly requested reclaim while the guest is busy
+	// (reclaimShouldYield), giving concurrent host fsync() calls clean APFS
+	// extent-tree windows without slowing down idle reclaims.
+	reclaimBusyPause = 15 * time.Millisecond
 	// reclaimShouldYield reports whether background FITRIM should pause and
 	// resume on a later pass (tests may replace it).
 	reclaimShouldYield = defaultReclaimShouldYield
@@ -146,11 +151,22 @@ type diskReclaim struct {
 // of each disk stopped.
 type reclaimer struct {
 	running sync.Mutex // held by the reclaim under way
-	mu      sync.Mutex
-	next    map[string]uint64 // path -> first byte an unfinished pass left
-	last    time.Time         // the janitor's last reclaim
+	// runMutex, when set, shares a single VM-wide FITRIM mutex (e.g. so
+	// janitorOSDiskReclaim and POST /micropod/caches/reclaim never run
+	// overlapping FITRIM ioctls on the same disk).
+	runMutex func() *sync.Mutex
+	mu       sync.Mutex
+	next     map[string]uint64 // path -> first byte an unfinished pass left
+	last     time.Time         // the janitor's last reclaim
 	// since is what passes freed since the janitor's last reclaim.
 	since atomic.Uint64
+}
+
+func (r *reclaimer) activeMutex() *sync.Mutex {
+	if r.runMutex != nil {
+		return r.runMutex()
+	}
+	return &r.running
 }
 
 var cacheReclaim = &reclaimer{next: map[string]uint64{}}
@@ -185,10 +201,15 @@ func (r *reclaimer) reclaimWithYield(ctx context.Context, disks []diskReclaim, b
 }
 
 func (r *reclaimer) reclaimWithMinExtent(ctx context.Context, disks []diskReclaim, budget time.Duration, janitor bool, minlen uint64, shouldYield func() bool) ([]diskReclaim, error) {
-	if !r.running.TryLock() {
+	return r.reclaimWithOptions(ctx, disks, budget, janitor, minlen, shouldYield, nil)
+}
+
+func (r *reclaimer) reclaimWithOptions(ctx context.Context, disks []diskReclaim, budget time.Duration, janitor bool, minlen uint64, shouldYield func() bool, busyPause func() time.Duration) ([]diskReclaim, error) {
+	lock := r.activeMutex()
+	if !lock.TryLock() {
 		return nil, errReclaimRunning
 	}
-	defer r.running.Unlock()
+	defer lock.Unlock()
 	if janitor {
 		r.mu.Lock()
 		r.since.Store(0)
@@ -199,7 +220,7 @@ func (r *reclaimer) reclaimWithMinExtent(ctx context.Context, disks []diskReclai
 	out := make([]diskReclaim, len(disks))
 	withIdleIO(func() {
 		for i, d := range disks {
-			out[i] = r.trimDisk(ctx, d, deadline, minlen, shouldYield)
+			out[i] = r.trimDisk(ctx, d, deadline, minlen, shouldYield, busyPause)
 		}
 	})
 	return out, nil
@@ -221,7 +242,7 @@ func (r *reclaimer) stoppedAt(path string, pos uint64, done bool) {
 	}
 }
 
-func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.Time, minlen uint64, shouldYield func() bool) (out diskReclaim) {
+func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.Time, minlen uint64, shouldYield func() bool, busyPause func() time.Duration) (out diskReclaim) {
 	began := time.Now()
 	defer func() { out.DurationMs = time.Since(began).Milliseconds() }()
 	total, _, ok := statfsBytes(d.Path)
@@ -263,6 +284,26 @@ func (r *reclaimer) trimDisk(ctx context.Context, d diskReclaim, deadline time.T
 			return d
 		}
 		pos += reclaimRange
+		if n > 0 && busyPause != nil {
+			if pause := busyPause(); pause > 0 {
+				rem := time.Until(deadline)
+				if rem <= 0 {
+					r.stoppedAt(d.Path, pos, false)
+					return d
+				}
+				if pause > rem {
+					pause = rem
+				}
+				timer := time.NewTimer(pause)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					r.stoppedAt(d.Path, pos, false)
+					return d
+				case <-timer.C:
+				}
+			}
+		}
 	}
 }
 
@@ -296,7 +337,10 @@ func (s *dockerEngine) janitorReclaim(ctx context.Context, done func(uint64)) {
 // image/container/volume/build removals and prunes so bounded async FITRIM
 // punches sparse holes back to APFS once >= 64 MiB is freed or periodically
 // when disk.ext4 has ample free ext4 space.
-var osDiskReclaim = &reclaimer{next: map[string]uint64{}}
+var osDiskReclaim = &reclaimer{
+	next:     map[string]uint64{},
+	runMutex: func() *sync.Mutex { return &cacheReclaim.running },
+}
 
 const osDiskReclaimTrigger uint64 = 64 << 20
 
@@ -468,7 +512,13 @@ func (s *dockerEngine) handleCacheReclaim(w http.ResponseWriter, r *http.Request
 	if req.MinExtentBytes != nil {
 		minlen = *req.MinExtentBytes
 	}
-	res, err := cacheReclaim.reclaimWithMinExtent(r.Context(), disks, budget, false, minlen, nil)
+	busyPause := func() time.Duration {
+		if reclaimShouldYield(s) {
+			return reclaimBusyPause
+		}
+		return 0
+	}
+	res, err := cacheReclaim.reclaimWithOptions(r.Context(), disks, budget, false, minlen, nil, busyPause)
 	if err != nil {
 		return fail(http.StatusConflict, err.Error()+"; try again when it ends")
 	}

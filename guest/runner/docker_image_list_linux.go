@@ -500,18 +500,33 @@ func (catalog dockerImageCatalog) target(ref string) *types.Descriptor {
 // by that name (Cuttlefish's warmer) pulled it again at every start. The tag
 // is not made a tag of the image: a pinned pull of an older digest must not
 // move the tag a newer pull set. The label goes with the record.
-const pulledTagLabel = "io.micropod.pulled-tag."
+const (
+	pulledTagLabel       = "io.micropod.pulled-tag."
+	pulledAnonymousLabel = "io.micropod.pulled-anonymous"
+)
 
 // rememberPulledTag labels the record a pull of raw made when raw names a tag
 // and a digest; any other reference needs nothing.
 func (n node) rememberPulledTag(ctx context.Context, raw string) error {
+	return n.rememberPulledMetadata(ctx, raw, false)
+}
+
+// rememberPulledMetadata labels a canonical digest record with any tag named
+// alongside the digest and, when anonymous is true (a live registry pull
+// succeeded with no credentials), records that the immutable digest is
+// publicly pullable so later unauthenticated job-family pulls may hit the
+// local digest fast-path without leaking private images.
+func (n node) rememberPulledMetadata(ctx context.Context, raw string, anonymous bool) error {
 	named, err := reference.ParseNormalizedNamed(raw)
 	if err != nil {
 		return nil
 	}
-	tagged, isTagged := named.(reference.NamedTagged)
 	canonical, isCanonical := named.(reference.Canonical)
-	if !isTagged || !isCanonical || n.imageStore == nil {
+	if !isCanonical || n.imageStore == nil {
+		return nil
+	}
+	tagged, isTagged := named.(reference.NamedTagged)
+	if !isTagged && !anonymous {
 		return nil
 	}
 	ctx = imageMetadataContext(ctx)
@@ -521,16 +536,33 @@ func (n node) rememberPulledTag(ctx context.Context, raw string) error {
 		return fmt.Errorf("read %s: %w", name, err)
 	}
 	img := got.GetImage()
-	key := pulledTagLabel + tagged.Tag()
-	if img.GetLabels()[key] != "" {
+	existing := img.GetLabels()
+	var paths []string
+	var labels map[string]string
+	addLabel := func(key, value string) {
+		if existing[key] == value {
+			return
+		}
+		if labels == nil {
+			labels = maps.Clone(existing)
+			if labels == nil {
+				labels = map[string]string{}
+			}
+		}
+		labels[key] = value
+		paths = append(paths, "labels."+key)
+	}
+	if isTagged {
+		addLabel(pulledTagLabel+tagged.Tag(), "1")
+	}
+	if anonymous {
+		addLabel(pulledAnonymousLabel, "1")
+	}
+	if len(paths) == 0 {
 		return nil
 	}
-	img.Labels = maps.Clone(img.GetLabels())
-	if img.Labels == nil {
-		img.Labels = map[string]string{}
-	}
-	img.Labels[key] = "1"
-	_, err = n.imageStore.Update(ctx, &images.UpdateImageRequest{Image: img, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels." + key}}})
+	img.Labels = labels
+	_, err = n.imageStore.Update(ctx, &images.UpdateImageRequest{Image: img, UpdateMask: &fieldmaskpb.FieldMask{Paths: paths}})
 	return err
 }
 
