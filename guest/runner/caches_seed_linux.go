@@ -418,10 +418,7 @@ func (q *sealedSeeder) queueStd(set sealedSettings) {
 		for _, config := range configs {
 			id := seedBatchID("std", config, key, "", nil)
 			b := st.Batches[id]
-			// Heal std batches refused once by older engines whose seed overlay
-			// mounted with kernel-default index=Y over a hardlinked generation.
-			staleIndexRefusal := b != nil && b.Status == "failed" && b.Failures == 1 && strings.HasSuffix(b.Reason, " has 2 links")
-			if b == nil || b.Status != "published" && (b.FailedUntil <= q.now().Unix() || staleIndexRefusal) {
+			if b == nil || b.Status != "published" && (b.FailedUntil <= q.now().Unix() || isStaleIndexRefusal(b)) {
 				due = append(due, config)
 			}
 		}
@@ -521,6 +518,14 @@ func stdPublished(key, config string) bool {
 // stdConfigFor is the std configuration a modules batch of config builds over.
 func stdConfigFor(config string) string { return config }
 
+// isStaleIndexRefusal reports whether a std batch failed once on an older
+// engine whose seed overlay mounted with kernel-default index=Y over a
+// hardlinked generation. Both queueStd and retryDue treat it as immediately
+// retryable so the batch heals on upgrade instead of waiting out FailedUntil.
+func isStaleIndexRefusal(b *sealedBatch) bool {
+	return b != nil && b.Status == "failed" && b.Failures == 1 && strings.HasSuffix(b.Reason, " has 2 links")
+}
+
 func (q *sealedSeeder) retryDue(j *seedJob, now time.Time) bool {
 	if now.Before(j.notBefore) {
 		return false
@@ -528,7 +533,7 @@ func (q *sealedSeeder) retryDue(j *seedJob, now time.Time) bool {
 	sealedStateMu.Lock()
 	defer sealedStateMu.Unlock()
 	b := loadSealedState(j.key).Batches[j.id]
-	return b == nil || b.FailedUntil <= now.Unix()
+	return b == nil || b.FailedUntil <= now.Unix() || (j.kind == "std" && isStaleIndexRefusal(b))
 }
 
 func (q *sealedSeeder) take(j *seedJob) {

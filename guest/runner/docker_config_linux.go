@@ -1490,7 +1490,9 @@ func mountCacheOverlay(lowers []string, baseDir string, o cacheViewOptions) (str
 		}
 	}
 	merged := filepath.Join(baseDir, "merged")
-	removeCacheOverlay(merged)
+	if _, statErr := os.Lstat(baseDir); statErr == nil {
+		removeCacheOverlay(merged)
+	}
 	if err := os.MkdirAll(baseDir, 0700); err != nil {
 		return "", err
 	}
@@ -1653,13 +1655,21 @@ type cacheUnitView struct {
 // recorded with its upper under it before it is mounted (noteTrimHolder), so
 // a live trim of the store knows the upper before anything can be copied up
 // into it.
-// skipEmptyReaderOverlay reports whether openReaderView should bypass kernel
-// overlayfs for an empty env-mode non-gobuild store. Enabled in production
-// (when cacheOverlayMount is the real mountCacheOverlay), disabled when a unit
-// test swaps cacheOverlayMount to observe overlay mount plumbing directly.
-var skipEmptyReaderOverlay = func() bool {
+func isRealCacheOverlayMount() bool {
 	return cacheOverlayMount != nil && reflect.ValueOf(cacheOverlayMount).Pointer() == reflect.ValueOf(mountCacheOverlay).Pointer()
 }
+
+// skipEmptyReaderOverlay reports whether openReaderView should bypass kernel
+// overlayfs for an empty or absent non-gobuild store. Enabled in production
+// (when cacheOverlayMount is the real mountCacheOverlay), disabled when a unit
+// test swaps cacheOverlayMount to observe overlay mount plumbing directly.
+var skipEmptyReaderOverlay = isRealCacheOverlayMount
+
+// parallelCacheMount reports whether openCacheMounts may prepare multiple held
+// cache stores concurrently. Enabled in production (with the real overlayfs
+// mount), disabled when unit tests swap cacheOverlayMount with unsynchronized
+// stubs.
+var parallelCacheMount = isRealCacheOverlayMount
 
 // dirEmptyFD reports whether the directory referenced by an O_PATH (or normal)
 // descriptor holds no entries. Opening "." via openat stays on the exact inode
@@ -1698,11 +1708,12 @@ func (a *cacheAttachment) openReaderView(plan *cachePlan, scopeDir *os.File, st 
 	if lower != nil {
 		a.files = append(a.files, lower)
 	}
-	// When an env-mode non-gobuild store exists on disk but is completely empty
-	// (no cached files to overlay and no sealed lowers), give the reader an
-	// ephemeral writable directory instead of mounting and twice unmounting a
-	// kernel overlayfs (avoiding global mount-namespace lock contention).
-	if shimRoot != "" && st.Kind != "gobuild" && len(sealed) == 0 && plan.Tools[st.Kind].Mode == "env" && lower != nil && skipEmptyReaderOverlay() && dirEmptyFD(lower) {
+	// When a non-gobuild store has no cached files to overlay and no sealed
+	// lowers (either an empty store on disk, or a path-mode store that does
+	// not exist yet), give the reader an ephemeral writable directory instead
+	// of mounting and twice unmounting a kernel overlayfs (avoiding global
+	// mount-namespace lock contention).
+	if shimRoot != "" && st.Kind != "gobuild" && len(sealed) == 0 && skipEmptyReaderOverlay() && (lower == nil || dirEmptyFD(lower)) {
 		base := filepath.Join(shimRoot, "cow-"+storeScope+"-"+st.Unit)
 		merged := filepath.Join(base, "merged")
 		if _, statErr := os.Lstat(merged); statErr == nil {
@@ -2003,20 +2014,25 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 		held = append(held, heldUnit{st, storeScope, scopeDir, pin})
 	}
 	unsynced := marks.sync()
-	for _, h := range held {
+	type heldOutcome struct {
+		sub     cacheAttachment
+		view    cacheUnitView
+		skipped string
+	}
+	prepareHeld := func(h heldUnit) heldOutcome {
+		var out heldOutcome
 		st, storeScope, scopeDir, pin := h.st, h.storeScope, h.scopeDir, h.pin
 		if err := unsynced[storeScope]; err != nil && pin.writer {
 			// Its mark stays, not known durable: the writer is kept out.
 			log.Printf("cache store %s/%s: sync dirty mark: %v", storeScope, st.Unit, err)
 			noteCacheWriteError(err)
 			pin.drop()
-			a.skip(st.Kind, skipStoreFailed)
-			continue
+			out.skipped = skipStoreFailed
+			return out
 		}
-		var view cacheUnitView
 		if pin.writer {
-			a.pins = append(a.pins, pin)
-			a.files = append(a.files, pin.files()...)
+			out.sub.pins = append(out.sub.pins, pin)
+			out.sub.files = append(out.sub.files, pin.files()...)
 			dir, err := openStore(l, storeScope, scopeDir, st.Kind, st.UID)
 			if err != nil {
 				// The pin stays in a.pins, so its mark stays until a sync
@@ -2024,36 +2040,77 @@ func openCacheMounts(plan *cachePlan, shimRoot string) cacheAttachment {
 				// part of the store.
 				log.Printf("cache store %s/%s: %v", storeScope, st.Unit, err)
 				noteCacheWriteError(err)
-				a.skip(st.Kind, skipStoreFailed)
-				continue
+				out.skipped = skipStoreFailed
+				return out
 			}
-			a.files = append(a.files, dir)
-			view = cacheUnitView{base: dir}
+			out.sub.files = append(out.sub.files, dir)
+			view := cacheUnitView{base: dir}
 			if st.Kind == "gobuild" {
 				// The sealed store's generations below its own writes,
 				// which reach the store at its exit (openWriterView).
-				if wv, ok := a.openWriterView(plan, dir, storeScope, st, shimRoot, pin.lock); ok {
+				if wv, ok := out.sub.openWriterView(plan, dir, storeScope, st, shimRoot, pin.lock); ok {
 					view = wv
 				}
 			}
-		} else {
-			// The view is made while the store is held; a reader that gets
-			// none lets go of the store at once.
-			var reason string
-			if view, reason = a.openReaderView(plan, scopeDir, st, storeScope, shimRoot, pin.lock); reason != "" {
-				releasePins([]cachePin{pin})
-				a.skip(st.Kind, reason)
-				continue
-			}
-			a.pins = append(a.pins, pin)
-			a.files = append(a.files, pin.lock)
+			out.view = view
+			return out
 		}
-		views[storeScope+"/"+st.Unit] = view
+		// The view is made while the store is held; a reader that gets
+		// none lets go of the store at once.
+		view, reason := out.sub.openReaderView(plan, scopeDir, st, storeScope, shimRoot, pin.lock)
+		if reason != "" {
+			releasePins([]cachePin{pin})
+			out.skipped = reason
+			return out
+		}
+		out.sub.pins = append(out.sub.pins, pin)
+		out.sub.files = append(out.sub.files, pin.lock)
+		out.view = view
+		return out
+	}
+	outcomes := make([]heldOutcome, len(held))
+	if len(held) > 1 && parallelCacheMount() {
+		var wg sync.WaitGroup
+		wg.Add(len(held))
+		for i, h := range held {
+			go func(idx int, hu heldUnit) {
+				defer wg.Done()
+				outcomes[idx] = prepareHeld(hu)
+			}(i, h)
+		}
+		wg.Wait()
+	} else {
+		for i, h := range held {
+			outcomes[i] = prepareHeld(h)
+		}
+	}
+	for i, h := range held {
+		out := &outcomes[i]
+		a.files = append(a.files, out.sub.files...)
+		a.overlays = append(a.overlays, out.sub.overlays...)
+		a.viewFiles = append(a.viewFiles, out.sub.viewFiles...)
+		a.scratch = append(a.scratch, out.sub.scratch...)
+		a.pins = append(a.pins, out.sub.pins...)
+		a.sealedPins = append(a.sealedPins, out.sub.sealedPins...)
+		for k, v := range out.sub.access {
+			a.setAccess(k, v)
+		}
+		for k, v := range out.sub.skipped {
+			a.skip(k, v)
+		}
+		if out.sub.goView != nil {
+			a.goView = out.sub.goView
+		}
+		if out.skipped != "" {
+			a.skip(h.st.Kind, out.skipped)
+			continue
+		}
+		views[h.storeScope+"/"+h.st.Unit] = out.view
 		// How Go reaches the store decides whether a live trim may take its
 		// cold entries while this start holds it (caches_livetrim_linux.go).
-		a.noteViewHolder(storeScope, st, pin, view, shimRoot)
-		a.units = append(a.units, st.Unit)
-		a.stamped = append(a.stamped, cacheUnitPin{Scope: storeScope, Unit: st.Unit})
+		a.noteViewHolder(h.storeScope, h.st, h.pin, out.view, shimRoot)
+		a.units = append(a.units, h.st.Unit)
+		a.stamped = append(a.stamped, cacheUnitPin{Scope: h.storeScope, Unit: h.st.Unit})
 	}
 	// unitSource is the bind source of one unit's mount below its view, and
 	// whether it is bound read-only.
