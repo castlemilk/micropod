@@ -1,10 +1,10 @@
 {
-  "destructiveToolCount": 28,
-  "micropodVersion": "0.23.3",
+  "destructiveToolCount": 29,
+  "micropodVersion": "0.24.9",
   "protocolVersion": "2025-03-26",
-  "readOnlyToolCount": 41,
+  "readOnlyToolCount": 43,
   "schemaVersion": "1.0",
-  "toolCount": 84,
+  "toolCount": 87,
   "tools": [
     {
       "annotations": {
@@ -165,6 +165,14 @@
             ],
             "type": "string"
           },
+          "ephemeral_service_tmpfs_bytes": {
+            "description": "Shared tmpfs pool size for anonymous ephemeral service volumes (PostgreSQL, Redis, MySQL, etc.; 256 MiB to 32 GiB, e.g. 12g); 0 disables it.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
           "eviction_defaults": {
             "description": "Eviction settings to restore to their defaults, by these argument names (e.g. unit_cap).",
             "items": {
@@ -178,6 +186,10 @@
           "go_proxy": {
             "description": "GOPROXY for containers, e.g. http://10.42.0.1:7677/go|direct; off or \"\" clears it. Accepted only over the owner's API socket.",
             "type": "string"
+          },
+          "go_trimpath": {
+            "description": "Inject -trimpath into GOFLAGS so cross-project and cross-checkout Go builds share compiled cache entries.",
+            "type": "boolean"
           },
           "image_names": {
             "description": "Whose image names a job's tag, build, load and pull write: shared (the machine's one set, which every job and the Mac's owner run by tag) or family (each job family's own). Accepted only over the owner's API socket.",
@@ -281,6 +293,55 @@
           },
           "scope_priorities": {
             "description": "Per-scope priorities as SCOPE=N, -100 to 100; lower goes first.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "string"
+            ]
+          },
+          "sealed_go_add": {
+            "description": "Append digest-pinned Go toolchain references to sealedGo.toolchains without removing existing pins. Accepted only over the owner's API socket.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "string"
+            ]
+          },
+          "sealed_go_configs": {
+            "description": "Sealed-Go build configurations (cgo1, cgo0, notrimpath, race; default restores defaults). Accepted only over the owner's API socket.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "string"
+            ]
+          },
+          "sealed_go_mode": {
+            "description": "Sealed rig-wide Go build store mode (off, std, or modules). Accepted only over the owner's API socket.",
+            "enum": [
+              "off",
+              "std",
+              "modules"
+            ],
+            "type": "string"
+          },
+          "sealed_go_rm": {
+            "description": "Remove digest-pinned Go toolchain references from sealedGo.toolchains. Accepted only over the owner's API socket.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "string"
+            ]
+          },
+          "sealed_go_toolchains": {
+            "description": "Replace pinned sealed-Go toolchain digest references (repository@sha256:..., at most 4; none clears). Accepted only over the owner's API socket.",
             "items": {
               "type": "string"
             },
@@ -425,6 +486,14 @@
               "string"
             ]
           },
+          "min_extent_bytes": {
+            "description": "Minimum free extent length to discard (default 1 MiB to avoid APFS extent-lock storms on tiny 4 KiB holes; set e.g. 4k for an offline deep trim).",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
           "system": {
             "description": "Also the OS disk (what images, containers and their writes freed there).",
             "type": "boolean"
@@ -433,6 +502,41 @@
         "type": "object"
       },
       "name": "cache_reclaim"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Zero-walk live acceleration recommendations and version alignment analysis from the HVF guest engine: returns the 0-100 acceleration score, active accelerators (sealed Go stdlib/modules, shared L0, service tmpfs, local digest fast-path, reuse-aware volume tracking, parallel virtio-blk), prioritized actionable recommendations with evidence and CLI commands, and runtime/service version fragmentation across Go, Node.js, Python, Rust, PostgreSQL, Redis, Valkey, Alpine, Debian, and Ubuntu images.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Filter recommendations to one category.",
+            "enum": [
+              "toolchains",
+              "caches",
+              "storage",
+              "runtime"
+            ],
+            "type": "string"
+          },
+          "impact": {
+            "description": "Filter recommendations to one impact level.",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "cache_recommendations"
     },
     {
       "annotations": {
@@ -2712,6 +2816,62 @@
         "type": "object"
       },
       "name": "volume_policy_set"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Safely prune abandoned unreferenced named volumes untouched for at least unused_for (default 72h) while preserving reusable cache volumes by default. Always a dry run reporting candidates and bytes unless apply is true. Real deletion requires the owner's private API socket.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "apply": {
+            "description": "Prune for real (default false: a dry run).",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "description": "Report only (the default); contradicts apply: true.",
+            "type": "boolean"
+          },
+          "keep_caches": {
+            "description": "Preserve reusable cache volumes (default true).",
+            "type": "boolean"
+          },
+          "unused_for": {
+            "description": "Minimum idle age before a volume is eligible, e.g. 72h or 168h (default 72h).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "volume_prune_stale"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Reuse-aware unreferenced named volume analysis on the HVF machine: separates abandoned non-cache volumes untouched for at least unused_for (default 72h) from reusable dependency/tool cache volumes (cuttle.kind=cache, io.micropod.cache.*, micropod-ci-scoped-*) so operators and agents can inspect reclaimable bytes without risking hot caches.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "measure": {
+            "description": "Walk volumes missing a cached size hint to report exact bytes (default false).",
+            "type": "boolean"
+          },
+          "unused_for": {
+            "description": "Minimum idle age before a volume counts as stale, e.g. 72h or 168h (default 72h).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "volume_stale"
     }
   ]
 }

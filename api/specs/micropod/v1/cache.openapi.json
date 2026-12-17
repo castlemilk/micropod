@@ -250,6 +250,65 @@
         }
       }
     },
+    "/api/micropod.v1.CacheService/GetCacheRecommendations": {
+      "post": {
+        "tags": [
+          "micropod.v1.CacheService"
+        ],
+        "summary": "GetCacheRecommendations",
+        "description": "Zero-walk live acceleration recommendations and version fragmentation\n analysis from the guest engine (GET /v1/caches/recommendations).",
+        "operationId": "micropod.v1.CacheService.GetCacheRecommendations",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.GetCacheRecommendationsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.CacheRecommendations"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/micropod.v1.CacheService/GetCacheStatus": {
       "post": {
         "tags": [
@@ -302,6 +361,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.CacheStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.CacheService/GetStaleVolumes": {
+      "post": {
+        "tags": [
+          "micropod.v1.CacheService"
+        ],
+        "summary": "GetStaleVolumes",
+        "description": "Reuse-aware unreferenced named volume analysis: separates abandoned stale\n volumes from reusable dependency/tool caches (GET /v1/volumes/stale).",
+        "operationId": "micropod.v1.CacheService.GetStaleVolumes",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.GetStaleVolumesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.StaleVolumesReport"
                 }
               }
             }
@@ -420,6 +538,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/micropod.v1.PruneCachesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/micropod.v1.CacheService/PruneStaleVolumes": {
+      "post": {
+        "tags": [
+          "micropod.v1.CacheService"
+        ],
+        "summary": "PruneStaleVolumes",
+        "description": "Safely prune abandoned non-cache named volumes untouched for at least\n `unused_for` (default 72h), preserving reusable cache volumes by default\n (POST /v1/volumes/prune). A dry run unless `apply` is true.",
+        "operationId": "micropod.v1.CacheService.PruneStaleVolumes",
+        "parameters": [
+          {
+            "name": "Connect-Protocol-Version",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/connect-protocol-version"
+            }
+          },
+          {
+            "name": "Connect-Timeout-Ms",
+            "in": "header",
+            "schema": {
+              "$ref": "#/components/schemas/connect-timeout-header"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/micropod.v1.PruneStaleVolumesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/connect.error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/micropod.v1.PruneStaleVolumesResponse"
                 }
               }
             }
@@ -824,6 +1001,88 @@
           }
         ],
         "description": "`Value` represents a dynamically typed value which can be either\n null, a number, a string, a boolean, a recursive struct value, or a\n list of values. A producer of value is expected to set one of these\n variants. Absence of any variant indicates an error.\n\n The JSON representation for `Value` is JSON value."
+      },
+      "micropod.v1.AccelerationRecommendation": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id"
+          },
+          "category": {
+            "type": "string",
+            "title": "category",
+            "description": "toolchains, caches, storage or runtime."
+          },
+          "impact": {
+            "type": "string",
+            "title": "impact",
+            "description": "high, medium or low."
+          },
+          "title": {
+            "type": "string",
+            "title": "title"
+          },
+          "summary": {
+            "type": "string",
+            "title": "summary"
+          },
+          "current": {
+            "type": "string",
+            "title": "current"
+          },
+          "recommended": {
+            "type": "string",
+            "title": "recommended"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "evidence"
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "command"
+          },
+          "affected": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "affected"
+          }
+        },
+        "title": "AccelerationRecommendation",
+        "additionalProperties": false
+      },
+      "micropod.v1.ActiveAccelerator": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "id"
+          },
+          "title": {
+            "type": "string",
+            "title": "title"
+          },
+          "status": {
+            "type": "string",
+            "title": "status",
+            "description": "active, partial or off."
+          },
+          "detail": {
+            "type": "string",
+            "title": "detail"
+          }
+        },
+        "title": "ActiveAccelerator",
+        "additionalProperties": false
       },
       "micropod.v1.CacheBudget": {
         "type": "object",
@@ -2011,6 +2270,28 @@
             },
             "title": "eviction_settings",
             "description": "Every eviction knob in force (max_bytes, min_free_bytes and\n max_age_days included): its value, and whether that is the default or\n set in machine.json."
+          },
+          "ephemeralServiceTmpfsBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "ephemeral_service_tmpfs_bytes",
+            "format": "int64",
+            "description": "Shared tmpfs pool budget for anonymous ephemeral service volumes\n (PostgreSQL, Redis, MySQL, etc.). Unset when disabled."
+          },
+          "sealedGo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheSealedGoPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "sealed_go",
+            "description": "Sealed rig-wide Go build store settings (mode, digest-pinned toolchains,\n configs, budgets). Host-owned: changed only on the owner's private socket."
           }
         },
         "title": "CachePolicy",
@@ -2272,6 +2553,43 @@
         "additionalProperties": false,
         "description": "One reclaim: what FITRIM discarded on each disk, for the Mac to free."
       },
+      "micropod.v1.CacheRecommendations": {
+        "type": "object",
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "title": "generated_at"
+          },
+          "score": {
+            "type": "integer",
+            "title": "score",
+            "format": "int32"
+          },
+          "activeAccelerators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.ActiveAccelerator"
+            },
+            "title": "active_accelerators"
+          },
+          "recommendations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.AccelerationRecommendation"
+            },
+            "title": "recommendations"
+          },
+          "versionGroups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.VersionAlignmentGroup"
+            },
+            "title": "version_groups"
+          }
+        },
+        "title": "CacheRecommendations",
+        "additionalProperties": false
+      },
       "micropod.v1.CacheScopeEviction": {
         "type": "object",
         "properties": {
@@ -2312,6 +2630,97 @@
         "title": "CacheScopeUnits",
         "additionalProperties": false,
         "description": "The unit names one scope holds."
+      },
+      "micropod.v1.CacheSealedGoPolicy": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "mode",
+            "description": "off, std or modules."
+          },
+          "toolchains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "toolchains",
+            "description": "Digest-pinned Go toolchain references (repository@sha256:...)."
+          },
+          "configs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "configs",
+            "description": "Build configurations (cgo1, cgo0, notrimpath, race)."
+          },
+          "maxBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "max_bytes",
+            "format": "int64"
+          },
+          "scopeQuotaBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "scope_quota_bytes",
+            "format": "int64"
+          },
+          "seedCpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "seed_cpus",
+            "format": "int32"
+          },
+          "seedIdleBusyCpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "seed_idle_busy_cpus",
+            "format": "int32"
+          },
+          "seedFreezeBusyCpus": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "seed_freeze_busy_cpus",
+            "format": "int32"
+          },
+          "seedsPerHour": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "seeds_per_hour",
+            "format": "int32"
+          },
+          "seedsPerScopeHour": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "title": "seeds_per_scope_hour",
+            "format": "int32"
+          },
+          "extra": {
+            "title": "extra",
+            "$ref": "#/components/schemas/google.protobuf.Struct"
+          }
+        },
+        "title": "CacheSealedGoPolicy",
+        "additionalProperties": false,
+        "description": "machine.json `cache.sealedGo`: host-owned sealed Go build store settings."
       },
       "micropod.v1.CacheStatus": {
         "type": "object",
@@ -3125,6 +3534,42 @@
         "title": "GetCachePressureRequest",
         "additionalProperties": false
       },
+      "micropod.v1.GetCacheRecommendationsRequest": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "category",
+            "enum": [
+              "",
+              "toolchains",
+              "caches",
+              "storage",
+              "runtime"
+            ],
+            "description": "Optional category filter: toolchains, caches, storage or runtime."
+          },
+          "impact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "impact",
+            "enum": [
+              "",
+              "high",
+              "medium",
+              "low"
+            ],
+            "description": "Optional impact filter: high, medium or low."
+          }
+        },
+        "title": "GetCacheRecommendationsRequest",
+        "additionalProperties": false
+      },
       "micropod.v1.GetCacheStatusRequest": {
         "type": "object",
         "properties": {
@@ -3138,6 +3583,26 @@
           }
         },
         "title": "GetCacheStatusRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.GetStaleVolumesRequest": {
+        "type": "object",
+        "properties": {
+          "unusedFor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "unused_for",
+            "description": "Minimum idle duration before an unreferenced non-cache volume counts as\n stale (Go duration syntax such as \"72h\", default \"72h\")."
+          },
+          "measure": {
+            "type": "boolean",
+            "title": "measure",
+            "description": "Measure sizes for volumes lacking a cached size hint."
+          }
+        },
+        "title": "GetStaleVolumesRequest",
         "additionalProperties": false
       },
       "micropod.v1.ListCacheUnitsRequest": {
@@ -3445,6 +3910,85 @@
         "title": "SkippedEntry",
         "additionalProperties": false
       },
+      "micropod.v1.PruneStaleVolumesRequest": {
+        "type": "object",
+        "properties": {
+          "apply": {
+            "type": "boolean",
+            "title": "apply",
+            "description": "Prune for real. Default (false) is a dry run that only reports what\n would be pruned."
+          },
+          "unusedFor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "unused_for",
+            "description": "Minimum idle duration (default \"72h\")."
+          },
+          "keepCaches": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "title": "keep_caches",
+            "description": "Preserve reusable cache volumes (default true when unset)."
+          }
+        },
+        "title": "PruneStaleVolumesRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.PruneStaleVolumesResponse": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean",
+            "title": "dry_run"
+          },
+          "unusedForSeconds": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "unused_for_seconds",
+            "format": "int64"
+          },
+          "keepCaches": {
+            "type": "boolean",
+            "title": "keep_caches"
+          },
+          "pruned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.StaleVolumeRow"
+            },
+            "title": "pruned"
+          },
+          "reclaimedBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "reclaimed_bytes",
+            "format": "int64"
+          },
+          "keptReusableCaches": {
+            "type": "integer",
+            "title": "kept_reusable_caches",
+            "format": "int32"
+          },
+          "keptReusableBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "kept_reusable_bytes",
+            "format": "int64"
+          }
+        },
+        "title": "PruneStaleVolumesResponse",
+        "additionalProperties": false
+      },
       "micropod.v1.ReclaimCacheDisksRequest": {
         "type": "object",
         "properties": {
@@ -3466,6 +4010,16 @@
             "title": "budget_seconds",
             "format": "int64",
             "description": "How long it may run; the default and the most is the policy's pass\n budget (eviction.pass_budget_seconds, 120 by default). A disk it does\n not finish is resumed where it stopped by the next reclaim."
+          },
+          "minExtentBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "min_extent_bytes",
+            "format": "int64",
+            "description": "Minimum free extent length in bytes to discard (default 1 MiB on the guest\n to avoid APFS extent-lock storms on thousands of tiny 4 KiB holes)."
           }
         },
         "title": "ReclaimCacheDisksRequest",
@@ -3932,6 +4486,28 @@
             ],
             "title": "eviction",
             "description": "The whole eviction object, replacing machine.json's (read it with\n GetCachePolicy, change what you need, send it back); an empty one\n restores every default. Validated as `micropod cache policy` validates\n it. Send it only when GetCacheStatus.features names `eviction-policy`:\n a host that predates it drops the unknown field silently (and answers\n with no features), so the call would change nothing it was asked to."
+          },
+          "ephemeralServiceTmpfsBytes": {
+            "type": [
+              "integer",
+              "string",
+              "null"
+            ],
+            "title": "ephemeral_service_tmpfs_bytes",
+            "format": "int64",
+            "description": "Shared tmpfs pool budget for anonymous ephemeral service volumes (256 MiB\n to 32 GiB); 0 clears/disables it."
+          },
+          "sealedGo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/micropod.v1.CacheSealedGoPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "sealed_go",
+            "description": "Sealed rig-wide Go build store settings. Changed only on the owner's\n private socket."
           }
         },
         "title": "SetCachePolicyRequest",
@@ -3956,6 +4532,159 @@
           }
         },
         "title": "SetCachePolicyResponse",
+        "additionalProperties": false
+      },
+      "micropod.v1.StaleVolumeRow": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "name"
+          },
+          "sizeBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "size_bytes",
+            "format": "int64"
+          },
+          "sizeCached": {
+            "type": "boolean",
+            "title": "size_cached"
+          },
+          "unusedSeconds": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "unused_seconds",
+            "format": "int64"
+          },
+          "useCount": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "use_count",
+            "format": "int64"
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "created_at"
+          },
+          "lastActiveAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "title": "last_active_at"
+          },
+          "reusableCache": {
+            "type": "boolean",
+            "title": "reusable_cache"
+          },
+          "labels": {
+            "type": "object",
+            "title": "labels",
+            "additionalProperties": {
+              "type": "string",
+              "title": "value"
+            }
+          }
+        },
+        "title": "StaleVolumeRow",
+        "additionalProperties": false
+      },
+      "micropod.v1.StaleVolumeRow.LabelsEntry": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "key"
+          },
+          "value": {
+            "type": "string",
+            "title": "value"
+          }
+        },
+        "title": "LabelsEntry",
+        "additionalProperties": false
+      },
+      "micropod.v1.StaleVolumesReport": {
+        "type": "object",
+        "properties": {
+          "unusedForSeconds": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "unused_for_seconds",
+            "format": "int64"
+          },
+          "unreferencedNamed": {
+            "type": "integer",
+            "title": "unreferenced_named",
+            "format": "int32"
+          },
+          "staleCount": {
+            "type": "integer",
+            "title": "stale_count",
+            "format": "int32"
+          },
+          "staleBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "stale_bytes",
+            "format": "int64"
+          },
+          "reusableCacheCount": {
+            "type": "integer",
+            "title": "reusable_cache_count",
+            "format": "int32"
+          },
+          "reusableCacheBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "reusable_cache_bytes",
+            "format": "int64"
+          },
+          "recentCount": {
+            "type": "integer",
+            "title": "recent_count",
+            "format": "int32"
+          },
+          "recentBytes": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "title": "recent_bytes",
+            "format": "int64"
+          },
+          "stale": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.StaleVolumeRow"
+            },
+            "title": "stale"
+          },
+          "reusableCaches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.StaleVolumeRow"
+            },
+            "title": "reusable_caches"
+          }
+        },
+        "title": "StaleVolumesReport",
         "additionalProperties": false
       },
       "micropod.v1.TrimCachesRequest": {
@@ -4026,6 +4755,55 @@
           }
         },
         "title": "TrimCachesRequest",
+        "additionalProperties": false
+      },
+      "micropod.v1.VersionAlignmentGroup": {
+        "type": "object",
+        "properties": {
+          "ecosystem": {
+            "type": "string",
+            "title": "ecosystem"
+          },
+          "dominantVersion": {
+            "type": "string",
+            "title": "dominant_version"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/micropod.v1.VersionUsageRow"
+            },
+            "title": "versions"
+          },
+          "fragmented": {
+            "type": "boolean",
+            "title": "fragmented"
+          }
+        },
+        "title": "VersionAlignmentGroup",
+        "additionalProperties": false
+      },
+      "micropod.v1.VersionUsageRow": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "version"
+          },
+          "count": {
+            "type": "integer",
+            "title": "count",
+            "format": "int32"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "title": "images"
+          }
+        },
+        "title": "VersionUsageRow",
         "additionalProperties": false
       }
     }

@@ -861,6 +861,14 @@
             <ul>
               
                 <li>
+                  <a href="#micropod.v1.AccelerationRecommendation"><span class="badge">M</span>AccelerationRecommendation</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.ActiveAccelerator"><span class="badge">M</span>ActiveAccelerator</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.CacheBudget"><span class="badge">M</span>CacheBudget</a>
                 </li>
               
@@ -973,11 +981,19 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.CacheRecommendations"><span class="badge">M</span>CacheRecommendations</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.CacheScopeEviction"><span class="badge">M</span>CacheScopeEviction</a>
                 </li>
               
                 <li>
                   <a href="#micropod.v1.CacheScopeUnits"><span class="badge">M</span>CacheScopeUnits</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.CacheSealedGoPolicy"><span class="badge">M</span>CacheSealedGoPolicy</a>
                 </li>
               
                 <li>
@@ -1041,7 +1057,15 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.GetCacheRecommendationsRequest"><span class="badge">M</span>GetCacheRecommendationsRequest</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.GetCacheStatusRequest"><span class="badge">M</span>GetCacheStatusRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.GetStaleVolumesRequest"><span class="badge">M</span>GetStaleVolumesRequest</a>
                 </li>
               
                 <li>
@@ -1062,6 +1086,14 @@
               
                 <li>
                   <a href="#micropod.v1.PruneCachesResponse.SkippedEntry"><span class="badge">M</span>PruneCachesResponse.SkippedEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.PruneStaleVolumesRequest"><span class="badge">M</span>PruneStaleVolumesRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.PruneStaleVolumesResponse"><span class="badge">M</span>PruneStaleVolumesResponse</a>
                 </li>
               
                 <li>
@@ -1109,7 +1141,27 @@
                 </li>
               
                 <li>
+                  <a href="#micropod.v1.StaleVolumeRow"><span class="badge">M</span>StaleVolumeRow</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.StaleVolumeRow.LabelsEntry"><span class="badge">M</span>StaleVolumeRow.LabelsEntry</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.StaleVolumesReport"><span class="badge">M</span>StaleVolumesReport</a>
+                </li>
+              
+                <li>
                   <a href="#micropod.v1.TrimCachesRequest"><span class="badge">M</span>TrimCachesRequest</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.VersionAlignmentGroup"><span class="badge">M</span>VersionAlignmentGroup</a>
+                </li>
+              
+                <li>
+                  <a href="#micropod.v1.VersionUsageRow"><span class="badge">M</span>VersionUsageRow</a>
                 </li>
               
               
@@ -8582,6 +8634,138 @@ Fails with `not_found` when no container has that ID.</p></td>
       <p></p>
 
       
+        <h3 id="micropod.v1.AccelerationRecommendation">AccelerationRecommendation</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>category</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>toolchains, caches, storage or runtime. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>impact</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>high, medium or low. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>title</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>summary</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>current</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>recommended</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>evidence</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>command</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>affected</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.ActiveAccelerator">ActiveAccelerator</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>id</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>title</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>status</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>active, partial or off. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>detail</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.CacheBudget">CacheBudget</h3>
         <p></p>
 
@@ -10038,6 +10222,22 @@ max_age_days included): its value, and whether that is the default or
 set in machine.json. </p></td>
                 </tr>
               
+                <tr>
+                  <td>ephemeral_service_tmpfs_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>Shared tmpfs pool budget for anonymous ephemeral service volumes
+(PostgreSQL, Redis, MySQL, etc.). Unset when disabled. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>sealed_go</td>
+                  <td><a href="#micropod.v1.CacheSealedGoPolicy">CacheSealedGoPolicy</a></td>
+                  <td>optional</td>
+                  <td><p>Sealed rig-wide Go build store settings (mode, digest-pinned toolchains,
+configs, budgets). Host-owned: changed only on the owner&#39;s private socket. </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
@@ -10339,6 +10539,58 @@ the same in words. </p></td>
 
         
       
+        <h3 id="micropod.v1.CacheRecommendations">CacheRecommendations</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>generated_at</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>score</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>active_accelerators</td>
+                  <td><a href="#micropod.v1.ActiveAccelerator">ActiveAccelerator</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>recommendations</td>
+                  <td><a href="#micropod.v1.AccelerationRecommendation">AccelerationRecommendation</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>version_groups</td>
+                  <td><a href="#micropod.v1.VersionAlignmentGroup">VersionAlignmentGroup</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.CacheScopeEviction">CacheScopeEviction</h3>
         <p></p>
 
@@ -10384,6 +10636,100 @@ the same in words. </p></td>
                   <td>units</td>
                   <td><a href="#string">string</a></td>
                   <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.CacheSealedGoPolicy">CacheSealedGoPolicy</h3>
+        <p>machine.json `cache.sealedGo`: host-owned sealed Go build store settings.</p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>mode</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p>off, std or modules. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>toolchains</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>Digest-pinned Go toolchain references (repository@sha256:...). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>configs</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p>Build configurations (cgo1, cgo0, notrimpath, race). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>max_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>scope_quota_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>seed_cpus</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>seed_idle_busy_cpus</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>seed_freeze_busy_cpus</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>seeds_per_hour</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>seeds_per_scope_hour</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>extra</td>
+                  <td><a href="#google.protobuf.Struct">google.protobuf.Struct</a></td>
+                  <td></td>
                   <td><p> </p></td>
                 </tr>
               
@@ -11408,6 +11754,37 @@ measurement. </p></td>
 
         
       
+        <h3 id="micropod.v1.GetCacheRecommendationsRequest">GetCacheRecommendationsRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>category</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Optional category filter: toolchains, caches, storage or runtime. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>impact</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Optional impact filter: high, medium or low. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.GetCacheStatusRequest">GetCacheStatusRequest</h3>
         <p></p>
 
@@ -11424,6 +11801,38 @@ measurement. </p></td>
                   <td>optional</td>
                   <td><p>Per-unit sizes, totals and budget utilisation. Absent means true (what
 GET /v1/caches does); false is `?stats=0`, a cheaper read. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.GetStaleVolumesRequest">GetStaleVolumesRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>unused_for</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Minimum idle duration before an unreferenced non-cache volume counts as
+stale (Go duration syntax such as &#34;72h&#34;, default &#34;72h&#34;). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>measure</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Measure sizes for volumes lacking a cached size hint. </p></td>
                 </tr>
               
             </tbody>
@@ -11774,6 +12183,111 @@ target for that. </p></td>
 
         
       
+        <h3 id="micropod.v1.PruneStaleVolumesRequest">PruneStaleVolumesRequest</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>apply</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p>Prune for real. Default (false) is a dry run that only reports what
+would be pruned. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unused_for</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p>Minimum idle duration (default &#34;72h&#34;). </p></td>
+                </tr>
+              
+                <tr>
+                  <td>keep_caches</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td>optional</td>
+                  <td><p>Preserve reusable cache volumes (default true when unset). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.PruneStaleVolumesResponse">PruneStaleVolumesResponse</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>dry_run</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unused_for_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>keep_caches</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>pruned</td>
+                  <td><a href="#micropod.v1.StaleVolumeRow">StaleVolumeRow</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reclaimed_bytes</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>kept_reusable_caches</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>kept_reusable_bytes</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
         <h3 id="micropod.v1.ReclaimCacheDisksRequest">ReclaimCacheDisksRequest</h3>
         <p></p>
 
@@ -11798,6 +12312,14 @@ target for that. </p></td>
                   <td><p>How long it may run; the default and the most is the policy&#39;s pass
 budget (eviction.pass_budget_seconds, 120 by default). A disk it does
 not finish is resumed where it stopped by the next reclaim. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>min_extent_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>Minimum free extent length in bytes to discard (default 1 MiB on the guest
+to avoid APFS extent-lock storms on thousands of tiny 4 KiB holes). </p></td>
                 </tr>
               
             </tbody>
@@ -12360,6 +12882,22 @@ a host that predates it drops the unknown field silently (and answers
 with no features), so the call would change nothing it was asked to. </p></td>
                 </tr>
               
+                <tr>
+                  <td>ephemeral_service_tmpfs_bytes</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td>optional</td>
+                  <td><p>Shared tmpfs pool budget for anonymous ephemeral service volumes (256 MiB
+to 32 GiB); 0 clears/disables it. </p></td>
+                </tr>
+              
+                <tr>
+                  <td>sealed_go</td>
+                  <td><a href="#micropod.v1.CacheSealedGoPolicy">CacheSealedGoPolicy</a></td>
+                  <td>optional</td>
+                  <td><p>Sealed rig-wide Go build store settings. Changed only on the owner&#39;s
+private socket. </p></td>
+                </tr>
+              
             </tbody>
           </table>
 
@@ -12390,6 +12928,204 @@ with no features), so the call would change nothing it was asked to. </p></td>
                   <td>repeated</td>
                   <td><p>A policy URL opens no host port, or names one the running machine has
 not opened (it takes effect at the next start). </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.StaleVolumeRow">StaleVolumeRow</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>name</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>size_bytes</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>size_cached</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unused_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>use_count</td>
+                  <td><a href="#uint64">uint64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>created_at</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>last_active_at</td>
+                  <td><a href="#string">string</a></td>
+                  <td>optional</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reusable_cache</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>labels</td>
+                  <td><a href="#micropod.v1.StaleVolumeRow.LabelsEntry">StaleVolumeRow.LabelsEntry</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.StaleVolumeRow.LabelsEntry">StaleVolumeRow.LabelsEntry</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>key</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>value</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.StaleVolumesReport">StaleVolumesReport</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>unused_for_seconds</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>unreferenced_named</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>stale_count</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>stale_bytes</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reusable_cache_count</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reusable_cache_bytes</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>recent_count</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>recent_bytes</td>
+                  <td><a href="#int64">int64</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>stale</td>
+                  <td><a href="#micropod.v1.StaleVolumeRow">StaleVolumeRow</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>reusable_caches</td>
+                  <td><a href="#micropod.v1.StaleVolumeRow">StaleVolumeRow</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
                 </tr>
               
             </tbody>
@@ -12466,6 +13202,89 @@ pass more conservative than the policy: true changes nothing. </p></td>
                   <td><a href="#string">string</a></td>
                   <td>optional</td>
                   <td><p>Recorded with the pass; default &#34;api&#34;. </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.VersionAlignmentGroup">VersionAlignmentGroup</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>ecosystem</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>dominant_version</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>versions</td>
+                  <td><a href="#micropod.v1.VersionUsageRow">VersionUsageRow</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>fragmented</td>
+                  <td><a href="#bool">bool</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+            </tbody>
+          </table>
+
+          
+
+        
+      
+        <h3 id="micropod.v1.VersionUsageRow">VersionUsageRow</h3>
+        <p></p>
+
+        
+          <table class="field-table">
+            <thead>
+              <tr><td>Field</td><td>Type</td><td>Label</td><td>Description</td></tr>
+            </thead>
+            <tbody>
+              
+                <tr>
+                  <td>version</td>
+                  <td><a href="#string">string</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>count</td>
+                  <td><a href="#int32">int32</a></td>
+                  <td></td>
+                  <td><p> </p></td>
+                </tr>
+              
+                <tr>
+                  <td>images</td>
+                  <td><a href="#string">string</a></td>
+                  <td>repeated</td>
+                  <td><p> </p></td>
                 </tr>
               
             </tbody>
@@ -12589,6 +13408,31 @@ at a time (`failed_precondition` while another runs); it runs for at
 most its budget, and the next one resumes where it stopped. Sent to the
 guest only when the guest names the `cache-reclaim` feature
 (`failed_precondition` otherwise, with nothing sent).</p></td>
+              </tr>
+            
+              <tr>
+                <td>GetCacheRecommendations</td>
+                <td><a href="#micropod.v1.GetCacheRecommendationsRequest">GetCacheRecommendationsRequest</a></td>
+                <td><a href="#micropod.v1.CacheRecommendations">CacheRecommendations</a></td>
+                <td><p>Zero-walk live acceleration recommendations and version fragmentation
+analysis from the guest engine (GET /v1/caches/recommendations).</p></td>
+              </tr>
+            
+              <tr>
+                <td>GetStaleVolumes</td>
+                <td><a href="#micropod.v1.GetStaleVolumesRequest">GetStaleVolumesRequest</a></td>
+                <td><a href="#micropod.v1.StaleVolumesReport">StaleVolumesReport</a></td>
+                <td><p>Reuse-aware unreferenced named volume analysis: separates abandoned stale
+volumes from reusable dependency/tool caches (GET /v1/volumes/stale).</p></td>
+              </tr>
+            
+              <tr>
+                <td>PruneStaleVolumes</td>
+                <td><a href="#micropod.v1.PruneStaleVolumesRequest">PruneStaleVolumesRequest</a></td>
+                <td><a href="#micropod.v1.PruneStaleVolumesResponse">PruneStaleVolumesResponse</a></td>
+                <td><p>Safely prune abandoned non-cache named volumes untouched for at least
+`unused_for` (default 72h), preserving reusable cache volumes by default
+(POST /v1/volumes/prune). A dry run unless `apply` is true.</p></td>
               </tr>
             
           </tbody>

@@ -418,6 +418,26 @@
         }
       }
     },
+    "/v1/caches/recommendations": {
+      "get": {
+        "summary": "Zero-walk live acceleration score, active accelerators, prioritized tuning recommendations, and toolchain/service version fragmentation analysis (?category=...&impact=...).",
+        "tags": [
+          "caches"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/caches/explain": {
       "get": {
         "summary": "Why one cache unit is or is not evictable now (?scope=S&unit=U): in use, live trim and its holders, dirty, protected, cap and age.",
@@ -1700,6 +1720,56 @@
             }
           }
         ]
+      }
+    },
+    "/v1/volumes/stale": {
+      "get": {
+        "summary": "Reuse-aware unreferenced named volume analysis separating abandoned stale volumes from reusable caches (?unused_for=72h&measure=1).",
+        "tags": [
+          "volumes"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/volumes/prune": {
+      "post": {
+        "summary": "Safely prune abandoned unreferenced non-cache named volumes while preserving reusable caches by default (dry run unless apply is true).",
+        "tags": [
+          "volumes"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/volumes": {
