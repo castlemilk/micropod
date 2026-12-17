@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "2d2f88aea0ef172e32c378a45f765cdd247bd955",
+  "targetVersion": "0.24.10",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-17",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:publish VERSION=0.24.10 (run 49988529834): release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files, digest 6f4d8fb7dce72bba...), qualification-appcast.xml item matches signed manifest (signature, length, source revision 2d2f88aea0ef172e32c378a45f765cdd247bd955), sdk/go/v0.24.10 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.9 (ab7fd6474cec) to 0.24.10 (2d2f88aea0ef) via `cuttle micropod upgrade --channel qualification --version 0.24.10 --yes`: Gamma-64GB completed in 2m09s (downloaded/verified 36.1s, 0 jobs interrupted in 2.2s, installed 18.9s, verified 1m07s, reclaimed 1.2 GiB) and Gamma-128GB completed in 1m02s (downloaded/verified 39.4s, verified 2.9s, brandbrain-flaresolverr restarted automatically, 4 Cuttlefish runner containers resumed cleanly, reclaimed 1.2 GiB).",
+    "smokePassed": "Verified live on both Gamma-128GB and Gamma-64GB with `telemetry health` verdict `healthy`, zero warnings, and zero 5xx errors on both rigs: (1) Zero-walk Acceleration Recommendations route & CLI: `GET /micropod/recommendations` answered in `4.19 ms` on Gamma-128GB and `micropod cache recommendations` reported `ACCELERATION SCORE: 69/100` (`6/6` accelerators active, `4` version-consolidation recommendations across `go`, `alpine`, `node`, `postgres`) on Gamma-128GB and `82/100` (`6/6` active, `2` recommendations across `go` and `postgres`) on Gamma-64GB; (2) Multi-arch `arm64/v8` durability normalization & local `@sha256:` digest pull fast-path: warm `alpine:3.21` tag pulls skipped `unix.Syncfs` (`image_syncs_skipped` incremented with `0` extra `image_syncs`) on both rigs, and warm `@sha256:` digest pulls dropped from `1,396.5 ms` to `38.9 ms` CLI / `2.02 ms` HTTP (`692x` faster) on Gamma-128GB and from `1,469.3 ms` to `53.8 ms` CLI / `2.74 ms` HTTP (`536x` faster) on Gamma-64GB with `image_pulls_local_digest_hits` incrementing cleanly; (3) Sealed-Go `overlayfs` `index=off,metacopy=off` self-heal: Gamma-128GB automatically detected and re-queued (`queue 1`) the previously refused `go1.27.5` `std` `notrimpath` batch on boot; (4) Ephemeral service `tmpfs` volumes continued operating with `0` fallbacks (`5` created and `5` cleanly reaped during live CI on Gamma-64GB; `55` reusable caches totaling `10.09 GiB` preserved on Gamma-128GB; `teardown_ms_histogram` max `24 ms`).",
+    "rollbackPassed": "On idle Gamma-64GB (0 running containers), `micropod update hvf rollback --previous` staged, booted, and passed health probes on previous payload 0.24.9 (ab7fd6474cec, switchover 829 ms, `Running VM: 0.24.9`). A second `micropod update hvf rollback --previous` restored 0.24.10 (2d2f88aea0ef, switchover 9,800 ms, `Running VM: 0.24.10`), followed by passing `telemetry health` (`verdict: healthy`, `warnings: []`)."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
