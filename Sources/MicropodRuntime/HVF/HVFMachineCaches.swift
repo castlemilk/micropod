@@ -481,10 +481,13 @@ public struct HVFCacheReclaimRequest: Sendable, Equatable {
     public var system: Bool
     /// How long it may run; nil (and the most) is the policy's pass budget.
     public var budgetSeconds: Int64?
+    /// Optional minimum free extent length to discard in bytes (guest defaults to 1 MiB).
+    public var minExtentBytes: UInt64?
 
-    public init(system: Bool = false, budgetSeconds: Int64? = nil) {
+    public init(system: Bool = false, budgetSeconds: Int64? = nil, minExtentBytes: UInt64? = nil) {
         self.system = system
         self.budgetSeconds = budgetSeconds
+        self.minExtentBytes = minExtentBytes
     }
 
     /// The JSON body: only what is set.
@@ -492,6 +495,7 @@ public struct HVFCacheReclaimRequest: Sendable, Equatable {
         var out: [String: Any] = [:]
         if system { out["system"] = true }
         if let budgetSeconds { out["budgetSeconds"] = budgetSeconds }
+        if let minExtentBytes { out["minExtentBytes"] = minExtentBytes }
         return out
     }
 }
@@ -673,7 +677,9 @@ extension HVFMachineClient {
     /// engine that predates it has no such route; nothing is sent then).
     /// `timeout` defaults to the reclaim's budget and a margin
     /// (`cacheReclaimWait`).
-    public func reclaimCacheDisks(system: Bool = false, budgetSeconds: Int64? = nil, timeout: Duration? = nil)
+    public func reclaimCacheDisks(
+        system: Bool = false, budgetSeconds: Int64? = nil, minExtentBytes: UInt64? = nil, timeout: Duration? = nil
+    )
         async throws -> HVFCacheReclaimResult
     {
         if let budgetSeconds, budgetSeconds <= 0 {
@@ -685,7 +691,8 @@ extension HVFMachineClient {
                     + "feature); nothing was sent. Update the engine payload (`micropod update hvf status`); until "
                     + "then the guest gives freed blocks back only when it trims its disks while idle")
         }
-        let request = HVFCacheReclaimRequest(system: system, budgetSeconds: budgetSeconds)
+        let request = HVFCacheReclaimRequest(
+            system: system, budgetSeconds: budgetSeconds, minExtentBytes: minExtentBytes)
         let resp = try await docker.request(
             "POST", "/micropod/caches/reclaim", json: request.body,
             timeout: timeout ?? cacheReclaimWait(budgetSeconds: budgetSeconds))

@@ -3255,7 +3255,11 @@ func (c *dockerContainer) mountList() []map[string]any {
 	return list
 }
 
-const infoImageCountTTL = 5 * time.Second
+// infoImages is immediately invalidated on every imageLock.generation() bump
+// (pull, build, tag, load, delete), so a 60s fallback TTL matches
+// imageMissCacheTTL and avoids repetitive CRI ListImages gRPC round-trips on
+// frequent GET /info polling.
+const infoImageCountTTL = 60 * time.Second
 
 func (s *dockerEngine) loadInfoStatic() {
 	s.infoStaticOnce.Do(func() {

@@ -493,6 +493,12 @@ final class APIHandlers: Sendable {
             case ("caches", .get) where segments == ["v1", "caches", "pressure"]:
                 return try encodeJSONResponse(200, try await cachePressure(measure: request.query["measure"] == "1"))
 
+            case ("caches", .get) where segments == ["v1", "caches", "recommendations"]:
+                return try encodeJSONResponse(
+                    200,
+                    try await cacheRecommendations(
+                        category: request.query["category"], impact: request.query["impact"]))
+
             case ("caches", .get) where segments == ["v1", "caches", "explain"]:
                 return try encodeJSONResponse(
                     200,
@@ -896,6 +902,20 @@ final class APIHandlers: Sendable {
                 return .json(200, ["deleted": reference])
 
             // MARK: Volumes
+            case ("volumes", .get) where segments == ["v1", "volumes", "stale"]:
+                return try encodeJSONResponse(
+                    200,
+                    try await staleVolumes(
+                        unusedFor: request.query["unused_for"],
+                        measure: request.query["measure"] == "1" || request.query["measure"] == "true"))
+
+            case ("volumes", .post) where segments == ["v1", "volumes", "prune"]:
+                let req = try Self.staleVolumePruneRequest(request.body, query: request.query)
+                return try encodeJSONResponse(
+                    200,
+                    try await pruneStaleVolumes(
+                        unusedFor: req.unusedFor, keepCaches: req.keepCaches, apply: req.apply))
+
             case ("volumes", .get) where segments.count == 2:
                 let list = try await volumeRouter(services).list(runtime: Self.runtimeQuery(request))
                 return .json(
@@ -1634,11 +1654,12 @@ extension APIHandlers {
         return request
     }
 
-    static let cacheReclaimFields: Set<String> = ["system", "budgetSeconds"]
+    static let cacheReclaimFields: Set<String> = ["system", "budgetSeconds", "minExtentBytes"]
 
     /// `POST /v1/caches/reclaim`'s body: `system` also reclaims the OS disk;
     /// `budgetSeconds` bounds it (the default and the most: the policy's pass
-    /// budget). Both are optional, and an empty body is `{}`.
+    /// budget); `minExtentBytes` overrides the guest's 1 MiB minimum discard
+    /// extent length. All are optional, and an empty body is `{}`.
     static func cacheReclaimRequest(_ body: Data) throws -> HVFCacheReclaimRequest {
         let fields = try RequestFields(
             body.isEmpty ? Data("{}".utf8) : body, allowed: cacheReclaimFields, what: "cache reclaim")
@@ -1646,7 +1667,34 @@ extension APIHandlers {
         if let budget, budget <= 0 {
             throw BadRequest(message: "cache reclaim: budgetSeconds must be positive")
         }
-        return HVFCacheReclaimRequest(system: try fields.bool("system") ?? false, budgetSeconds: budget)
+        return HVFCacheReclaimRequest(
+            system: try fields.bool("system") ?? false, budgetSeconds: budget,
+            minExtentBytes: try fields.uint64("minExtentBytes"))
+    }
+
+    static let staleVolumePruneFields: Set<String> = ["apply", "dryRun", "unusedFor", "keepCaches"]
+
+    /// `POST /v1/volumes/prune`'s body or query parameters: dry run unless
+    /// `apply: true` or `dryRun: false` is explicit; preserves reusable caches
+    /// unless `keepCaches: false`.
+    static func staleVolumePruneRequest(_ body: Data, query: [String: String]) throws -> (
+        unusedFor: String?, keepCaches: Bool, apply: Bool
+    ) {
+        let fields = try RequestFields(
+            body.isEmpty ? Data("{}".utf8) : body, allowed: staleVolumePruneFields, what: "volume prune")
+        let applyBody = try fields.bool("apply")
+        let dryRunBody = try fields.bool("dryRun")
+        if applyBody == true, dryRunBody == true {
+            throw BadRequest(message: "volume prune: apply true and dryRun true contradict each other")
+        }
+        let applyQuery = query["apply"] == "1" || query["apply"] == "true"
+        let dryRunQueryFalse = query["dry_run"] == "0" || query["dry_run"] == "false"
+        let apply = applyBody ?? (dryRunBody.map { !$0 } ?? (applyQuery || dryRunQueryFalse))
+        let keepCachesQuery: Bool? =
+            query["keep_caches"].map { $0 != "0" && $0.lowercased() != "false" }
+        let keepCaches = try fields.bool("keepCaches") ?? keepCachesQuery ?? true
+        let unusedFor = try fields.string("unusedFor") ?? query["unused_for"]
+        return (unusedFor: unusedFor, keepCaches: keepCaches, apply: apply)
     }
 
     /// The keys of `eviction` and of each of its scopes and tools: a key
@@ -1705,11 +1753,16 @@ extension APIHandlers {
     static let cachePolicyFields: Set<String> = [
         "mode", "defaultScope", "allowedScopes", "tools", "goTrimpath", "pnpmLegacyEnv", "sharedL0", "goProxy",
         "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "defaultTrust", "proxyUntrusted", "dockerSocket",
-        "defaultLimits", "imageNames", "eviction",
+        "defaultLimits", "imageNames", "eviction", "ephemeralServiceTmpfsBytes", "sealedGo",
     ]
     /// The optional settings `null` clears.
     static let cachePolicyClearableFields: Set<String> = [
         "goProxy", "npmRegistry", "maxBytes", "maxAgeDays", "minFreeBytes", "eviction",
+        "ephemeralServiceTmpfsBytes", "sealedGo",
+    ]
+    static let sealedGoKeys: [String] = [
+        "mode", "toolchains", "configs", "maxBytes", "scopeQuotaBytes", "seedCPUs", "seedIdleBusyCPUs",
+        "seedFreezeBusyCPUs", "seedsPerHour", "seedsPerScopeHour",
     ]
 
     /// `original` with the fields `PUT /v1/caches/policy` names, validated.
@@ -1790,6 +1843,28 @@ extension APIHandlers {
                 }
             }
             policy.eviction = eviction.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        if fields.contains("ephemeralServiceTmpfsBytes") {
+            policy.ephemeralServiceTmpfsBytes =
+                try fields.uint64("ephemeralServiceTmpfsBytes").flatMap { $0 == 0 ? nil : $0 }
+        }
+        if fields.contains("sealedGo") {
+            let sealed = try fields.object("sealedGo").map { object -> HVFMachineCachePolicy.SealedGo in
+                for key in object.keys.sorted() where !sealedGoKeys.contains(key) {
+                    throw BadRequest(
+                        message: "cache policy: sealedGo.\(key) is not a sealedGo setting (valid: "
+                            + "\(sealedGoKeys.joined(separator: ", "))); nothing was written")
+                }
+                do {
+                    let data = try JSONSerialization.data(withJSONObject: object)
+                    return try JSONDecoder().decode(HVFMachineCachePolicy.SealedGo.self, from: data)
+                } catch {
+                    throw BadRequest(
+                        message: "cache policy: sealedGo failed to decode: \(error.localizedDescription); "
+                            + "nothing was written")
+                }
+            }
+            policy.sealedGo = sealed
         }
         do {
             try policy.validate()

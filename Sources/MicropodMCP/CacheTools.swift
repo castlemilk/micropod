@@ -9,7 +9,7 @@ import SwiftProtobuf
 enum CacheTools {
     static let names: Set<String> = [
         "cache_status", "cache_ls", "cache_explain", "cache_dedupe", "cache_prune", "cache_policy", "cache_policy_set",
-        "cache_pressure", "cache_trim", "cache_reclaim",
+        "cache_pressure", "cache_trim", "cache_reclaim", "cache_recommendations", "volume_stale", "volume_prune_stale",
         "runtime_mode", "rig_health", "update_hvf_status", "update_hvf_apply", "update_hvf_rollback",
         "machine_status", "machine_control", "rig_drain", "telemetry_health", "telemetry_issues", "telemetry_traces",
         "engine_stats",
@@ -66,17 +66,45 @@ enum CacheTools {
             return ControlPlaneJSON.text(ControlPlaneJSON.policy(policy))
         case "cache_policy_set":
             let eviction = evictionArgs.contains(where: args.has)
-            var patch = try policyPatch(args, evictionNamed: eviction)
-            if eviction {
-                // SetCachePolicy replaces the whole eviction object: the
-                // knobs named change, the rest stay as machine.json has them.
+            let sealedGo = sealedGoArgs.contains(where: args.has)
+            var patch = try policyPatch(args, evictionNamed: eviction, sealedGoNamed: sealedGo)
+            if eviction || sealedGo {
+                // SetCachePolicy replaces the whole eviction / sealedGo object:
+                // the knobs named change, the rest stay as machine.json has them.
                 let current = try await api.unary(
                     "CacheService", "GetCachePolicy", empty, as: Micropod_V1_CachePolicy.self)
-                patch.eviction = try evictionPatch(args, current: current.eviction)
+                if eviction {
+                    patch.eviction = try evictionPatch(args, current: current.eviction)
+                }
+                if sealedGo {
+                    patch.sealedGo = try sealedGoPatch(args, current: current.sealedGo)
+                }
             }
             let saved = try await api.unary(
                 "CacheService", "SetCachePolicy", patch, as: Micropod_V1_SetCachePolicyResponse.self)
             return ControlPlaneJSON.text(ControlPlaneJSON.policyUpdate(saved))
+        case "cache_recommendations":
+            let report = try await api.unary(
+                "CacheService", "GetCacheRecommendations",
+                Micropod_V1_GetCacheRecommendationsRequest.with {
+                    if let category = args.optionalString("category") { $0.category = category }
+                    if let impact = args.optionalString("impact") { $0.impact = impact }
+                }, as: Micropod_V1_CacheRecommendations.self)
+            return ControlPlaneJSON.text(ControlPlaneJSON.recommendations(report))
+        case "volume_stale":
+            let report = try await api.unary(
+                "CacheService", "GetStaleVolumes",
+                Micropod_V1_GetStaleVolumesRequest.with {
+                    if let unusedFor = args.optionalString("unused_for") { $0.unusedFor = unusedFor }
+                    $0.measure = args.flag("measure")
+                }, as: Micropod_V1_StaleVolumesReport.self, timeout: api.longCallSeconds)
+            return ControlPlaneJSON.text(ControlPlaneJSON.staleVolumes(report))
+        case "volume_prune_stale":
+            let result = try await api.unary(
+                "CacheService", "PruneStaleVolumes", try staleVolumePruneRequest(args),
+                as: Micropod_V1_PruneStaleVolumesResponse.self,
+                timeout: max(api.longCallSeconds, passWaitSeconds))
+            return ControlPlaneJSON.text(ControlPlaneJSON.pruneStaleVolumes(result))
         case "cache_trim":
             // Its own RPC: an API daemon that predates it answers unimplemented,
             // and nothing is pruned.
@@ -337,6 +365,29 @@ enum CacheTools {
             }
             request.budgetSeconds = budget
         }
+        if let minExtent = args.bytes("min_extent_bytes") {
+            request.minExtentBytes = minExtent
+        }
+        return request
+    }
+
+    static func staleVolumePruneRequest(_ args: MCPArguments) throws -> Micropod_V1_PruneStaleVolumesRequest {
+        func refuse(_ detail: String) -> MCPArgumentError {
+            MCPArgumentError(message: "volume_prune_stale: \(detail)")
+        }
+        let apply = args.flag("apply")
+        switch args.bool("dry_run") {
+        case true? where apply:
+            throw refuse("dry_run true and apply true contradict each other; nothing was pruned")
+        case false? where !apply:
+            throw refuse("dry_run false does not prune on its own: pass apply: true to prune (nothing was pruned)")
+        default:
+            break
+        }
+        var request = Micropod_V1_PruneStaleVolumesRequest()
+        request.apply = apply
+        if let unused = args.optionalString("unused_for") { request.unusedFor = unused }
+        if let keep = args.bool("keep_caches") { request.keepCaches = keep }
         return request
     }
 
@@ -346,7 +397,7 @@ enum CacheTools {
     /// For go_proxy, npm_registry and default_scope an explicit `""` is a
     /// clear (as REST and earlier releases read it), like "off"/"none" —
     /// never silently dropped while another setting is written.
-    static func policyPatch(_ args: MCPArguments, evictionNamed: Bool = false) throws
+    static func policyPatch(_ args: MCPArguments, evictionNamed: Bool = false, sealedGoNamed: Bool = false) throws
         -> Micropod_V1_SetCachePolicyRequest
     {
         /// "off" and "none" clear a URL, as `micropod cache policy` reads them.
@@ -355,6 +406,10 @@ enum CacheTools {
         var named = false
         if let mode = args.optionalString("mode") {
             patch.mode = mode
+            named = true
+        }
+        if let trimpath = args.bool("go_trimpath") {
+            patch.goTrimpath = trimpath
             named = true
         }
         if let shared = args.bool("shared_l0") {
@@ -414,14 +469,56 @@ enum CacheTools {
             patch.minFreeBytes = free
             named = true
         }
-        guard named || evictionNamed else {
+        if let rawTmpfs = args.optionalString("ephemeral_service_tmpfs_bytes"),
+            ["off", "none", "0"].contains(rawTmpfs.trimmingCharacters(in: .whitespaces).lowercased())
+        {
+            patch.ephemeralServiceTmpfsBytes = 0
+            named = true
+        } else if let tmpfs = args.bytes("ephemeral_service_tmpfs_bytes") {
+            patch.ephemeralServiceTmpfsBytes = tmpfs
+            named = true
+        }
+        guard named || evictionNamed || sealedGoNamed else {
             throw MCPArgumentError(
-                message: "cache_policy_set: name at least one setting to change (mode, shared_l0, default_trust, "
-                    + "proxy_untrusted, docker_socket, default_limits, image_names, go_proxy, npm_registry, default_scope, "
-                    + "max_bytes, max_age_days, min_free_bytes, or an eviction setting: "
+                message: "cache_policy_set: name at least one setting to change (mode, go_trimpath, shared_l0, "
+                    + "default_trust, proxy_untrusted, docker_socket, default_limits, image_names, go_proxy, "
+                    + "npm_registry, default_scope, max_bytes, max_age_days, min_free_bytes, "
+                    + "ephemeral_service_tmpfs_bytes, a sealed Go setting ("
+                    + sealedGoArgs.joined(separator: ", ") + "), or an eviction setting: "
                     + evictionArgs.joined(separator: ", ") + "); nothing was written")
         }
         return patch
+    }
+
+    static let sealedGoArgs = [
+        "sealed_go_mode", "sealed_go_toolchains", "sealed_go_add", "sealed_go_rm", "sealed_go_configs",
+    ]
+
+    /// `current` (machine.json's sealedGo) patched with the sealed_go_* args.
+    static func sealedGoPatch(_ args: MCPArguments, current: Micropod_V1_CacheSealedGoPolicy) throws
+        -> Micropod_V1_CacheSealedGoPolicy
+    {
+        var s = current
+        if s.mode.isEmpty { s.mode = "off" }
+        if let mode = args.optionalString("sealed_go_mode") {
+            s.mode = mode
+        }
+        if args.has("sealed_go_toolchains") {
+            let refs = args.list("sealed_go_toolchains")
+            s.toolchains = refs == ["none"] ? [] : refs
+        }
+        for ref in args.list("sealed_go_add") where !ref.isEmpty && !s.toolchains.contains(ref) {
+            s.toolchains.append(ref)
+        }
+        let removals = Set(args.list("sealed_go_rm"))
+        if !removals.isEmpty {
+            s.toolchains.removeAll { removals.contains($0) }
+        }
+        if args.has("sealed_go_configs") {
+            let cfgs = args.list("sealed_go_configs")
+            s.configs = cfgs == ["default"] || cfgs == ["none"] ? [] : cfgs
+        }
+        return s
     }
 
     /// The eviction settings cache_policy_set takes, with the

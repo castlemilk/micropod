@@ -103,6 +103,10 @@ public enum ControlPlaneJSON {
         if p.hasDefaultLimits { out["defaultLimits"] = p.defaultLimits }
         if p.hasImageNames { out["imageNames"] = p.imageNames }
         if p.hasImageNamesApplied { out["imageNamesApplied"] = p.imageNamesApplied }
+        if p.hasEphemeralServiceTmpfsBytes, p.ephemeralServiceTmpfsBytes > 0 {
+            out["ephemeralServiceTmpfsBytes"] = p.ephemeralServiceTmpfsBytes
+        }
+        if p.hasSealedGo { out["sealedGo"] = sealedGoPolicy(p.sealedGo) }
         if p.hasEviction { out["eviction"] = eviction(p.eviction) }
         if !p.evictionSettings.isEmpty {
             out["evictionSettings"] = p.evictionSettings.map { s -> [String: Any] in
@@ -113,6 +117,23 @@ public enum ControlPlaneJSON {
         for (key, value) in p.buildkit.extra.fields { buildkit[key] = foundation(jsonValue(value)) }
         buildkit["registerBuildx"] = p.buildkit.registerBuildx
         out["buildkit"] = buildkit
+        return out
+    }
+
+    /// machine.json `cache.sealedGo` (`HVFMachineCachePolicy.SealedGo`).
+    public static func sealedGoPolicy(_ s: Micropod_V1_CacheSealedGoPolicy) -> [String: Any] {
+        var out: [String: Any] = [:]
+        for (key, value) in s.extra.fields { out[key] = foundation(jsonValue(value)) }
+        out["mode"] = s.mode.isEmpty ? "off" : s.mode
+        if !s.toolchains.isEmpty { out["toolchains"] = s.toolchains }
+        if !s.configs.isEmpty { out["configs"] = s.configs }
+        if s.hasMaxBytes { out["maxBytes"] = s.maxBytes }
+        if s.hasScopeQuotaBytes { out["scopeQuotaBytes"] = s.scopeQuotaBytes }
+        if s.hasSeedCpus { out["seedCPUs"] = Int(s.seedCpus) }
+        if s.hasSeedIdleBusyCpus { out["seedIdleBusyCPUs"] = Int(s.seedIdleBusyCpus) }
+        if s.hasSeedFreezeBusyCpus { out["seedFreezeBusyCPUs"] = Int(s.seedFreezeBusyCpus) }
+        if s.hasSeedsPerHour { out["seedsPerHour"] = Int(s.seedsPerHour) }
+        if s.hasSeedsPerScopeHour { out["seedsPerScopeHour"] = Int(s.seedsPerScopeHour) }
         return out
     }
 
@@ -393,6 +414,83 @@ public enum ControlPlaneJSON {
     /// POST /v1/caches/reclaim.
     public static func reclaim(_ r: Micropod_V1_ReclaimCacheDisksResponse) -> [String: Any] {
         ["discardedBytes": r.discardedBytes, "disks": r.disks.map(diskReclaim)]
+    }
+
+    /// GET /v1/caches/recommendations.
+    public static func recommendations(_ r: Micropod_V1_CacheRecommendations) -> [String: Any] {
+        [
+            "generated_at": r.generatedAt,
+            "score": Int(r.score),
+            "active_accelerators": r.activeAccelerators.map { a -> [String: Any] in
+                ["id": a.id, "title": a.title, "status": a.status, "detail": a.detail]
+            },
+            "recommendations": r.recommendations.map { rec -> [String: Any] in
+                var item: [String: Any] = [
+                    "id": rec.id, "category": rec.category, "impact": rec.impact, "title": rec.title,
+                    "summary": rec.summary, "current": rec.current, "recommended": rec.recommended,
+                ]
+                if !rec.evidence.isEmpty { item["evidence"] = rec.evidence }
+                if rec.hasCommand { item["command"] = rec.command }
+                if !rec.affected.isEmpty { item["affected"] = rec.affected }
+                return item
+            },
+            "version_groups": r.versionGroups.map { g -> [String: Any] in
+                [
+                    "ecosystem": g.ecosystem,
+                    "dominant_version": g.dominantVersion,
+                    "fragmented": g.fragmented,
+                    "versions": g.versions.map { row -> [String: Any] in
+                        var item: [String: Any] = ["version": row.version, "count": Int(row.count)]
+                        if !row.images.isEmpty { item["images"] = row.images }
+                        return item
+                    },
+                ]
+            },
+        ]
+    }
+
+    public static func staleVolumeRow(_ v: Micropod_V1_StaleVolumeRow) -> [String: Any] {
+        var out: [String: Any] = [
+            "name": v.name,
+            "size_bytes": v.sizeBytes,
+            "size_cached": v.sizeCached,
+            "unused_seconds": v.unusedSeconds,
+            "use_count": v.useCount,
+            "reusable_cache": v.reusableCache,
+        ]
+        if v.hasCreatedAt { out["created_at"] = v.createdAt }
+        if v.hasLastActiveAt { out["last_active_at"] = v.lastActiveAt }
+        if !v.labels.isEmpty { out["labels"] = v.labels }
+        return out
+    }
+
+    /// GET /v1/volumes/stale.
+    public static func staleVolumes(_ r: Micropod_V1_StaleVolumesReport) -> [String: Any] {
+        [
+            "unused_for_seconds": r.unusedForSeconds,
+            "unreferenced_named": Int(r.unreferencedNamed),
+            "stale_count": Int(r.staleCount),
+            "stale_bytes": r.staleBytes,
+            "reusable_cache_count": Int(r.reusableCacheCount),
+            "reusable_cache_bytes": r.reusableCacheBytes,
+            "recent_count": Int(r.recentCount),
+            "recent_bytes": r.recentBytes,
+            "stale": r.stale.map(staleVolumeRow),
+            "reusable_caches": r.reusableCaches.map(staleVolumeRow),
+        ]
+    }
+
+    /// POST /v1/volumes/prune.
+    public static func pruneStaleVolumes(_ r: Micropod_V1_PruneStaleVolumesResponse) -> [String: Any] {
+        [
+            "dry_run": r.dryRun,
+            "unused_for_seconds": r.unusedForSeconds,
+            "keep_caches": r.keepCaches,
+            "pruned": r.pruned.map(staleVolumeRow),
+            "reclaimed_bytes": r.reclaimedBytes,
+            "kept_reusable_caches": Int(r.keptReusableCaches),
+            "kept_reusable_bytes": r.keptReusableBytes,
+        ]
     }
 
     static func reasonCount(_ rc: Micropod_V1_CacheEvictionReasonCount) -> [String: Any] {

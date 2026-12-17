@@ -677,4 +677,179 @@ final class CacheEvictionToolsTests: XCTestCase {
         XCTAssertTrue(reply.isError, reply.text)
         XCTAssertEqual(fake.requests.map(\.rpc), ["ReclaimCacheDisks", "ReclaimCacheDisks"])
     }
+
+    // MARK: cache_recommendations, volume_stale, volume_prune_stale, policy parity
+
+    func testCacheRecommendationsCallsRPCAndForwardsFilters() async throws {
+        let fake = try FakeLocalAPI(unixSocket: socketPath)
+        defer { fake.stop() }
+        fake.respond { _ in
+            FakeLocalAPI.unary(
+                Micropod_V1_CacheRecommendations.with {
+                    $0.generatedAt = "2026-12-17T06:00:00Z"
+                    $0.score = 84
+                    $0.activeAccelerators = [
+                        .with {
+                            $0.id = "sealed-go"
+                            $0.title = "Sealed Go build store"
+                            $0.status = "active"
+                            $0.detail = "modules mode · 2 toolchains"
+                        }
+                    ]
+                    $0.recommendations = [
+                        .with {
+                            $0.id = "align-go-versions"
+                            $0.category = "toolchains"
+                            $0.impact = "high"
+                            $0.title = "Consolidate Go toolchain versions"
+                            $0.summary = "2 Go tags in use."
+                            $0.current = "1.27.4, 1.27.5"
+                            $0.recommended = "Pin 1.27.5"
+                            $0.evidence = ["2 tags"]
+                            $0.command = "micropod cache policy --sealed-go-add golang@sha256:aaa"
+                            $0.affected = ["golang:1.27.4"]
+                        }
+                    ]
+                    $0.versionGroups = [
+                        .with {
+                            $0.ecosystem = "go"
+                            $0.dominantVersion = "1.27.5"
+                            $0.fragmented = true
+                            $0.versions = [
+                                .with {
+                                    $0.version = "1.27.5"
+                                    $0.count = 4
+                                    $0.images = ["golang:1.27.5"]
+                                }
+                            ]
+                        }
+                    ]
+                })
+        }
+        let server = MCPTestServer.make(
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 30, longCallSeconds: nil)
+        let reply = try await MCPTestServer.call(
+            server, "cache_recommendations", ["category": "toolchains", "impact": "high"])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertTrue(reply.text.contains(#""score":84"#), reply.text)
+        XCTAssertTrue(reply.text.contains(#""id":"align-go-versions""#), reply.text)
+        XCTAssertTrue(reply.text.contains(#""dominant_version":"1.27.5""#), reply.text)
+        let req = try fake.requests.last!.message(Micropod_V1_GetCacheRecommendationsRequest.self)
+        XCTAssertEqual(fake.requests.last?.rpc, "GetCacheRecommendations")
+        XCTAssertEqual(req.category, "toolchains")
+        XCTAssertEqual(req.impact, "high")
+    }
+
+    func testVolumeStaleAndPruneStaleHonorDryRunGuardrails() async throws {
+        let fake = try FakeLocalAPI(unixSocket: socketPath)
+        defer { fake.stop() }
+        fake.respond { request in
+            switch request.rpc {
+            case "GetStaleVolumes":
+                return FakeLocalAPI.unary(
+                    Micropod_V1_StaleVolumesReport.with {
+                        $0.unusedForSeconds = 72 * 3600
+                        $0.unreferencedNamed = 3
+                        $0.staleCount = 1
+                        $0.staleBytes = 500_000_000
+                        $0.reusableCacheCount = 2
+                        $0.reusableCacheBytes = 4_000_000_000
+                        $0.stale = [
+                            .with {
+                                $0.name = "tel-old-fixture"
+                                $0.sizeBytes = 500_000_000
+                                $0.sizeCached = true
+                                $0.unusedSeconds = 100 * 3600
+                                $0.reusableCache = false
+                            }
+                        ]
+                    })
+            default:
+                let req = try! request.message(Micropod_V1_PruneStaleVolumesRequest.self)
+                return FakeLocalAPI.unary(
+                    Micropod_V1_PruneStaleVolumesResponse.with {
+                        $0.dryRun = !req.apply
+                        $0.unusedForSeconds = 72 * 3600
+                        $0.keepCaches = req.hasKeepCaches ? req.keepCaches : true
+                        $0.reclaimedBytes = 500_000_000
+                        $0.keptReusableCaches = 2
+                        $0.keptReusableBytes = 4_000_000_000
+                    })
+            }
+        }
+        let server = MCPTestServer.make(
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 30, longCallSeconds: nil)
+
+        var reply = try await MCPTestServer.call(server, "volume_stale", ["unused_for": "48h", "measure": true])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertTrue(reply.text.contains(#""name":"tel-old-fixture""#), reply.text)
+        let staleReq = try fake.requests.last!.message(Micropod_V1_GetStaleVolumesRequest.self)
+        XCTAssertEqual(staleReq.unusedFor, "48h")
+        XCTAssertTrue(staleReq.measure)
+
+        // Default is dry run.
+        reply = try await MCPTestServer.call(server, "volume_prune_stale", [:])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertTrue(reply.text.contains(#""dry_run":true"#), reply.text)
+        var pruneReq = try fake.requests.last!.message(Micropod_V1_PruneStaleVolumesRequest.self)
+        XCTAssertFalse(pruneReq.apply)
+
+        // Contradicting dry_run & apply is refused locally.
+        let countBefore = fake.requests.count
+        reply = try await MCPTestServer.call(server, "volume_prune_stale", ["apply": true, "dry_run": true])
+        XCTAssertTrue(reply.isError, reply.text)
+        reply = try await MCPTestServer.call(server, "volume_prune_stale", ["dry_run": false])
+        XCTAssertTrue(reply.isError, reply.text)
+        XCTAssertEqual(fake.requests.count, countBefore, "invalid calls must not hit daemon")
+
+        // Real apply propagates keep_caches and unused_for.
+        reply = try await MCPTestServer.call(
+            server, "volume_prune_stale", ["apply": true, "unused_for": "168h", "keep_caches": false])
+        XCTAssertFalse(reply.isError, reply.text)
+        XCTAssertTrue(reply.text.contains(#""dry_run":false"#), reply.text)
+        pruneReq = try fake.requests.last!.message(Micropod_V1_PruneStaleVolumesRequest.self)
+        XCTAssertTrue(pruneReq.apply)
+        XCTAssertEqual(pruneReq.unusedFor, "168h")
+        XCTAssertTrue(pruneReq.hasKeepCaches && !pruneReq.keepCaches)
+    }
+
+    func testCachePolicySetSupportsTrimpathServiceTmpfsAndSealedGoMerge() async throws {
+        let fake = try FakeLocalAPI(unixSocket: socketPath)
+        defer { fake.stop() }
+        let existingDigest = "docker.io/library/golang@sha256:" + String(repeating: "a", count: 64)
+        let addedDigest = "docker.io/library/golang@sha256:" + String(repeating: "b", count: 64)
+        fake.respond { request in
+            if request.rpc == "GetCachePolicy" {
+                return FakeLocalAPI.unary(
+                    Micropod_V1_CachePolicy.with {
+                        $0.version = 1
+                        $0.mode = "auto"
+                        $0.sealedGo = .with {
+                            $0.mode = "std"
+                            $0.toolchains = [existingDigest]
+                        }
+                    })
+            }
+            return FakeLocalAPI.unary(Micropod_V1_SetCachePolicyResponse())
+        }
+        let server = MCPTestServer.make(
+            socketPath: socketPath, tcpPort: 1, socketTimeoutSeconds: 30, longCallSeconds: nil)
+        let reply = try await MCPTestServer.call(
+            server, "cache_policy_set",
+            [
+                "go_trimpath": true,
+                "ephemeral_service_tmpfs_bytes": "12g",
+                "sealed_go_mode": "modules",
+                "sealed_go_add": [addedDigest],
+            ])
+        XCTAssertFalse(reply.isError, reply.text)
+        let writes = try fake.requests.filter { $0.rpc == "SetCachePolicy" }
+            .map { try $0.message(Micropod_V1_SetCachePolicyRequest.self) }
+        XCTAssertEqual(writes.count, 1)
+        let write = writes[0]
+        XCTAssertTrue(write.hasGoTrimpath && write.goTrimpath)
+        XCTAssertEqual(write.ephemeralServiceTmpfsBytes, 12 << 30)
+        XCTAssertEqual(write.sealedGo.mode, "modules")
+        XCTAssertEqual(write.sealedGo.toolchains, [existingDigest, addedDigest])
+    }
 }

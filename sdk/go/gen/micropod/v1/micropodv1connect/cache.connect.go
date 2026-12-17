@@ -65,6 +65,15 @@ const (
 	// CacheServiceReclaimCacheDisksProcedure is the fully-qualified name of the CacheService's
 	// ReclaimCacheDisks RPC.
 	CacheServiceReclaimCacheDisksProcedure = "/micropod.v1.CacheService/ReclaimCacheDisks"
+	// CacheServiceGetCacheRecommendationsProcedure is the fully-qualified name of the CacheService's
+	// GetCacheRecommendations RPC.
+	CacheServiceGetCacheRecommendationsProcedure = "/micropod.v1.CacheService/GetCacheRecommendations"
+	// CacheServiceGetStaleVolumesProcedure is the fully-qualified name of the CacheService's
+	// GetStaleVolumes RPC.
+	CacheServiceGetStaleVolumesProcedure = "/micropod.v1.CacheService/GetStaleVolumes"
+	// CacheServicePruneStaleVolumesProcedure is the fully-qualified name of the CacheService's
+	// PruneStaleVolumes RPC.
+	CacheServicePruneStaleVolumesProcedure = "/micropod.v1.CacheService/PruneStaleVolumes"
 )
 
 // CacheServiceClient is a client for the micropod.v1.CacheService service.
@@ -116,6 +125,16 @@ type CacheServiceClient interface {
 	// guest only when the guest names the `cache-reclaim` feature
 	// (`failed_precondition` otherwise, with nothing sent).
 	ReclaimCacheDisks(context.Context, *connect.Request[v1.ReclaimCacheDisksRequest]) (*connect.Response[v1.ReclaimCacheDisksResponse], error)
+	// Zero-walk live acceleration recommendations and version fragmentation
+	// analysis from the guest engine (GET /v1/caches/recommendations).
+	GetCacheRecommendations(context.Context, *connect.Request[v1.GetCacheRecommendationsRequest]) (*connect.Response[v1.CacheRecommendations], error)
+	// Reuse-aware unreferenced named volume analysis: separates abandoned stale
+	// volumes from reusable dependency/tool caches (GET /v1/volumes/stale).
+	GetStaleVolumes(context.Context, *connect.Request[v1.GetStaleVolumesRequest]) (*connect.Response[v1.StaleVolumesReport], error)
+	// Safely prune abandoned non-cache named volumes untouched for at least
+	// `unused_for` (default 72h), preserving reusable cache volumes by default
+	// (POST /v1/volumes/prune). A dry run unless `apply` is true.
+	PruneStaleVolumes(context.Context, *connect.Request[v1.PruneStaleVolumesRequest]) (*connect.Response[v1.PruneStaleVolumesResponse], error)
 }
 
 // NewCacheServiceClient constructs a client for the micropod.v1.CacheService service. By default,
@@ -195,22 +214,43 @@ func NewCacheServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(cacheServiceMethods.ByName("ReclaimCacheDisks")),
 			connect.WithClientOptions(opts...),
 		),
+		getCacheRecommendations: connect.NewClient[v1.GetCacheRecommendationsRequest, v1.CacheRecommendations](
+			httpClient,
+			baseURL+CacheServiceGetCacheRecommendationsProcedure,
+			connect.WithSchema(cacheServiceMethods.ByName("GetCacheRecommendations")),
+			connect.WithClientOptions(opts...),
+		),
+		getStaleVolumes: connect.NewClient[v1.GetStaleVolumesRequest, v1.StaleVolumesReport](
+			httpClient,
+			baseURL+CacheServiceGetStaleVolumesProcedure,
+			connect.WithSchema(cacheServiceMethods.ByName("GetStaleVolumes")),
+			connect.WithClientOptions(opts...),
+		),
+		pruneStaleVolumes: connect.NewClient[v1.PruneStaleVolumesRequest, v1.PruneStaleVolumesResponse](
+			httpClient,
+			baseURL+CacheServicePruneStaleVolumesProcedure,
+			connect.WithSchema(cacheServiceMethods.ByName("PruneStaleVolumes")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // cacheServiceClient implements CacheServiceClient.
 type cacheServiceClient struct {
-	getCacheStatus        *connect.Client[v1.GetCacheStatusRequest, v1.CacheStatus]
-	listCacheUnits        *connect.Client[v1.ListCacheUnitsRequest, v1.ListCacheUnitsResponse]
-	explainContainerCache *connect.Client[v1.ContainerRef, v1.ContainerCacheExplain]
-	sampleCacheDedupe     *connect.Client[v1.SampleCacheDedupeRequest, v1.CacheDedupeSample]
-	pruneCaches           *connect.Client[v1.PruneCachesRequest, v1.PruneCachesResponse]
-	getCachePolicy        *connect.Client[v1.Empty, v1.CachePolicy]
-	setCachePolicy        *connect.Client[v1.SetCachePolicyRequest, v1.SetCachePolicyResponse]
-	getCachePressure      *connect.Client[v1.GetCachePressureRequest, v1.CachePressure]
-	explainCacheUnit      *connect.Client[v1.ExplainCacheUnitRequest, v1.CacheUnitExplain]
-	trimCaches            *connect.Client[v1.TrimCachesRequest, v1.PruneCachesResponse]
-	reclaimCacheDisks     *connect.Client[v1.ReclaimCacheDisksRequest, v1.ReclaimCacheDisksResponse]
+	getCacheStatus          *connect.Client[v1.GetCacheStatusRequest, v1.CacheStatus]
+	listCacheUnits          *connect.Client[v1.ListCacheUnitsRequest, v1.ListCacheUnitsResponse]
+	explainContainerCache   *connect.Client[v1.ContainerRef, v1.ContainerCacheExplain]
+	sampleCacheDedupe       *connect.Client[v1.SampleCacheDedupeRequest, v1.CacheDedupeSample]
+	pruneCaches             *connect.Client[v1.PruneCachesRequest, v1.PruneCachesResponse]
+	getCachePolicy          *connect.Client[v1.Empty, v1.CachePolicy]
+	setCachePolicy          *connect.Client[v1.SetCachePolicyRequest, v1.SetCachePolicyResponse]
+	getCachePressure        *connect.Client[v1.GetCachePressureRequest, v1.CachePressure]
+	explainCacheUnit        *connect.Client[v1.ExplainCacheUnitRequest, v1.CacheUnitExplain]
+	trimCaches              *connect.Client[v1.TrimCachesRequest, v1.PruneCachesResponse]
+	reclaimCacheDisks       *connect.Client[v1.ReclaimCacheDisksRequest, v1.ReclaimCacheDisksResponse]
+	getCacheRecommendations *connect.Client[v1.GetCacheRecommendationsRequest, v1.CacheRecommendations]
+	getStaleVolumes         *connect.Client[v1.GetStaleVolumesRequest, v1.StaleVolumesReport]
+	pruneStaleVolumes       *connect.Client[v1.PruneStaleVolumesRequest, v1.PruneStaleVolumesResponse]
 }
 
 // GetCacheStatus calls micropod.v1.CacheService.GetCacheStatus.
@@ -268,6 +308,21 @@ func (c *cacheServiceClient) ReclaimCacheDisks(ctx context.Context, req *connect
 	return c.reclaimCacheDisks.CallUnary(ctx, req)
 }
 
+// GetCacheRecommendations calls micropod.v1.CacheService.GetCacheRecommendations.
+func (c *cacheServiceClient) GetCacheRecommendations(ctx context.Context, req *connect.Request[v1.GetCacheRecommendationsRequest]) (*connect.Response[v1.CacheRecommendations], error) {
+	return c.getCacheRecommendations.CallUnary(ctx, req)
+}
+
+// GetStaleVolumes calls micropod.v1.CacheService.GetStaleVolumes.
+func (c *cacheServiceClient) GetStaleVolumes(ctx context.Context, req *connect.Request[v1.GetStaleVolumesRequest]) (*connect.Response[v1.StaleVolumesReport], error) {
+	return c.getStaleVolumes.CallUnary(ctx, req)
+}
+
+// PruneStaleVolumes calls micropod.v1.CacheService.PruneStaleVolumes.
+func (c *cacheServiceClient) PruneStaleVolumes(ctx context.Context, req *connect.Request[v1.PruneStaleVolumesRequest]) (*connect.Response[v1.PruneStaleVolumesResponse], error) {
+	return c.pruneStaleVolumes.CallUnary(ctx, req)
+}
+
 // CacheServiceHandler is an implementation of the micropod.v1.CacheService service.
 type CacheServiceHandler interface {
 	// The guest's cache inventory (GET /v1/caches): policy and digest, scopes,
@@ -317,6 +372,16 @@ type CacheServiceHandler interface {
 	// guest only when the guest names the `cache-reclaim` feature
 	// (`failed_precondition` otherwise, with nothing sent).
 	ReclaimCacheDisks(context.Context, *connect.Request[v1.ReclaimCacheDisksRequest]) (*connect.Response[v1.ReclaimCacheDisksResponse], error)
+	// Zero-walk live acceleration recommendations and version fragmentation
+	// analysis from the guest engine (GET /v1/caches/recommendations).
+	GetCacheRecommendations(context.Context, *connect.Request[v1.GetCacheRecommendationsRequest]) (*connect.Response[v1.CacheRecommendations], error)
+	// Reuse-aware unreferenced named volume analysis: separates abandoned stale
+	// volumes from reusable dependency/tool caches (GET /v1/volumes/stale).
+	GetStaleVolumes(context.Context, *connect.Request[v1.GetStaleVolumesRequest]) (*connect.Response[v1.StaleVolumesReport], error)
+	// Safely prune abandoned non-cache named volumes untouched for at least
+	// `unused_for` (default 72h), preserving reusable cache volumes by default
+	// (POST /v1/volumes/prune). A dry run unless `apply` is true.
+	PruneStaleVolumes(context.Context, *connect.Request[v1.PruneStaleVolumesRequest]) (*connect.Response[v1.PruneStaleVolumesResponse], error)
 }
 
 // NewCacheServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -392,6 +457,24 @@ func NewCacheServiceHandler(svc CacheServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(cacheServiceMethods.ByName("ReclaimCacheDisks")),
 		connect.WithHandlerOptions(opts...),
 	)
+	cacheServiceGetCacheRecommendationsHandler := connect.NewUnaryHandler(
+		CacheServiceGetCacheRecommendationsProcedure,
+		svc.GetCacheRecommendations,
+		connect.WithSchema(cacheServiceMethods.ByName("GetCacheRecommendations")),
+		connect.WithHandlerOptions(opts...),
+	)
+	cacheServiceGetStaleVolumesHandler := connect.NewUnaryHandler(
+		CacheServiceGetStaleVolumesProcedure,
+		svc.GetStaleVolumes,
+		connect.WithSchema(cacheServiceMethods.ByName("GetStaleVolumes")),
+		connect.WithHandlerOptions(opts...),
+	)
+	cacheServicePruneStaleVolumesHandler := connect.NewUnaryHandler(
+		CacheServicePruneStaleVolumesProcedure,
+		svc.PruneStaleVolumes,
+		connect.WithSchema(cacheServiceMethods.ByName("PruneStaleVolumes")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/micropod.v1.CacheService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case CacheServiceGetCacheStatusProcedure:
@@ -416,6 +499,12 @@ func NewCacheServiceHandler(svc CacheServiceHandler, opts ...connect.HandlerOpti
 			cacheServiceTrimCachesHandler.ServeHTTP(w, r)
 		case CacheServiceReclaimCacheDisksProcedure:
 			cacheServiceReclaimCacheDisksHandler.ServeHTTP(w, r)
+		case CacheServiceGetCacheRecommendationsProcedure:
+			cacheServiceGetCacheRecommendationsHandler.ServeHTTP(w, r)
+		case CacheServiceGetStaleVolumesProcedure:
+			cacheServiceGetStaleVolumesHandler.ServeHTTP(w, r)
+		case CacheServicePruneStaleVolumesProcedure:
+			cacheServicePruneStaleVolumesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -467,4 +556,16 @@ func (UnimplementedCacheServiceHandler) TrimCaches(context.Context, *connect.Req
 
 func (UnimplementedCacheServiceHandler) ReclaimCacheDisks(context.Context, *connect.Request[v1.ReclaimCacheDisksRequest]) (*connect.Response[v1.ReclaimCacheDisksResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.CacheService.ReclaimCacheDisks is not implemented"))
+}
+
+func (UnimplementedCacheServiceHandler) GetCacheRecommendations(context.Context, *connect.Request[v1.GetCacheRecommendationsRequest]) (*connect.Response[v1.CacheRecommendations], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.CacheService.GetCacheRecommendations is not implemented"))
+}
+
+func (UnimplementedCacheServiceHandler) GetStaleVolumes(context.Context, *connect.Request[v1.GetStaleVolumesRequest]) (*connect.Response[v1.StaleVolumesReport], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.CacheService.GetStaleVolumes is not implemented"))
+}
+
+func (UnimplementedCacheServiceHandler) PruneStaleVolumes(context.Context, *connect.Request[v1.PruneStaleVolumesRequest]) (*connect.Response[v1.PruneStaleVolumesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("micropod.v1.CacheService.PruneStaleVolumes is not implemented"))
 }
