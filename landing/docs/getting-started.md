@@ -35,7 +35,7 @@ brew install --cask castlemilk/micropod/micropod
 
 ### macOS DMG (Desktop App)
 
-1. Download the signed qualified stable DMG (`v0.24.9`): `https://github.com/castlemilk/micropod/releases/download/v0.24.9/Micropod.dmg`
+1. Download the signed qualified stable DMG (`v0.24.10`): `https://github.com/castlemilk/micropod/releases/download/v0.24.10/Micropod.dmg`
 2. Drag `Micropod.app` into `/Applications` and launch it to bootstrap the engine automatically.
 
 ### Headless Mac mini / CI Rig (SSH)
@@ -47,9 +47,9 @@ curl -fsSL https://raw.githubusercontent.com/castlemilk/micropod/master/scripts/
 > **PATH note:** Ensure `~/.local/bin` is on your `PATH` (in `~/.zshrc` and `~/.zprofile` for SSH):
 > `export PATH="$HOME/.local/bin:$PATH"`
 >
-> **Version pinning or uninstall:** append `--version 0.24.9` or `--uninstall` to `install.sh` (`bash -s -- --uninstall`).
+> **Version pinning or uninstall:** append `--version 0.24.10` or `--uninstall` to `install.sh` (`bash -s -- --uninstall`).
 >
-> **Release boundary:** `v0.24.9` is the current qualified stable release in `appcast.xml`. Newer pre-release features on `master` or the `qualification` channel (such as updated MCP `ToolAnnotations` or newer engine builds) are tracked by version in [`api/mcp-tools.json`](https://castlemilk.github.io/micropod/api/mcp-tools.json) and [`api/openapi.json`](https://castlemilk.github.io/micropod/api/openapi.json).
+> **Release boundary:** `v0.24.10` is the current qualified stable release in `appcast.xml`. Newer pre-release features on `master` or the `qualification` channel (such as updated MCP `ToolAnnotations` or newer engine builds) are tracked by version in [`api/mcp-tools.json`](https://castlemilk.github.io/micropod/api/mcp-tools.json) and [`api/openapi.json`](https://castlemilk.github.io/micropod/api/openapi.json).
 
 ---
 
