@@ -312,3 +312,83 @@ func TestRecommendationsRouteDetectsFragmentationAndTuningOpportunities(t *testi
 		t.Fatalf("missing postgres in version_groups: %+v", rep.VersionGroups)
 	}
 }
+
+func TestSealedSeedDisablesOverlayIndexAndHealsStaleTwoLinkRefusal(t *testing.T) {
+	useSealed(t)
+	pinnedRef := "docker.io/library/golang@sha256:" + strings.Repeat("cc", 32)
+	s := engineForPolicy(t, `{"mode":"auto","sealedGo":{"mode":"std","toolchains":["`+pinnedRef+`"]}}`)
+	q := newSealedSeeder(s)
+	q.keys[testKey] = sealedKeyInfo{ref: pinnedRef, imageID: "sha256:" + testKey}
+
+	var sawOpts cacheViewOptions
+	var sawUpperDir, sawWorkDir string
+	oldMount := cacheOverlayMount
+	t.Cleanup(func() { cacheOverlayMount = oldMount })
+	cacheOverlayMount = func(lowers []string, base string, o cacheViewOptions) (string, error) {
+		sawOpts = o
+		sawUpperDir = o.upperDir
+		sawWorkDir = o.workDir
+		if err := os.MkdirAll(o.upperDir, 0777); err != nil {
+			return "", err
+		}
+		return o.upperDir, nil
+	}
+	oldUnmount := unmountCacheView
+	t.Cleanup(func() { unmountCacheView = oldUnmount })
+	unmountCacheView = func(string) error { return nil }
+
+	entry := newGoEntry("std/notrimpath")
+	q.runner = func(_ context.Context, spec seedPodSpec, _ *seedMonitor) (seedPodResult, error) {
+		writeEntries(t, sawUpperDir, entry)
+		// Simulate an overlayfs index=Y work/index hardlink created on copy-up.
+		idxDir := filepath.Join(sawWorkDir, "index")
+		if err := os.MkdirAll(idxDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(sawUpperDir, entry.action[:2], entry.action+"-a")
+		if err := os.Link(src, filepath.Join(idxDir, "fh-01")); err != nil {
+			t.Fatal(err)
+		}
+		return seedPodResult{}, nil
+	}
+
+	// Simulate an older engine's deterministic "has 2 links" refusal with Future FailedUntil.
+	id := seedBatchID("std", sealedConfigNoTrimpath, testKey, "", nil)
+	st := loadSealedState(testKey)
+	st.Batches[id] = &sealedBatch{
+		ID:            id,
+		Kind:          "std",
+		Config:        sealedConfigNoTrimpath,
+		Status:        "failed",
+		Reason:        "staged batch refused: f3/f3cc-a has 2 links",
+		Deterministic: true,
+		Failures:      1,
+		FailedUntil:   time.Now().Add(24 * time.Hour).Unix(),
+	}
+	if err := saveSealedState(testKey, st); err != nil {
+		t.Fatal(err)
+	}
+
+	set := s.cachePolicy.get().sealed()
+	q.queueStd(set)
+	foundQueued := false
+	for _, j := range q.queue {
+		if j.id == id {
+			foundQueued = true
+		}
+	}
+	if !foundQueued {
+		t.Fatalf("expected queueStd to heal prior single-failure 2-link refusal %s; queue=%d", id, len(q.queue))
+	}
+
+	// Executing the batch must request noIndexNoMetacopy and drop work/ before validation so it publishes cleanly.
+	job := &seedJob{id: id, key: testKey, imageID: "sha256:" + testKey, ref: pinnedRef, kind: "std", config: sealedConfigNoTrimpath, series: sealedSeriesStd}
+	q.execute(context.Background(), job, set)
+	if !sawOpts.noIndexNoMetacopy {
+		t.Fatalf("expected seed overlay mount to pass noIndexNoMetacopy=true, got %+v", sawOpts)
+	}
+	got := loadSealedState(testKey).Batches[id]
+	if got == nil || got.Status != "published" {
+		t.Fatalf("expected notrimpath batch to publish after dropping work/index link, got %+v", got)
+	}
+}

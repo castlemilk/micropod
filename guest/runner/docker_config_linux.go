@@ -1462,6 +1462,13 @@ type cacheViewOptions struct {
 	// moves the new entries into the store by rename (closeGoView). The
 	// caller made both, empty, and removes them.
 	upperDir, workDir string
+	// noIndexNoMetacopy disables overlayfs index and metacopy features on
+	// sealed-Go staging mounts. Seed overlays stack over hardlinked prior
+	// generations; kernel defaults (index=Y, metacopy=Y) link copied-up
+	// multi-link lower files into work/index/ (bumping upper nlink to 2)
+	// and leave zero-byte metacopy stubs on Chtimes, causing staging
+	// validation to refuse valid std/modules seed batches.
+	noIndexNoMetacopy bool
 }
 
 // cacheOverlayMount mounts a per-container overlayfs over lowers (first wins:
@@ -1520,6 +1527,9 @@ func mountCacheOverlay(lowers []string, baseDir string, o cacheViewOptions) (str
 	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(lowers, ":"), upper, work)
 	if cacheViewFeatureOptions != "" {
 		opts += "," + cacheViewFeatureOptions
+	}
+	if o.noIndexNoMetacopy {
+		opts += ",index=off,metacopy=off"
 	}
 	// volatile: a view's upper is discarded with the view and never mounted
 	// again (a view an earlier start left is removed above), so nothing in it
