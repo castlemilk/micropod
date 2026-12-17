@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "0a7c29eb120ce56cd07db5fa95723c0e11bd60d7",
+  "targetVersion": "0.24.12",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-17",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "task release:publish VERSION=0.24.12 (run 50038794476, HVF run 50026151697, qualification run 50028099777): release-manifest.json Ed25519 signature valid (schema 1, 37 HVF files, digest 0a75b967c3fa6034...), qualification-appcast.xml item matches signed manifest (signature, length, source revision 0a7c29eb120ce56cd07db5fa95723c0e11bd60d7), sdk/go/v0.24.12 tag present, all 7 GitHub Pages routes served HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.11 (36e4a38073f7) to 0.24.12 (0a7c29eb120c) via `cuttle micropod upgrade --channel qualification --version 0.24.12 --yes`: Gamma-64GB completed in 1m29s (downloaded/verified 40.7s, installed 22.2s, verified 4.7s, reclaimed 1.2 GiB) and Gamma-128GB completed in 2m05s (downloaded/verified 43.0s, verified 2.3s, brandbrain-flaresolverr restarted automatically, reclaimed 1.2 GiB).",
+    "smokePassed": "Verified live on both Gamma-128GB and Gamma-64GB with `telemetry health` verdict `healthy`, zero warnings, and zero 5xx errors: (1) Warm registry resolution (pooled HTTP/2 transport, 4-min anonymous RegistryHost bearer-token cache, in-flight singleflight coalescing) & 15-min retention lease renewal skip: on Gamma-128GB, sequential `X-Micropod-Family` pulls of `alpine:3.21` dropped from `1,348.7 ms` (cold token/TLS) to `294.1-298.2 ms` (`4.6x` faster, `0` extra `image_syncs`, `image_syncs_skipped` +8), 4x parallel family pulls coalesced in `320.5 ms` wall time, and `DELETE /images/{id}` averaged `7.95 ms` (`69.0 ms` max); (2) Safe delegated-socket anonymous digest pull fast-path (`io.micropod.pulled-anonymous=1`): from an ephemeral container over `/var/run/docker.sock`, repeated pulls of `docker.io/library/alpine@sha256:e77b401c...` dropped from `1,427.7 ms` (initial proof) to `1.68 ms` and `1.12 ms` (`851-1,271x` faster, `image_pulls_local_digest_hits` `0 -> 2`, `0` `syncfs`); (3) Live `FITRIM` `minlen=1 MiB` reclaim with cooperative busy-IO pacing & shared VM-wide lock: `POST /v1/caches/reclaim {\"system\":true}` on Gamma-128GB discarded `94.86 GiB` in `2.89 s` (`42.58 GiB` cache in `547 ms` + `52.28 GiB` OS in `2,346 ms`, both `complete: true`); (4) Full 87-tool MCP/Connect/REST parity (`v0.24.11`+`v0.24.12`): live `micropod-mcp` listed `87` tools and served `cache_recommendations`, `volume_stale`, `volume_prune_stale` (dry-run default), and `cache_policy` with `isError: false`; `micropod cache recommendations` scored `82/100` (`2` recs) on Gamma-128GB and `91/100` (`1` rec) on Gamma-64GB.",
+    "rollbackPassed": "On Gamma-64GB with `0/2` Cuttlefish slots leased (only the idle standby listener container running), `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.11 (36e4a38073f7, switchover `1,234 ms`, `Running VM: 0.24.11`). Calling `micropod update hvf rollback --previous` without `--force` staged 0.24.12 and verified the exit-75 deferral guard (`deferred: 1 running container(s)`). `micropod update hvf apply --force` restored 0.24.12 (0a7c29eb120c, switchover `817 ms`, `Running VM: 0.24.12`), followed by passing `telemetry health` (`verdict: healthy`, `warnings: []`)."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
