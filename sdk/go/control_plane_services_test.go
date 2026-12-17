@@ -95,6 +95,37 @@ func (c *controlPlane) ExplainCacheUnit(_ context.Context, r *connect.Request[mi
 	return connect.NewResponse(&micropodv1.CacheUnitExplain{Usage: &micropodv1.CacheUnit{Scope: r.Msg.GetScope(), Unit: r.Msg.GetUnit()}, Evictable: "live-trim"}), nil
 }
 
+func (c *controlPlane) GetCacheRecommendations(_ context.Context, r *connect.Request[micropodv1.GetCacheRecommendationsRequest]) (*connect.Response[micropodv1.CacheRecommendations], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.CacheRecommendations{
+		Score: 84,
+		Recommendations: []*micropodv1.AccelerationRecommendation{{
+			Id:       "align-go-versions",
+			Category: r.Msg.GetCategory(),
+			Impact:   r.Msg.GetImpact(),
+		}},
+	}), nil
+}
+
+func (c *controlPlane) GetStaleVolumes(_ context.Context, r *connect.Request[micropodv1.GetStaleVolumesRequest]) (*connect.Response[micropodv1.StaleVolumesReport], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.StaleVolumesReport{
+		StaleCount:         1,
+		ReusableCacheCount: 2,
+		Stale:              []*micropodv1.StaleVolumeRow{{Name: "tel-old", SizeBytes: 4096}},
+	}), nil
+}
+
+func (c *controlPlane) PruneStaleVolumes(_ context.Context, r *connect.Request[micropodv1.PruneStaleVolumesRequest]) (*connect.Response[micropodv1.PruneStaleVolumesResponse], error) {
+	c.saw(r.Spec().Procedure)
+	return connect.NewResponse(&micropodv1.PruneStaleVolumesResponse{
+		DryRun:             !r.Msg.GetApply(),
+		KeepCaches:         r.Msg.GetKeepCaches(),
+		ReclaimedBytes:     4096,
+		KeptReusableCaches: 2,
+	}), nil
+}
+
 func (c *controlPlane) GetRigHealth(_ context.Context, r *connect.Request[micropodv1.Empty]) (*connect.Response[micropodv1.RigHealth], error) {
 	c.saw(r.Spec().Procedure)
 	return connect.NewResponse(&micropodv1.RigHealth{Hvf: &micropodv1.RigHVFHealth{Phase: "running"}}), nil
@@ -361,6 +392,24 @@ func TestClientReachesEveryControlPlaneRPC(t *testing.T) {
 			must(err)
 			if unitExplain.Msg.GetUsage().GetUnit() != "gobuild" || unitExplain.Msg.GetEvictable() != "live-trim" {
 				t.Fatalf("ExplainCacheUnit: %v", unitExplain.Msg)
+			}
+			cat, imp := "toolchains", "high"
+			recs, err := c.GetCacheRecommendations(ctx, connect.NewRequest(&micropodv1.GetCacheRecommendationsRequest{Category: &cat, Impact: &imp}))
+			must(err)
+			if recs.Msg.GetScore() != 84 || len(recs.Msg.GetRecommendations()) != 1 || recs.Msg.GetRecommendations()[0].GetCategory() != "toolchains" {
+				t.Fatalf("GetCacheRecommendations: %v", recs.Msg)
+			}
+			unusedFor := "72h"
+			stale, err := c.GetStaleVolumes(ctx, connect.NewRequest(&micropodv1.GetStaleVolumesRequest{UnusedFor: &unusedFor, Measure: true}))
+			must(err)
+			if stale.Msg.GetStaleCount() != 1 || stale.Msg.GetReusableCacheCount() != 2 {
+				t.Fatalf("GetStaleVolumes: %v", stale.Msg)
+			}
+			keepCaches := true
+			prunedStale, err := c.PruneStaleVolumes(ctx, connect.NewRequest(&micropodv1.PruneStaleVolumesRequest{UnusedFor: &unusedFor, KeepCaches: &keepCaches}))
+			must(err)
+			if !prunedStale.Msg.GetDryRun() || !prunedStale.Msg.GetKeepCaches() || prunedStale.Msg.GetReclaimedBytes() != 4096 {
+				t.Fatalf("PruneStaleVolumes: %v", prunedStale.Msg)
 			}
 
 			_, err = c.GetRigHealth(ctx, empty())
