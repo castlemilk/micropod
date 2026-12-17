@@ -34,6 +34,9 @@ struct RigView: View {
                     monitor: monitor, showStopped: $showStopped, expanded: $expanded, selection: $selection,
                     order: $order, allStopped: $allStopped, inspecting: $inspecting)
                 RigTabStarts(monitor: monitor)
+                RigRecommendationsSummaryCard(monitor: monitor) {
+                    store.activeTab = .recommendations
+                }
                 RigTabCacheHealth(monitor: monitor)
                 RigTabCaches(monitor: monitor, controls: controls)
                 RigTabStorage(monitor: monitor)

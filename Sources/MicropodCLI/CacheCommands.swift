@@ -20,6 +20,10 @@ enum CacheCommands {
                                     now and what is pinned), what the janitor last did and when
                                     it runs next, units over their cap, eviction telemetry, and
                                     the units the crash fence discarded or kept at engine start
+          micropod cache recommendations [--json]
+                                    Live acceleration score, active accelerators, runtime/toolchain
+                                    version alignment matrix across builds, and prioritized
+                                    recommendations to boost cache reuse and cut CI latency
           micropod cache pressure [--measure] [--json]
                                     The cache disk's pressure alone, cheaply: its free space now
                                     against the floor and the low-water target, and (as last
@@ -78,6 +82,9 @@ enum CacheCommands {
                                 [--privileged off|host|trusted] [--image-names shared|family]
                                 [--prune-anonymous-volumes off|on|DURATION]
                                 [--ephemeral-service-tmpfs off|on|SIZE]
+                                [--sealed-go-mode off|std|modules]
+                                [--sealed-go-add REPO@sha256:…]
+                                [--sealed-go-rm REPO@sha256:…]
                                 [--go-trimpath on|off] [--pnpm-legacy-env on|off]
                                 [--register-buildx on|off]
                                 [--unit-cap 50%|SIZE|off|default] [--low-water 90%|default]
@@ -158,6 +165,10 @@ enum CacheCommands {
             case "status":
                 _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "cache status")
                 try await handleStatus(client: client, environment: environment, json: json)
+                return ExitCode.ok
+            case "recommendations", "recommend", "recs", "accelerate":
+                _ = try parseArgs(rest, boolFlags: [], valueFlags: [], commandName: "cache recommendations")
+                try await handleRecommendations(client: client, environment: environment, json: json)
                 return ExitCode.ok
             case "pressure":
                 try await handlePressure(rest, client: client, environment: environment, json: json)
@@ -270,6 +281,70 @@ enum CacheCommands {
         for line in sealedLines(inspection.sealed) {
             print("SEALED GO:   \(line)")
         }
+    }
+
+    private static func handleRecommendations(
+        client: HVFMachineClient, environment: [String: String], json: Bool
+    ) async throws {
+        let active = resolveClient(client, environment: environment)
+        let report = try await active.recommendations()
+        if json {
+            try printJSON(report)
+            return
+        }
+        for line in recommendationLines(report) {
+            print(line)
+        }
+    }
+
+    static func recommendationLines(_ report: HVFRecommendationsReport) -> [String] {
+        var lines: [String] = []
+        let activeCount = report.activeAccelerators.filter { $0.status == "active" }.count
+        lines.append(
+            "ACCELERATION SCORE: \(report.score)/100  (\(activeCount)/\(report.activeAccelerators.count) accelerators active, "
+                + "\(report.recommendations.count) recommendation(s))")
+        if !report.activeAccelerators.isEmpty {
+            lines.append("")
+            lines.append("ACTIVE ACCELERATORS:")
+            for acc in report.activeAccelerators {
+                let tag: String
+                switch acc.status {
+                case "active": tag = "[ON ] "
+                case "partial": tag = "[MIX] "
+                default: tag = "[OFF] "
+                }
+                lines.append("  \(tag)\(padRight(acc.title, 26)) \(acc.detail)")
+            }
+        }
+        if !report.versionGroups.isEmpty {
+            lines.append("")
+            lines.append("VERSION ALIGNMENT:")
+            for grp in report.versionGroups {
+                let status =
+                    grp.fragmented ? "CONSOLIDATE -> \(grp.dominantVersion)" : "ALIGNED (\(grp.dominantVersion))"
+                let breakdown = grp.versions.prefix(4).map { "\($0.version) (\($0.count))" }.joined(separator: ", ")
+                lines.append("  \(padRight(grp.ecosystem, 14)) \(padRight(status, 30)) \(breakdown)")
+            }
+        }
+        lines.append("")
+        if report.recommendations.isEmpty {
+            lines.append("RECOMMENDATIONS: none — this rig is tuned for maximum reuse.")
+            return lines
+        }
+        lines.append("RECOMMENDATIONS:")
+        for rec in report.recommendations {
+            let badge = "[\(rec.impact.uppercased())/\(rec.category)]"
+            lines.append("  \(badge) \(rec.title)")
+            lines.append("    \(rec.summary)")
+            lines.append("    Now: \(rec.current)  ->  Target: \(rec.recommended)")
+            if let evidence = rec.evidence, !evidence.isEmpty {
+                lines.append("    Signals: \(evidence.joined(separator: " | "))")
+            }
+            if let cmd = rec.command, !cmd.isEmpty {
+                lines.append("    Run: \(cmd)")
+            }
+        }
+        return lines
     }
 
     /// The sealed Go build store: its mode and budget, then one line per

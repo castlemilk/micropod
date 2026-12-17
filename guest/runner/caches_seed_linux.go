@@ -417,7 +417,11 @@ func (q *sealedSeeder) queueStd(set sealedSettings) {
 		st := loadSealedState(key)
 		for _, config := range configs {
 			id := seedBatchID("std", config, key, "", nil)
-			if b := st.Batches[id]; b == nil || b.Status != "published" && b.FailedUntil <= q.now().Unix() {
+			b := st.Batches[id]
+			// Heal std batches refused once by older engines whose seed overlay
+			// mounted with kernel-default index=Y over a hardlinked generation.
+			staleIndexRefusal := b != nil && b.Status == "failed" && b.Failures == 1 && strings.HasSuffix(b.Reason, " has 2 links")
+			if b == nil || b.Status != "published" && (b.FailedUntil <= q.now().Unix() || staleIndexRefusal) {
 				due = append(due, config)
 			}
 		}
@@ -777,7 +781,12 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 	for _, p := range lowers {
 		lowerPaths = append(lowerPaths, dockerMountFDPath(p.dir))
 	}
-	merged, err := cacheOverlayMount(lowerPaths, filepath.Join(staging, "view"), cacheViewOptions{stamp: true, upperDir: filepath.Join(staging, "upper"), workDir: filepath.Join(staging, "work")})
+	merged, err := cacheOverlayMount(lowerPaths, filepath.Join(staging, "view"), cacheViewOptions{
+		stamp:             true,
+		upperDir:          filepath.Join(staging, "upper"),
+		workDir:           filepath.Join(staging, "work"),
+		noIndexNoMetacopy: true,
+	})
 	if err != nil {
 		return fail("view: "+err.Error(), false)
 	}
@@ -800,6 +809,9 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 	if err := unmountCacheView(merged); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
 		log.Printf("sealed staging %s: unmount: %v", merged, err)
 	}
+	// Drop overlayfs workdir before validating upper so no kernel-internal
+	// work/index hardlink can inflate st_nlink on copied-up entries.
+	_ = removeAllParallel(filepath.Join(staging, "work"))
 	out := seedOutcome{cpuSeconds: res.cpuSeconds, frozenSeconds: res.frozenSeconds}
 	helper := readSeedHelperResult(filepath.Join(staging, "out", "result.json"))
 	if runErr != nil && res.killed == "" {

@@ -168,15 +168,15 @@ final class AppStore {
     // MARK: - Navigation
 
     enum ActiveTab: String, CaseIterable, Identifiable {
-        case dashboard, workloads, rig, containers, machines, images, cache, volumes, networks, registries, build,
-            compose, environments,
-            storage, settings
+        case dashboard, workloads, rig, recommendations, containers, machines, images, cache, volumes, networks,
+            registries, build, compose, environments, storage, settings
         var id: String { rawValue }
         var title: String {
             switch self {
             case .dashboard: "Overview"
             case .workloads: "Workloads"
             case .rig: "Rig"
+            case .recommendations: "Accelerate"
             case .containers: "Containers"
             case .machines: "MicroVMs"
             case .images: "Images"
@@ -196,6 +196,7 @@ final class AppStore {
             case .dashboard: "gauge.with.dots.needle.50percent"
             case .workloads: "list.bullet.rectangle"
             case .rig: "cpu"
+            case .recommendations: "bolt.badge.checkmark"
             case .containers: "shippingbox"
             case .machines: "server.rack"
             case .images: "photo.stack"

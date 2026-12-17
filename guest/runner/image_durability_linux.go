@@ -96,10 +96,11 @@ var (
 	buildkitPrunePath = filepath.Join(engineRoot, "buildkit-prune")
 	imageSyncNow      = time.Now
 	syncFilesystem    = func(f *os.File) error { return unix.Syncfs(int(f.Fd())) }
-	// imageSyncs, imageSyncsSkipped, imageSyncUS and imageSyncFSUS count the
-	// syncs, no-op pulls that safely skipped syncfs, their time and the part
-	// of it the syncfs took (the rest is the record's commit), for metrics.
-	imageSyncs, imageSyncsSkipped, imageSyncUS, imageSyncFSUS atomic.Int64
+	// imageSyncs, imageSyncsSkipped, imagePullsLocalDigestHits, imageSyncUS
+	// and imageSyncFSUS count the syncs, no-op pulls that safely skipped
+	// syncfs, verified local digest-pinned pulls that skipped registry I/O,
+	// their time and the part of it the syncfs took, for metrics.
+	imageSyncs, imageSyncsSkipped, imagePullsLocalDigestHits, imageSyncUS, imageSyncFSUS atomic.Int64
 )
 
 // imageSyncRecord is what imageSyncPath holds.

@@ -212,6 +212,60 @@ struct RigEngineMetrics: Decodable, Equatable, Sendable {
         }
     }
 
+    struct ServiceTmpfs: Decodable, Equatable, Sendable {
+        var enabled: Bool?
+        var configuredBytes: UInt64?
+        var poolBytes: UInt64?
+        var usedBytes: UInt64?
+        var freeBytes: UInt64?
+        var active: Int?
+        var created: Int?
+        var removed: Int?
+        var fallbacks: Int?
+    }
+
+    struct VolumeReuse: Decodable, Equatable, Sendable {
+        var unreferencedNamed: Int?
+        var staleNamed72h: Int?
+        var staleCachedBytes72h: Int64?
+        var reusableCacheCount: Int?
+        var reusableCacheCachedBytes: Int64?
+
+        init(
+            unreferencedNamed: Int? = nil, staleNamed72h: Int? = nil, staleCachedBytes72h: Int64? = nil,
+            reusableCacheCount: Int? = nil, reusableCacheCachedBytes: Int64? = nil
+        ) {
+            self.unreferencedNamed = unreferencedNamed
+            self.staleNamed72h = staleNamed72h
+            self.staleCachedBytes72h = staleCachedBytes72h
+            self.reusableCacheCount = reusableCacheCount
+            self.reusableCacheCachedBytes = reusableCacheCachedBytes
+        }
+
+        init(from decoder: any Decoder) throws {
+            struct Key: CodingKey {
+                var stringValue: String
+                var intValue: Int? { nil }
+                init(stringValue: String) { self.stringValue = stringValue }
+                init?(intValue: Int) { nil }
+            }
+            let c = try decoder.container(keyedBy: Key.self)
+            func intVal(_ name: String) -> Int? {
+                c.allKeys.first { $0.stringValue.lowercased() == name }.flatMap { try? c.decode(Int.self, forKey: $0) }
+            }
+            func int64Val(_ name: String) -> Int64? {
+                c.allKeys.first { $0.stringValue.lowercased() == name }.flatMap {
+                    try? c.decode(Int64.self, forKey: $0)
+                }
+            }
+            unreferencedNamed = intVal("unreferencednamed")
+            staleNamed72h = intVal("stalenamed72h")
+            staleCachedBytes72h = int64Val("stalecachedbytes72h")
+            reusableCacheCount = intVal("reusablecachecount")
+            reusableCacheCachedBytes = int64Val("reusablecachecachedbytes")
+        }
+    }
+
     var startMsHistogram: Histogram?
     var teardownMsHistogram: Histogram?
     var runtimeFailures: Int?
@@ -233,6 +287,18 @@ struct RigEngineMetrics: Decodable, Equatable, Sendable {
     /// What happened to a view's writes at exit (`queued`, `not-pinned`…).
     var cacheSealedHarvestTotal: [String: Int]?
     var cacheSealedViewUpperBytesTotal: Int64?
+    var cacheSealedUnpinnedGoVersions: [String: Int]?
+    var cacheSealedUnpinnedMatchedGoVersions: [String: Int]?
+    var imageSyncs: Int?
+    var imageSyncsSkipped: Int?
+    var imagePullsLocalDigestHits: Int?
+    var depproxyGoHits: Int?
+    var depproxyGoMisses: Int?
+    var depproxyNpmHits: Int?
+    var depproxyNpmMisses: Int?
+    var depproxyBytesSaved: Int64?
+    var serviceTmpfsVolumes: ServiceTmpfs?
+    var volumeReuse: VolumeReuse?
     var api: API?
 
     static func decode(_ data: Data) throws -> RigEngineMetrics {
@@ -303,6 +369,9 @@ struct RigCacheReport: Decodable, Equatable, Sendable {
         var mode: String?
         var defaultTrust: String?
         var sharedL0: Bool?
+        var goTrimpath: Bool?
+        var proxyUntrusted: Bool?
+        var ephemeralServiceTmpfsBytes: UInt64?
         var maxBytes: UInt64?
         var maxAgeDays: Int?
         var sealedGo: SealedGo?

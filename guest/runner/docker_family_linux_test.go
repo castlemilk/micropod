@@ -215,7 +215,7 @@ func TestAVolumesDataIsDeletedWithoutTheEngineLock(t *testing.T) {
 		async  bool
 		remove func() error
 	}{
-		{"app_pgdata", false, func() error { return s.remove(ctx, owner, true) }},
+		{"app_pgdata", true, func() error { return s.remove(ctx, owner, true) }},
 		{"host_data", true, func() error {
 			rec := httptest.NewRecorder()
 			err := s.volumes(rec, httptest.NewRequest("DELETE", "/volumes/host_data", nil).WithContext(ctx), "/host_data")

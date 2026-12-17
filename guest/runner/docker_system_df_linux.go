@@ -938,6 +938,13 @@ func (c *rwLayerSizeCache) refreshAsync(key, upper string, dirWorkers int) {
 	if _, busy := c.refreshing.LoadOrStore(key, struct{}{}); busy {
 		return
 	}
+	// A concurrent caller may have already observed the stale entry before a
+	// fast background refresh finished and cleared `refreshing`; re-check
+	// freshness before spawning a duplicate walk.
+	if _, _, fresh, _ := c.lookup(key, time.Now()); fresh {
+		c.refreshing.Delete(key)
+		return
+	}
 	go func() {
 		defer c.refreshing.Delete(key)
 		_, _ = c.measureOnce(key, func() (int64, error) {

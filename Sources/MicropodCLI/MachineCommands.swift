@@ -818,7 +818,7 @@ enum MachineCommands {
         "--register-buildx", "--share-l0", "--go-proxy", "--npm-registry", "--max-bytes", "--max-age-days",
         "--min-free-bytes", "--default-trust", "--proxy-untrusted", "--docker-socket",
         "--default-limits", "--privileged", "--image-names", "--prune-anonymous-volumes",
-        "--ephemeral-service-tmpfs",
+        "--ephemeral-service-tmpfs", "--sealed-go-mode", "--sealed-go-add", "--sealed-go-rm",
     ]).union(evictionValueFlags)
 
     /// `machine capacity`: the report `GetMachineCapacity` answers, read
@@ -896,6 +896,7 @@ enum MachineCommands {
                     + "[--docker-socket trusted|any] [--default-limits job|none] [--privileged off|host|trusted] "
                     + "[--image-names shared|family] [--prune-anonymous-volumes off|on|DURATION] "
                     + "[--ephemeral-service-tmpfs off|on|SIZE] "
+                    + "[--sealed-go-mode off|std|modules] [--sealed-go-add REPO@sha256:…] [--sealed-go-rm REPO@sha256:…] "
                     + "[--go-trimpath on|off] [--pnpm-legacy-env on|off] [--register-buildx on|off] "
                     + "[--unit-cap 50%|SIZE|off] [--low-water 90%] [--target-free SIZE|auto] "
                     + "[--live-trim on|off] [--live-trim-idle 24h] [--cap-idle 6h] [--janitor-interval 5m] [--janitor-budget 2m] "
@@ -1038,6 +1039,61 @@ enum MachineCommands {
         }
         if let raw = parsed.value("--ephemeral-service-tmpfs") {
             policy.ephemeralServiceTmpfsBytes = try ephemeralServiceTmpfsBytes(raw)
+        }
+        if let raw = parsed.value("--sealed-go-mode") {
+            guard
+                let mode = HVFMachineCachePolicy.SealedGo.Mode(
+                    rawValue: raw.trimmingCharacters(in: .whitespaces).lowercased())
+            else {
+                throw UsageError(
+                    message: "machine cache policy: --sealed-go-mode wants off, std or modules, got '\(raw)'")
+            }
+            var sealed = policy.sealedGo ?? HVFMachineCachePolicy.SealedGo()
+            sealed.mode = mode
+            policy.sealedGo = sealed
+        }
+        if let raw = parsed.value("--sealed-go-add") {
+            let refs = list(raw)
+            guard !refs.isEmpty else {
+                throw UsageError(message: "machine cache policy: --sealed-go-add wants repository@sha256:…")
+            }
+            var sealed = policy.sealedGo ?? HVFMachineCachePolicy.SealedGo()
+            var seen = Set(sealed.toolchains.compactMap(HVFMachineCachePolicy.SealedGo.canonicalDigestReference))
+            for ref in refs {
+                guard let canonical = HVFMachineCachePolicy.SealedGo.canonicalDigestReference(ref) else {
+                    throw UsageError(
+                        message: "machine cache policy: --sealed-go-add '\(ref)' must be a digest reference "
+                            + "(repository@sha256:<64 hex>)")
+                }
+                if seen.insert(canonical).inserted {
+                    sealed.toolchains.append(canonical)
+                }
+            }
+            if sealed.mode == .off { sealed.mode = .modules }
+            policy.sealedGo = sealed
+        }
+        if let raw = parsed.value("--sealed-go-rm") {
+            let refs = list(raw)
+            guard !refs.isEmpty else {
+                throw UsageError(message: "machine cache policy: --sealed-go-rm wants repository@sha256:…")
+            }
+            var sealed = policy.sealedGo ?? HVFMachineCachePolicy.SealedGo()
+            var removeCanonical = Set<String>()
+            for ref in refs {
+                if let canonical = HVFMachineCachePolicy.SealedGo.canonicalDigestReference(ref) {
+                    removeCanonical.insert(canonical)
+                } else {
+                    removeCanonical.insert(ref)
+                }
+            }
+            sealed.toolchains.removeAll { existing in
+                removeCanonical.contains(existing)
+                    || HVFMachineCachePolicy.SealedGo.canonicalDigestReference(existing).map {
+                        removeCanonical.contains($0)
+                    } == true
+            }
+            if sealed.toolchains.isEmpty { sealed.mode = .off }
+            policy.sealedGo = sealed
         }
         if let raw = parsed.value("--go-proxy") {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
@@ -1266,6 +1322,7 @@ enum MachineCommands {
         print(imageNamesLine(policy))
         print(pruneAnonymousVolumesLine(policy))
         print(ephemeralServiceTmpfsLine(policy))
+        print(sealedGoLine(policy))
         if let gp = policy.goProxy { print("go proxy (L0):   \(gp)") }
         if let nr = policy.npmRegistry { print("npm proxy (L0):  \(nr)") }
         for line in evictionLines(policy) { print(line) }
@@ -1311,6 +1368,16 @@ enum MachineCommands {
         let formatted = HVFMachineCachePolicy.formatByteCap(bytes)
         return "service tmpfs:   on (pool up to \(formatted); ephemeral postgres/redis/valkey/mongo/rabbitmq/"
             + "clickhouse anonymous volumes run in tmpfs with ext4 fallback)"
+    }
+
+    /// The `sealed Go:` line of `machine cache policy`.
+    static func sealedGoLine(_ policy: HVFMachineCachePolicy) -> String {
+        guard let sealed = policy.sealedGo, sealed.mode != .off || !sealed.toolchains.isEmpty else {
+            return "sealed Go:       off (pin a golang@sha256:… digest with --sealed-go-add to share stdlib/modules)"
+        }
+        let count = sealed.toolchains.count
+        let suffix = count == 1 ? "1 pinned toolchain" : "\(count) pinned toolchains"
+        return "sealed Go:       \(sealed.mode.rawValue) (\(suffix))"
     }
 
     /// The `privileged:` line of `machine cache policy`.

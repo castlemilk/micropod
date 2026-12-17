@@ -45,9 +45,17 @@ protocol RigReading: Sendable {
     /// the change the operator confirmed.
     func setMachineResources(_ request: Micropod_V1_SetMachineResourcesRequest) async throws
         -> Micropod_V1_SetMachineResourcesResult
+    /// Live acceleration recommendations (`GET /micropod/recommendations`), a
+    /// zero-walk watch route on engines that support it.
+    func recommendations() async throws -> HVFRecommendationsReport
 }
 
 extension RigReading {
+    /// An engine predating `/micropod/recommendations` has no live report;
+    /// `RigRecommendations.derive` falls back cleanly to local signals.
+    func recommendations() async throws -> HVFRecommendationsReport {
+        throw MicropodError.message("unimplemented: acceleration recommendations route not available")
+    }
     /// A reader with no agent beside it has no history.
     func cacheHistory(after: UInt64) async throws -> RigCacheHistoryPage {
         throw RigCacheHistoryError.unavailable("absent")
@@ -132,6 +140,12 @@ struct LiveRigReader: RigReading {
 
     func metrics() async throws -> RigEngineMetrics {
         try await getJSON("/micropod/metrics", deadline: Deadline.fast) { try RigEngineMetrics.decode($0) }
+    }
+
+    func recommendations() async throws -> HVFRecommendationsReport {
+        try await getJSON("/micropod/recommendations", deadline: Deadline.fast) {
+            try JSONDecoder().decode(HVFRecommendationsReport.self, from: $0)
+        }
     }
 
     func version() async throws -> RigEngineVersion {

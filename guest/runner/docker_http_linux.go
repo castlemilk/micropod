@@ -218,6 +218,8 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		return s.staleVolumesRoute(w, r)
 	case path == "micropod/volumes/prune" && method == "POST":
 		return s.pruneStaleVolumesRoute(w, r)
+	case path == "micropod/recommendations" && method == "GET":
+		return s.recommendationsRoute(w, r)
 	case path == "micropod/capacity" && method == "GET":
 		writeJSON(w, 200, s.capacityReport())
 		return nil
@@ -904,6 +906,29 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		}
 		releaseImage := sync.OnceFunc(release)
 		defer releaseImage()
+		// A digest-pinned image on the host-facing socket is cryptographically
+		// immutable: when containerd already holds every verified blob and
+		// committed native snapshot and CRI has indexed it, skip the remote
+		// registry round-trip (and skip syncfs when already durable).
+		if cacheOriginOf(r.Context()).hostFacing {
+			if localReady, localDurable := s.node.localDigestImageReady(r.Context(), ref, imageSync.DurableBefore()); localReady {
+				if err := s.node.rememberPulledTag(r.Context(), ref); err != nil {
+					log.Printf("pull %s: remember its tag: %v", ref, err)
+				}
+				releaseImage()
+				imagePullsLocalDigestHits.Add(1)
+				if !localDurable {
+					if err := imageSync.Sync(); err != nil {
+						return err
+					}
+				} else {
+					imageSyncsSkipped.Add(1)
+				}
+				s.imageEvent(ref, "pull", viewerOf(r.Context()))
+				writeJSON(w, 200, map[string]string{"status": "Downloaded " + ref})
+				return nil
+			}
+		}
 		started := time.Now()
 		pulled, err := s.node.images.PullImage(r.Context(), &cri.PullImageRequest{Image: &cri.ImageSpec{Image: ref}, Auth: auth})
 		if err != nil {

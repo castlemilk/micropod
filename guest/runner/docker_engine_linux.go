@@ -2761,24 +2761,41 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 	c.signal()
 	autoRemove := c.Config.HostConfig.AutoRemove
 	hasRootFS := c.RootFS != nil
-	finish := func() error {
-		if autoRemove && !hasRootFS {
-			return os.RemoveAll(retired)
-		}
-		if hasRootFS {
-			// Commit both sides of the rename before deleting the snapshot. A
-			// crash must leave a tombstone, never a live record with a lost layer.
-			return syncDirs(containersDir, filepath.Dir(retired))
-		}
-		return errors.Join(syncDir(containersDir), os.RemoveAll(retired))
-	}
 	return func() error {
 		// Every answer that c is removed waits for this (awaitFamily),
 		// whoever removed it: closed however finalize ends, a panic included.
 		defer close(finalized)
-		// The volumes c took (`rm -v`, AutoRemove) are on the disk before
-		// its removal is answered; their data goes in the background.
-		return errors.Join(finish(), dropped.commit(false))
+		if autoRemove && !hasRootFS {
+			return errors.Join(os.RemoveAll(retired), dropped.commit(false))
+		}
+		if dropped.needsSync() {
+			// Coalesce container-retirement and anonymous-volume directory syncs
+			// into a single ext4 journal commit on the OS disk while keeping
+			// volume-meta/volumes first when syncRecordDir is hooked in tests.
+			var err error
+			if hasRootFS {
+				err = syncHookedDirs(syncRecordDir, syncDir,
+					filepath.Join(volumeStore, "volume-meta"),
+					filepath.Join(volumeStore, "volumes"),
+					containersDir,
+					filepath.Dir(retired))
+			} else {
+				err = errors.Join(
+					syncHookedDirs(syncRecordDir, syncDir,
+						filepath.Join(volumeStore, "volume-meta"),
+						filepath.Join(volumeStore, "volumes"),
+						containersDir),
+					os.RemoveAll(retired))
+			}
+			dropped.discardAsync()
+			return err
+		}
+		if hasRootFS {
+			// Commit both sides of the rename before deleting the snapshot. A
+			// crash must leave a tombstone, never a live record with a lost layer.
+			return errors.Join(syncDirs(containersDir, filepath.Dir(retired)), dropped.commit(false))
+		}
+		return errors.Join(syncDir(containersDir), os.RemoveAll(retired), dropped.commit(false))
 	}, nil
 }
 func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int64, action string) error {

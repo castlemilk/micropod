@@ -234,7 +234,7 @@ struct CommandPaletteView: View {
             PaletteItem(
                 icon: tab.icon,
                 title: "Go to \(tab.title)",
-                subtitle: nil,
+                subtitle: tab == .recommendations ? "Acceleration recommendations & version alignment" : nil,
                 action: .switchTab(tab))
         }
     }

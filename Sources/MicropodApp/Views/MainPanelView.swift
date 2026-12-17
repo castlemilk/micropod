@@ -143,6 +143,7 @@ struct MainPanelView: View {
             }
             Section("Workspace") {
                 if store.showsRigPanel { tabRow(.rig) }
+                tabRow(.recommendations)
                 tabRow(.dashboard)
                 tabRow(.workloads)
                 tabRow(.machines)
@@ -275,6 +276,7 @@ struct MainPanelView: View {
         case .dashboard: DashboardView(store: store)
         case .workloads: WorkloadsView(store: store)
         case .rig: RigView(store: store)
+        case .recommendations: AccelerateView(store: store)
         case .cache: CacheView(store: store)
         case .containers: ContainersView(store: store)
         case .machines: MachinesView(store: store)
@@ -421,6 +423,7 @@ struct MainPanelView: View {
         switch tab {
         case .workloads: store.workloadItems.count
         case .rig: store.rig.runningCount(machine: store.hvfMachine)
+        case .recommendations: store.rig.openRecommendationCount
         case .containers: store.containers.count
         case .machines: store.machines.filter(\.isRunning).count
         case .images: store.images.count
@@ -440,6 +443,7 @@ struct MainPanelView: View {
         case .dashboard: "activity"
         case .workloads: "workloads"
         case .rig: "microvm"
+        case .recommendations: "bolt"
         case .containers: "container"
         case .machines: "microvm"
         case .images: "images"
@@ -459,6 +463,7 @@ struct MainPanelView: View {
         case "dashboard": store.activeTab = .dashboard
         case "workloads": store.activeTab = .workloads
         case "rig": store.activeTab = .rig
+        case "accelerate", "recommendations": store.activeTab = .recommendations
         case "cache": store.activeTab = .cache
         case "containers":
             store.activeTab = .containers

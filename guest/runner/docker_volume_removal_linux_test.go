@@ -213,7 +213,7 @@ func TestEveryVolumeRemovalIsDurableBeforeItsAnswer(t *testing.T) {
 				t.Fatalf("%d %s", rec.Code, rec.Body)
 			}
 		}},
-		{site: "family reap", name: "app_pgdata", createdBy: owner, remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
+		{site: "family reap", name: "app_pgdata", createdBy: owner, background: true, remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
 			if err := s.reapFamily(ctx, owner); err != nil {
 				t.Fatal(err)
 			}
