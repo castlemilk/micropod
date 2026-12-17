@@ -68,6 +68,10 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://castlemilk.github.io/micropod/blog/async-volume-deletion-digest-pulls-and-recommendations/</loc>
+    <priority>0.85</priority>
+  </url>
+  <url>
     <loc>https://castlemilk.github.io/micropod/blog/in-memory-tmpfs-ephemeral-service-volumes/</loc>
     <priority>0.85</priority>
   </url>
