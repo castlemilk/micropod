@@ -96,11 +96,15 @@ func TestVolumeOpsReleaseEngineLockBeforeSyncAndDiscard(t *testing.T) {
 		t.Fatalf("create syncCalls = %d, writeOutCalls = %d, want 2 and 1", syncCalls.Load(), writeOutCalls.Load())
 	}
 
-	// 2. DELETE /volumes/perf-v1
+	// 2. DELETE /volumes/perf-v1 (durable sync before 204; async unlink in volume-trash/)
 	syncCalls.Store(0)
 	rec = httptest.NewRecorder()
 	if err := s.volumes(rec, httptest.NewRequest(http.MethodDelete, "/volumes/perf-v1", nil), "/perf-v1"); err != nil || rec.Code != http.StatusNoContent {
 		t.Fatalf("delete volume: err=%v code=%d", err, rec.Code)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for discardCalls.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
 	}
 	if syncCalls.Load() != 2 || discardCalls.Load() != 1 {
 		t.Fatalf("delete syncCalls=%d discardCalls=%d, want 2 and 1", syncCalls.Load(), discardCalls.Load())

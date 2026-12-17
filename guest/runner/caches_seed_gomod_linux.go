@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -542,6 +543,98 @@ func upperHasRaceArchives(upper string) bool {
 		dir.Close()
 	}
 	return false
+}
+
+var goArchiveVersionPattern = regexp.MustCompile(`^go1\.[0-9]+(?:\.[0-9]+)?(?:rc[0-9]+|beta[0-9]+)?$`)
+
+// archiveHeaderGoVersion extracts the Go compiler version (e.g. "go1.27.4")
+// from the header of a native Linux Go package archive ("!<arch>\n" followed
+// by a "go object linux <arch> <goVersion>" line). Emulated architectures
+// never match so cross-arch builds cannot be misrouted to a native toolchain.
+func archiveHeaderGoVersion(head []byte, wantArch string) string {
+	if !bytes.HasPrefix(head, []byte("!<arch>\n")) {
+		return ""
+	}
+	needle := []byte("go object linux " + wantArch + " ")
+	idx := bytes.Index(head, needle)
+	if idx < 0 {
+		return ""
+	}
+	rest := head[idx+len(needle):]
+	end := bytes.IndexAny(rest, " \t\r\n\x00")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	ver := string(rest)
+	if !goArchiveVersionPattern.MatchString(ver) {
+		return ""
+	}
+	return ver
+}
+
+// upperGoArchiveVersion samples up to 8 Go package archives in upper via
+// O_NOFOLLOW + Pread (256 bytes each) and returns the first native Go compiler
+// version string found (e.g. "go1.27.4"), or "" if none is present.
+func upperGoArchiveVersion(upper string) string {
+	if upper == "" {
+		return ""
+	}
+	top, err := openDirNoFollowPath(upper)
+	if err != nil {
+		return ""
+	}
+	defer top.Close()
+	shards, _ := readDirFd(top)
+	const (
+		maxSampleArchives = 8
+		maxInspectFiles   = 256
+	)
+	var head [256]byte
+	sampled := 0
+	inspected := 0
+	for _, shard := range shards {
+		if sampled >= maxSampleArchives || inspected >= maxInspectFiles {
+			break
+		}
+		if !sealedShardName.MatchString(shard) {
+			continue
+		}
+		dir, err := openDirNoFollow(int(top.Fd()), shard, filepath.Join(upper, shard))
+		if err != nil {
+			continue
+		}
+		names, _ := readDirFd(dir)
+		for _, n := range names {
+			if sampled >= maxSampleArchives || inspected >= maxInspectFiles {
+				break
+			}
+			if !strings.HasSuffix(n, "-d") {
+				continue
+			}
+			inspected++
+			fd, err := unix.Openat(int(dir.Fd()), n, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+			if err != nil {
+				continue
+			}
+			var st unix.Stat_t
+			if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size < 64 {
+				unix.Close(fd)
+				continue
+			}
+			hn, herr := unix.Pread(fd, head[:], 0)
+			unix.Close(fd)
+			if herr != nil || hn < 8 || !bytes.HasPrefix(head[:hn], []byte("!<arch>\n")) {
+				continue
+			}
+			sampled++
+			if ver := archiveHeaderGoVersion(head[:hn], runtime.GOARCH); ver != "" {
+				dir.Close()
+				return ver
+			}
+		}
+		dir.Close()
+	}
+	return ""
 }
 
 // filepathWalkArchives calls each with the size of every <hex>-d file of an

@@ -46,17 +46,20 @@ Writeback:         2048 kB
 
 func TestActiveReclaimBytes(t *testing.T) {
 	const gib = uint64(1 << 30)
-	// 48 GiB VM: high-water is capped at 6 GiB (min(6 GiB, 25%)), target is 4.5 GiB.
-	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 6 * gib}); got != 0 {
-		t.Fatalf("at capped high-water: got %d, want 0", got)
+	// 48 GiB VM: high-water is 12 GiB (25% of 48 GiB, <= 16 GiB cap), target is 9 GiB.
+	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 12 * gib}); got != 0 {
+		t.Fatalf("at 48 GiB high-water: got %d, want 0", got)
 	}
-	// 6.5 GiB clean cache on 48 GiB VM -> excess 2 GiB (6.5 - 4.5 GiB).
-	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 6*gib + 512*(1<<20)}); got != 2*gib {
-		t.Fatalf("just above capped high-water: got %d, want %d", got, 2*gib)
+	// 12.5 GiB clean cache on 48 GiB VM -> excess 3.5 GiB, capped to 2 GiB per step.
+	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 12*gib + 512*(1<<20)}); got != activeReclaimMaxStepBytes {
+		t.Fatalf("just above 48 GiB high-water: got %d, want %d", got, activeReclaimMaxStepBytes)
 	}
-	// 20 GiB clean cache -> excess 15.5 GiB, capped to 2 GiB per step.
-	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 20 * gib}); got != activeReclaimMaxStepBytes {
-		t.Fatalf("above high-water: got %d, want %d", got, activeReclaimMaxStepBytes)
+	// 80 GiB VM: high-water capped at 16 GiB (target 12 GiB).
+	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 80 * gib, fileCacheBytes: 16 * gib}); got != 0 {
+		t.Fatalf("at 16 GiB cap: got %d, want 0", got)
+	}
+	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 80 * gib, fileCacheBytes: 17 * gib}); got != activeReclaimMaxStepBytes {
+		t.Fatalf("above 16 GiB cap: got %d, want %d", got, activeReclaimMaxStepBytes)
 	}
 	// 16 GiB VM: high-water is 4 GiB (25%), target 3 GiB.
 	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 16 * gib, fileCacheBytes: 4 * gib}); got != 0 {
@@ -69,11 +72,26 @@ func TestActiveReclaimBytes(t *testing.T) {
 	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 4 * gib, fileCacheBytes: 3 * gib}); got != 3*gib-1536*(1<<20) {
 		t.Fatalf("small VM: got %d, want %d", got, 3*gib-1536*(1<<20))
 	}
-	// Combined clean file cache + SReclaimable slab (e.g. 5.25 GiB file cache +
+	// Combined clean file cache + SReclaimable slab (e.g. 10.5 GiB file cache +
 	// 2.5 GiB dentry/inode slab on 48 GiB VM) triggers bounded active reclaim
-	// even when fileCacheBytes alone is under 6 GiB.
-	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 5*gib + 256*(1<<20), slabBytes: 2*gib + 512*(1<<20)}); got != activeReclaimMaxStepBytes {
+	// even when fileCacheBytes alone is under 12 GiB.
+	if got := activeReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 10*gib + 512*(1<<20), slabBytes: 2*gib + 512*(1<<20)}); got != activeReclaimMaxStepBytes {
 		t.Fatalf("combined file+slab above high-water: got %d, want %d", got, activeReclaimMaxStepBytes)
+	}
+}
+
+func TestIdleWarmReclaimBytes(t *testing.T) {
+	const gib = uint64(1 << 30)
+	// 48 GiB VM: warm floor is min(2 GiB, 48/16=3 GiB) = 2 GiB.
+	if got := idleWarmReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 2 * gib}); got != 0 {
+		t.Fatalf("at 2 GiB warm floor: got %d, want 0", got)
+	}
+	if got := idleWarmReclaimBytes(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 6 * gib, slabBytes: 1 * gib}); got != 5*gib {
+		t.Fatalf("above 2 GiB warm floor: got %d, want %d", got, 5*gib)
+	}
+	// 16 GiB VM: warm floor is 1 GiB (16/16).
+	if got := idleWarmReclaimBytes(meminfoReclaimSummary{memTotalBytes: 16 * gib, fileCacheBytes: 3 * gib}); got != 2*gib {
+		t.Fatalf("16 GiB above 1 GiB warm floor: got %d, want %d", got, 2*gib)
 	}
 }
 

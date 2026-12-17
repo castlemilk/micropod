@@ -198,10 +198,13 @@ func TestAVolumesDataIsDeletedWithoutTheEngineLock(t *testing.T) {
 	}
 	deleting := make(chan string)
 	proceed := make(chan struct{})
+	deleted := make(chan struct{})
 	deleteVolumeData = func(p string) error {
 		deleting <- p
 		<-proceed
-		return os.RemoveAll(p)
+		err := os.RemoveAll(p)
+		deleted <- struct{}{}
+		return err
 	}
 	t.Cleanup(func() { deleteVolumeData = os.RemoveAll })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -209,10 +212,11 @@ func TestAVolumesDataIsDeletedWithoutTheEngineLock(t *testing.T) {
 
 	for _, c := range []struct {
 		name   string
+		async  bool
 		remove func() error
 	}{
-		{"app_pgdata", func() error { return s.remove(ctx, owner, true) }},
-		{"host_data", func() error {
+		{"app_pgdata", false, func() error { return s.remove(ctx, owner, true) }},
+		{"host_data", true, func() error {
 			rec := httptest.NewRecorder()
 			err := s.volumes(rec, httptest.NewRequest("DELETE", "/volumes/host_data", nil).WithContext(ctx), "/host_data")
 			if err == nil && rec.Code != http.StatusNoContent {
@@ -224,12 +228,23 @@ func TestAVolumesDataIsDeletedWithoutTheEngineLock(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- c.remove() }()
 		var data string
-		select {
-		case data = <-deleting:
-		case err := <-done:
-			t.Fatalf("%s: removed (%v) without deleting its data", c.name, err)
-		case <-ctx.Done():
-			t.Fatalf("%s: its data was never deleted", c.name)
+		if c.async {
+			if err := <-done; err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			select {
+			case data = <-deleting:
+			case <-ctx.Done():
+				t.Fatalf("%s: its data was never deleted", c.name)
+			}
+		} else {
+			select {
+			case data = <-deleting:
+			case err := <-done:
+				t.Fatalf("%s: removed (%v) without deleting its data", c.name, err)
+			case <-ctx.Done():
+				t.Fatalf("%s: its data was never deleted", c.name)
+			}
 		}
 		if !s.mu.TryLock() {
 			close(proceed)
@@ -249,8 +264,11 @@ func TestAVolumesDataIsDeletedWithoutTheEngineLock(t *testing.T) {
 			t.Errorf("%s: a new volume of the name holds %v (%v)", c.name, entries, err)
 		}
 		proceed <- struct{}{}
-		if err := <-done; err != nil {
-			t.Fatalf("%s: %v", c.name, err)
+		<-deleted
+		if !c.async {
+			if err := <-done; err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
 		}
 		if _, err := os.Stat(data); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: its old data is left: %v", c.name, err)
