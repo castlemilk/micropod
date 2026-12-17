@@ -860,6 +860,7 @@ func distinct(values []string) []string {
 
 const (
 	rwLayerUsageCacheTTL = 15 * time.Second
+	rwLayerUsageStaleTTL = 60 * time.Second
 	maxRWLayerSizeCache  = 2048
 )
 
@@ -885,31 +886,71 @@ type rwLayerSizeCall struct {
 
 // rwLayerSizeCache memoizes active container writable upperdir sizes across
 // GET /containers/json?size=1 and GET /system/df calls using lock-free
-// sync.Maps with per-key singleflight coalescing and Lstat(upper) validation.
+// sync.Maps with per-key singleflight coalescing, Lstat(upper) validation,
+// cached upperdir path reuse (avoiding repeat Snapshots.Mounts RPCs), and
+// stale-while-revalidate between rwLayerUsageCacheTTL (15s) and
+// rwLayerUsageStaleTTL (60s).
 type rwLayerSizeCache struct {
-	count   atomic.Int32
-	entries sync.Map // string (snapshot key) -> *rwLayerSizeEntry
-	flights sync.Map // string (snapshot key) -> *rwLayerSizeCall
+	count      atomic.Int32
+	entries    sync.Map // string (snapshot key) -> *rwLayerSizeEntry
+	flights    sync.Map // string (snapshot key) -> *rwLayerSizeCall
+	refreshing sync.Map // string (snapshot key) -> struct{}
 }
 
-func (c *rwLayerSizeCache) get(key string, now time.Time) (int64, bool) {
+func (c *rwLayerSizeCache) lookup(key string, now time.Time) (size int64, upper string, fresh, stale bool) {
 	if c == nil || key == "" {
-		return 0, false
+		return 0, "", false, false
 	}
 	raw, ok := c.entries.Load(key)
 	if !ok {
-		return 0, false
+		return 0, "", false, false
 	}
 	e := raw.(*rwLayerSizeEntry)
-	if now.Sub(e.measuredAt) >= rwLayerUsageCacheTTL {
-		return 0, false
-	}
 	var st unix.Stat_t
-	if unix.Lstat(e.upper, &st) != nil || st.Dev != e.dev || st.Ino != e.ino ||
-		st.Mtim.Sec != e.mtimSec || st.Mtim.Nsec != e.mtimNsec {
-		return 0, false
+	if unix.Lstat(e.upper, &st) != nil || st.Dev != e.dev || st.Ino != e.ino {
+		return 0, "", false, false
 	}
-	return e.bytes, true
+	sameMtim := st.Mtim.Sec == e.mtimSec && st.Mtim.Nsec == e.mtimNsec
+	if !sameMtim {
+		// Directory changed: caller should re-walk synchronously, but we can
+		// still reuse e.upper to skip the containerd Snapshots.Mounts RPC.
+		return 0, e.upper, false, false
+	}
+	age := now.Sub(e.measuredAt)
+	if age < rwLayerUsageCacheTTL {
+		return e.bytes, e.upper, true, false
+	}
+	if age < rwLayerUsageStaleTTL {
+		return e.bytes, e.upper, false, true
+	}
+	return 0, e.upper, false, false
+}
+
+func (c *rwLayerSizeCache) get(key string, now time.Time) (int64, bool) {
+	sz, _, fresh, _ := c.lookup(key, now)
+	return sz, fresh
+}
+
+func (c *rwLayerSizeCache) refreshAsync(key, upper string, dirWorkers int) {
+	if c == nil || key == "" || upper == "" {
+		return
+	}
+	if _, busy := c.refreshing.LoadOrStore(key, struct{}{}); busy {
+		return
+	}
+	go func() {
+		defer c.refreshing.Delete(key)
+		_, _ = c.measureOnce(key, func() (int64, error) {
+			var st unix.Stat_t
+			if unix.Lstat(upper, &st) != nil || (st.Mode&unix.S_IFMT) != unix.S_IFDIR {
+				c.delete(key)
+				return 0, nil
+			}
+			sz := rwLayerWalkFn(upper, dirWorkers)
+			c.put(key, upper, st, sz, time.Now())
+			return sz, nil
+		})
+	}()
 }
 
 func (c *rwLayerSizeCache) put(key, upper string, st unix.Stat_t, bytes int64, now time.Time) {
@@ -981,13 +1022,34 @@ func (s *dockerEngine) containerWritableLayerSizeE(ctx context.Context, layers *
 		return 0, nil
 	}
 	now := time.Now()
-	if cached, ok := s.rwLayerSizes.get(key, now); ok {
+	cached, knownUpper, fresh, stale := s.rwLayerSizes.lookup(key, now)
+	if fresh {
+		return cached, nil
+	}
+	if stale {
+		s.rwLayerSizes.refreshAsync(key, knownUpper, dirWorkers)
 		return cached, nil
 	}
 	if client, ok := s.node.snapshots.(archiveSnapshotMountClient); ok {
 		return s.rwLayerSizes.measureOnce(key, func() (int64, error) {
-			if cached, ok := s.rwLayerSizes.get(key, time.Now()); ok {
+			cached, upper, fresh, stale := s.rwLayerSizes.lookup(key, time.Now())
+			if fresh {
 				return cached, nil
+			}
+			if stale {
+				s.rwLayerSizes.refreshAsync(key, upper, dirWorkers)
+				return cached, nil
+			}
+			if upper == "" {
+				upper = knownUpper
+			}
+			if upper != "" {
+				var st unix.Stat_t
+				if unix.Lstat(upper, &st) == nil && (st.Mode&unix.S_IFMT) == unix.S_IFDIR {
+					sz := rwLayerWalkFn(upper, dirWorkers)
+					s.rwLayerSizes.put(key, upper, st, sz, time.Now())
+					return sz, nil
+				}
 			}
 			res, err := client.Mounts(dockerRootFSContext(ctx), &snapshotsMountsRequest{Snapshotter: dockerRootFSSnapshotter, Key: key})
 			if err == nil {
@@ -1211,6 +1273,14 @@ func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 				w.row.UsageData.Size = cached
 				out[i] = w.row
 				continue
+			}
+			if !w.idle {
+				if cached, ok := lookupCachedVolumeUsageTTL(w.row.Name, w.modGen, w.rootStat, now, volActiveUsageStaleTTL); ok {
+					w.row.UsageData.Size = cached
+					out[i] = w.row
+					refreshCachedVolumeUsageAsync(w.row.Name, w.row.Mountpoint, w.modGen, w.rootStat, max(dfConcurrency/2, 2))
+					continue
+				}
 			}
 		}
 		uncached = append(uncached, i)

@@ -92,6 +92,7 @@ type volUsageEntry struct {
 const (
 	volUsageCacheTTL       = 1 * time.Hour
 	volActiveUsageCacheTTL = 15 * time.Second
+	volActiveUsageStaleTTL = 60 * time.Second
 	maxVolCacheSize        = 2048
 )
 
@@ -116,6 +117,7 @@ type volCacheGeneration struct {
 	usage      sync.Map // string -> *volUsageEntry
 	modGen     sync.Map // string -> *atomic.Uint64
 	flight     sync.Map // string -> *volUsageCall
+	refreshing sync.Map // string -> struct{} (async stale-while-revalidate guard)
 }
 
 var volCacheGen atomic.Pointer[volCacheGeneration]
@@ -237,6 +239,53 @@ func measureVolumeUsageOnce(name, mountpoint string, dirWorkers int) int64 {
 	g.flight.Delete(name)
 	close(call.done)
 	return size
+}
+
+// refreshCachedVolumeUsageAsync refreshes an active volume's cached size in
+// the background at most once per volume so polling GET /system/df calls do
+// not block on treeDiskBytesWorkers when a cached active volume ages past
+// volActiveUsageCacheTTL (15s) within volActiveUsageStaleTTL (60s).
+func refreshCachedVolumeUsageAsync(name, mountpoint string, gen uint64, st unix.Stat_t, dirWorkers int) {
+	g := volCacheCurrent()
+	if _, busy := g.refreshing.LoadOrStore(name, struct{}{}); busy {
+		return
+	}
+	go func() {
+		defer g.refreshing.Delete(name)
+		size := measureVolumeUsageOnce(name, mountpoint, dirWorkers)
+		var curSt unix.Stat_t
+		if unix.Lstat(mountpoint, &curSt) != nil || curSt.Dev != st.Dev || curSt.Ino != st.Ino {
+			return
+		}
+		storeCachedVolumeUsage(name, gen, curSt, size, time.Now())
+	}()
+}
+
+// lookupCachedVolumeSizeHint returns any cached size for name from volCache
+// without walking the directory tree. exact is true only when the cached entry
+// still matches the live directory's modGen, dev, ino, mtim, and volUsageCacheTTL.
+func lookupCachedVolumeSizeHint(name string) (size int64, exact bool) {
+	cur := volCacheGen.Load()
+	if cur == nil || cur.storeRoot != volumeStore || cur.cacheDir != cacheRoot {
+		return 0, false
+	}
+	raw, ok := cur.usage.Load(name)
+	if !ok {
+		return 0, false
+	}
+	e := raw.(*volUsageEntry)
+	if e.bytes < 0 {
+		return 0, false
+	}
+	var st unix.Stat_t
+	if unix.Lstat(volumePath(name), &st) == nil &&
+		e.modGen == cur.loadModGen(name) &&
+		e.dev == st.Dev && e.ino == st.Ino &&
+		e.mtimSec == st.Mtim.Sec && e.mtimNsec == st.Mtim.Nsec &&
+		time.Since(e.measuredAt) < volUsageCacheTTL {
+		return e.bytes, true
+	}
+	return e.bytes, false
 }
 
 func storeCachedVolumeUsage(name string, gen uint64, st unix.Stat_t, size int64, now time.Time) {
@@ -687,8 +736,11 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 	removal := s.volumeRemovalLocked()
 	err = removal.remove(name)
 	s.mu.Unlock()
-	// Durable before the answer, as the create is (commit).
-	if err := errors.Join(err, removal.commit(true), removal.dataErr()); err != nil {
+	// Durable before the answer, as the create is (commit). The volume name is
+	// gone and synced to disk before HTTP 204 returns, while data unlinking runs
+	// asynchronously in volume-trash/ so deleting multi-GiB volumes returns in
+	// milliseconds instead of blocking callers for seconds.
+	if err := errors.Join(err, removal.commit(false)); err != nil {
 		return err
 	}
 	s.volumeEvent(name, "destroy", v.Driver, v.createdBy)
@@ -723,6 +775,8 @@ type volumeRemoval struct {
 type removedVolume struct {
 	name, data string
 	size       int64
+	hintSize   int64
+	exactSize  bool
 	tmpfs      bool
 	err        error
 }
@@ -747,6 +801,7 @@ func (r *volumeRemoval) remove(name string) error {
 		return fail(409, "volume is in use")
 	}
 	tmpfs := isTmpfsVolume(name)
+	hintSize, exactSize := lookupCachedVolumeSizeHint(name)
 	data, err := removeVolumeLocked(name)
 	if err != nil {
 		if data != "" {
@@ -754,7 +809,14 @@ func (r *volumeRemoval) remove(name string) error {
 		}
 		return err
 	}
-	r.removed = append(r.removed, removedVolume{name: name, data: data, tmpfs: tmpfs})
+	noteVolumeDeleted(name)
+	r.removed = append(r.removed, removedVolume{
+		name:      name,
+		data:      data,
+		hintSize:  hintSize,
+		exactSize: exactSize,
+		tmpfs:     tmpfs,
+	})
 	return nil
 }
 
@@ -779,22 +841,37 @@ func (r *volumeRemoval) commit(wait bool) error {
 	if needSync {
 		err = syncVolumeNames()
 	}
+	// Capture hooks synchronously before spawning background goroutines so
+	// concurrent hook swaps in tests never race with async trash deletion.
+	delFn := deleteVolumeData
+	reclaim := osDiskReclaim
 	for _, data := range r.stray {
-		go func() {
-			if err := discardVolumeData(data); err != nil {
+		if data == "" {
+			continue
+		}
+		go func(p string) {
+			if err := delFn(p); err != nil {
 				log.Printf("delete a removed volume's data: %v", err)
 			}
-		}()
+		}(data)
 	}
 	if !wait {
 		for _, v := range r.removed {
-			go func() {
-				if err := discardVolumeData(v.data); err != nil {
-					log.Printf("delete the data of removed volume %s: %v", v.name, err)
-				} else if !v.tmpfs {
-					osDiskReclaim.noteFreed(4 << 20)
+			go func(v removedVolume) {
+				var derr error
+				if v.data != "" {
+					derr = delFn(v.data)
 				}
-			}()
+				if derr != nil {
+					log.Printf("delete the data of removed volume %s: %v", v.name, derr)
+				} else if !v.tmpfs && reclaim != nil {
+					freed := uint64(4 << 20)
+					if v.hintSize > 0 && uint64(v.hintSize) > freed {
+						freed = uint64(v.hintSize)
+					}
+					reclaim.noteFreed(freed)
+				}
+			}(v)
 		}
 		return err
 	}
@@ -814,13 +891,19 @@ func (r *volumeRemoval) commit(wait bool) error {
 			for i := range jobs {
 				v := &r.removed[i]
 				if r.sizes && v.data != "" {
-					v.size = treeDiskBytesWorkers(v.data, dirWorkers)
+					if v.exactSize {
+						v.size = v.hintSize
+					} else {
+						v.size = treeDiskBytesWorkers(v.data, dirWorkers)
+					}
 				}
 				v.err = discardVolumeData(v.data)
 				if v.err == nil && !v.tmpfs {
 					freed := uint64(4 << 20)
 					if v.size > 0 && uint64(v.size) > freed {
 						freed = uint64(v.size)
+					} else if v.hintSize > 0 && uint64(v.hintSize) > freed {
+						freed = uint64(v.hintSize)
 					}
 					osDiskReclaim.noteFreed(freed)
 				}

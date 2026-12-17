@@ -1411,8 +1411,10 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	s.containerEvent(c, "create", nil)
 	s.metrics.creates.Add(1)
 	mounts, _ := spec.mounts()
+	now := time.Now()
 	for _, m := range mounts {
 		if m.Type == "volume" {
+			noteVolumeUsed(m.Source, now)
 			if _, ok := sharedCachePath(m.Source); ok {
 				s.metrics.sharedMounts.Add(1)
 			}

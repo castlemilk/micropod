@@ -34,21 +34,32 @@ const (
 	reclaimBusyCPUs     = 0.25
 	reclaimIOStallShare = 0.02
 	// Active clean page-cache + reclaimable slab high-water trim: on busy CI
-	// rigs that never reach deep idle, Linux otherwise holds 12-40 GiB of dead
+	// rigs that never reach deep idle, Linux otherwise holds 20-40 GiB of dead
 	// build page cache and multi-GiB dentry/inode slab, which macOS compresses
-	// and charges to phys_footprint. Every activeReclaimInterval, when clean
-	// file cache plus reclaimable slab exceeds the high-water cap
-	// (min(6 GiB, max(4 GiB, 25% of MemTotal)), capped at 50% of MemTotal) and
-	// I/O stall is modest, reclaim only the coldest LRU clean file pages and
-	// reclaimable slab via cgroup v2 memory.reclaim (swappiness=0) in bounded
-	// 2 GiB steps down to 75% of the high-water mark, preserving the hot
-	// working set while bounding host RAM footprint on large-RAM rigs.
-	activeReclaimInterval       = 30 * time.Second
+	// and charges to phys_footprint. Conversely, capping a 48 GiB CI rig at
+	// 6 GiB caused 351 active evictions (716 GiB) + 351 compact_memory stalls
+	// over 12.85h, forcing 660 GiB of disk re-reads and fragmenting guest RAM
+	// into 10,904 macOS VM regions. Every activeReclaimInterval (60s), when
+	// clean file cache plus reclaimable slab exceeds the scaled high-water cap
+	// (min(16 GiB, max(4 GiB, 25% of MemTotal)), capped at 50% of MemTotal —
+	// 12 GiB on a 48 GiB VM, 4 GiB on 10-16 GiB VMs) and I/O stall is modest,
+	// reclaim only the coldest LRU clean file pages and reclaimable slab via
+	// cgroup v2 memory.reclaim (swappiness=0) in bounded 2 GiB steps down to
+	// 75% of the high-water mark, rate-limiting compact_memory to >= 10m.
+	activeReclaimInterval       = 60 * time.Second
 	activeReclaimMinHighWater   = 4 << 30
-	activeReclaimMaxHighWater   = 6 << 30
+	activeReclaimMaxHighWater   = 16 << 30
 	activeReclaimMaxStepBytes   = 2 << 30
 	activeReclaimMinStepBytes   = 256 << 20
 	activeReclaimIOStallCeiling = 0.15
+	activeCompactMinInterval    = 10 * time.Minute
+	// Short 5m idle lulls between CI waves preserve a warm floor of hot
+	// container layers and compilers (min(2 GiB, MemTotal/16)) via LRU
+	// memory.reclaim instead of wiping 100% with drop_caches=3. Full
+	// drop_caches + compact_memory runs once the VM stays deeply idle for
+	// idleDeepIntervals consecutive checks (~15m).
+	idleWarmMaxFloorBytes = 2 << 30
+	idleDeepIntervals     = 3
 	// Path where guest init atomically publishes cumulative idle/active page-cache
 	// reclaim counters for /micropod/metrics and Prometheus export.
 	reclaimStatsFile = "/run/micropod/reclaim-stats.json"
@@ -149,6 +160,26 @@ func activeReclaimBytes(s meminfoReclaimSummary) uint64 {
 	}
 	if excess > activeReclaimMaxStepBytes {
 		return activeReclaimMaxStepBytes
+	}
+	return excess
+}
+
+// idleWarmReclaimBytes returns how many bytes to trim on a short deep-idle
+// lull (before idleDeepIntervals consecutive idle periods) while preserving a
+// warm floor of min(2 GiB, MemTotal/16) so back-to-back CI waves keep hot
+// compiler binaries and container layers resident in RAM.
+func idleWarmReclaimBytes(s meminfoReclaimSummary) uint64 {
+	if s.memTotalBytes == 0 {
+		return 0
+	}
+	warmFloor := min(uint64(idleWarmMaxFloorBytes), s.memTotalBytes/16)
+	reclaimable := s.fileCacheBytes + s.slabBytes
+	if reclaimable <= warmFloor {
+		return 0
+	}
+	excess := reclaimable - warmFloor
+	if excess < activeReclaimMinStepBytes {
+		return 0
 	}
 	return excess
 }

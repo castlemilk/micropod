@@ -372,6 +372,28 @@ func (q *sealedSeeder) pinnedKey(imageID string) (string, sealedKeyInfo, bool) {
 	return key, info, ok && key != ""
 }
 
+// pinnedKeyByGoVersion finds an owner-pinned toolchain key whose probed Go
+// compiler version matches goVersion (e.g. "go1.27.4"), sorted deterministically
+// by key. Used so an unpinned CI runner container (such as a GitHub Actions
+// runner image installing Go into /opt/hostedtoolcache) can safely trigger
+// third-party module harvesting against the owner's pinned toolchain image
+// without ever executing the unpinned container image in the seeder.
+func (q *sealedSeeder) pinnedKeyByGoVersion(goVersion string) (string, sealedKeyInfo, bool) {
+	if goVersion == "" {
+		return "", sealedKeyInfo{}, false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var matchKey string
+	var matchInfo sealedKeyInfo
+	for k, info := range q.keys {
+		if info.goVersion == goVersion && (matchKey == "" || k < matchKey) {
+			matchKey, matchInfo = k, info
+		}
+	}
+	return matchKey, matchInfo, matchKey != ""
+}
+
 // queueStd queues the std batch of every configuration of every pinned key
 // that has none published (and none failing).
 func (q *sealedSeeder) queueStd(set sealedSettings) {
@@ -1245,10 +1267,20 @@ func (q *sealedSeeder) readerExit(c *dockerContainer, held *heldBinds, v *goView
 	}
 	key, info, ok := q.pinnedKey(c.ImageID)
 	if !ok {
-		if c.Cache != nil && (c.Cache.GoImage || (v.UpperEntries != nil && *v.UpperEntries >= seedHarvestMinimum)) {
-			q.metrics.unpinnedImage(c.ImageID)
+		var detectedVer string
+		if v.UpperEntries != nil && *v.UpperEntries > 0 {
+			detectedVer = upperGoArchiveVersion(v.upper)
+			if detectedVer != "" {
+				key, info, ok = q.pinnedKeyByGoVersion(detectedVer)
+			}
 		}
-		return result(harvestNotPinned)
+		if !ok {
+			if c.Cache != nil && (c.Cache.GoImage || (v.UpperEntries != nil && *v.UpperEntries >= seedHarvestMinimum)) {
+				q.metrics.unpinnedImage(c.ImageID, detectedVer)
+			}
+			return result(harvestNotPinned)
+		}
+		q.metrics.recordMatchedUnpinned(detectedVer)
 	}
 	gm, why := q.engine.readerGoMod(c, held)
 	if why != "" {
@@ -1590,20 +1622,22 @@ func (q *sealedSeeder) knownPackages(key, digest, config string, pkgs []string) 
 // ---- metrics ----
 
 type sealedMetrics struct {
-	mu         sync.Mutex
-	views      map[string]uint64 // by lowers: sealed+scope, sealed, scope, none
-	upperFiles uint64
-	upperBytes uint64
-	whiteouts  uint64
-	seeds      map[string]uint64 // kind/outcome/reason
-	cpuSeconds float64
-	frozen     float64
-	harvests   map[string]uint64
-	unpinned   map[string]uint64
-	queueDepth atomic.Int64
-	running    atomic.Int64
-	evictions  atomic.Uint64
-	gcRemoved  atomic.Uint64
+	mu             sync.Mutex
+	views          map[string]uint64 // by lowers: sealed+scope, sealed, scope, none
+	upperFiles     uint64
+	upperBytes     uint64
+	whiteouts      uint64
+	seeds          map[string]uint64 // kind/outcome/reason
+	cpuSeconds     float64
+	frozen         float64
+	harvests       map[string]uint64
+	unpinned       map[string]uint64
+	unpinnedGoVers map[string]uint64
+	matchedGoVers  map[string]uint64
+	queueDepth     atomic.Int64
+	running        atomic.Int64
+	evictions      atomic.Uint64
+	gcRemoved      atomic.Uint64
 }
 
 func (m *sealedMetrics) recordView(v *goViewState) {
@@ -1665,7 +1699,7 @@ func (m *sealedMetrics) recordHarvest(r string) {
 	m.harvests[r]++
 }
 
-func (m *sealedMetrics) unpinnedImage(id string) {
+func (m *sealedMetrics) unpinnedImage(id, goVersion string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.unpinned == nil {
@@ -1673,6 +1707,28 @@ func (m *sealedMetrics) unpinnedImage(id string) {
 	}
 	if len(m.unpinned) < 64 || m.unpinned[id] > 0 {
 		m.unpinned[id]++
+	}
+	if goVersion != "" {
+		if m.unpinnedGoVers == nil {
+			m.unpinnedGoVers = map[string]uint64{}
+		}
+		if len(m.unpinnedGoVers) < 32 || m.unpinnedGoVers[goVersion] > 0 {
+			m.unpinnedGoVers[goVersion]++
+		}
+	}
+}
+
+func (m *sealedMetrics) recordMatchedUnpinned(goVersion string) {
+	if goVersion == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.matchedGoVers == nil {
+		m.matchedGoVers = map[string]uint64{}
+	}
+	if len(m.matchedGoVers) < 32 || m.matchedGoVers[goVersion] > 0 {
+		m.matchedGoVers[goVersion]++
 	}
 }
 
@@ -1687,19 +1743,21 @@ func (m *sealedMetrics) snapshot() map[string]any {
 		return out
 	}
 	return map[string]any{
-		"cache_sealed_views_total":                cp(m.views),
-		"cache_sealed_view_upper_entries_total":   m.upperFiles,
-		"cache_sealed_view_upper_bytes_total":     m.upperBytes,
-		"cache_sealed_view_whiteouts_total":       m.whiteouts,
-		"cache_sealed_seed_total":                 cp(m.seeds),
-		"cache_sealed_seed_cpu_seconds_total":     m.cpuSeconds,
-		"cache_sealed_seed_frozen_seconds_total":  m.frozen,
-		"cache_sealed_harvest_total":              cp(m.harvests),
-		"cache_sealed_readers_unpinned_toolchain": cp(m.unpinned),
-		"cache_sealed_queue_depth":                m.queueDepth.Load(),
-		"cache_sealed_seed_running":               m.running.Load(),
-		"cache_sealed_evictions_total":            m.evictions.Load(),
-		"cache_sealed_gc_removed_total":           m.gcRemoved.Load(),
+		"cache_sealed_views_total":                  cp(m.views),
+		"cache_sealed_view_upper_entries_total":     m.upperFiles,
+		"cache_sealed_view_upper_bytes_total":       m.upperBytes,
+		"cache_sealed_view_whiteouts_total":         m.whiteouts,
+		"cache_sealed_seed_total":                   cp(m.seeds),
+		"cache_sealed_seed_cpu_seconds_total":       m.cpuSeconds,
+		"cache_sealed_seed_frozen_seconds_total":    m.frozen,
+		"cache_sealed_harvest_total":                cp(m.harvests),
+		"cache_sealed_readers_unpinned_toolchain":   cp(m.unpinned),
+		"cache_sealed_unpinned_go_versions":         cp(m.unpinnedGoVers),
+		"cache_sealed_unpinned_matched_go_versions": cp(m.matchedGoVers),
+		"cache_sealed_queue_depth":                  m.queueDepth.Load(),
+		"cache_sealed_seed_running":                 m.running.Load(),
+		"cache_sealed_evictions_total":              m.evictions.Load(),
+		"cache_sealed_gc_removed_total":             m.gcRemoved.Load(),
 	}
 }
 

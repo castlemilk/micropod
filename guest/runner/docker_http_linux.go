@@ -150,8 +150,10 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		metrics["network"] = network
-		metrics["anonymous_volumes"] = s.anonymousVolumeReport(time.Now())
+		now := time.Now()
+		metrics["anonymous_volumes"] = s.anonymousVolumeReport(now)
 		metrics["service_tmpfs_volumes"] = s.serviceTmpfsReport()
+		metrics["volume_reuse"] = s.volumeReuseMetrics(now)
 		apiSnap, recentIssues := s.metrics.api.snapshot()
 		metrics["api"] = apiSnap
 		metrics["reaper"] = s.metrics.reaper.snapshot()
@@ -212,6 +214,10 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	case path == "micropod/volumes/anonymous" && method == "GET":
 		return s.anonymousVolumesRoute(w, r)
+	case path == "micropod/volumes/stale" && method == "GET":
+		return s.staleVolumesRoute(w, r)
+	case path == "micropod/volumes/prune" && method == "POST":
+		return s.pruneStaleVolumesRoute(w, r)
 	case path == "micropod/capacity" && method == "GET":
 		writeJSON(w, 200, s.capacityReport())
 		return nil
@@ -899,7 +905,7 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		releaseImage := sync.OnceFunc(release)
 		defer releaseImage()
 		started := time.Now()
-		_, err = s.node.images.PullImage(r.Context(), &cri.PullImageRequest{Image: &cri.ImageSpec{Image: ref}, Auth: auth})
+		pulled, err := s.node.images.PullImage(r.Context(), &cri.PullImageRequest{Image: &cri.ImageSpec{Image: ref}, Auth: auth})
 		if err != nil {
 			return pullPlatformError(ref, err)
 		}
@@ -911,12 +917,19 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 		if err := s.node.rememberPulledTag(r.Context(), ref); err != nil {
 			log.Printf("pull %s: remember its tag: %v", ref, err)
 		}
+		alreadyDurable := s.node.pulledImageAlreadyDurable(r.Context(), ref, pulled.GetImageRef(), imageSync.DurableBefore())
 		releaseImage()
 		// The unpacked files are on the disk before the pull answers
 		// (image_durability_linux.go). Release the image lock before the
-		// multi-second syncfs so that drops do not wait for it.
-		if err := imageSync.Sync(); err != nil {
-			return err
+		// multi-second syncfs so that drops do not wait for it. When every
+		// content blob and unpacked snapshot already predates the last sync,
+		// PullImage wrote no new files on ext4 so we safely skip syncfs.
+		if !alreadyDurable {
+			if err := imageSync.Sync(); err != nil {
+				return err
+			}
+		} else {
+			imageSyncsSkipped.Add(1)
 		}
 		s.imageEvent(ref, "pull", viewerOf(r.Context()))
 		writeJSON(w, 200, map[string]string{"status": "Downloaded " + ref})
@@ -929,8 +942,12 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 }
 
 const (
-	imageMissCacheTTL = 2 * time.Second
-	maxImageMissCache = 512
+	// imageMissCache is immediately invalidated whenever imageLock.generation()
+	// advances (pull, build, tag, load, delete), so keeping negative entries for
+	// 60s safely eliminates repeated containerd gRPC round-trips on `docker
+	// inspect` 404 probes without serving stale misses after an image appears.
+	imageMissCacheTTL = 60 * time.Second
+	maxImageMissCache = 2048
 )
 
 type imageMissKey struct {

@@ -147,7 +147,7 @@ func TestEveryVolumeRemovalIsDurableBeforeItsAnswer(t *testing.T) {
 		background bool
 		remove     func(t *testing.T, s *dockerEngine, name string, steps *volumeSteps)
 	}{
-		{site: "volume rm", name: "data", remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
+		{site: "volume rm", name: "data", background: true, remove: func(t *testing.T, s *dockerEngine, name string, _ *volumeSteps) {
 			rec := httptest.NewRecorder()
 			if err := s.volumes(rec, httptest.NewRequest("DELETE", "/volumes/"+name, nil), "/"+name); err != nil || rec.Code != http.StatusNoContent {
 				t.Fatalf("%v %d", err, rec.Code)

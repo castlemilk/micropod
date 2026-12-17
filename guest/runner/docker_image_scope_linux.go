@@ -790,9 +790,135 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 		if err := imageSync.Sync(); err != nil {
 			return err
 		}
+	} else {
+		imageSyncsSkipped.Add(1)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "Downloaded " + familiar})
 	return nil
+}
+
+// pulledImageAlreadyDurable reports whether the image named by rawRef (or its
+// CRI imageRef) already had its root/manifest/config/layer blobs and committed
+// native layer snapshots on disk strictly before durableBefore. When true,
+// PullImage wrote no new content blobs or unpacked snapshot files, so the
+// ~1 s full-OS-disk unix.Syncfs can be safely skipped.
+func (n node) pulledImageAlreadyDurable(ctx context.Context, rawRef, imageRef string, durableBefore int64) bool {
+	if durableBefore <= 0 || n.content == nil || n.snapshots == nil || n.imageStore == nil {
+		return false
+	}
+	storeCtx := imageMetadataContext(ctx)
+	var names []string
+	if named, err := reference.ParseNormalizedNamed(rawRef); err == nil {
+		if canonical, ok := named.(reference.Canonical); ok {
+			names = append(names, named.Name()+"@"+canonical.Digest().String())
+		}
+		if tagged, ok := reference.TagNameOnly(named).(reference.NamedTagged); ok {
+			names = append(names, tagged.Name()+":"+tagged.Tag())
+		}
+	}
+	if imageRef != "" {
+		names = append(names, imageRef)
+	}
+	var root *types.Descriptor
+	for _, name := range names {
+		got, err := n.imageStore.Get(storeCtx, &images.GetImageRequest{Name: name})
+		if err == nil && got.GetImage().GetTarget() != nil {
+			root = got.GetImage().GetTarget()
+			break
+		}
+	}
+	if root == nil || root.GetDigest() == "" {
+		return false
+	}
+	checkBlob := func(digest string, size int64) bool {
+		if digest == "" {
+			return false
+		}
+		info, err := n.content.Info(storeCtx, &contentapi.InfoRequest{Digest: digest})
+		if err != nil || info.GetInfo() == nil {
+			return false
+		}
+		if size > 0 && info.GetInfo().GetSize() != size {
+			return false
+		}
+		created := info.GetInfo().GetCreatedAt()
+		return created != nil && created.AsTime().UnixNano() < durableBefore
+	}
+	if !checkBlob(root.GetDigest(), root.GetSize()) {
+		return false
+	}
+	manifestDesc := root
+	switch root.GetMediaType() {
+	case ocispec.MediaTypeImageIndex, "application/vnd.docker.distribution.manifest.list.v2+json":
+		rawIdx, err := n.readVerifiedImageBlob(storeCtx, root, "image index")
+		if err != nil {
+			return false
+		}
+		var idx ocispec.Index
+		if json.Unmarshal(rawIdx, &idx) != nil {
+			return false
+		}
+		matcher := platforms.Only(platforms.DefaultSpec())
+		var picked *ocispec.Descriptor
+		for i := range idx.Manifests {
+			m := &idx.Manifests[i]
+			if m.Platform == nil || matcher.Match(*m.Platform) {
+				picked = m
+				break
+			}
+		}
+		if picked == nil || picked.Digest == "" {
+			return false
+		}
+		if !checkBlob(picked.Digest.String(), picked.Size) {
+			return false
+		}
+		manifestDesc = &types.Descriptor{MediaType: picked.MediaType, Digest: picked.Digest.String(), Size: picked.Size}
+	}
+	rawManifest, err := n.readVerifiedImageBlob(storeCtx, manifestDesc, "image manifest")
+	if err != nil {
+		return false
+	}
+	var parsed ocispec.Manifest
+	if json.Unmarshal(rawManifest, &parsed) != nil || parsed.Config.Digest == "" {
+		return false
+	}
+	if !checkBlob(parsed.Config.Digest.String(), parsed.Config.Size) {
+		return false
+	}
+	for _, layer := range parsed.Layers {
+		if !checkBlob(layer.Digest.String(), layer.Size) {
+			return false
+		}
+	}
+	configDesc := &types.Descriptor{
+		MediaType: parsed.Config.MediaType,
+		Digest:    parsed.Config.Digest.String(),
+		Size:      parsed.Config.Size,
+	}
+	rawCfg, err := n.readVerifiedImageBlob(storeCtx, configDesc, "image config")
+	if err != nil {
+		return false
+	}
+	var cfg ocispec.Image
+	if json.Unmarshal(rawCfg, &cfg) != nil {
+		return false
+	}
+	snapCtx := dockerRootFSContext(ctx)
+	for _, chain := range identity.ChainIDs(slices.Clone(cfg.RootFS.DiffIDs)) {
+		st, err := n.snapshots.Stat(snapCtx, &snapshots.StatSnapshotRequest{
+			Snapshotter: dockerRootFSSnapshotter,
+			Key:         chain.String(),
+		})
+		if err != nil || st.GetInfo() == nil || st.GetInfo().GetKind() != snapshots.Kind_COMMITTED {
+			return false
+		}
+		created := st.GetInfo().GetCreatedAt()
+		if created == nil || created.AsTime().UnixNano() >= durableBefore {
+			return false
+		}
+	}
+	return true
 }
 
 // tryReuseLocalFamilyImage checks whether root, manifest, config, every layer
