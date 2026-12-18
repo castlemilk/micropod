@@ -77,36 +77,28 @@ type copyUpMetaEntry struct {
 	xattrs []copyUpXattr
 }
 
-const maxCopyUpMetaCacheEntries = 1024
-
-type copyUpMetaTable struct {
-	dropGen uint64
-	count   atomic.Int32
-	entries sync.Map // string ("<image>\x00<platform>\x00<target>") -> *copyUpMetaEntry
-}
+const maxCopyUpMetaCacheEntries = 2048
 
 // copyUpMetaCache memoizes immutable empty-directory and absent-path copy-up
-// metadata keyed by content-addressed image digest, platform, and target path.
-// Scoped to imageLock.dropGeneration() so any image drop cleanly resets it.
+// metadata keyed by content-addressed sha256 image digest, platform, and
+// target path. Because sha256 image IDs are cryptographically immutable, entries
+// persist across unrelated imageLock drops (such as family job tag reaps).
 type copyUpMetaCache struct {
-	table  atomic.Pointer[copyUpMetaTable]
-	hits   atomic.Int64
-	misses atomic.Int64
+	count   atomic.Int32
+	entries sync.Map // string ("<image>\x00<platform>\x00<target>") -> *copyUpMetaEntry
+	hits    atomic.Int64
+	misses  atomic.Int64
 }
 
 func copyUpCacheKey(image, platform, target string) string {
 	return image + "\x00" + platform + "\x00" + target
 }
 
-func (c *copyUpMetaCache) get(dropGen uint64, image, platform, target string) (*copyUpMetaEntry, bool) {
+func (c *copyUpMetaCache) get(image, platform, target string) (*copyUpMetaEntry, bool) {
 	if c == nil || len(image) <= len("sha256:") || image[:len("sha256:")] != "sha256:" {
 		return nil, false
 	}
-	t := c.table.Load()
-	if t == nil || t.dropGen != dropGen {
-		return nil, false
-	}
-	v, ok := t.entries.Load(copyUpCacheKey(image, platform, target))
+	v, ok := c.entries.Load(copyUpCacheKey(image, platform, target))
 	if !ok {
 		return nil, false
 	}
@@ -114,25 +106,16 @@ func (c *copyUpMetaCache) get(dropGen uint64, image, platform, target string) (*
 	return v.(*copyUpMetaEntry), true
 }
 
-func (c *copyUpMetaCache) put(dropGen uint64, image, platform, target string, entry *copyUpMetaEntry) {
+func (c *copyUpMetaCache) put(image, platform, target string, entry *copyUpMetaEntry) {
 	if c == nil || entry == nil || len(image) <= len("sha256:") || image[:len("sha256:")] != "sha256:" {
 		return
 	}
-	var t *copyUpMetaTable
-	for {
-		cur := c.table.Load()
-		if cur != nil && cur.dropGen == dropGen && cur.count.Load() < maxCopyUpMetaCacheEntries {
-			t = cur
-			break
-		}
-		next := &copyUpMetaTable{dropGen: dropGen}
-		if c.table.CompareAndSwap(cur, next) {
-			t = next
-			break
-		}
+	if c.count.Load() >= maxCopyUpMetaCacheEntries {
+		c.entries.Clear()
+		c.count.Store(0)
 	}
-	if _, existed := t.entries.Swap(copyUpCacheKey(image, platform, target), entry); !existed {
-		t.count.Add(1)
+	if _, existed := c.entries.Swap(copyUpCacheKey(image, platform, target), entry); !existed {
+		c.count.Add(1)
 	}
 }
 
@@ -141,8 +124,9 @@ func (c *copyUpMetaCache) snapshot() map[string]int64 {
 		return nil
 	}
 	return map[string]int64{
-		"hits":   c.hits.Load(),
-		"misses": c.misses.Load(),
+		"hits":    c.hits.Load(),
+		"misses":  c.misses.Load(),
+		"entries": int64(c.count.Load()),
 	}
 }
 
@@ -233,7 +217,6 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 		platform = "linux/arm64"
 	}
 
-	dropGen := s.imageLock.dropGeneration()
 	type cachedFill struct {
 		fill
 		entry *copyUpMetaEntry
@@ -241,7 +224,7 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 	var cachedFills []cachedFill
 	var uncachedFills []fill
 	for _, f := range fills {
-		if entry, ok := s.copyUpCache.get(dropGen, image, platform, f.target); ok {
+		if entry, ok := s.copyUpCache.get(image, platform, f.target); ok {
 			cachedFills = append(cachedFills, cachedFill{fill: f, entry: entry})
 		} else {
 			uncachedFills = append(uncachedFills, f)
@@ -294,8 +277,8 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 		if cerr != nil {
 			return fmt.Errorf("volume copy-up of the image's %s: %w", f.target, cerr)
 		}
-		if meta != nil && s.imageLock.dropGeneration() == dropGen {
-			s.copyUpCache.put(dropGen, image, platform, f.target, meta)
+		if meta != nil {
+			s.copyUpCache.put(image, platform, f.target, meta)
 		}
 		if files > 0 {
 			log.Printf("volume copy-up: container %.12s: the image's %s into volume %.12s: %d files, %d MiB in %s", c.ID, f.target, f.volume, files, bytes>>20, time.Since(begin).Round(time.Millisecond))

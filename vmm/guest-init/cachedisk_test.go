@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -99,5 +101,70 @@ func TestRetireSplitBuildkit(t *testing.T) {
 	}
 	if dest, err := retireSplitBuildkit(); dest != "" || err != nil {
 		t.Fatalf("a second boot: %q %v", dest, err)
+	}
+}
+
+func makeExt4Image(t *testing.T, magic uint16, compat, incompat uint32) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "caches.ext4")
+	buf := make([]byte, 4096)
+	sb := buf[ext4SuperblockOffset : ext4SuperblockOffset+1024]
+	binary.LittleEndian.PutUint16(sb[0x38:], magic)
+	binary.LittleEndian.PutUint32(sb[0x5C:], compat)
+	binary.LittleEndian.PutUint32(sb[0x60:], incompat)
+	if err := os.WriteFile(p, buf, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestEnableCacheDiskDirIndex(t *testing.T) {
+	tools := t.TempDir()
+	e2dir := filepath.Join(tools, "e2fsprogs")
+	if err := os.MkdirAll(e2dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	tune := filepath.Join(e2dir, "tune2fs")
+	if err := os.WriteFile(tune, []byte("stub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Clean ext4 without dir_index invokes tune2fs -O dir_index once.
+	cleanDev := makeExt4Image(t, ext4SuperMagic, 0x020C, 0x0242)
+	var ran []string
+	enabled, err := enableCacheDiskDirIndex(cleanDev, tools, func(tool string, args ...string) (int, error) {
+		ran = append(ran, append([]string{tool}, args...)...)
+		return 0, nil
+	})
+	if err != nil || !enabled {
+		t.Fatalf("clean ext4: enabled=%v err=%v", enabled, err)
+	}
+	if want := []string{"tune2fs", "-O", "dir_index", cleanDev}; !slices.Equal(ran, want) {
+		t.Fatalf("ran %v, want %v", ran, want)
+	}
+
+	// 2. Already enabled, dirty journal (INCOMPAT_RECOVER), invalid magic, and
+	// missing tune2fs must all skip without invoking tune2fs.
+	for name, dev := range map[string]string{
+		"already_indexed": makeExt4Image(t, ext4SuperMagic, 0x020C|ext4CompatDirIndex, 0x0242),
+		"dirty_journal":   makeExt4Image(t, ext4SuperMagic, 0x020C, 0x0242|ext4IncompatRecover),
+		"bad_magic":       makeExt4Image(t, 0x1234, 0x020C, 0x0242),
+	} {
+		enabled, err := enableCacheDiskDirIndex(dev, tools, func(string, ...string) (int, error) {
+			t.Fatalf("%s unexpectedly invoked tune2fs", name)
+			return 0, nil
+		})
+		if err != nil || enabled {
+			t.Fatalf("%s: enabled=%v err=%v", name, enabled, err)
+		}
+	}
+
+	// 3. Missing tune2fs binary skips cleanly without error.
+	enabled, err = enableCacheDiskDirIndex(cleanDev, t.TempDir(), func(string, ...string) (int, error) {
+		t.Fatal("missing tune2fs invoked runner")
+		return 0, nil
+	})
+	if err != nil || enabled {
+		t.Fatalf("missing tune2fs: enabled=%v err=%v", enabled, err)
 	}
 }

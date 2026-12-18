@@ -298,6 +298,11 @@ type dockerEngine struct {
 	// (e.g. Postgres, Redis, anonymous volumes) skip containerd lease/view
 	// BoltDB commits and overlayfs mounts.
 	copyUpCache copyUpMetaCache
+	// directRetainedRootFS tracks whether containerd supports attaching an
+	// existing durable snapshot directly via io.micropod.cri.snapshot-key
+	// (0 = unprobed, 1 = supported, -1 = legacy swap/detach fallback).
+	directRetainedRootFS atomic.Int32
+	directRetainedStarts atomic.Int64
 	// infoStatic caches host/kernel/cgroup/sysinfo facts read once by GET /info.
 	infoStaticOnce sync.Once
 	infoStatic     struct {
@@ -1896,6 +1901,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		var runtimeID string
 		var parentHeld bool
 		var bridgeRetireErr error
+		var directPrepared bool
 		unset := c.Config.unsetEnv(caches.env)
 		needsOCI := console != nil || len(c.Config.HostConfig.Tmpfs) != 0 || jobParent != "" || len(c.Config.HostConfig.Ulimits) != 0 || c.Config.needsOCISpec() || c.Config.HostConfig.Privileged || len(unset) != 0
 		usesPrepared := c.usesPreparedRootFS()
@@ -1966,7 +1972,21 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 				if err := c.Config.configure(cfg, mounts, containerExtras{Env: caches.env, RunAs: c.RunAs}); err != nil {
 					return err
 				}
-				if !c.usesPreparedRootFS() && !writesLayerFilesystem(mounts) {
+				if usesPrepared {
+					prepCtx, prepSpan := lifecycleStep(startCtx, "rootfs.prepare")
+					snapKey, directOK, prepErr := s.prepareDirectDockerRootFS(prepCtx, c)
+					endStep(prepSpan, prepErr)
+					if prepErr != nil {
+						return prepErr
+					}
+					if directOK {
+						directPrepared = true
+						if cfg.Annotations == nil {
+							cfg.Annotations = map[string]string{}
+						}
+						cfg.Annotations[criExistingSnapshotAnnotation] = snapKey
+					}
+				} else if !writesLayerFilesystem(mounts) {
 					// CRI's scratch snapshot is this container's rootfs, and it
 					// goes when the container does. One that writes a volume
 					// keeps the sync its exit gives that volume
@@ -2045,7 +2065,31 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 						return mutateDockerOCISpec(record, pod.pod, id, c.Config, jobParent, console, unset)
 					}
 				}
+				if directPrepared {
+					if s.directRetainedRootFS.Load() == 1 {
+						s.directRetainedStarts.Add(1)
+						if !needsOCI {
+							return nil, nil
+						}
+						if jobParent != "" {
+							if err := s.jobParents.retain(jobParent); err != nil {
+								return nil, err
+							}
+							parentHeld = true
+						}
+						ociCtx, ociSpan := lifecycleStep(ctx, "container.install_oci")
+						err := s.node.installDockerOCI(ociCtx, pod.pod, id, c.Config, jobParent, console, unset)
+						endStep(ociSpan, err)
+						return nil, err
+					}
+					return s.verifyDirectRetainedRootFS(ctx, c, pod, id, mutateOCI)
+				}
 				return s.bindDockerRootFSWithOCI(ctx, c, pod, id, mutateOCI)
+			}
+			hooks.directRetireFailed = func(pod ownedPod, criID string) {
+				if directPrepared {
+					s.recordDirectRetireFence(c, pod, criID)
+				}
 			}
 			hooks.clearRootFS = func() error {
 				// The exit's save below makes this durable. A crash before it

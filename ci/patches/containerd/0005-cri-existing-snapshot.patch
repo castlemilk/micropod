@@ -1,0 +1,207 @@
+diff --git a/internal/cri/server/container_create.go b/internal/cri/server/container_create.go
+index a3864be..a7156df 100644
+--- a/internal/cri/server/container_create.go
++++ b/internal/cri/server/container_create.go
+@@ -25,9 +25,11 @@ import (
+ 	"strings"
+ 	"time"
+ 
++	"github.com/containerd/errdefs"
+ 	"github.com/containerd/log"
+ 	"github.com/containerd/platforms"
+ 	"github.com/containerd/typeurl/v2"
++	"github.com/opencontainers/image-spec/identity"
+ 	imagespec "github.com/opencontainers/image-spec/specs-go/v1"
+ 	runtimespec "github.com/opencontainers/runtime-spec/specs-go"
+ 	"github.com/opencontainers/selinux/go-selinux"
+@@ -36,6 +38,7 @@ import (
+ 
+ 	containerd "github.com/containerd/containerd/v2/client"
+ 	"github.com/containerd/containerd/v2/core/containers"
++	"github.com/containerd/containerd/v2/core/snapshots"
+ 	"github.com/containerd/containerd/v2/internal/cri/annotations"
+ 	criconfig "github.com/containerd/containerd/v2/internal/cri/config"
+ 	cio "github.com/containerd/containerd/v2/internal/cri/io"
+@@ -55,6 +58,48 @@ func init() {
+ 		"github.com/containerd/cri/pkg/store/container", "Metadata")
+ }
+ 
++// Micropod: a container whose CreateContainer annotation names an existing
++// active writable snapshot (prepared and owned by the Micropod engine, e.g.
++// mp-rootfs-<dockerID>) attaches that snapshot directly instead of allocating
++// and discarding a throwaway scratch snapshot. CRI marks the container with
++// retainedSnapshotLabel and skips WithSnapshotCleanup on remove and create
++// rollback.
++const (
++	existingSnapshotAnnotation = "io.micropod.cri.snapshot-key"
++	retainedSnapshotLabel      = "io.micropod.cri.snapshot-retained"
++)
++
++func validateExistingRetainedSnapshot(ctx context.Context, key string, info snapshots.Info, img containerd.Image) error {
++	if info.Kind != snapshots.KindActive {
++		return fmt.Errorf("existing snapshot %q is not active (%s): %w", key, info.Kind, errdefs.ErrInvalidArgument)
++	}
++	diffIDs, err := img.RootFS(ctx)
++	if err != nil {
++		return err
++	}
++	wantParent := identity.ChainID(diffIDs).String()
++	if info.Parent != wantParent {
++		return fmt.Errorf("existing snapshot %q parent %q differs from image %q: %w", key, info.Parent, wantParent, errdefs.ErrInvalidArgument)
++	}
++	return nil
++}
++
++func withExistingRetainedSnapshot(key string, img containerd.Image) containerd.NewContainerOpts {
++	return func(ctx context.Context, client *containerd.Client, c *containers.Container) error {
++		s := client.SnapshotService(c.Snapshotter)
++		info, err := s.Stat(ctx, key)
++		if err != nil {
++			return err
++		}
++		if err := validateExistingRetainedSnapshot(ctx, key, info, img); err != nil {
++			return err
++		}
++		c.SnapshotKey = key
++		c.Image = img.Name()
++		return nil
++	}
++}
++
+ // CreateContainer creates a new container in the given PodSandbox.
+ func (c *criService) CreateContainer(ctx context.Context, r *runtime.CreateContainerRequest) (_ *runtime.CreateContainerResponse, retErr error) {
+ 	span := tracing.SpanFromContext(ctx)
+@@ -309,6 +354,11 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
+ 		return "", err
+ 	}
+ 
++	existingSnapshot := r.containerConfig.GetAnnotations()[existingSnapshotAnnotation]
++	snapshotOpt := customopts.WithNewSnapshot(r.containerID, *r.containerdImage, !c.ImageService.Config().DisableSnapshotAnnotations, sOpts...)
++	if existingSnapshot != "" {
++		snapshotOpt = withExistingRetainedSnapshot(existingSnapshot, *r.containerdImage)
++	}
+ 	// Set snapshotter before any other options.
+ 	opts := []containerd.NewContainerOpts{
+ 		containerd.WithSnapshotter(c.RuntimeSnapshotter(r.ctx, ociRuntime)),
+@@ -317,7 +367,7 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
+ 		// the runtime (runc) a chance to modify (e.g. to create mount
+ 		// points corresponding to spec.Mounts) before making the
+ 		// rootfs readonly (requested by spec.Root.Readonly).
+-		customopts.WithNewSnapshot(r.containerID, *r.containerdImage, !c.ImageService.Config().DisableSnapshotAnnotations, sOpts...),
++		snapshotOpt,
+ 	}
+ 	if len(volumeMounts) > 0 {
+ 		mountMap := make(map[string]string)
+@@ -375,6 +425,9 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
+ 	}
+ 
+ 	containerLabels := util.BuildLabels(r.containerConfig.Labels, r.imageConfig.Labels, crilabels.ContainerKindContainer)
++	if existingSnapshot != "" {
++		containerLabels[retainedSnapshotLabel] = "true"
++	}
+ 
+ 	// TODO the sandbox in the cache should hold this info
+ 	runtimeName, runtimeOption, err := c.runtimeInfo(r.ctx, r.sandboxID)
+@@ -410,7 +463,7 @@ func (c *criService) createContainer(r *createContainerRequest) (_ string, retEr
+ 		if retErr != nil {
+ 			deferCtx, deferCancel := util.DeferContext()
+ 			defer deferCancel()
+-			if err := cntr.Delete(deferCtx, containerd.WithSnapshotCleanup); err != nil {
++			if err := cntr.Delete(deferCtx, containerDeleteOpts(existingSnapshot != "")...); err != nil {
+ 				log.G(r.ctx).WithError(err).Errorf("Failed to delete containerd container %q", r.containerID)
+ 			}
+ 		}
+diff --git a/internal/cri/server/container_existing_snapshot_micropod_test.go b/internal/cri/server/container_existing_snapshot_micropod_test.go
+new file mode 100644
+index 0000000..b4bb5cc
+--- /dev/null
++++ b/internal/cri/server/container_existing_snapshot_micropod_test.go
+@@ -0,0 +1,62 @@
++package server
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	containerd "github.com/containerd/containerd/v2/client"
++	"github.com/containerd/containerd/v2/core/snapshots"
++	"github.com/containerd/errdefs"
++	"github.com/opencontainers/go-digest"
++	"github.com/opencontainers/image-spec/identity"
++)
++
++type stubRootFSImage struct {
++	containerd.Image
++	diffIDs []digest.Digest
++}
++
++func (s stubRootFSImage) RootFS(context.Context) ([]digest.Digest, error) {
++	return s.diffIDs, nil
++}
++
++func TestExistingRetainedSnapshotValidationAndDeleteOpts(t *testing.T) {
++	layer1 := digest.FromString("layer-1")
++	layer2 := digest.FromString("layer-2")
++	img := stubRootFSImage{diffIDs: []digest.Digest{layer1, layer2}}
++	wantParent := identity.ChainID(img.diffIDs).String()
++
++	if err := validateExistingRetainedSnapshot(t.Context(), "mp-rootfs-abc", snapshots.Info{
++		Name:   "mp-rootfs-abc",
++		Kind:   snapshots.KindActive,
++		Parent: wantParent,
++	}, img); err != nil {
++		t.Fatalf("valid active retained snapshot rejected: %v", err)
++	}
++
++	if err := validateExistingRetainedSnapshot(t.Context(), "mp-rootfs-empty", snapshots.Info{
++		Name:   "mp-rootfs-empty",
++		Kind:   snapshots.KindActive,
++		Parent: "",
++	}, stubRootFSImage{}); err != nil {
++		t.Fatalf("valid empty-parent active snapshot rejected: %v", err)
++	}
++
++	for name, info := range map[string]snapshots.Info{
++		"committed":    {Kind: snapshots.KindCommitted, Parent: wantParent},
++		"view":         {Kind: snapshots.KindView, Parent: wantParent},
++		"wrong_parent": {Kind: snapshots.KindActive, Parent: identity.ChainID([]digest.Digest{layer1}).String()},
++	} {
++		if err := validateExistingRetainedSnapshot(t.Context(), "mp-rootfs-bad", info, img); !errors.Is(err, errdefs.ErrInvalidArgument) {
++			t.Fatalf("%s: err=%v, want ErrInvalidArgument", name, err)
++		}
++	}
++
++	if got := containerDeleteOpts(true); len(got) != 0 {
++		t.Fatalf("retained delete opts = %d, want 0 (must skip WithSnapshotCleanup)", len(got))
++	}
++	if got := containerDeleteOpts(false); len(got) != 1 {
++		t.Fatalf("ordinary delete opts = %d, want 1 (WithSnapshotCleanup)", len(got))
++	}
++}
+diff --git a/internal/cri/server/container_remove.go b/internal/cri/server/container_remove.go
+index a2ecf36..616912d 100644
+--- a/internal/cri/server/container_remove.go
++++ b/internal/cri/server/container_remove.go
+@@ -104,7 +104,7 @@ func (c *criService) RemoveContainer(ctx context.Context, r *runtime.RemoveConta
+ 	// so we don't need the "Dead" state for now.
+ 
+ 	// Delete containerd container.
+-	if err := container.Container.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
++	if err := container.Container.Delete(ctx, containerDeleteOpts(i.Labels[retainedSnapshotLabel] == "true")...); err != nil {
+ 		if !errdefs.IsNotFound(err) {
+ 			return nil, fmt.Errorf("failed to delete containerd container %q: %w", id, err)
+ 		}
+@@ -173,3 +173,12 @@ func resetContainerRemoving(container containerstore.Container) error {
+ 		return status, nil
+ 	})
+ }
++
++// containerDeleteOpts omits WithSnapshotCleanup for containers attached to an
++// engine-owned retained writable snapshot (Micropod).
++func containerDeleteOpts(retained bool) []containerd.DeleteOpts {
++	if retained {
++		return nil
++	}
++	return []containerd.DeleteOpts{containerd.WithSnapshotCleanup}
++}

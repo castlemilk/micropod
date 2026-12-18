@@ -471,15 +471,16 @@ func kataPrerequisites() error {
 }
 
 type processHooks struct {
-	configure     func(context.Context, ownedPod, *cri.ContainerConfig) error
-	created       func(context.Context, string, string) error
-	bindRootFS    func(context.Context, ownedPod, string) (*dockerRootFSBinding, error)
-	clearRootFS   func() error
-	retire        func() error
-	podRetired    func()
-	startConsole  func(context.Context, string) error
-	runtimeLogDir string
-	started       func(string)
+	configure          func(context.Context, ownedPod, *cri.ContainerConfig) error
+	created            func(context.Context, string, string) error
+	bindRootFS         func(context.Context, ownedPod, string) (*dockerRootFSBinding, error)
+	clearRootFS        func() error
+	directRetireFailed func(ownedPod, string)
+	retire             func() error
+	podRetired         func()
+	startConsole       func(context.Context, string) error
+	runtimeLogDir      string
+	started            func(string)
 	// tornDown is told how long the pod's teardown took (retireProcess).
 	tornDown func(time.Duration)
 	// exited is told once the process's exit is known, before the pod's
@@ -499,16 +500,22 @@ func (n node) run(ctx context.Context, j job, hooks processHooks) (res result, e
 	return n.runProcess(ctx, j, handler, hooks)
 }
 
-func (n node) retireProcess(ctx context.Context, p ownedPod, hooks processHooks, binding *dockerRootFSBinding, rootFSDetached bool) error {
+func (n node) retireProcess(ctx context.Context, p ownedPod, hooks processHooks, binding *dockerRootFSBinding, rootFSDetached bool, criID string) error {
 	// Confirm that published routes are revoked before CNI recycles the pod.
 	if hooks.retire != nil {
 		if err := hooks.retire(); err != nil {
+			if binding == nil && hooks.directRetireFailed != nil {
+				hooks.directRetireFailed(p, criID)
+			}
 			return err
 		}
 	}
 	var err error
 	if binding == nil {
 		err = n.cleanup(p.id)
+		if err != nil && hooks.directRetireFailed != nil {
+			hooks.directRetireFailed(p, criID)
+		}
 	} else {
 		err = n.cleanupDockerRootFSBinding(context.WithoutCancel(ctx), *binding, !rootFSDetached)
 	}
@@ -563,7 +570,7 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 			}
 		}
 		retiring := time.Now()
-		err = errors.Join(err, n.retireProcess(ctx, p, hooks, binding, rootFSDetached))
+		err = errors.Join(err, n.retireProcess(ctx, p, hooks, binding, rootFSDetached, res.Container))
 		if hooks.tornDown != nil {
 			hooks.tornDown(time.Since(retiring))
 		}

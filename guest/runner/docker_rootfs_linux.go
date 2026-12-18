@@ -278,6 +278,183 @@ func (s *dockerEngine) bindDockerRootFSWithOCI(ctx context.Context, c *dockerCon
 	return &acknowledged, nil
 }
 
+// directRetainedRootFSStatus reports the engine's detected support for
+// containerd's io.micropod.cri.snapshot-key fast path.
+func (s *dockerEngine) directRetainedRootFSStatus() string {
+	switch s.directRetainedRootFS.Load() {
+	case 1:
+		return "supported"
+	case -1:
+		return "legacy"
+	default:
+		return "unprobed"
+	}
+}
+
+// prepareDirectDockerRootFS prepares (or attests) c's durable writable
+// snapshot BEFORE cri.CreateContainer so patched containerd can attach it
+// directly via io.micropod.cri.snapshot-key without allocating or removing a
+// throwaway CRI scratch snapshot. Returns (key, true, nil) when ready for
+// direct attachment, ("", false, nil) to fall back cleanly to legacy
+// bindDockerRootFS (e.g. unpatched containerd or lazily-unpacked image).
+func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerContainer) (string, bool, error) {
+	if s.directRetainedRootFS.Load() < 0 || s.node.snapshots == nil {
+		return "", false, nil
+	}
+	ctx = dockerRootFSContext(ctx)
+
+	s.mu.Lock()
+	var root dockerRootFS
+	first := c.RootFS == nil
+	if !first {
+		root = *c.RootFS
+	}
+	imageID := c.ImageID
+	s.mu.Unlock()
+
+	if first {
+		var parent string
+		if cfg, ok := s.imageConfigFor(ctx, imageID); ok {
+			if len(cfg.chains) > 0 {
+				parent = cfg.chains[len(cfg.chains)-1]
+			}
+		} else {
+			p, err := s.node.archiveImageParent(ctx, imageID)
+			if err != nil {
+				return "", false, nil
+			}
+			parent = p
+		}
+		if parent != "" {
+			// Verify the parent image snapshot is already unpacked before writing
+			// any PrepareBootID fence; if absent, fall back so CRI unpacks it.
+			if _, err := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{
+				Snapshotter: dockerRootFSSnapshotter, Key: parent,
+			}); err != nil {
+				return "", false, nil
+			}
+		}
+		root = dockerRootFS{Parent: parent}
+	}
+
+	bootID, err := readGuestBootID()
+	if err != nil {
+		return "", false, err
+	}
+	savePrepare := func(pending dockerRootFS) error {
+		c.saveMu.Lock()
+		defer c.saveMu.Unlock()
+		s.mu.Lock()
+		previous := c.RootFS
+		c.RootFS = &pending
+		snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+		s.mu.Unlock()
+		if err := snap.saveIn(dir); err != nil {
+			s.mu.Lock()
+			c.RootFS = previous
+			s.mu.Unlock()
+			return err
+		}
+		return nil
+	}
+	if err := root.ensure(ctx, s.node.snapshots, c.ID, bootID, first, savePrepare); err != nil {
+		return "", false, err
+	}
+
+	// Durably persist RootFS.Ready=true and Phase="starting" before
+	// cri.CreateContainer / cri.StartContainer so start intent is durable even
+	// without a subsequent bindDockerRootFS record write.
+	c.saveMu.Lock()
+	s.mu.Lock()
+	previousRoot := c.RootFS
+	c.RootFS = &dockerRootFS{Parent: root.Parent, Ready: true}
+	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+	s.mu.Unlock()
+	err = snap.saveIn(dir)
+	if err != nil {
+		s.mu.Lock()
+		c.RootFS = previousRoot
+		s.mu.Unlock()
+	}
+	c.saveMu.Unlock()
+	if err != nil {
+		return "", false, fmt.Errorf("record writable rootfs: %w", err)
+	}
+	return dockerRootFSKey(c.ID), true, nil
+}
+
+// verifyDirectRetainedRootFS runs once per boot (while directRetainedRootFS == 0)
+// to confirm whether containerd honored io.micropod.cri.snapshot-key and marked
+// the CRI container with io.micropod.cri.snapshot-retained=true. If supported,
+// it caches directRetainedRootFS=1 and applies any pending OCI spec edit in one
+// Update; if unpatched containerd ignored the annotation, it caches -1 and
+// seamlessly completes the legacy bindDockerRootFSWithOCI swap.
+func (s *dockerEngine) verifyDirectRetainedRootFS(ctx context.Context, c *dockerContainer, pod ownedPod, id string, mutateOCI func(*containers.Container) error) (*dockerRootFSBinding, error) {
+	nsCtx := dockerRootFSContext(ctx)
+	bootID, err := readGuestBootID()
+	if err != nil {
+		return nil, err
+	}
+	binding := dockerRootFSBinding{DockerID: c.ID, JobID: pod.id, PodID: pod.pod, ContainerID: id, BootID: bootID}
+	runtime, err := s.node.rootFSContainer(nsCtx, binding)
+	if err != nil {
+		return nil, fmt.Errorf("read CRI rootfs identity: %w", err)
+	}
+	if runtime.GetSnapshotKey() == dockerRootFSKey(c.ID) && runtime.GetLabels()[criRetainedSnapshotLabel] == "true" {
+		s.directRetainedRootFS.Store(1)
+		s.directRetainedStarts.Add(1)
+		if mutateOCI != nil {
+			if err := mutateOCI(runtime); err != nil {
+				return nil, err
+			}
+			if _, err := s.node.containers.Update(nsCtx, &containers.UpdateContainerRequest{
+				Container:  &containers.Container{ID: id, Spec: runtime.Spec},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"spec"}},
+			}); err != nil {
+				return nil, fmt.Errorf("install owned OCI spec: %w", err)
+			}
+		}
+		return nil, nil
+	}
+	// Unpatched containerd ignored io.micropod.cri.snapshot-key and created a
+	// scratch snapshot: switch to legacy bind/detach for this boot.
+	s.directRetainedRootFS.Store(-1)
+	return s.bindDockerRootFSWithOCI(ctx, c, pod, id, mutateOCI)
+}
+
+// recordDirectRetireFence records an acknowledged RootFSBinding if a direct
+// retained container's pod cleanup failed transiently, fencing any second
+// start or offline docker cp until docker rm or reboot cleans the pod up.
+func (s *dockerEngine) recordDirectRetireFence(c *dockerContainer, pod ownedPod, criID string) {
+	if criID == "" {
+		return
+	}
+	bootID, err := readGuestBootID()
+	if err != nil {
+		return
+	}
+	fence := &dockerRootFSBinding{
+		DockerID:           c.ID,
+		JobID:              pod.id,
+		PodID:              pod.pod,
+		ContainerID:        criID,
+		BootID:             bootID,
+		AttachAcknowledged: true,
+	}
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	s.mu.Lock()
+	prev := c.RootFSBinding
+	c.RootFSBinding = fence
+	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+	s.mu.Unlock()
+	if err := snap.saveIn(dir); err != nil {
+		s.mu.Lock()
+		c.RootFSBinding = prev
+		s.mu.Unlock()
+	}
+}
+
 // CRI uses the live key both when it builds the task's mount request and
 // when it removes a container. Restore the scratch key without disturbing the
 // already mounted rootfs. The durable binding still fences another writer.
@@ -294,6 +471,9 @@ func (n node) detachDockerRootFS(ctx context.Context, b dockerRootFSBinding) err
 	case b.ContainerID:
 		return nil
 	case dockerRootFSKey(b.DockerID):
+		if runtime.GetLabels()[criRetainedSnapshotLabel] == "true" {
+			return nil
+		}
 		return n.setSnapshotKey(ctx, b.ContainerID, b.ContainerID)
 	default:
 		return errors.New("refusing to change an unrelated CRI snapshot key")
