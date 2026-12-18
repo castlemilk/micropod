@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "cb95e7186050e181178ef805063b92e2655e7d6d",
+  "targetVersion": "0.24.15",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-18",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB [10 vCPU / 24 GiB VM], macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "Qualification publication run 50227454730 (HVF payload run 50221947344, SHA-256 a876de734f360cf9001d32c99d7f7cb838bf9ca6d8ca940b2fe13d8ed2170f32; full CI run 50222678612; signed/notarized qualification run 50223082601): `task release:verify VERSION=0.24.15 CHANNEL=qualification` confirmed Ed25519 signature valid (schema 1, 37 HVF files, digest 574e1a067a66c11a...), qualification-appcast.xml item matches signed manifest, v0.24.15 and sdk/go/v0.24.15 tags present, all 7 Pages routes HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.14 (7bcef7f333dc) to 0.24.15 (cb95e7186050) via `cuttle micropod upgrade --channel qualification --version 0.24.15 --yes --wait-for-drain`: Gamma-64GB completed in 1m45s (downloaded/verified 56.8s, installed 26.9s, verified 9.3s, reclaimed 1.2 GiB) and Gamma-128GB completed in 2m56s (downloaded/verified 36.5s, verified 1.8s, reclaimed 1.2 GiB). Both rigs passed `micropod telemetry health` with `verdict: healthy` and `warnings: []`.",
+    "smokePassed": "Benchmarked live on Gamma-128GB apples-to-apples against v0.24.14 with zero 5xx errors: (1) Zero-RPC `copyUpMetaCache` for immutable empty/absent image volume paths (`copy_up_cache`: 8 hits / 1 miss): `container.copy_up_volumes` on warm TimescaleDB/PG18 (`VOLUME /var/lib/postgresql/data`) dropped from 7.14 ms idle (12.03 ms 6h CI avg, 394 ms max) to 0.04 ms (178x faster); (2) Warm-pod retained DB/volume container start dropped from 28.73 ms to 21.43 ms (1.34x faster), and 5-start back-to-back avg dropped from 41.40 ms to 29.24 ms (1.42x faster); (3) Fused `installDockerOCI` + `bindDockerRootFS` with concurrent `Get`/`Stat` cut `rootfs.bind` from 7.57 ms to 3.94 ms (including fused OCI `Tmpfs` + `Env` unset, 0 separate `container.install_oci` RPCs) and 4.13 ms plain (1.83-1.92x faster); (4) Async `rootfs.detach` (1.31 ms) runs concurrently after HTTP 204 and joins strictly before `retireProcess`, removing ~5 ms from the synchronous start critical path; (5) Per-start `PodSandboxStatus` deduplication + off-`s.mu` `claimDockerNetworkPod` cut default-bridge `container.configure` from 0.99 ms to 0.15 ms (6.6x faster) with `container.claim_network_pod` at 0.92 ms off the global lock; (6) `DELETE /containers/{id}` phases (`container.retire_sync` 0.31-0.35 ms, `rootfs.reclaim` 0.92-0.93 ms, `container.await_family` 0.00 ms) verified live in `api.phases`.",
+    "rollbackPassed": "On idle Gamma-64GB (0 containers running), `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.14 (7bcef7f333dc, switchover 895 ms, total 1,902 ms, `Running VM: 0.24.14`, `verdict: healthy`). A second `micropod update hvf rollback --previous --force` staged, booted, and restored 0.24.15 (cb95e7186050, switchover 922 ms, total 1,545 ms, `Running VM: 0.24.15`, `verdict: healthy`, `warnings: []`)."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
