@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -390,17 +391,44 @@ func sameJournaledExt4Device(pathA, pathB string) bool {
 
 var journaledDevices sync.Map // device number -> bool
 
-// ext4FastCommitActive reports whether Linux ext4 fast_commit is enabled on
-// block device name (e.g. "vda"). Under fast_commit, fsync(dirA) may fast-commit
+const (
+	ext4SuperMagic       = 0xEF53
+	ext4SuperblockOffset = 1024
+	ext4CompatFastCommit = 0x0400
+)
+
+func ext4SuperblockHasFastCommit(sb []byte) bool {
+	if len(sb) < 0x60 {
+		return false
+	}
+	if binary.LittleEndian.Uint16(sb[0x38:]) != ext4SuperMagic {
+		return false
+	}
+	return binary.LittleEndian.Uint32(sb[0x5C:])&ext4CompatFastCommit != 0
+}
+
+func deviceHasExt4FastCommit(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sb := make([]byte, 1024)
+	if _, err := f.ReadAt(sb, ext4SuperblockOffset); err != nil {
+		return false
+	}
+	return ext4SuperblockHasFastCommit(sb)
+}
+
+// ext4FastCommitActive reports whether Linux ext4 fast_commit (compat bit
+// 0x0400) is enabled on block device name (e.g. "vda") by reading its on-disk
+// superblock directly. (/proc/fs/ext4/<dev>/fc_info prints "fc stats:" even
+// when fast_commit is disabled.) Under fast_commit, fsync(dirA) may fast-commit
 // only dirA rather than forcing a full jbd2 transaction commit, so
 // multi-directory coalescing and cross-file commit piggybacking must not assume
 // a single full journal commit.
 func ext4FastCommitActive(devName string) bool {
-	b, err := os.ReadFile("/proc/fs/ext4/" + devName + "/fc_info")
-	if err != nil {
-		return false
-	}
-	return !strings.Contains(string(b), "not enabled")
+	return deviceHasExt4FastCommit("/dev/" + devName)
 }
 
 // journaled reports whether the ext4 filesystem on dev has a loaded internal

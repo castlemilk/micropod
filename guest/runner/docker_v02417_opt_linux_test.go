@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -233,6 +234,48 @@ func TestPrepareDirectDockerRootFSElidesSecondSyncAndSkipsPostPrepareStat(t *tes
 		dir := t.TempDir()
 		if sameJournaledExt4Device(dir, filepath.Join(dir, "missing")) {
 			t.Fatal("sameJournaledExt4Device returned true for missing path")
+		}
+	})
+
+	t.Run("ext4_fast_commit_superblock_detection", func(t *testing.T) {
+		makeSB := func(magic uint16, compat uint32) []byte {
+			sb := make([]byte, 1024)
+			binary.LittleEndian.PutUint16(sb[0x38:], magic)
+			binary.LittleEndian.PutUint32(sb[0x5C:], compat)
+			return sb
+		}
+		if ext4SuperblockHasFastCommit(makeSB(ext4SuperMagic, 0x020c)) {
+			t.Fatal("standard disk.ext4 compat 0x020c falsely flagged as fast_commit")
+		}
+		if ext4SuperblockHasFastCommit(makeSB(ext4SuperMagic, 0x022c)) {
+			t.Fatal("dir_index caches.ext4 compat 0x022c falsely flagged as fast_commit")
+		}
+		if !ext4SuperblockHasFastCommit(makeSB(ext4SuperMagic, 0x060c)) {
+			t.Fatal("fast_commit compat 0x060c not detected")
+		}
+		if ext4SuperblockHasFastCommit(makeSB(0x1234, 0x060c)) {
+			t.Fatal("non-ext4 magic falsely flagged as fast_commit")
+		}
+		if ext4SuperblockHasFastCommit(make([]byte, 32)) {
+			t.Fatal("short buffer falsely flagged as fast_commit")
+		}
+
+		// Verify file-offset reading at 1024 bytes.
+		img := filepath.Join(t.TempDir(), "fake-ext4.img")
+		raw := make([]byte, 4096)
+		copy(raw[ext4SuperblockOffset:], makeSB(ext4SuperMagic, 0x020c))
+		if err := os.WriteFile(img, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if deviceHasExt4FastCommit(img) {
+			t.Fatal("deviceHasExt4FastCommit returned true for 0x020c image")
+		}
+		copy(raw[ext4SuperblockOffset:], makeSB(ext4SuperMagic, 0x060c))
+		if err := os.WriteFile(img, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !deviceHasExt4FastCommit(img) {
+			t.Fatal("deviceHasExt4FastCommit returned false for 0x060c image")
 		}
 	})
 }

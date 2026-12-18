@@ -161,6 +161,8 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		metrics["direct_retained_starts"] = s.directRetainedStarts.Load()
 		metrics["console_inlined_starts"] = s.consoleInlinedStarts.Load()
 		metrics["rootfs_prepare_commits_elided"] = s.rootfsPrepareCommitsElided.Load()
+		_, osJournaled := pathJournaledExt4Device(dockerStateRoot)
+		metrics["journaled_ext4_os_disk"] = osJournaled
 		apiSnap, recentIssues := s.metrics.api.snapshot()
 		metrics["api"] = apiSnap
 		metrics["reaper"] = s.metrics.reaper.snapshot()
