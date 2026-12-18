@@ -156,6 +156,7 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		metrics["anonymous_volumes"] = s.anonymousVolumeReport(now)
 		metrics["service_tmpfs_volumes"] = s.serviceTmpfsReport()
 		metrics["volume_reuse"] = s.volumeReuseMetrics(now)
+		metrics["copy_up_cache"] = s.copyUpCache.snapshot()
 		apiSnap, recentIssues := s.metrics.api.snapshot()
 		metrics["api"] = apiSnap
 		metrics["reaper"] = s.metrics.reaper.snapshot()

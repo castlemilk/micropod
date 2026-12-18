@@ -51,6 +51,117 @@ var (
 	copyUpFileSlots chan struct{}
 )
 
+// copyUpCacheKind classifies immutable image paths whose copy-up result can be
+// applied without mounting the image snapshot or running containerd lease/view
+// BoltDB commits (e.g. Postgres /var/lib/postgresql/data, Redis /data, or
+// absent mount targets). Non-empty directories are never cached here.
+type copyUpCacheKind uint8
+
+const (
+	copyUpKindAbsent copyUpCacheKind = iota + 1
+	copyUpKindEmptyDir
+)
+
+type copyUpXattr struct {
+	name  string
+	value []byte
+}
+
+type copyUpMetaEntry struct {
+	kind   copyUpCacheKind
+	uid    uint32
+	gid    uint32
+	mode   uint32
+	atim   unix.Timespec
+	mtim   unix.Timespec
+	xattrs []copyUpXattr
+}
+
+const maxCopyUpMetaCacheEntries = 1024
+
+type copyUpMetaTable struct {
+	dropGen uint64
+	count   atomic.Int32
+	entries sync.Map // string ("<image>\x00<platform>\x00<target>") -> *copyUpMetaEntry
+}
+
+// copyUpMetaCache memoizes immutable empty-directory and absent-path copy-up
+// metadata keyed by content-addressed image digest, platform, and target path.
+// Scoped to imageLock.dropGeneration() so any image drop cleanly resets it.
+type copyUpMetaCache struct {
+	table  atomic.Pointer[copyUpMetaTable]
+	hits   atomic.Int64
+	misses atomic.Int64
+}
+
+func copyUpCacheKey(image, platform, target string) string {
+	return image + "\x00" + platform + "\x00" + target
+}
+
+func (c *copyUpMetaCache) get(dropGen uint64, image, platform, target string) (*copyUpMetaEntry, bool) {
+	if c == nil || len(image) <= len("sha256:") || image[:len("sha256:")] != "sha256:" {
+		return nil, false
+	}
+	t := c.table.Load()
+	if t == nil || t.dropGen != dropGen {
+		return nil, false
+	}
+	v, ok := t.entries.Load(copyUpCacheKey(image, platform, target))
+	if !ok {
+		return nil, false
+	}
+	c.hits.Add(1)
+	return v.(*copyUpMetaEntry), true
+}
+
+func (c *copyUpMetaCache) put(dropGen uint64, image, platform, target string, entry *copyUpMetaEntry) {
+	if c == nil || entry == nil || len(image) <= len("sha256:") || image[:len("sha256:")] != "sha256:" {
+		return
+	}
+	var t *copyUpMetaTable
+	for {
+		cur := c.table.Load()
+		if cur != nil && cur.dropGen == dropGen && cur.count.Load() < maxCopyUpMetaCacheEntries {
+			t = cur
+			break
+		}
+		next := &copyUpMetaTable{dropGen: dropGen}
+		if c.table.CompareAndSwap(cur, next) {
+			t = next
+			break
+		}
+	}
+	if _, existed := t.entries.Swap(copyUpCacheKey(image, platform, target), entry); !existed {
+		t.count.Add(1)
+	}
+}
+
+func (c *copyUpMetaCache) snapshot() map[string]int64 {
+	if c == nil {
+		return nil
+	}
+	return map[string]int64{
+		"hits":   c.hits.Load(),
+		"misses": c.misses.Load(),
+	}
+}
+
+func applyCachedCopyUp(entry *copyUpMetaEntry, dst string) error {
+	if entry == nil || entry.kind == copyUpKindAbsent {
+		return nil
+	}
+	if err := copiedOwner(unix.Lchown(dst, int(entry.uid), int(entry.gid))); err != nil {
+		return err
+	}
+	if err := os.Chmod(dst, os.FileMode(entry.mode&0o7777)|fileModeBits(entry.mode)); err != nil {
+		return err
+	}
+	for _, xa := range entry.xattrs {
+		_ = unix.Lsetxattr(dst, xa.name, xa.value, 0)
+	}
+	return unix.UtimesNanoAt(unix.AT_FDCWD, dst, []unix.Timespec{entry.atim, entry.mtim}, unix.AT_SYMLINK_NOFOLLOW)
+}
+
 func copyUpSlots() chan struct{} {
 	copyUpSlotsOnce.Do(func() {
 		n := min(max(runtime.GOMAXPROCS(0), 4), 8)
@@ -121,6 +232,41 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 	if platform == "" {
 		platform = "linux/arm64"
 	}
+
+	dropGen := s.imageLock.dropGeneration()
+	type cachedFill struct {
+		fill
+		entry *copyUpMetaEntry
+	}
+	var cachedFills []cachedFill
+	var uncachedFills []fill
+	for _, f := range fills {
+		if entry, ok := s.copyUpCache.get(dropGen, image, platform, f.target); ok {
+			cachedFills = append(cachedFills, cachedFill{fill: f, entry: entry})
+		} else {
+			uncachedFills = append(uncachedFills, f)
+		}
+	}
+
+	for _, cf := range cachedFills {
+		vlock, _ := volumeCopyUpLocks.LoadOrStore(cf.volume, &sync.Mutex{})
+		vlock.(*sync.Mutex).Lock()
+		entries, rerr := os.ReadDir(volumePath(cf.volume))
+		if rerr != nil || len(entries) > 0 {
+			vlock.(*sync.Mutex).Unlock()
+			continue
+		}
+		cerr := applyCachedCopyUp(cf.entry, volumePath(cf.volume))
+		vlock.(*sync.Mutex).Unlock()
+		if cerr != nil {
+			return fmt.Errorf("volume copy-up of the image's %s: %w", cf.target, cerr)
+		}
+	}
+	if len(uncachedFills) == 0 {
+		return nil
+	}
+	s.copyUpCache.misses.Add(int64(len(uncachedFills)))
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
@@ -130,7 +276,7 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 	}
 	defer cleanup()
 
-	for _, f := range fills {
+	for _, f := range uncachedFills {
 		vlock, _ := volumeCopyUpLocks.LoadOrStore(f.volume, &sync.Mutex{})
 		vlock.(*sync.Mutex).Lock()
 		// Re-check emptiness under per-volume lock in case another container populated it first.
@@ -140,13 +286,16 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 			continue
 		}
 		begin := time.Now()
-		files, bytes, cerr := copyImagePathFD(rootFD, f.target, volumePath(f.volume))
+		files, bytes, meta, cerr := copyImagePathFDWithMeta(rootFD, f.target, volumePath(f.volume))
 		vlock.(*sync.Mutex).Unlock()
 		if files > 0 {
 			noteVolumeWritten(f.volume)
 		}
 		if cerr != nil {
 			return fmt.Errorf("volume copy-up of the image's %s: %w", f.target, cerr)
+		}
+		if meta != nil && s.imageLock.dropGeneration() == dropGen {
+			s.copyUpCache.put(dropGen, image, platform, f.target, meta)
 		}
 		if files > 0 {
 			log.Printf("volume copy-up: container %.12s: the image's %s into volume %.12s: %d files, %d MiB in %s", c.ID, f.target, f.volume, files, bytes>>20, time.Since(begin).Round(time.Millisecond))
@@ -251,24 +400,29 @@ type copyHardLink struct {
 }
 
 func copyImagePathFD(rootFD int, target, dst string) (files int, size int64, err error) {
+	files, size, _, err = copyImagePathFDWithMeta(rootFD, target, dst)
+	return files, size, err
+}
+
+func copyImagePathFDWithMeta(rootFD int, target, dst string) (files int, size int64, cached *copyUpMetaEntry, err error) {
 	rel, err := filepath.Rel("/", filepath.Join("/", target))
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	srcFD, err := unix.Openat2(rootFD, rel, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS})
 	if errors.Is(err, unix.ENOENT) {
-		return 0, 0, nil
+		return 0, 0, &copyUpMetaEntry{kind: copyUpKindAbsent}, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	defer unix.Close(srcFD)
 	var st unix.Stat_t
 	if err := unix.Fstat(srcFD, &st); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
-		return 0, 0, nil
+		return 0, 0, &copyUpMetaEntry{kind: copyUpKindAbsent}, nil
 	}
 	// The directory the descriptor holds: what WalkDir and Lstat see below
 	// it is the image's, never a link followed.
@@ -348,35 +502,52 @@ func copyImagePathFD(rootFD int, target, dst string) (files int, size int64, err
 		}
 	})
 	if err != nil {
-		return files, size, err
+		return files, size, nil, err
 	}
 
 	copiedBytes, err := copyRegularFilesParallel(jobs)
 	size += copiedBytes
 	if err != nil {
-		return files, size, err
+		return files, size, nil, err
 	}
 
 	for _, l := range deferredLinks {
 		if err := os.Link(l.first, l.to); err != nil {
-			return files, size, err
+			return files, size, nil, err
 		}
 	}
 
+	emptyDir := files == 0 && len(dirs) == 1 && len(jobs) == 0 && len(deferredLinks) == 0
 	for i := len(dirs) - 1; i >= 0; i-- {
 		d := dirs[i]
 		if err := copiedOwner(unix.Lchown(d.dst, int(d.st.Uid), int(d.st.Gid))); err != nil {
-			return files, size, err
+			return files, size, nil, err
 		}
 		if err := os.Chmod(d.dst, os.FileMode(d.st.Mode&0o7777)|fileModeBits(d.st.Mode)); err != nil {
-			return files, size, err
+			return files, size, nil, err
 		}
-		copyXattrs(d.src, d.dst)
+		if emptyDir {
+			xattrs := readXattrs(d.src)
+			for _, xa := range xattrs {
+				_ = unix.Lsetxattr(d.dst, xa.name, xa.value, 0)
+			}
+			cached = &copyUpMetaEntry{
+				kind:   copyUpKindEmptyDir,
+				uid:    d.st.Uid,
+				gid:    d.st.Gid,
+				mode:   d.st.Mode,
+				atim:   d.st.Atim,
+				mtim:   d.st.Mtim,
+				xattrs: xattrs,
+			}
+		} else {
+			copyXattrs(d.src, d.dst)
+		}
 		if err := unix.UtimesNanoAt(unix.AT_FDCWD, d.dst, []unix.Timespec{d.st.Atim, d.st.Mtim}, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return files, size, err
+			return files, size, nil, err
 		}
 	}
-	return files, size, nil
+	return files, size, cached, nil
 }
 
 func copyRegularFilesParallel(jobs []copyFileJob) (int64, error) {
@@ -546,17 +717,16 @@ func fileModeBits(mode uint32) os.FileMode {
 	return m
 }
 
-// copyXattrs copies from's extended attributes to to, as far as the file
-// system takes them (file capabilities, ACLs, a nested overlay's own).
-func copyXattrs(from, to string) {
+func readXattrs(from string) []copyUpXattr {
 	size, err := unix.Llistxattr(from, nil)
 	if err != nil || size <= 0 {
-		return
+		return nil
 	}
 	buf := make([]byte, size)
 	if size, err = unix.Llistxattr(from, buf); err != nil {
-		return
+		return nil
 	}
+	var out []copyUpXattr
 	for _, name := range splitXattrNames(buf[:size]) {
 		n, err := unix.Lgetxattr(from, name, nil)
 		if err != nil {
@@ -566,7 +736,16 @@ func copyXattrs(from, to string) {
 		if n, err = unix.Lgetxattr(from, name, value); err != nil {
 			continue
 		}
-		_ = unix.Lsetxattr(to, name, value[:n], 0)
+		out = append(out, copyUpXattr{name: name, value: value[:n]})
+	}
+	return out
+}
+
+// copyXattrs copies from's extended attributes to to, as far as the file
+// system takes them (file capabilities, ACLs, a nested overlay's own).
+func copyXattrs(from, to string) {
+	for _, xa := range readXattrs(from) {
+		_ = unix.Lsetxattr(to, xa.name, xa.value, 0)
 	}
 }
 

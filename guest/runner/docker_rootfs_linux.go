@@ -114,12 +114,22 @@ func (n node) rootFSContainer(ctx context.Context, b dockerRootFSBinding) (*cont
 }
 
 func (n node) setSnapshotKey(ctx context.Context, id, key string) error {
+	return n.setSnapshotKeyWithSpec(ctx, id, key, false, nil)
+}
+
+func (n node) setSnapshotKeyWithSpec(ctx context.Context, id, key string, includeSpec bool, runtime *containers.Container) error {
 	// Retain the disposable layer until the CRI container is removed, even
 	// while its primary snapshot reference points at the durable layer.
+	container := &containers.Container{ID: id, SnapshotKey: key, Labels: map[string]string{scratchSnapshotReference: id}}
+	// Containerd's metadata service names this field "snapshotkey".
+	paths := []string{"snapshotkey", "labels." + scratchSnapshotReference}
+	if includeSpec && runtime != nil {
+		container.Spec = runtime.Spec
+		paths = []string{"spec", "snapshotkey", "labels." + scratchSnapshotReference}
+	}
 	res, err := n.containers.Update(ctx, &containers.UpdateContainerRequest{
-		Container: &containers.Container{ID: id, SnapshotKey: key, Labels: map[string]string{scratchSnapshotReference: id}},
-		// Containerd's metadata service names this field "snapshotkey".
-		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"snapshotkey", "labels." + scratchSnapshotReference}},
+		Container:  container,
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: paths},
 	})
 	if err != nil {
 		return err
@@ -131,26 +141,55 @@ func (n node) setSnapshotKey(ctx context.Context, id, key string) error {
 }
 
 func (s *dockerEngine) bindDockerRootFS(ctx context.Context, c *dockerContainer, pod ownedPod, id string) (*dockerRootFSBinding, error) {
+	return s.bindDockerRootFSWithOCI(ctx, c, pod, id, nil)
+}
+
+// bindDockerRootFSWithOCI binds c's durable writable rootfs snapshot onto the
+// newly created CRI container id. When mutateOCI is non-nil, OCI spec edits
+// are applied in memory onto the fetched container record and committed in the
+// same atomic containers.Update as the snapshot key, eliminating a redundant
+// containers.Get RPC and a full bbolt meta.db commit (2 fdatasyncs).
+func (s *dockerEngine) bindDockerRootFSWithOCI(ctx context.Context, c *dockerContainer, pod ownedPod, id string, mutateOCI func(*containers.Container) error) (*dockerRootFSBinding, error) {
 	ctx = dockerRootFSContext(ctx)
 	bootID, err := readGuestBootID()
 	if err != nil {
 		return nil, err
 	}
 	binding := &dockerRootFSBinding{DockerID: c.ID, JobID: pod.id, PodID: pod.pod, ContainerID: id, BootID: bootID}
+	if !binding.valid() {
+		return nil, fmt.Errorf("read CRI rootfs identity: %w", errors.New("invalid rootfs attachment identity"))
+	}
+	// Overlap the read-only CRI container lookup and scratch snapshot Stat RPCs.
+	type snapRes struct {
+		res *snapshots.StatSnapshotResponse
+		err error
+	}
+	snapCh := make(chan snapRes, 1)
+	go func() {
+		r, serr := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{Snapshotter: dockerRootFSSnapshotter, Key: id})
+		snapCh <- snapRes{res: r, err: serr}
+	}()
 	runtime, err := s.node.rootFSContainer(ctx, *binding)
+	sr := <-snapCh
 	if err != nil {
 		return nil, fmt.Errorf("read CRI rootfs identity: %w", err)
 	}
 	if runtime.GetSnapshotKey() != id {
 		return nil, errors.New("CRI container has an unexpected scratch snapshot")
 	}
-	res, err := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{Snapshotter: dockerRootFSSnapshotter, Key: id})
-	if err != nil {
-		return nil, fmt.Errorf("read CRI scratch snapshot: %w", err)
+	if sr.err != nil {
+		return nil, fmt.Errorf("read CRI scratch snapshot: %w", sr.err)
 	}
-	scratch := res.GetInfo()
+	scratch := sr.res.GetInfo()
 	if scratch.GetName() != id || scratch.GetKind() != snapshots.Kind_ACTIVE || scratch.GetLabels()[dockerRootFSOwner] != "" {
 		return nil, errors.New("CRI scratch snapshot differs from the expected active layer")
+	}
+	if mutateOCI != nil {
+		// Apply OCI spec edits before allocating or saving any rootfs binding so
+		// spec configuration failures abort cleanly without leaving a binding.
+		if err := mutateOCI(runtime); err != nil {
+			return nil, err
+		}
 	}
 
 	s.mu.Lock()
@@ -211,7 +250,7 @@ func (s *dockerEngine) bindDockerRootFS(ctx context.Context, c *dockerContainer,
 		// save) leaked one each time.
 		return nil, fmt.Errorf("record writable rootfs attachment: %w", err)
 	}
-	if err := s.node.setSnapshotKey(ctx, id, dockerRootFSKey(c.ID)); err != nil {
+	if err := s.node.setSnapshotKeyWithSpec(ctx, id, dockerRootFSKey(c.ID), mutateOCI != nil, runtime); err != nil {
 		return binding, fmt.Errorf("attach writable rootfs: %w", err)
 	}
 	// Containerd commits the update before replying. Save that acknowledgement

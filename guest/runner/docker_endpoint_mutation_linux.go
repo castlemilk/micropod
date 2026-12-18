@@ -168,6 +168,30 @@ func (c *dockerContainer) claimDockerNetworkPod(dir string, pod ownedPod) error 
 	return err
 }
 
+// claimDockerNetworkPod durably records c's named-network pod generation while
+// keeping disk writes and directory fsyncs off the global engine mutex s.mu.
+func (s *dockerEngine) claimDockerNetworkPod(c *dockerContainer, pod ownedPod) error {
+	generation := dockerBridgeGeneration{JobID: pod.id, PodID: pod.pod}
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+	s.mu.Lock()
+	if !generation.valid() || c.NetworkID == "" || c.BridgeGeneration != nil {
+		s.mu.Unlock()
+		return errors.New("cannot record the named network sandbox generation")
+	}
+	record := c.dockerRecord.cloneForSave()
+	record.BridgeGeneration = &generation
+	dir := c.dir()
+	s.mu.Unlock()
+	visible, err := record.commitIn(dir)
+	if visible {
+		s.mu.Lock()
+		c.BridgeGeneration = &generation
+		s.mu.Unlock()
+	}
+	return err
+}
+
 func (c *dockerContainer) recoverDockerNetworkPod(ctx context.Context, dir string, remove func(context.Context, string, string) error) error {
 	generation := c.BridgeGeneration
 	if generation == nil {

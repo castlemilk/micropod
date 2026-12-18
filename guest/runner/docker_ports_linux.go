@@ -775,11 +775,18 @@ func (s *dockerEngine) publish(ctx context.Context, c *dockerContainer, podID st
 		network = n
 		target = c.NetworkIP
 	} else {
-		pod, err := s.node.runtime.PodSandboxStatus(ctx, &cri.PodSandboxStatusRequest{PodSandboxId: podID})
+		pod, err := s.node.cachedPodSandboxStatus(ctx, podID, false)
 		if err != nil {
 			return nil, err
 		}
 		target = pod.GetStatus().GetNetwork().GetIp()
+		if target == "" {
+			pod, err = s.node.runtime.PodSandboxStatus(ctx, &cri.PodSandboxStatusRequest{PodSandboxId: podID})
+			if err != nil {
+				return nil, err
+			}
+			target = pod.GetStatus().GetNetwork().GetIp()
+		}
 	}
 	if net.ParseIP(target) == nil {
 		return nil, errors.New("container has no network address")

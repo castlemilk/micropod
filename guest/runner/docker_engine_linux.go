@@ -293,6 +293,11 @@ type dockerEngine struct {
 	// buildCacheUsage memoizes GET /system/df?type=build-cache for a short TTL
 	// with singleflight coalescing, invalidated on BuildKit solve/prune/restart.
 	buildCacheUsage buildCacheUsageCache
+	// copyUpCache memoizes immutable empty-directory and absent-path volume
+	// copy-up metadata per content-addressed image digest so repeated starts
+	// (e.g. Postgres, Redis, anonymous volumes) skip containerd lease/view
+	// BoltDB commits and overlayfs mounts.
+	copyUpCache copyUpMetaCache
 	// infoStatic caches host/kernel/cgroup/sysinfo facts read once by GET /info.
 	infoStaticOnce sync.Once
 	infoStatic     struct {
@@ -1891,20 +1896,10 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		var runtimeID string
 		var parentHeld bool
 		var bridgeRetireErr error
+		unset := c.Config.unsetEnv(caches.env)
+		needsOCI := console != nil || len(c.Config.HostConfig.Tmpfs) != 0 || jobParent != "" || len(c.Config.HostConfig.Ulimits) != 0 || c.Config.needsOCISpec() || c.Config.HostConfig.Privileged || len(unset) != 0
+		usesPrepared := c.usesPreparedRootFS()
 		hooks := processHooks{
-			created: func(ctx context.Context, podID, id string) error {
-				unset := c.Config.unsetEnv(caches.env)
-				if console == nil && len(c.Config.HostConfig.Tmpfs) == 0 && jobParent == "" && len(c.Config.HostConfig.Ulimits) == 0 && !c.Config.needsOCISpec() && !c.Config.HostConfig.Privileged && len(unset) == 0 {
-					return nil
-				}
-				if jobParent != "" {
-					if err := s.jobParents.retain(jobParent); err != nil {
-						return err
-					}
-					parentHeld = true
-				}
-				return s.node.installDockerOCI(ctx, podID, id, c.Config, jobParent, console, unset)
-			},
 			retire: func() error {
 				if bridgeEnabled {
 					bridgeRetireErr = s.retireDockerBridge(c)
@@ -1947,9 +1942,9 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 				}
 				var err error
 				if namedPrimary {
-					s.mu.Lock()
-					err = c.claimDockerNetworkPod(c.dir(), pod)
-					s.mu.Unlock()
+					_, claimSpan := lifecycleStep(startCtx, "container.claim_network_pod")
+					err = s.claimDockerNetworkPod(c, pod)
+					endStep(claimSpan, err)
 					if err != nil {
 						return err
 					}
@@ -2036,9 +2031,21 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			c.taskEnded = true
 			s.mu.Unlock()
 		}
-		if c.usesPreparedRootFS() {
+		if usesPrepared {
 			hooks.bindRootFS = func(ctx context.Context, pod ownedPod, id string) (*dockerRootFSBinding, error) {
-				return s.bindDockerRootFS(ctx, c, pod, id)
+				var mutateOCI func(*containers.Container) error
+				if needsOCI {
+					mutateOCI = func(record *containers.Container) error {
+						if jobParent != "" {
+							if err := s.jobParents.retain(jobParent); err != nil {
+								return err
+							}
+							parentHeld = true
+						}
+						return mutateDockerOCISpec(record, pod.pod, id, c.Config, jobParent, console, unset)
+					}
+				}
+				return s.bindDockerRootFSWithOCI(ctx, c, pod, id, mutateOCI)
 			}
 			hooks.clearRootFS = func() error {
 				// The exit's save below makes this durable. A crash before it
@@ -2058,6 +2065,16 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 					return err
 				}
 				return nil
+			}
+		} else if needsOCI {
+			hooks.created = func(ctx context.Context, podID, id string) error {
+				if jobParent != "" {
+					if err := s.jobParents.retain(jobParent); err != nil {
+						return err
+					}
+					parentHeld = true
+				}
+				return s.node.installDockerOCI(ctx, podID, id, c.Config, jobParent, console, unset)
 			}
 		}
 		res, runErr := s.node.runProcess(ctx, j, "crun", hooks)
@@ -2647,22 +2664,14 @@ func (s *dockerEngine) prepareStart(c *dockerContainer, viewer string) (_ *prepa
 	}, nil
 }
 
-// installDockerOCI edits the OCI spec CRI wrote for the container: what CRI
-// cannot ask for. unset are the variables its process must not have
-// (envUnset of its request's and its cache plan's environment).
-func (n node) installDockerOCI(ctx context.Context, podID, id string, config dockerConfig, jobParent string, console *dockerPID1, unset []string) error {
-	// CRI creates this owned container in k8s.io. The task service reads the
-	// OCI spec from container metadata when CRI subsequently starts the task.
-	ctx = metadata.AppendToOutgoingContext(ctx, "containerd-namespace", dockerRuntimeNamespace)
-	response, err := n.containers.Get(ctx, &containers.GetContainerRequest{ID: id})
-	if err != nil {
-		return fmt.Errorf("read owned OCI spec: %w", err)
-	}
-	record := response.GetContainer()
+// mutateDockerOCISpec applies Micropod's OCI spec edits (what CRI cannot ask
+// for) onto record.Spec in memory, validating that record matches (podID, id).
+func mutateDockerOCISpec(record *containers.Container, podID, id string, config dockerConfig, jobParent string, console *dockerPID1, unset []string) error {
 	if record.GetID() != id || record.GetSandbox() != podID ||
 		record.GetSpec().GetTypeUrl() != dockerExecSpecType {
 		return errors.New("containerd OCI spec does not match the owned CRI container")
 	}
+	var err error
 	if config.HostConfig.Privileged {
 		record.Spec.Value, err = specWithPrivileged(record.Spec.Value)
 		if err != nil {
@@ -2707,6 +2716,24 @@ func (n node) installDockerOCI(ctx context.Context, podID, id string, config doc
 		if err != nil {
 			return fmt.Errorf("configure OCI environment: %w", err)
 		}
+	}
+	return nil
+}
+
+// installDockerOCI edits the OCI spec CRI wrote for the container: what CRI
+// cannot ask for. unset are the variables its process must not have
+// (envUnset of its request's and its cache plan's environment).
+func (n node) installDockerOCI(ctx context.Context, podID, id string, config dockerConfig, jobParent string, console *dockerPID1, unset []string) error {
+	// CRI creates this owned container in k8s.io. The task service reads the
+	// OCI spec from container metadata when CRI subsequently starts the task.
+	ctx = metadata.AppendToOutgoingContext(ctx, "containerd-namespace", dockerRuntimeNamespace)
+	response, err := n.containers.Get(ctx, &containers.GetContainerRequest{ID: id})
+	if err != nil {
+		return fmt.Errorf("read owned OCI spec: %w", err)
+	}
+	record := response.GetContainer()
+	if err := mutateDockerOCISpec(record, podID, id, config, jobParent, console, unset); err != nil {
+		return err
 	}
 	_, err = n.containers.Update(ctx, &containers.UpdateContainerRequest{
 		Container:  &containers.Container{ID: id, Spec: record.Spec},
@@ -2987,11 +3014,16 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 			s.mu.Unlock()
 			c.saveMu.Unlock()
 			if err == nil && finalize != nil {
+				_, syncSpan := lifecycleStep(ctx, "container.retire_sync")
 				err = finalize()
+				endStep(syncSpan, err)
 			}
 			if err == nil && c.RootFS != nil {
-				if err := s.reclaimDockerRootFS(context.WithoutCancel(ctx), c, filepath.Join(dockerStateRoot, "retired", c.ID)); err != nil {
-					return err
+				reclaimCtx, reclaimSpan := lifecycleStep(context.WithoutCancel(ctx), "rootfs.reclaim")
+				reclaimErr := s.reclaimDockerRootFS(reclaimCtx, c, filepath.Join(dockerStateRoot, "retired", c.ID))
+				endStep(reclaimSpan, reclaimErr)
+				if reclaimErr != nil {
+					return reclaimErr
 				}
 				s.rwLayerSizes.delete(dockerRootFSKey(c.ID))
 				osDiskReclaim.noteFreed(4 << 20)
@@ -3003,7 +3035,9 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 				if c.RuntimeID != "" {
 					s.rwLayerSizes.delete(c.RuntimeID)
 				}
+				_, awaitSpan := lifecycleStep(ctx, "container.await_family")
 				s.awaitFamily(ctx, c)
+				endStep(awaitSpan, nil)
 			}
 			return err
 		}
@@ -3012,8 +3046,11 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 		if !force {
 			return fail(409, "container is running")
 		}
-		if err := s.stop(ctx, c, 0, ""); err != nil {
-			return err
+		stopCtx, stopSpan := lifecycleStep(ctx, "container.stop_for_remove")
+		stopErr := s.stop(stopCtx, c, 0, "")
+		endStep(stopSpan, stopErr)
+		if stopErr != nil {
+			return stopErr
 		}
 	}
 }

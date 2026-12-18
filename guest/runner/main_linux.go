@@ -537,7 +537,8 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	}
 	res = result{Type: "done", Runtime: handler, Image: image, Hit: hit, ImageMS: time.Since(begin).Milliseconds()}
 	setup := time.Now()
-	acquireCtx, acquireSpan := lifecycleStep(ctx, "sandbox.acquire")
+	podCtx := withPodStatusCache(ctx)
+	acquireCtx, acquireSpan := lifecycleStep(podCtx, "sandbox.acquire")
 	p, prepared, err := n.acquire(acquireCtx, handler)
 	if acquireSpan != nil && err == nil {
 		acquireSpan.SetAttributes(attribute.Bool("micropod.sandbox.prewarmed", prepared))
@@ -551,8 +552,16 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	res.PodMS = time.Since(setup).Milliseconds()
 	var binding *dockerRootFSBinding
 	var rootFSDetached bool
+	var detachDone chan error
 	var releaseCaches func()
 	defer func() {
+		if detachDone != nil {
+			if derr := <-detachDone; derr == nil {
+				rootFSDetached = true
+			} else {
+				log.Printf("restore CRI scratch snapshot after start (retrying at retire): %v", derr)
+			}
+		}
 		retiring := time.Now()
 		err = errors.Join(err, n.retireProcess(ctx, p, hooks, binding, rootFSDetached))
 		if hooks.tornDown != nil {
@@ -586,7 +595,7 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	if j.Cache != "" && j.Trust == "trusted" {
 		releaseCaches = n.jobCaches(ctx, image, j, container)
 	}
-	startCtx, finishSetup := context.WithTimeout(ctx, 3*time.Minute)
+	startCtx, finishSetup := context.WithTimeout(podCtx, 3*time.Minute)
 	defer finishSetup()
 	if hooks.configure != nil {
 		setupCtx, setupSpan := lifecycleStep(startCtx, "container.configure")
@@ -606,7 +615,10 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	res.Container = c.ContainerId
 	res.CreateMS = time.Since(create).Milliseconds()
 	if hooks.created != nil {
-		if err := hooks.created(startCtx, res.Pod, res.Container); err != nil {
+		ociCtx, ociSpan := lifecycleStep(startCtx, "container.install_oci")
+		err := hooks.created(ociCtx, res.Pod, res.Container)
+		endStep(ociSpan, err)
+		if err != nil {
 			return res, err
 		}
 	}
@@ -625,12 +637,6 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	if err != nil {
 		return res, err
 	}
-	if binding != nil {
-		if err := n.detachDockerRootFS(startCtx, *binding); err != nil {
-			return res, fmt.Errorf("restore CRI scratch snapshot after start: %w", err)
-		}
-		rootFSDetached = true
-	}
 	if hooks.startConsole != nil {
 		if err := hooks.startConsole(startCtx, res.Container); err != nil {
 			return res, err
@@ -641,6 +647,25 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	res.SetupMS = time.Since(setup).Milliseconds()
 	if hooks.started != nil {
 		hooks.started(res.Container)
+	}
+	if binding != nil {
+		// cri.StartContainer has already mounted the durable rootfs and
+		// RootFSBinding is durably acknowledged on disk. Restore the CRI
+		// scratch snapshot key concurrently with process execution after start
+		// has answered, joining before retireProcess so CRI removal never
+		// races the key restore. If detach fails here, retireProcess retries it
+		// before removing the pod; on VM crash, recoverDockerRootFSBindings does.
+		detachDone = make(chan error, 1)
+		b := *binding
+		detachBase := context.WithoutCancel(ctx)
+		go func() {
+			detachCtx, cancelDetach := context.WithTimeout(detachBase, 45*time.Second)
+			defer cancelDetach()
+			detachSpanCtx, detachSpan := lifecycleStep(detachCtx, "rootfs.detach")
+			derr := n.detachDockerRootFS(detachSpanCtx, b)
+			endStep(detachSpan, derr)
+			detachDone <- derr
+		}()
 	}
 	logSource := criLogSource{path: filepath.Join(pod.LogDirectory, container.LogPath), diskBacked: hooks.runtimeLogDir != ""}
 	res.ExitCode, res.Reason, err = n.follow(ctx, res.Container, logSource, writeRuntimeLog, handler == "crun")
