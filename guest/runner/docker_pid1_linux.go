@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	tasks "github.com/containerd/containerd/api/services/tasks/v1"
 	taskapi "github.com/containerd/containerd/api/types/task"
 	"golang.org/x/sys/unix"
+	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 const (
@@ -212,6 +214,97 @@ func (p *dockerPID1) spec(raw []byte) ([]byte, error) {
 	}
 	spec["mounts"], _ = json.Marshal(mounts)
 	return json.Marshal(spec)
+}
+
+// resolveCRIProcessArgs mirrors containerd CRI's customopts.WithProcessArgs so
+// the engine can wrap PID 1 directly in cri.ContainerConfig without a second
+// containers.Get + containers.Update(spec) BoltDB commit.
+func resolveCRIProcessArgs(command, args, imgEntrypoint, imgCmd []string) []string {
+	cmd, argv := command, args
+	if len(cmd) == 0 {
+		if len(argv) == 0 {
+			argv = imgCmd
+		}
+		if len(imgEntrypoint) != 1 || imgEntrypoint[0] != "" {
+			cmd = imgEntrypoint
+		}
+	}
+	if len(cmd) == 0 && len(argv) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(cmd)+len(argv))
+	out = append(out, cmd...)
+	out = append(out, argv...)
+	return out
+}
+
+// configureCRI installs the PID-1 console wrapper mounts, command/args, and TTY
+// TERM default directly onto cfg before cri.CreateContainer, eliminating the
+// post-create containers.Get + containers.Update(spec) meta.db commit when no
+// other OCI-only mutation is required. Returns false to fall back cleanly to
+// installDockerOCI (e.g. missing image config, empty argv, or mount collision).
+func (p *dockerPID1) configureCRI(cfg *cri.ContainerConfig, img dockerImageConfig) bool {
+	if p == nil || cfg == nil {
+		return false
+	}
+	launcher, err := os.Executable()
+	if err != nil || launcher == "" {
+		return false
+	}
+	target := "/dev/.micropod-" + filepath.Base(p.dir)
+	for _, m := range cfg.Mounts {
+		dst := filepath.Clean(m.GetContainerPath())
+		if dst == "/dev" || dst == target || strings.HasPrefix(dst, target+"/") {
+			return false
+		}
+	}
+	var argv []string
+	if p.command != nil {
+		argv = append([]string{target + "/launch"}, p.command...)
+	} else {
+		if (len(cfg.Command) == 0 || p.tty) && !img.hasConfig {
+			return false
+		}
+		argv = resolveCRIProcessArgs(cfg.Command, cfg.Args, img.entrypoint, img.cmd)
+	}
+	if len(argv) == 0 || argv[0] == "" {
+		return false
+	}
+	mode := "output"
+	if p.openStdin {
+		mode = "pipes"
+	}
+	if p.tty {
+		mode = "tty"
+		hasTerm := false
+		for _, kv := range cfg.Envs {
+			if kv.GetKey() == "TERM" {
+				hasTerm = true
+				break
+			}
+		}
+		if !hasTerm {
+			for _, entry := range img.env {
+				if strings.HasPrefix(entry, "TERM=") {
+					hasTerm = true
+					break
+				}
+			}
+		}
+		if !hasTerm {
+			cfg.Envs = append(cfg.Envs, &cri.KeyValue{Key: "TERM", Value: "xterm"})
+		}
+	}
+	wrappedArgs := make([]string, 0, 3+len(argv))
+	wrappedArgs = append(wrappedArgs, dockerPID1Command, target+"/io", mode)
+	wrappedArgs = append(wrappedArgs, argv...)
+	cfg.Command = []string{target + "/launch"}
+	cfg.Args = wrappedArgs
+	cfg.Mounts = append(slices.Clone(cfg.Mounts),
+		&cri.Mount{ContainerPath: target, HostPath: p.dir, Readonly: true},
+		&cri.Mount{ContainerPath: target + "/launch", HostPath: launcher, Readonly: true},
+	)
+	return true
 }
 
 func unixPeerPID(conn *net.UnixConn) (int32, error) {

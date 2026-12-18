@@ -473,6 +473,8 @@ func kataPrerequisites() error {
 type processHooks struct {
 	configure          func(context.Context, ownedPod, *cri.ContainerConfig) error
 	created            func(context.Context, string, string) error
+	skipCreated        func() bool
+	resolvedImage      string
 	bindRootFS         func(context.Context, ownedPod, string) (*dockerRootFSBinding, error)
 	clearRootFS        func() error
 	directRetireFailed func(ownedPod, string)
@@ -538,9 +540,12 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 		}
 	}
 	begin := time.Now()
-	image, hit, err := n.image(ctx, j.Image)
-	if err != nil {
-		return res, err
+	image, hit := hooks.resolvedImage, true
+	if image == "" {
+		image, hit, err = n.image(ctx, j.Image)
+		if err != nil {
+			return res, err
+		}
 	}
 	res = result{Type: "done", Runtime: handler, Image: image, Hit: hit, ImageMS: time.Since(begin).Milliseconds()}
 	setup := time.Now()
@@ -621,7 +626,7 @@ func (n node) runProcess(ctx context.Context, j job, handler string, hooks proce
 	}
 	res.Container = c.ContainerId
 	res.CreateMS = time.Since(create).Milliseconds()
-	if hooks.created != nil {
+	if hooks.created != nil && (hooks.skipCreated == nil || !hooks.skipCreated()) {
 		ociCtx, ociSpan := lifecycleStep(startCtx, "container.install_oci")
 		err := hooks.created(ociCtx, res.Pod, res.Container)
 		endStep(ociSpan, err)

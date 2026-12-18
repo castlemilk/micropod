@@ -159,6 +159,8 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		metrics["copy_up_cache"] = s.copyUpCache.snapshot()
 		metrics["direct_retained_rootfs"] = s.directRetainedRootFSStatus()
 		metrics["direct_retained_starts"] = s.directRetainedStarts.Load()
+		metrics["console_inlined_starts"] = s.consoleInlinedStarts.Load()
+		metrics["rootfs_prepare_commits_elided"] = s.rootfsPrepareCommitsElided.Load()
 		apiSnap, recentIssues := s.metrics.api.snapshot()
 		metrics["api"] = apiSnap
 		metrics["reaper"] = s.metrics.reaper.snapshot()
