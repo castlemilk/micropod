@@ -68,6 +68,10 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://castlemilk.github.io/micropod/blog/proactive-ubc-pacing-parallel-cow-and-ebpf-profiling/</loc>
+    <priority>0.85</priority>
+  </url>
+  <url>
     <loc>https://castlemilk.github.io/micropod/blog/async-volume-deletion-digest-pulls-and-recommendations/</loc>
     <priority>0.85</priority>
   </url>

@@ -1,0 +1,1099 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>From 6.7-Second Host Flush Spikes to 1.7 ms Network Teardown: Proactive UBC Pacing, Parallel CoW, and In-Kernel eBPF Profiling: Micropod</title>
+  <meta name="description" content="Measured v0.24.11–v0.24.14 performance results on Gamma-128GB (M5 Max) and Gamma-64GB: 1,271× faster delegated anonymous digest pulls (1.12 ms), 7.9× faster warm linux/amd64 pulls (302 ms), -27% real CI container start time via parallel CoW mounts, 24.6× lower host F_BARRIERFSYNC max latency (6,708 ms to 272.9 ms), 16.5× faster DELETE /networks (28.2 ms to 1.71 ms), 2 MiB AF_VSOCK buffers, and in-kernel eBPF sync histograms." />
+  <link rel="canonical" href="https://castlemilk.github.io/micropod/blog/proactive-ubc-pacing-parallel-cow-and-ebpf-profiling/" />
+  <link rel="alternate" type="text/markdown" href="../../llms.txt" title="LLM-friendly documentation index" />
+  <link rel="icon" type="image/png" href="../../icon.png" />
+  <meta property="og:type" content="article" />
+  <meta property="og:url" content="https://castlemilk.github.io/micropod/blog/proactive-ubc-pacing-parallel-cow-and-ebpf-profiling/" />
+  <meta property="og:title" content="From 6.7-Second Host Flush Spikes to 1.7 ms Network Teardown: Proactive UBC Pacing, Parallel CoW, and In-Kernel eBPF Profiling: Micropod" />
+  <meta property="og:description" content="Measured v0.24.11–v0.24.14 performance results on Gamma-128GB (M5 Max) and Gamma-64GB: 1,271× faster delegated anonymous digest pulls (1.12 ms), 7.9× faster warm linux/amd64 pulls (302 ms), -27% real CI container start time via parallel CoW mounts, 24.6× lower host F_BARRIERFSYNC max latency (6,708 ms to 272.9 ms), 16.5× faster DELETE /networks (28.2 ms to 1.71 ms), 2 MiB AF_VSOCK buffers, and in-kernel eBPF sync histograms." />
+  <meta property="og:image" content="https://castlemilk.github.io/micropod/blog/assets/ubc-pacing-ebpf-profiling-hero.webp" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../site.css" />
+  <style>
+    /* Blog long-form & figures built on Cobalt tokens */
+    .article {
+      max-width: 50rem;
+      margin: 0 auto;
+      padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+    }
+    .article-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-sm);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      margin-bottom: var(--space-md);
+    }
+    .article h1 {
+      font-size: var(--text-display-s);
+      line-height: 1.08;
+    }
+    .standfirst {
+      margin-top: var(--space-md);
+      font-size: var(--text-lead);
+      line-height: 1.55;
+      color: var(--color-ink-2);
+    }
+    .tag {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-accent-deep);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-accent-wash);
+      border-radius: var(--radius-input);
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .article-body {
+      margin-top: var(--space-xl);
+    }
+    .article-body h2 {
+      font-size: var(--text-xl);
+      margin-top: var(--space-2xl);
+      margin-bottom: var(--space-sm);
+    }
+    .article-body h3 {
+      font-size: var(--text-lg);
+      margin-top: var(--space-xl);
+      margin-bottom: var(--space-xs);
+    }
+    .article-body p {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      color: var(--color-ink);
+      margin-top: var(--space-md);
+    }
+    .article-body p:first-child { margin-top: 0; }
+    .article-body ul, .article-body ol {
+      margin-top: var(--space-md);
+      padding-left: var(--space-lg);
+    }
+    .article-body li {
+      font-size: var(--text-md);
+      line-height: 1.7;
+      margin-top: var(--space-2xs);
+      color: var(--color-ink);
+    }
+    .article-body code {
+      font-family: var(--font-outlier);
+      font-size: 0.875em;
+      color: var(--color-ink);
+      background: var(--color-paper-2);
+      border: var(--rule-hair) solid var(--color-rule);
+      padding: 0 var(--space-2xs);
+      border-radius: 4px;
+      overflow-wrap: anywhere;
+    }
+    .article-body pre {
+      margin-top: var(--space-md);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-graphite-rule);
+      background: var(--color-graphite);
+      overflow-x: auto;
+    }
+    .article-body pre code {
+      display: block;
+      padding: var(--space-md);
+      font-size: var(--text-xs);
+      line-height: 1.65;
+      color: var(--color-graphite-ink);
+      background: none;
+      border: none;
+    }
+    .article-body blockquote {
+      margin-top: var(--space-md);
+      padding: var(--space-sm) var(--space-md);
+      border-left: 2px solid var(--color-accent);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+    }
+    .article-body hr {
+      margin: var(--space-xl) 0;
+      border: none;
+      border-top: var(--rule-hair) solid var(--color-rule);
+    }
+
+    /* Figures (blog-components.jsx) */
+    .fig {
+      margin: var(--space-lg) 0 0;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-card);
+      background: var(--color-paper);
+      overflow: hidden;
+    }
+    .fig-title {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: var(--space-md);
+      flex-wrap: wrap;
+    }
+    .dt-scroll { overflow-x: auto; }
+    .dt table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .dt th {
+      padding: var(--space-sm) var(--space-md);
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      color: var(--color-muted);
+      border-bottom: var(--rule-hair) solid var(--color-rule-2);
+    }
+    .dt td {
+      padding: var(--space-xs) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .dt td:first-child { white-space: normal; font-weight: 500; min-width: 8rem; }
+    .dt tbody tr:hover td { background: var(--color-accent-wash); }
+    .dt tbody tr:last-child td { border-bottom: none; }
+    .dt tfoot td {
+      border-top: var(--rule-hair) solid var(--color-rule-2);
+      border-bottom: none;
+      font-weight: 600;
+      background: var(--color-paper-2);
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+    }
+
+    .pc-legend { display: inline-flex; gap: var(--space-md); font-weight: 500; }
+    .pc-key { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--color-ink-2); }
+    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .pc-swatch.pc-s0 { background: var(--color-accent); }
+    .pc-swatch.pc-s1 { background: var(--color-series-2); }
+    .pc-rows { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .pc-row {
+      display: grid;
+      grid-template-columns: 9rem minmax(0, 1fr) 5.5rem 3.5rem;
+      align-items: center;
+      gap: var(--space-sm);
+      border-radius: 4px;
+      padding: var(--space-2xs) var(--space-xs);
+    }
+    .pc-row:hover { background: var(--color-accent-wash); }
+    .pc-label { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
+    .pc-bars { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
+    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 2px; overflow: hidden; }
+    .pc-bar { height: 100%; min-width: 3px; }
+    .pc-bar.pc-s0 { background: var(--color-accent); }
+    .pc-bar.pc-s1 { background: var(--color-series-2); }
+    .pc-vals { display: flex; flex-direction: column; gap: var(--space-2xs); }
+    .pc-val {
+      display: block;
+      height: 10px;
+      line-height: 10px;
+      text-align: right;
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pc-val.pc-win { color: var(--color-ink); font-weight: 600; }
+    .pc-ratio {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    @media (max-width: 40rem) {
+      .pc-row { grid-template-columns: 6rem minmax(0, 1fr) 4.5rem 2.75rem; }
+    }
+
+    /* Bklit-inspired SVG chart components (.bc-*) */
+    .bc {
+      overflow: visible;
+    }
+    .bc-head {
+      padding: var(--space-sm) var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px) 0 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm) var(--space-md);
+      flex-wrap: wrap;
+    }
+    .bc-head-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .bc-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.3;
+    }
+    .bc-subtitle {
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+      line-height: 1.35;
+    }
+    .bc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .bc-legend-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out);
+    }
+    .bc-legend-btn:hover,
+    .bc-legend-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .bc-legend-btn--dim {
+      opacity: 0.42;
+    }
+    .bc-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-stage {
+      position: relative;
+      padding: var(--space-sm) var(--space-sm) var(--space-xs);
+      background: var(--color-paper);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+    }
+    .bc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+    .bc-grid-line {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+    }
+    .bc-axis-line {
+      stroke: var(--color-rule-2);
+      stroke-width: 1;
+    }
+    .bc-row-sep {
+      stroke: var(--color-rule);
+      stroke-width: 1;
+      opacity: 0.65;
+    }
+    .bc-tick {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-unit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-cat-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-commit-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-h-lbl {
+      font-family: var(--font-display);
+      font-size: 12px;
+      font-weight: 500;
+      fill: var(--color-ink);
+    }
+    .bc-sub-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-val-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-val-lbl--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-h-val {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      fill: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-h-val--win {
+      fill: var(--color-ink);
+      font-weight: 600;
+    }
+    .bc-track {
+      fill: var(--color-paper-3);
+      opacity: 0.72;
+    }
+    .bc-dumbbell-track {
+      stroke: var(--color-rule);
+      stroke-width: 1.5;
+      stroke-dasharray: 2 3;
+    }
+    .bc-hover-band {
+      fill: var(--color-accent-wash);
+      opacity: 0;
+      transition: opacity var(--dur-micro) var(--ease-out);
+    }
+    .bc-group {
+      cursor: pointer;
+      outline: none;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc[data-has-active="true"] .bc-group:not([data-active="true"]) {
+      opacity: var(--bc-faded, 0.28);
+    }
+    .bc-group[data-active="true"] .bc-hover-band,
+    .bc-group:focus-visible .bc-hover-band {
+      opacity: 0.78;
+    }
+    .bc-series-dim {
+      opacity: 0.16 !important;
+      transition: opacity 150ms var(--ease-out);
+    }
+    .bc-pill {
+      stroke-width: 1;
+    }
+    .bc-pill--win {
+      fill: var(--color-accent-wash);
+      stroke: var(--color-accent-2);
+    }
+    .bc-pill--warn {
+      fill: oklch(95% 0.04 27);
+      stroke: oklch(78% 0.11 27);
+    }
+    .bc-pill--neutral {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule-2);
+    }
+    .bc-pill--muted {
+      fill: var(--color-paper-2);
+      stroke: var(--color-rule);
+    }
+    .bc-pill-txt {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-pill-txt--win { fill: var(--color-accent-deep); }
+    .bc-pill-txt--warn { fill: var(--color-error); }
+    .bc-pill-txt--neutral { fill: var(--color-ink-2); }
+    .bc-pill-txt--muted { fill: var(--color-muted); }
+
+    .bc-ref-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-crosshair {
+      stroke: var(--color-accent);
+      stroke-width: 1;
+      stroke-dasharray: 3 3;
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .bc-pt-dot, .bc-pt-halo {
+      transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out);
+      transform-box: fill-box;
+      transform-origin: center;
+    }
+    .bc-group[data-active="true"] .bc-pt-dot {
+      transform: scale(1.25);
+    }
+    .bc-group[data-active="true"] .bc-pt-halo {
+      transform: scale(1.35);
+      opacity: 0.28;
+    }
+
+    /* Concentric Radial Ring Cards (MetricRings) */
+    .bc-ring-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-xs);
+      padding: var(--space-xs);
+    }
+    @media (max-width: 44rem) {
+      .bc-ring-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .bc-ring-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: var(--space-sm) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-input);
+      background: var(--color-paper);
+      transition: opacity 150ms var(--ease-out), border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+    }
+    .bc-ring-card[data-active="true"],
+    .bc-ring-card:focus-visible {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .bc-ring-svg {
+      width: 118px;
+      height: 118px;
+      display: block;
+    }
+    .bc-ring-val {
+      font-family: var(--font-display);
+      font-size: 21px;
+      font-weight: 600;
+      fill: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-sub {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      fill: var(--color-muted);
+    }
+    .bc-ring-title {
+      margin-top: 6px;
+      font-family: var(--font-display);
+      font-size: var(--text-xs);
+      font-weight: 600;
+      color: var(--color-ink);
+      line-height: 1.25;
+    }
+    .bc-ring-nums {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-ring-before { color: var(--color-muted); }
+    .bc-ring-arrow { color: var(--color-rule-2); }
+    .bc-ring-after { color: var(--color-ink); font-weight: 600; }
+
+    /* Floating Bklit-style graphite tooltip */
+    .bc-tooltip {
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 25;
+      pointer-events: none;
+      min-width: 196px;
+      max-width: 290px;
+      padding: 10px 12px;
+      border-radius: var(--radius-card);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+      border: 1px solid var(--color-graphite-rule);
+      box-shadow: 0 10px 28px -6px oklch(15% 0.03 262 / 0.36);
+      font-size: 12px;
+      line-height: 1.4;
+      transition: transform 90ms var(--ease-out);
+    }
+    .bc-tip-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .bc-tip-title {
+      font-family: var(--font-display);
+      font-weight: 600;
+      color: var(--color-graphite-ink);
+    }
+    .bc-tip-badge {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .bc-tip-badge--win {
+      background: oklch(52% 0.19 258 / 0.28);
+      color: oklch(86% 0.09 252);
+    }
+    .bc-tip-badge--warn {
+      background: oklch(54% 0.19 27 / 0.32);
+      color: oklch(88% 0.09 27);
+    }
+    .bc-tip-badge--neutral,
+    .bc-tip-badge--muted {
+      background: oklch(100% 0 0 / 0.09);
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-sub {
+      margin-top: 2px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-tip-rows {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-graphite-rule);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .bc-tip-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .bc-tip-key {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-graphite-muted);
+      font-size: 11.5px;
+    }
+    .bc-tip-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .bc-tip-val {
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-graphite-ink);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .bc-tip-row--win .bc-tip-val {
+      font-weight: 600;
+      color: #fff;
+    }
+    .bc-tip-meta {
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-graphite-muted);
+    }
+    .bc-footer {
+      padding: var(--space-xs) var(--space-md);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper-2);
+      border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+      font-size: var(--text-xs);
+      color: var(--color-muted);
+    }
+
+    /* Interactive FlameChart (.fc-*) built on Cobalt tokens */
+    .fc-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .fc-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border: var(--rule-hair) solid var(--color-rule);
+      border-radius: var(--radius-pill);
+      background: var(--color-paper);
+      color: var(--color-ink-2);
+      font-family: var(--font-body);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out), color 140ms var(--ease-out);
+    }
+    .fc-tab:hover {
+      border-color: var(--color-accent-2);
+      color: var(--color-ink);
+    }
+    .fc-tab.is-active {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-weight: 600;
+    }
+    .fc-tab-badge {
+      font-family: var(--font-outlier);
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: var(--radius-pill);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-tab-badge--win {
+      background: oklch(92% 0.05 158);
+      color: oklch(34% 0.12 160);
+    }
+    .fc-tab-badge--warn {
+      background: oklch(94% 0.045 27);
+      color: oklch(46% 0.17 27);
+    }
+    .fc-tab-badge--neutral {
+      background: var(--color-paper-2);
+      color: var(--color-muted);
+    }
+    .fc-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px var(--space-md);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-toolbar-left,
+    .fc-toolbar-right {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .fc-search {
+      width: 15.5rem;
+      max-width: 100%;
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+      font-family: var(--font-outlier);
+      font-size: 11.5px;
+      outline: none;
+    }
+    .fc-search:focus {
+      border-color: var(--color-accent);
+      background: var(--color-paper);
+    }
+    .fc-btn {
+      padding: 4px 9px;
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      color: var(--color-ink-2);
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .fc-btn:hover,
+    .fc-btn[aria-pressed="true"] {
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+    }
+    .fc-match-pill {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--color-accent-wash);
+      color: var(--color-accent-deep);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-meta-readout {
+      font-family: var(--font-outlier);
+      font-size: 11px;
+      color: var(--color-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .fc-stage {
+      padding: 10px var(--space-sm) 8px;
+    }
+    .fc-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      user-select: none;
+    }
+    .fc-frame {
+      cursor: pointer;
+      transition: opacity 110ms var(--ease-out);
+    }
+    .fc-frame rect {
+      transition: filter 110ms var(--ease-out);
+    }
+    .fc-frame:hover rect {
+      filter: brightness(1.1);
+    }
+    .fc-frame.is-dim {
+      opacity: 0.22;
+    }
+    .fc-frame.is-match rect {
+      stroke: var(--color-ink);
+      stroke-width: 1.5;
+    }
+    .fc-lbl {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      fill: #fff;
+      pointer-events: none;
+      font-weight: 500;
+    }
+    .fc-legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 6px var(--space-md) 8px;
+      border-top: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+    }
+    .fc-legend {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .fc-cat-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-ink-2);
+    }
+    .fc-cat-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+    }
+    .fc-hint {
+      font-family: var(--font-outlier);
+      font-size: 10.5px;
+      color: var(--color-muted);
+    }
+
+    /* Subtle calm entrance motion (respects reduced-motion) */
+    .bc--will-enter .bc-anim-v {
+      transform: scaleY(0);
+    }
+    .bc--entered .bc-anim-v {
+      transform: scaleY(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-anim-h {
+      transform: scaleX(0);
+    }
+    .bc--entered .bc-anim-h {
+      transform: scaleX(1);
+      transition: transform 420ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    .bc--will-enter .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-circ);
+    }
+    .bc--entered .bc-ring-arc {
+      stroke-dashoffset: var(--bc-ring-off);
+      transition: stroke-dashoffset 520ms var(--ease-out) var(--bc-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bc--will-enter .bc-anim-v,
+      .bc--will-enter .bc-anim-h { transform: none; }
+      .bc--will-enter .bc-ring-arc { stroke-dashoffset: var(--bc-ring-off); }
+    }
+
+    .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
+    .sg-item {
+      padding: var(--space-md);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+      border-right: var(--rule-hair) solid var(--color-rule);
+    }
+    .sg-item:last-child { border-right: none; }
+    .sg-value {
+      font-family: var(--font-display);
+      font-size: var(--text-xl);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .sg-label { font-size: var(--text-xs); color: var(--color-muted); }
+
+    .flow-lanes { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
+    .flow-lane { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs); }
+    .flow-seg { display: inline-flex; align-items: center; gap: var(--space-xs); }
+    .flow-node {
+      font-family: var(--font-outlier);
+      font-size: var(--text-xs);
+      color: var(--color-ink-2);
+      padding: var(--space-2xs) var(--space-xs);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      border-radius: 4px;
+      background: var(--color-paper-2);
+      white-space: nowrap;
+    }
+    .flow-node.accent {
+      color: var(--color-accent-deep);
+      border-color: var(--color-accent);
+      background: var(--color-accent-wash);
+    }
+    .flow-arrow { color: var(--color-muted); font-family: var(--font-outlier); font-size: var(--text-xs); }
+
+    .callout {
+      margin: var(--space-lg) 0 0;
+      padding: var(--space-md);
+      border: var(--rule-hair) solid var(--color-rule);
+      border-left: 2px solid var(--color-accent);
+      border-radius: var(--radius-input);
+      background: var(--color-paper-2);
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2xs);
+    }
+    .callout-title {
+      font-family: var(--font-display);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--color-accent-deep);
+    }
+    .callout-body p { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+    .callout-warn { border-left-color: var(--color-warn); }
+    .callout-warn .callout-title { color: var(--color-warn); }
+
+    .post-hero {
+      margin-top: var(--space-lg);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule);
+      overflow: hidden;
+      line-height: 0;
+    }
+    .post-hero img { width: 100%; height: auto; display: block; }
+
+    .post-list { margin-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
+    .post-card {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: var(--space-lg);
+      align-items: start;
+      padding: var(--space-lg) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      color: var(--color-ink);
+      text-decoration: none;
+    }
+    .post-card--no-thumb { grid-template-columns: minmax(0, 1fr); }
+    .post-card:hover h2 { color: var(--color-accent); }
+    .post-card-thumb {
+      border-radius: var(--radius-input);
+      overflow: hidden;
+      border: var(--rule-hair) solid var(--color-rule);
+      line-height: 0;
+    }
+    .post-card-thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+    .post-card h2 { font-size: var(--text-title); margin-top: 0; }
+    .post-card p { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); line-height: 1.6; }
+    .post-date { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-muted); margin-bottom: var(--space-2xs); }
+    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+    @media (max-width: 40rem) {
+      .post-card { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <a class="wordmark" href="../../">
+        <span class="wordmark-mark" aria-hidden="true">M</span>
+        <span>Micropod</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-mobile-hide" href="../../#features">Features</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a class="nav-optional" href="../../api/">API</a>
+        <a href="../../blog/" aria-current="page">Blog</a>
+        <a class="nav-mobile-hide" href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="article">
+      <div class="article-meta">
+        <span>2026-12-18</span>
+        <span>13 min read</span>
+        <span class="tag">hvf</span><span class="tag">vmm</span><span class="tag">kernel</span><span class="tag">ebpf</span><span class="tag">performance</span><span class="tag">networking</span><span class="tag">caches</span><span class="tag">benchmarks</span>
+      </div>
+      <h1>From 6.7-Second Host Flush Spikes to 1.7 ms Network Teardown: Proactive UBC Pacing, Parallel CoW, and In-Kernel eBPF Profiling</h1>
+      <p class="standfirst">How four consecutive releases (v0.24.11 through v0.24.14) eliminated delegated digest-pull overhead (1,271×), parallelized CoW cache mounts (-27% real CI container start time), paced macOS's Unified Buffer Cache to cut host F_BARRIERFSYNC max latency 24.6×, cut DELETE /networks latency 16.5×, and shipped always-on phase flame spans plus CO-RE-free eBPF ext4_sync_file histograms.</p>
+      <div class="post-hero"><img src="../assets/ubc-pacing-ebpf-profiling-hero.webp" alt="From 6.7-Second Host Flush Spikes to 1.7 ms Network Teardown: Proactive UBC Pacing, Parallel CoW, and In-Kernel eBPF Profiling" width="1280" height="720" decoding="async" /></div>
+      <div class="article-body">
+<p>In <a href="../async-volume-deletion-digest-pulls-and-recommendations/"><code>v0.24.9</code> and <code>v0.24.10</code></a>, we moved volume deletion off the HTTP path (<code>7,462.7 ms</code> → <code>1.64 ms</code>) and eliminated unnecessary remote round-trips on host-facing digest pulls. Once those multi-second application stalls disappeared, every remaining latency cliff on our Apple Silicon CI fleet lived lower in the stack:</p>
+<ul>
+<li><strong>Inside delegated CI job containers</strong>, repeated anonymous <code>@sha256:</code> digest pulls still hit remote registries (<code>1,427.7 ms</code>), and multi-arch <code>linux/amd64</code> pulls bypassed local reuse (<code>2,080–2,410 ms</code>).</li>
+<li><strong>Inside untrusted <code>gha-job</code> container startup</strong>, serial CoW <code>overlayfs</code> setup mounted up to 10 cache tools one by one, adding <code>~15 ms</code> to every start even when most tools had empty stores.</li>
+<li><strong>Inside the Linux kernel and Rust VMM</strong>, <code>1.0%</code> of host <code>F_BARRIERFSYNC</code> flushes (<code>526 / 51,157</code> over <code>1.88 h</code> / <code>193.6 GiB</code> written) stalled for <code>100 ms</code> up to <strong><code>6,708.6 ms</code></strong> while macOS flushed hundreds of MiB of accumulated Unified Buffer Cache pages behind a single foreground ext4 journal commit.</li>
+<li><strong>Inside <code>DELETE /networks/{id}</code></strong>, even on a completely idle VM, teardown stalled for <strong><code>22.3–40.0 ms</code></strong> waiting synchronously on Linux&#x27;s cross-16-vCPU RCU grace period inside <code>netlink.LinkDel()</code>.</li>
+<li><strong>Inside our own observability</strong>, <code>micropod telemetry trace dump</code> recorded zero sub-spans without an external OTLP collector, and our eBPF probe only counted events without measuring latency distributions.</li>
+</ul>
+<p>Across four rapid, two-rig-qualified releases — <strong><code>v0.24.11</code></strong>, <a href="https://github.com/castlemilk/micropod/pull/488"><strong><code>v0.24.12</code></strong></a>, <a href="https://github.com/castlemilk/micropod/pull/492"><strong><code>v0.24.13</code></strong></a>, and <a href="https://github.com/castlemilk/micropod/pull/496"><strong><code>v0.24.14</code></strong></a> — we systematically attacked every layer from the Docker Engine HTTP handlers down through Linux netlink, kernel VM writeback sysctls, <code>AF_VSOCK</code>, eBPF raw tracepoints, and the Rust <code>Hypervisor.framework</code> VMM.</p>
+<figure class="fig sg"><figcaption class="fig-title">Measured v0.24.11 → v0.24.14 gains across live Gamma-128GB (M5 Max) and Gamma-64GB</figcaption><div class="sg-grid"><div class="sg-item"><span class="sg-value">1.71 ms</span><span class="sg-label">DELETE /networks/{id} median on Gamma-128GB (down from 28.2 ms — 16.5× faster)</span></div><div class="sg-item"><span class="sg-value">272.9 ms</span><span class="sg-label">Host F_BARRIERFSYNC max under 5-job CI load (down from 6,708.6 ms — 24.6× lower tail)</span></div><div class="sg-item"><span class="sg-value">-27%</span><span class="sg-label">Real production CI container start average on BOTH rigs (72.4 → 52.8 ms on Gamma-128GB)</span></div><div class="sg-item"><span class="sg-value">1.12 ms</span><span class="sg-label">Delegated anonymous @sha256: pull fast-path (down from 1,427.7 ms — 1,271× faster)</span></div></div></figure>
+<hr/>
+<h2>1. Pooled HTTP/2 registry tokens, <code>1.12 ms</code> delegated digest pulls, and <code>94.9 GiB</code> cooperative <code>FITRIM</code> (<code>v0.24.11–v0.24.12</code>)</h2>
+<p>After exposing all <code>87</code> Micropod control-plane operations uniformly across Connect RPC, OpenAPI REST, CLI, and <code>micropod-mcp</code> (<code>v0.24.11</code>), profiling <code>POST /images/create</code> on real Cuttlefish jobs revealed three wasted trips per pull:</p>
+<ol>
+<li><strong>Cold TLS + bearer token fetches on every tag resolution:</strong> Each <code>X-Micropod-Family</code> pull re-negotiated registry HTTPS connections and re-requested anonymous bearer tokens (<code>1,348.7 ms</code> per pull).</li>
+<li><strong>Delegated sockets skipping the digest fast-path:</strong> Even when a public image (<code>docker.io/library/alpine@sha256:...</code>) had already been proven anonymously pullable on the host, a CI job running on a delegated <code>/var/run/docker.sock</code> paid a full <code>1,427.7 ms</code> registry round-trip on every step.</li>
+<li><strong>Retention lease renewal churn:</strong> Every pull renewed containerd&#x27;s content lease on disk even when the lease had been refreshed seconds earlier.</li>
+</ol>
+<p>In <a href="https://github.com/castlemilk/micropod/pull/488"><code>v0.24.12</code></a>, we added a pooled HTTP/2 registry transport with a 4-minute anonymous <code>RegistryHost</code> bearer-token cache and in-flight singleflight coalescing, skipped redundant retention lease renewals within a 15-minute window, and stamped anonymously verified pulls with <code>io.micropod.pulled-anonymous=1</code> so delegated job sockets can safely take the local immutable-digest fast-path without weakening private-registry auth boundaries.</p>
+<p>We also paired <code>FITRIM</code> with a <code>minlen=1 MiB</code> floor, a VM-wide reclaim lock, and cooperative busy-I/O pacing: running <code>POST /v1/caches/reclaim {&quot;system&quot;:true}</code> live on <code>Gamma-128GB</code> returned <strong><code>94.86 GiB</code></strong> (<code>42.58 GiB</code> on <code>caches.ext4</code> in <code>547 ms</code> + <code>52.28 GiB</code> on <code>disk.ext4</code> in <code>2,346 ms</code>, <strong><code>2.89 s</code></strong> total) back to macOS APFS without stalling active jobs.</p>
+<ul>
+<li>Sequential warm <code>X-Micropod-Family</code> tag pulls (<code>alpine:3.21</code>): <strong><code>1,348.7 ms</code> → <code>294.1–298.2 ms</code></strong> (<strong><code>4.6×</code> faster</strong>, <code>0</code> extra <code>syncfs</code>); <code>4×</code> parallel pulls coalesced in <strong><code>320.5 ms</code></strong> wall time.</li>
+<li>Delegated-socket anonymous <code>@sha256:</code> pulls: <strong><code>1,427.7 ms</code> → <code>1.12–1.68 ms</code></strong> (<strong><code>851×–1,271×</code> faster</strong>, <code>0</code> <code>syncfs</code>).</li>
+</ul>
+<hr/>
+<h2>2. Parallel CoW cache mounts, empty <code>path</code>-mode bypass, and <code>7.9×</code> faster warm <code>linux/amd64</code> pulls (<code>v0.24.13</code>)</h2>
+<p>Next, we profiled container startup for untrusted <code>gha-job</code> containers mounting Micropod&#x27;s 10 shared dependency caches in copy-on-write (<code>CoW</code>) mode:</p>
+<ul>
+<li>Even when a container&#x27;s language cache store (say <code>cargo</code>, <code>pip</code>, or <code>yarn</code>) had never been populated yet, <code>prepareStart</code> still created staging directories, unmounted any stale <code>baseDir</code> (even on a brand-new <code>os.MkdirAll</code> path!), and mounted an empty <code>overlayfs</code> view — <strong>serially</strong>, one tool after another.</li>
+<li>Meanwhile, warm <code>--platform linux/amd64</code> pulls still took <strong><code>2,080–2,410 ms</code></strong> because our emulated-platform image path checked remote registries before verifying already-stored local <code>amd64</code> layers and always forced <code>unix.Syncfs</code>.</li>
+</ul>
+<p>In <a href="https://github.com/castlemilk/micropod/pull/492"><code>v0.24.13</code></a>:</p>
+<ol>
+<li><strong>Empty/absent <code>path</code>-mode CoW bypass (<code>docker_config_linux.go</code>):</strong> When a <code>path</code>-mode tool store does not exist or is empty, skip constructing an empty CoW overlay altogether.</li>
+<li><strong>Fresh <code>baseDir</code> unmount skip + parallel held-store mount setup:</strong> Skip defensive <code>unmount</code> on newly created per-start directories and mount the remaining non-empty CoW views concurrently across goroutines.</li>
+<li><strong>Warm <code>linux/amd64</code> local reuse (<code>docker_image_emulated_linux.go</code>):</strong> Check local stored manifests/snapshots first (<code>storedFirst</code>) and skip <code>unix.Syncfs</code> when all layers are already durable on disk.</li>
+<li><strong>Sealed-Go <code>staleIndexRefusal</code> self-heal (<code>caches_seed_linux.go</code>):</strong> Automatically marks prior <code>has 2 links</code> refusals immediately <code>retryDue</code> on startup (<code>Gamma-128GB</code> immediately self-healed <code>go1.27.5/notrimpath</code>, publishing <code>157.1 MiB</code> / <code>2,671</code> files on first boot).</li>
+</ol>
+<p>Measured live across real production CI traffic (<code>46,626</code> API requests on <code>Gamma-128GB</code>, <code>8,403</code> on <code>Gamma-64GB</code>, <code>0</code> 5xx):</p>
+<ul>
+<li>Untrusted 10-tool <code>gha-job</code> CoW start: dropped from <code>39.2–42.1 ms</code> idle (<code>v0.24.12</code>) to <strong><code>25.3–28.4 ms</code></strong> alongside 4 active CI jobs — only <strong><code>+1.6–2.5 ms</code></strong> over <code>cache=off</code> (<code>~8×</code> lower CoW overhead).</li>
+<li>Real production CI <code>POST /containers/{id}/start</code> average dropped <strong><code>-27%</code> on BOTH rigs</strong>: <code>72.36 ms → 52.77 ms</code> (<code>n=309</code>, <code>79% &lt;= 50 ms</code>, <code>96% &lt;= 100 ms</code>) on <code>Gamma-128GB</code>, and <code>89.90 ms → 65.57 ms</code> (max <code>2,257 ms → 141.7 ms</code>) on <code>Gamma-64GB</code>.</li>
+<li>Warm <code>--platform linux/amd64</code> pull (<code>alpine:3.21</code>): <strong><code>2,080.2–2,410.6 ms</code> → <code>302.4–318.5 ms</code></strong> (<strong><code>6.9×–7.9×</code> faster</strong>, <code>0</code> <code>syncfs</code>).</li>
+</ul>
+<hr/>
+<h2>3. Killing the <code>6.7 s</code> host <code>F_BARRIERFSYNC</code> tail: proactive VMM UBC pacing + kernel writeback caps (<code>v0.24.14</code>)</h2>
+<p>Even with <code>v0.24.13</code> running smoothly, inspecting <code>vmm-telemetry.sock</code> and <code>/proc/fs/jbd2/vda-8/info</code> on <code>Gamma-128GB</code> uncovered why occasional <code>POST /volumes/create</code> and <code>POST /networks/create</code> calls still spiked to <code>1,200–1,350 ms</code>:</p>
+<ul>
+<li>Across <code>51,157</code> host <code>F_BARRIERFSYNC</code> flushes (<code>193.6 GiB</code> written to <code>disk.ext4</code>), <code>87%</code> finished in <code>&lt; 500 µs</code>, <strong>but <code>526</code> flushes (<code>1.0%</code>) took <code>&gt; 100 ms</code> up to <code>6,708.6 ms</code></strong> — accounting for nearly all <code>240.5 s</code> of host sync time!</li>
+<li>Live <code>/proc/fs/jbd2/vda-8/info</code> showed <strong><code>46,453 µs</code> (<code>46.5 ms</code>) average journal commit time</strong> (<code>486</code> blocks/tx, <code>24 ms</code> logging) versus <code>6.2 ms</code> on <code>vdb-8</code>.</li>
+</ul>
+<p>Two defaults were compounding across the VM boundary:</p>
+<ol>
+<li><strong>Guest Linux (<code>ci/runner/start.sh</code>):</strong> <code>vm.dirty_background_ratio=5</code> and <code>vm.dirty_ratio=15</code> meant <strong>2.4 GiB</strong> background / <strong>7.2 GiB</strong> hard dirty page-cache on a 48 GiB VM, with <code>dirty_expire_centisecs=1500</code> (15 s). Linux happily buffered multi-hundred-MiB build bursts and then dumped them onto <code>virtio-blk</code> in massive waves (<code>289 MiB</code> / <code>4,895</code> writes in a single 5 s window).</li>
+<li><strong>Host Rust VMM (<code>vmm/crates/vmm-virtio/src/lib.rs</code>):</strong> <code>vmm-blk-flush</code> slept until a guest <code>VIRTIO_BLK_T_FLUSH</code> arrived, so hundreds of MiB of <code>disk.ext4</code> dirty pages accumulated inside macOS&#x27;s Unified Buffer Cache (UBC) and stalled the next foreground <code>F_BARRIERFSYNC</code> for seconds.</li>
+</ol>
+<figure class="fig flow"><figcaption class="fig-title">Proactive UBC dirty-write pacing in Micropod v0.24.14 (barrier ordering preserved)</figcaption><div class="flow-lanes"><div class="flow-lane"><span class="flow-seg"><span class="flow-node">Guest Linux (&gt;= 4 GiB VM)</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">dirty_background_bytes = 64 MiB</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">dirty_bytes = 512 MiB</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">writeback 1s / expire 5s / vfs_cache_pressure 50</span></span></div><div class="flow-lane"><span class="flow-seg"><span class="flow-node">vmm-blk-io-{q} tracks unflushed_write_bytes</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Crosses 32 MiB threshold</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Wakes idle vmm-blk-flush worker</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Runs plain fsync(2) drain_ubc (no drive barrier)</span></span></div><div class="flow-lane"><span class="flow-seg"><span class="flow-node">macOS UBC stays bounded &amp; clean</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Guest VIRTIO_BLK_T_FLUSH arrives</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node">Barrier/Full still runs full F_BARRIERFSYNC</span><span class="flow-arrow">→</span></span><span class="flow-seg"><span class="flow-node accent">Hits clean UBC → finishes in ms, not 6.7 s</span></span></div></div></figure>
+<p>Crucially, <strong>durability ordering is never weakened</strong>: <code>FlushPolicy::drain_ubc</code> runs plain <code>fsync(2)</code> only and advances <code>flushed_epoch</code> <strong>only</strong> when the disk&#x27;s configured policy is already <code>DiskFlush::Fsync</code>. For <code>DiskFlush::Barrier</code> (the default) and <code>DiskFlush::Full</code>, every guest <code>VIRTIO_BLK_T_FLUSH</code> still issues its full drive-level write barrier — it simply hits a nearly clean UBC instead of a 400 MiB dirty backlog. Ephemeral disks skip proactive drains completely.</p>
+<p>Live under <code>5</code> concurrent Cuttlefish CI jobs (<code>11.76 GiB</code> written to <code>vda</code> on <code>Gamma-128GB</code>), <strong><code>201</code> proactive UBC drains absorbed <code>12.65 s</code> of writeback off the foreground path</strong>:</p>
+<ul>
+<li>Foreground <code>F_BARRIERFSYNC</code> mean dropped <strong><code>4.70 ms</code> → <code>2.67 ms</code></strong> (<code>n=1,183</code>).</li>
+<li>Foreground <code>F_BARRIERFSYNC</code> max dropped <strong><code>6,708.6 ms</code> → <code>272.9 ms</code></strong> (<strong><code>24.6×</code> lower tail</strong>), with <code>&gt; 100 ms</code> flushes falling from <code>1.0%</code> to <strong><code>0.43%</code></strong> (<code>5 / 1,183</code>).</li>
+</ul>
+<hr/>
+<h2>4. <code>16.5×</code> faster <code>DELETE /networks/{id}</code> &amp; <code>2 MiB</code> <code>AF_VSOCK</code> buffers (<code>v0.24.14</code>)</h2>
+<p>Idle micro-benchmarks on <code>Gamma-128GB</code> revealed another surprise: while <code>POST /networks/create</code> took <code>3.3–5.5 ms</code>, <strong><code>DELETE /networks/{id}</code> took <code>22.3–40.0 ms</code> (median <code>28.2 ms</code>) even on a completely idle VM</strong>!</p>
+<p>The culprit was <code>netlink.LinkDel(bridge)</code> held synchronously inside <code>s.networkMu</code>: deleting a Linux bridge invokes <code>unregister_netdevice_many()</code> → <code>synchronize_net()</code>, which blocks on a cross-16-vCPU RCU grace period for <code>20–35 ms</code>.</p>
+<p>In <code>v0.24.14</code> (<code>docker_networks_linux.go</code>, <code>docker_links_linux.go</code>, <code>records_sync_linux.go</code>):</p>
+<ul>
+<li><strong>Two-stage crash-safe network teardown:</strong> <code>removeNetworkCtx</code> synchronously writes and commits the durable <code>removing</code> marker (<code>syncDir</code>), closes DNS, removes iptables rules (<code>iptables-restore --noflush</code>), verifies link ownership (<code>ownsLink</code>), strips IPv4 addresses (<code>AddrDel</code>), and brings the bridge <code>DOWN</code> (<code>LinkSetDown</code>). That immediately frees the subnet route in <code>&lt; 2 ms</code>. Because every new network gets a fresh 256-bit <code>engineID()</code>, <code>netlink.LinkDel()</code> and <code>os.RemoveAll(dir)</code> finish asynchronously outside <code>s.networkMu</code> (drained cleanly on shutdown, and recovered automatically from the durable <code>removing</code> marker on crash).</li>
+<li><strong>Overlapped record writeback &amp; concurrent network start:</strong> <code>createNetwork</code> overlaps <code>SYNC_FILE_RANGE_WRITE</code> across <code>resolv.conf</code> and <code>network.tmp</code> (<code>writeFilesOut</code>), and <code>startNetwork</code> runs <code>firewallBatch</code> concurrently with <code>listenDNS</code> once the bridge and gateway address are up.</li>
+<li><strong><code>2 MiB</code> <code>AF_VSOCK</code> buffers &amp; epoll port brokering (<code>vmm/guest-init/main.go</code>):</strong> <code>micropod-vmm</code> already advertised a <code>2 MiB</code> <code>BUF_ALLOC</code> window, but Linux guest-init left <code>AF_VSOCK</code> at its <code>256 KiB</code> default (<code>8×</code> smaller), causing zero-credit stalls, and <code>bridgeUnixToVsockHost</code> pinned 2 OS threads per port-broker connection. Raising <code>SO_VM_SOCKETS_BUFFER_MAX_SIZE</code> (<code>4 MiB</code>) + <code>SO_VM_SOCKETS_BUFFER_SIZE</code> (<code>2 MiB</code>) and switching <code>bridgeUnixToVsockHost</code> to non-blocking <code>os.NewFile</code> on Go&#x27;s epoll netpoller brought <code>micropod_vmm_vsock_credit_stalls_total</code> to <strong><code>0</code></strong> on both rigs.</li>
+</ul>
+<figure class="fig bc bc--bar-h" data-bklit-chart="bar-h" style="--bc-faded:0.28"><figcaption class="bc-head"><div class="bc-head-copy"><span class="bc-title">Measured v0.24.11 → v0.24.14 latency improvements on Gamma-128GB (M5 Max, ms, lower is better)</span><span class="bc-subtitle">Measured live on Gamma-128GB across v0.24.11–v0.24.14 production qualification</span></div><div class="bc-legend" role="group" aria-label="Chart series"><button type="button" class="bc-legend-btn" data-series-toggle="0" aria-pressed="false"><span class="bc-swatch" style="background:oklch(52% 0.19 258)"></span><span>Before</span></button><button type="button" class="bc-legend-btn" data-series-toggle="1" aria-pressed="false"><span class="bc-swatch" style="background:oklch(71% 0.016 254)"></span><span>After (v0.24.12–v0.24.14)</span></button></div></figcaption><div class="bc-stage"><svg class="bc-svg" viewBox="0 0 740 314" role="img" aria-label="Measured v0.24.11 → v0.24.14 latency improvements on Gamma-128GB (M5 Max, ms, lower is better)"><defs><linearGradient id="bc-bar-4oum0p-g0" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(46% 0.20 262)"></stop><stop offset="100%" stop-color="oklch(60% 0.18 255)"></stop></linearGradient><linearGradient id="bc-bar-4oum0p-g1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="oklch(68% 0.017 255)"></stop><stop offset="100%" stop-color="oklch(78% 0.013 254)"></stop></linearGradient></defs><g class="bc-group" tabindex="0" data-group="0" data-tooltip="{&quot;title&quot;:&quot;Host F_BARRIERFSYNC max (5-job CI load)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;24.6× lower tail&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;6,708.6 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;After (v0.24.12–v0.24.14)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;272.9 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.09808917197452229"><rect x="6" y="16" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="62" x2="726" y2="62" class="bc-row-sep"></line><text x="14" y="34" class="bc-h-lbl"><tspan x="14" dy="0">Host F_BARRIERFSYNC</tspan><tspan x="14" dy="14">max (5-job CI load)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="24" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,24 L562,24 Q566,24 566,28 L566,32 Q566,36 562,36 L186,36 Z" fill="url(#bc-bar-4oum0p-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 30px;--bc-delay:0ms"></path><text x="652" y="34" text-anchor="end" class="bc-h-val">6,708.6 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="40" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,40 L197.45806874757773,40 Q201.45806874757773,40 201.45806874757773,44 L201.45806874757773,48 Q201.45806874757773,52 197.45806874757773,52 L186,52 Z" fill="url(#bc-bar-4oum0p-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 46px;--bc-delay:20ms"></path><text x="652" y="50" text-anchor="end" class="bc-h-val bc-h-val--win">272.9 ms</text></g><g class="bc-delta-tag"><rect x="662" y="28" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="41.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">24.6× lower tail</text></g><rect x="6" y="14" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="1" data-tooltip="{&quot;title&quot;:&quot;Warm --platform linux/amd64 pull&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;7.9× faster&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;2,410.6 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;After (v0.24.12–v0.24.14)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;302.4 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.25095541401273885"><rect x="6" y="64" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="110" x2="726" y2="110" class="bc-row-sep"></line><text x="14" y="82" class="bc-h-lbl"><tspan x="14" dy="0">Warm --platform</tspan><tspan x="14" dy="14">linux/amd64 pull</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="72" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,72 L562,72 Q566,72 566,76 L566,80 Q566,84 562,84 L186,84 Z" fill="url(#bc-bar-4oum0p-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 78px;--bc-delay:35ms"></path><text x="652" y="82" text-anchor="end" class="bc-h-val">2,410.6 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="88" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,88 L229.6694598855057,88 Q233.6694598855057,88 233.6694598855057,92 L233.6694598855057,96 Q233.6694598855057,100 229.6694598855057,100 L186,100 Z" fill="url(#bc-bar-4oum0p-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 94px;--bc-delay:55ms"></path><text x="652" y="98" text-anchor="end" class="bc-h-val bc-h-val--win">302.4 ms</text></g><g class="bc-delta-tag"><rect x="662" y="76" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="89.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">7.9× faster</text></g><rect x="6" y="62" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="2" data-tooltip="{&quot;title&quot;:&quot;Delegated anonymous @sha256: pull&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;1,271× faster&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;1,427.7 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;After (v0.24.12–v0.24.14)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1.12 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.4038216560509554"><rect x="6" y="112" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="158" x2="726" y2="158" class="bc-row-sep"></line><text x="14" y="130" class="bc-h-lbl"><tspan x="14" dy="0">Delegated anonymous</tspan><tspan x="14" dy="14">@sha256: pull</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="120" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,120 L562,120 Q566,120 566,124 L566,128 Q566,132 562,132 L186,132 Z" fill="url(#bc-bar-4oum0p-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 126px;--bc-delay:70ms"></path><text x="652" y="130" text-anchor="end" class="bc-h-val">1,427.7 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="136" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,136 L186,136 Q190,136 190,140 L190,144 Q190,148 186,148 L186,148 Z" fill="url(#bc-bar-4oum0p-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 142px;--bc-delay:90ms"></path><text x="652" y="146" text-anchor="end" class="bc-h-val bc-h-val--win">1.12 ms</text></g><g class="bc-delta-tag"><rect x="662" y="124" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="137.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">1,271× faster</text></g><rect x="6" y="110" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="3" data-tooltip="{&quot;title&quot;:&quot;Real CI POST /containers/{id}/start avg&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;-27%&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;72.4 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;After (v0.24.12–v0.24.14)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;52.8 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.556687898089172"><rect x="6" y="160" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="206" x2="726" y2="206" class="bc-row-sep"></line><text x="14" y="178" class="bc-h-lbl"><tspan x="14" dy="0">Real CI POST</tspan><tspan x="14" dy="14">/containers/{id}/start avg</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="168" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,168 L562,168 Q566,168 566,172 L566,176 Q566,180 562,180 L186,180 Z" fill="url(#bc-bar-4oum0p-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 174px;--bc-delay:105ms"></path><text x="652" y="178" text-anchor="end" class="bc-h-val">72.4 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="184" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,184 L459.12271973466005,184 Q463.12271973466005,184 463.12271973466005,188 L463.12271973466005,192 Q463.12271973466005,196 459.12271973466005,196 L186,196 Z" fill="url(#bc-bar-4oum0p-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 190px;--bc-delay:125ms"></path><text x="652" y="194" text-anchor="end" class="bc-h-val bc-h-val--win">52.8 ms</text></g><g class="bc-delta-tag"><rect x="662" y="172" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="185.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">-27%</text></g><rect x="6" y="158" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="4" data-tooltip="{&quot;title&quot;:&quot;DELETE /networks/{id} median (n=5)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;16.5× faster&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;28.2 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;After (v0.24.12–v0.24.14)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1.71 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.7095541401273886"><rect x="6" y="208" width="728" height="44" rx="6" class="bc-hover-band"></rect><line x1="14" y1="254" x2="726" y2="254" class="bc-row-sep"></line><text x="14" y="226" class="bc-h-lbl"><tspan x="14" dy="0">DELETE /networks/{id}</tspan><tspan x="14" dy="14">median (n=5)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="216" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,216 L562,216 Q566,216 566,220 L566,224 Q566,228 562,228 L186,228 Z" fill="url(#bc-bar-4oum0p-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 222px;--bc-delay:140ms"></path><text x="652" y="226" text-anchor="end" class="bc-h-val">28.2 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="232" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,232 L205.04255319148936,232 Q209.04255319148936,232 209.04255319148936,236 L209.04255319148936,240 Q209.04255319148936,244 205.04255319148936,244 L186,244 Z" fill="url(#bc-bar-4oum0p-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 238px;--bc-delay:160ms"></path><text x="652" y="242" text-anchor="end" class="bc-h-val bc-h-val--win">1.71 ms</text></g><g class="bc-delta-tag"><rect x="662" y="220" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="233.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">16.5× faster</text></g><rect x="6" y="206" width="728" height="48" fill="transparent" class="bc-hit"></rect></g><g class="bc-group" tabindex="0" data-group="5" data-tooltip="{&quot;title&quot;:&quot;POST /networks/create median (n=5)&quot;,&quot;sub&quot;:&quot;Lower is better&quot;,&quot;badge&quot;:&quot;2.1× faster&quot;,&quot;badgeTone&quot;:&quot;win&quot;,&quot;rows&quot;:[{&quot;label&quot;:&quot;Before&quot;,&quot;color&quot;:&quot;oklch(52% 0.19 258)&quot;,&quot;value&quot;:&quot;4.1 ms&quot;,&quot;win&quot;:false},{&quot;label&quot;:&quot;After (v0.24.12–v0.24.14)&quot;,&quot;color&quot;:&quot;oklch(71% 0.016 254)&quot;,&quot;value&quot;:&quot;1.98 ms&quot;,&quot;win&quot;:true}]}" data-anchor-x="0.5337837837837838" data-anchor-y="0.8624203821656051"><rect x="6" y="256" width="728" height="44" rx="6" class="bc-hover-band"></rect><text x="14" y="274" class="bc-h-lbl"><tspan x="14" dy="0">POST /networks/create</tspan><tspan x="14" dy="14">median (n=5)</tspan></text><g class="bc-bar-item" data-series="0"><rect x="186" y="264" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,264 L562,264 Q566,264 566,268 L566,272 Q566,276 562,276 L186,276 Z" fill="url(#bc-bar-4oum0p-g0)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 270px;--bc-delay:175ms"></path><text x="652" y="274" text-anchor="end" class="bc-h-val">4.1 ms</text></g><g class="bc-bar-item" data-series="1"><rect x="186" y="280" width="380" height="12" rx="4" class="bc-track"></rect><path d="M186,280 L365.5121951219512,280 Q369.5121951219512,280 369.5121951219512,284 L369.5121951219512,288 Q369.5121951219512,292 365.5121951219512,292 L186,292 Z" fill="url(#bc-bar-4oum0p-g1)" class="bc-bar-path bc-anim-h" style="transform-origin:186px 286px;--bc-delay:195ms"></path><text x="652" y="290" text-anchor="end" class="bc-h-val bc-h-val--win">1.98 ms</text></g><g class="bc-delta-tag"><rect x="662" y="268" width="64" height="20" rx="10" class="bc-pill bc-pill--win"></rect><text x="694" y="281.5" text-anchor="middle" class="bc-pill-txt bc-pill-txt--win">2.1× faster</text></g><rect x="6" y="254" width="728" height="48" fill="transparent" class="bc-hit"></rect></g></svg><div class="bc-tooltip" role="status" aria-live="polite" hidden=""></div></div></figure>
+<hr/>
+<h2>5. Always-on phase flame spans &amp; CO-RE-free in-kernel eBPF <code>ext4_sync_file</code> histograms (<code>v0.24.14</code>)</h2>
+<p>You cannot optimize what disappears between scrapes. Before <code>v0.24.14</code>, every <code>lifecycleStep</code> call inside <code>guest/runner</code> was discarded in production unless an external OTLP collector was configured, and <code>/micropod/debug/ebpf/capture</code> only counted kernel events without measuring how long they took.</p>
+<p>In <code>v0.24.14</code>, we upgraded Micropod&#x27;s built-in profiling across both userspace and the Linux 7.3.5 kernel:</p>
+<ol>
+<li><strong>Always-on lock-free <code>api.phases</code> &amp; live <code>jbd2</code> telemetry (<code>GET /micropod/metrics</code>):</strong> Every lifecycle step (<code>image.resolve</code>, <code>container.cache_plan</code>, <code>container.prepare_start</code>, <code>sandbox.acquire</code>, <code>container.configure</code>, <code>cri.CreateContainer</code>, <code>rootfs.bind</code>, <code>cri.StartContainer</code>, <code>volume.*</code>, <code>network.*</code>) now updates lock-free atomic counters (<code>count</code>, <code>errors</code>, <code>duration_usec_total</code>, <code>max_duration_usec</code>) alongside live <code>/proc/fs/jbd2/*/info</code> snapshots.</li>
+<li><strong>Zero-collector slow-request flame traces (<code>micropod telemetry trace dump</code>):</strong> A lightweight per-request <code>phaseRecorder</code> runs on both host-facing and delegated lifecycle routes. Healthy <code>&lt; 50 ms</code> requests discard it with zero mutex locks; any request over <code>50 ms</code> (or any error) automatically flushes a complete parent→child span tree straight into <code>/micropod/traces</code>.</li>
+<li><strong>CO-RE-free in-kernel eBPF <code>ext4_sync_file</code> latency histogram (<code>POST /micropod/debug/ebpf/capture</code>):</strong> Loads two verifier-safe raw tracepoint programs touching zero kernel struct offsets — <code>ext4_sync_file_enter</code> records <code>start_map[pid_tgid] = bpf_ktime_get_ns()</code>, and <code>ext4_sync_file_exit</code> computes <code>(now - start) / 1000</code> µs and updates lock-free per-CPU bucket (<code>&lt;= 50 µs</code> through <code>+Inf</code>) and <code>[count, sumUs, maxUs]</code> maps — alongside <code>15/15</code> raw tracepoints (adding <code>ext4_sync_file_exit</code>, <code>jbd2_commit_locking</code>, <code>jbd2_end_commit</code>, <code>block_rq_insert</code>) and <code>/proc/fs/jbd2/*/info</code> + <code>/proc/fs/ext4/*/fc_info</code> deltas.</li>
+</ol>
+<p>Within 20 seconds of <code>Gamma-64GB</code> booting <code>v0.24.14</code>, <code>micropod telemetry trace dump</code> captured this live flame breakdown of an <code>87.47 ms</code> CI container start — with zero external tracing infrastructure:</p>
+<pre><code class="language-text">root             -&gt; 9e3779b97f4a7c15 docker_api.POST /containers/{id}/start  87.47ms
+9e3779b97f4a7c15 -&gt; 3c6ef372fe94f82b container.copy_up_volumes                0.03ms
+9e3779b97f4a7c15 -&gt; daa66d2c7ddf743f container.prepare_start                  2.17ms
+9e3779b97f4a7c15 -&gt; 78dde6e5fd29f055 sandbox.acquire                          0.54ms
+9e3779b97f4a7c15 -&gt; 1715609f7c746c69 container.configure                      2.98ms
+9e3779b97f4a7c15 -&gt; b54cda58fbbee87f cri.CreateContainer                     35.54ms
+9e3779b97f4a7c15 -&gt; 538454127b096493 rootfs.bind                             16.04ms
+9e3779b97f4a7c15 -&gt; f1bbcdcbfa53e0a9 cri.StartContainer                      19.91ms
+</code></pre>
+<p>And on <code>Gamma-128GB</code>, a 4-second eBPF capture during a <code>128 MiB</code> <code>fsync</code> burst attached all <code>15/15</code> probes with zero errors and recorded <code>103</code> live <code>ext4_sync_file</code> latency samples (<code>avg 2.70 ms</code>, <code>75% &lt;= 500 µs</code>, <code>88% &lt;= 1 ms</code>, <code>max 91.9 ms</code>, <code>0</code> samples <code>&gt; 100 ms</code>).</p>
+<figure class="fig dt"><figcaption class="fig-title">Live v0.24.14 qualification snapshot across both Apple Silicon Cuttlefish rigs</figcaption><div class="dt-scroll"><table><thead><tr><th style="text-align:left">Signal</th><th style="text-align:right">Gamma-128GB (16 vCPU / 48 GiB VM)</th><th style="text-align:right">Gamma-64GB (10 vCPU / 24 GiB VM)</th></tr></thead><tbody><tr><td style="text-align:left">DELETE /networks/{id} (warm / median)</td><td style="text-align:right">1.37–1.93 ms (med 1.71 ms)</td><td style="text-align:right">3.00–5.78 ms</td></tr><tr><td style="text-align:left">POST /networks/create (median)</td><td style="text-align:right">1.80–2.97 ms (med 1.98 ms)</td><td style="text-align:right">5.11–10.30 ms</td></tr><tr><td style="text-align:left">POST /volumes/create &amp; DELETE /volumes</td><td style="text-align:right">0.92 ms / 0.85 ms</td><td style="text-align:right">healthy</td></tr><tr><td style="text-align:left">VMM proactive UBC drains (os disk)</td><td style="text-align:right">201 drains (12.65 s absorbed)</td><td style="text-align:right">19 drains on boot</td></tr><tr><td style="text-align:left">VMM F_BARRIERFSYNC mean / max</td><td style="text-align:right">2.67 ms / 272.9 ms (n=1,183)</td><td style="text-align:right">3.56 ms / 798.9 ms (n=496)</td></tr><tr><td style="text-align:left">VMM AF_VSOCK zero-credit stalls</td><td style="text-align:right">0</td><td style="text-align:right">0</td></tr><tr><td style="text-align:left">eBPF probes / sync latency histogram</td><td style="text-align:right">15/15 attached · 103 samples (0 err)</td><td style="text-align:right">15/15 attached · live (0 err)</td></tr><tr><td style="text-align:left">Rollback smoke &amp; telemetry health</td><td style="text-align:right">healthy / 0 5xx (2,050 reqs)</td><td style="text-align:right">0.24.14→13→14 verified · healthy</td></tr></tbody></table></div></figure>
+<aside class="callout callout-note"><span class="callout-title">[ What the new phase flame spans already point to next ]</span><div class="callout-body"><p>With <code>sandbox.acquire</code> down to <code>0.28–0.54 ms</code>, <code>container.prepare_start</code> at <code>2.17–3.63 ms</code>, and <code>DELETE /networks</code> at <code>1.71 ms</code>, our new always-on phase breakdown shows that <code>cri.CreateContainer</code> (<code>22–44 ms</code>) and <code>rootfs.bind</code> (<code>5–18 ms</code>) now account for over 70% of remaining container startup time. That gives us a clear, quantified roadmap for the next optimization wave.</p></div></aside>
+      </div>
+    </article>
+  </main>
+
+  <footer class="mast-footer">
+    <div class="container">
+      <div class="mast-wordmark">Micropod</div>
+      <div class="mast-links">
+        <a href="../../">Home</a>
+        <a href="../../benchmarks/">Benchmarks</a>
+        <a href="../../docs/">Docs</a>
+        <a href="../../api/">API Reference</a>
+        <a href="../../blog/">Blog</a>
+        <a href="../../llms.txt">llms.txt</a>
+        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      </div>
+      <div class="mast-meta">
+        <span>Apache-2.0. Built by skunkworq.</span>
+        <span>macOS 26+ on Apple Silicon.</span>
+      </div>
+    </div>
+  </footer>
+  <script defer src="../../blog/charts.js"></script>
+</body>
+</html>
