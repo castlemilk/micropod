@@ -415,7 +415,7 @@ func TestDockerNamedPrimaryFailedPublishRetirementRetainsPod(t *testing.T) {
 					t.Fatal("unconfirmed published route retirement acknowledged pod cleanup")
 				},
 			}
-			if err := f.node.retireProcess(ctx, job, hooks, nil, false); !errors.Is(err, revokeFailure) {
+			if err := f.node.retireProcess(ctx, job, hooks, nil, false, ""); !errors.Is(err, revokeFailure) {
 				t.Fatalf("retirement failure was discarded: %v", err)
 			}
 			c.Phase = "dead"

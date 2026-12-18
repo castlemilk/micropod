@@ -90,9 +90,8 @@ func TestCopyUpMetaCacheSkipsMountForEmptyAndAbsentPaths(t *testing.T) {
 	// with exact directory mode and timestamps.
 	imgID := "sha256:" + strings.Repeat("a", 64)
 	s := &dockerEngine{}
-	dropGen := s.imageLock.dropGeneration()
-	s.copyUpCache.put(dropGen, imgID, "linux/arm64", "/var/lib/pgdata", metaEmpty)
-	s.copyUpCache.put(dropGen, imgID, "linux/arm64", "/does/not/exist", metaMissing)
+	s.copyUpCache.put(imgID, "linux/arm64", "/var/lib/pgdata", metaEmpty)
+	s.copyUpCache.put(imgID, "linux/arm64", "/does/not/exist", metaMissing)
 
 	vol1 := engineID()
 	vol2 := engineID()
@@ -137,14 +136,15 @@ func TestCopyUpMetaCacheSkipsMountForEmptyAndAbsentPaths(t *testing.T) {
 		t.Fatalf("copyUpCache metrics = %+v, want hits=2 misses=0", snap)
 	}
 
-	// 5. Dropping an image advances dropGeneration and invalidates the cache.
+	// 5. Content-addressed sha256 image digests are immutable, so unrelated
+	// imageLock drops (e.g. family job tag reaps) keep copyUpCache warm.
 	release, err := s.imageLock.drop(t.Context(), "test drop", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	release()
-	if _, ok := s.copyUpCache.get(s.imageLock.dropGeneration(), imgID, "linux/arm64", "/var/lib/pgdata"); ok {
-		t.Fatal("copyUpCache served stale entry after imageLock drop")
+	if _, ok := s.copyUpCache.get(imgID, "linux/arm64", "/var/lib/pgdata"); !ok {
+		t.Fatal("copyUpCache dropped immutable sha256 entry on unrelated imageLock drop")
 	}
 }
 

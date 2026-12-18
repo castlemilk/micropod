@@ -27,6 +27,13 @@
 #        daemon and stopped every container (guest/runner
 #        image_store_guard_linux.go refuses such a request before it is
 #        sent; this covers any other client of the socket).
+#   0005 CRI CreateContainer accepts annotation io.micropod.cri.snapshot-key
+#        naming an existing active writable snapshot whose parent matches the
+#        image's ChainID, attaches it directly without allocating a throwaway
+#        scratch snapshot, marks the container with
+#        io.micropod.cri.snapshot-retained=true, and skips WithSnapshotCleanup
+#        on container removal and create rollback (guest/runner
+#        docker_rootfs_linux.go).
 #
 # Environment: MICROPOD_CONTAINERD_GOTOOLCHAIN (default the release's
 # go1.26.10) for a toolchain that is already installed.

@@ -1,6 +1,6 @@
 #!/bin/bash
-# e2fsprogs for the guest tool bundle (tools/e2fsprogs/): e2fsck, resize2fs
-# and dumpe2fs with their libraries, from the Alpine release the guest root
+# e2fsprogs for the guest tool bundle (tools/e2fsprogs/): e2fsck, resize2fs,
+# dumpe2fs and tune2fs with their libraries, from the Alpine release the guest root
 # runs (its musl loader runs them). `micropod machine disk grow` boots a
 # maintenance machine whose guest init grows a cloned disk with them offline:
 # the disks are ext4 with sparse_super2, which the kernel does not grow
@@ -45,14 +45,14 @@ member() {
     echo "e2fsprogs: no $1 in the packages" >&2
     exit 1
 }
-for tool in e2fsck resize2fs dumpe2fs; do
+for tool in e2fsck resize2fs dumpe2fs tune2fs; do
     install -m 0755 "$(member "$tool")" "$dest/$tool"
 done
 for lib in libext2fs.so.2 libcom_err.so.2 libe2p.so.2 libblkid.so.1 libuuid.so.1 libeconf.so.0; do
     cp -L "$(member "$lib")" "$dest/lib/$lib"
 done
 chmod 0644 "$dest"/lib/*
-for need in e2fsck resize2fs dumpe2fs lib/libext2fs.so.2 lib/libblkid.so.1 lib/libeconf.so.0; do
+for need in e2fsck resize2fs dumpe2fs tune2fs lib/libext2fs.so.2 lib/libblkid.so.1 lib/libeconf.so.0; do
     [ -s "$dest/$need" ] || { echo "e2fsprogs bundle is missing $need" >&2; exit 1; }
 done
 rm -rf "$out"

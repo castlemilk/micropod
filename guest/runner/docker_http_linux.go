@@ -157,6 +157,8 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		metrics["service_tmpfs_volumes"] = s.serviceTmpfsReport()
 		metrics["volume_reuse"] = s.volumeReuseMetrics(now)
 		metrics["copy_up_cache"] = s.copyUpCache.snapshot()
+		metrics["direct_retained_rootfs"] = s.directRetainedRootFSStatus()
+		metrics["direct_retained_starts"] = s.directRetainedStarts.Load()
 		apiSnap, recentIssues := s.metrics.api.snapshot()
 		metrics["api"] = apiSnap
 		metrics["reaper"] = s.metrics.reaper.snapshot()

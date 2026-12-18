@@ -19,6 +19,13 @@ const dockerRootFSOwner = "io.micropod.docker.rootfs"
 const snapshotGCRoot = "containerd.io/gc.root"
 const scratchSnapshotReference = "containerd.io/gc.ref.snapshot." + dockerRootFSSnapshotter
 
+// CRI CreateContainer annotation and container label honored by Micropod's
+// patched containerd (0005-cri-existing-snapshot.patch) to attach an existing
+// engine-owned writable snapshot directly without creating/deleting a
+// throwaway scratch snapshot.
+const criExistingSnapshotAnnotation = "io.micropod.cri.snapshot-key"
+const criRetainedSnapshotLabel = "io.micropod.cri.snapshot-retained"
+
 var fullContainerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var bootIDPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 

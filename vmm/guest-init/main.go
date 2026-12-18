@@ -573,6 +573,11 @@ func mountPersistentCacheDisk(params map[string]string) string {
 		reportGuestFailure("cache-disk", fmt.Sprintf("mkdir %s: %v; shared caches are off", cacheDiskMount, err))
 		return cacheDiskUnavailable
 	}
+	if enabled, err := enableCacheDiskDirIndex(cacheDiskDevice, toolsDir, newDiskGrower(cacheDiskDevice, toolsDir).run); err != nil {
+		fmt.Fprintf(os.Stderr, "[mp-hvf-init] cache disk dir_index: %v (continuing mount)\n", err)
+	} else if enabled {
+		fmt.Printf("[mp-hvf-init] enabled ext4 dir_index on %s\n", cacheDiskDevice)
+	}
 	if err := syscall.Mount(cacheDiskDevice, cacheDiskMount, "ext4", syscall.MS_NOATIME, "max_batch_time=15000"); err != nil {
 		reportGuestFailure("cache-disk", fmt.Sprintf("mount %s at %s: %v; shared caches are off", cacheDiskDevice, cacheDiskMount, err))
 		return cacheDiskUnavailable
