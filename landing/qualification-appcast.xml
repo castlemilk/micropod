@@ -6,6 +6,14 @@
     <description>Explicitly selected signed updater candidates. These do not enter the stable feed until workload continuity is accepted.</description>
     <language>en</language>
     <item>
+      <title>Version 0.24.16</title>
+      <pubDate>Fri, 18 Dec 2026 11:47:58 GMT</pubDate>
+      <sparkle:version>0.24.16</sparkle:version>
+      <sparkle:shortVersionString>0.24.16</sparkle:shortVersionString>
+      <sparkle:minimumUpdateVersion>0.13.6</sparkle:minimumUpdateVersion>
+      <enclosure url="https://github.com/castlemilk/micropod/releases/download/v0.24.16/Micropod.dmg" sparkle:edSignature="ASKZ4t+L5reykT2SwH6CODuSX/w/CPcVRhqgEWtmpz4fAdNB50sZf7wAuOdZx3eygsTgvqSIHDb9aLGOZJ1OBw==" length="346796883" type="application/octet-stream" micropodSourceRevision="c9d7dc7fbf263d2ebf13b320cd0865185b05c67a" micropodWorkloadProtocol="1" />
+    </item>
+    <item>
       <title>Version 0.24.15</title>
       <pubDate>Fri, 18 Dec 2026 06:56:42 GMT</pubDate>
       <sparkle:version>0.24.15</sparkle:version>
