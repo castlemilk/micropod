@@ -1,0 +1,53 @@
+{
+  "policy": "workload-preserving-candidate",
+  "tag": "v0.24.14",
+  "source": "7bcef7f333dcc0057c50bb7b60bb31521a20f347",
+  "releaseID": 487254958,
+  "qualificationRun": 50195974980,
+  "workloadProtocol": 1,
+  "minimumUpdaterVersion": "0.13.6",
+  "sparkleSignature": "Pc+Kc1CGO5a8o6FbT9lNKmEnPIOSpDXpE+iElHdHj48zEzu7bylox7SGFAin9x/LZ5B6j6Osvxq/5353JS89AA==",
+  "assets": {
+    "Micropod.0.24.14.tgz": {
+      "id": 898726618,
+      "size": 314452007,
+      "sha256": "e0687c670196208bce013c0ae0d35289f5448634bd78f912e0c18cfb1b4333b9"
+    },
+    "Micropod.0.24.14.tgz.sha256": {
+      "id": 898726624,
+      "size": 87,
+      "sha256": "bece493ea52395cad658a47740cf4073dffcca58770ffdeaf51a00c13b224e7e"
+    },
+    "Micropod.dmg": {
+      "id": 898726616,
+      "size": 346905570,
+      "sha256": "3a927a68247d39590bd6e691fdf0263a53f206ef706c4928f9f68f56ba2153d9"
+    },
+    "Micropod.dmg.sha256": {
+      "id": 898726622,
+      "size": 79,
+      "sha256": "49992454e9be2848d7ebbb754d89d5964fc35a7bb784c392dd8a23ae630b3862"
+    },
+    "qualification-appcast.xml": {
+      "id": 898728476,
+      "size": 27378,
+      "sha256": "d23b5d4a5bade7233ed5db6108f756bc75f069cfbc63e05c17b71452455dbf26"
+    },
+    "qualification-source.txt": {
+      "id": 898726656,
+      "size": 41,
+      "sha256": "8bbc4d61fdccb51a9a99d799c0f8e2419a25d9943d9805e3ae4e308a75572405"
+    },
+    "release-manifest.json": {
+      "id": 898726620,
+      "size": 6527,
+      "sha256": "af033047dfb8cea668021efd164ba9de5049a886664be6db3de467d370898e22"
+    },
+    "release-manifest.json.sig": {
+      "id": 898726655,
+      "size": 89,
+      "sha256": "5906ddd6e26f3c8c732a934a01f774fa8841168642e16f6fe0db6e878463dc85"
+    }
+  },
+  "runtimeComponentsSecurityFloor": null
+}
