@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "c9d7dc7fbf263d2ebf13b320cd0865185b05c67a",
+  "targetVersion": "0.24.16",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-18",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB [10 vCPU / 24 GiB VM], macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "Qualification publication run 50278304141 (HVF payload run 50270567810, SHA-256 2af569cc5625eb3f5fbc9b55e0c1a105e6c16cb50270476cd67712ed6ddcf72f; full CI run 50271450221; signed/notarized qualification run 50271997220): `task release:verify VERSION=0.24.16 CHANNEL=qualification` confirmed Ed25519 signature valid (schema 1, 38 HVF files including bundled tune2fs, digest 0f8ce6859232dff7...), qualification-appcast.xml item matches signed manifest, v0.24.16 and sdk/go/v0.24.16 tags present, all 7 Pages routes HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.15 (cb95e7186050) to 0.24.16 (c9d7dc7fbf26) via `cuttle micropod upgrade --channel qualification --version 0.24.16 --yes --wait-for-drain`: Gamma-64GB completed in 2m25s (downloaded/verified 1m30s, installed 25.3s, verified 5.7s, reclaimed 1.2 GiB) and Gamma-128GB completed in 2m12s (downloaded/verified 53.6s, verified 2.7s, reclaimed 1.2 GiB). On first boot of both rigs, `mp-hvf-init` logged `[mp-hvf-init] enabled ext4 dir_index on /dev/vdb` and flipped `caches.ext4` superblock compat flags `0x20c -> 0x22c` (`dir_index=True`); both rigs passed `micropod telemetry health` with `verdict: healthy` and `warnings: []`.",
+    "smokePassed": "Verified live across both rigs with zero 5xx errors (7,312 requests across 14.4m live CI soak on Gamma-128GB and 1,966+ requests on Gamma-64GB): (1) Direct retained rootfs attachment (containerd Patch 0005 `io.micropod.cri.snapshot-key` + `io.micropod.cri.snapshot-retained=true`): both rigs probed `direct_retained_rootfs=supported` on first retained start (`56` direct starts on Gamma-128GB, `23` on Gamma-64GB), eliminating `rootfs.detach` completely (`n=0`, down from `151 x 1.92 ms` on v0.24.15), cutting `cri.CreateContainer` on retained containers from `12.40 ms` to `4.29-7.60 ms` (`1.6-2.9x` faster), cutting `rootfs.bind` from `8.81 ms` to `2.35-3.01 ms`, and cutting `DELETE /containers/{id}` from `21.75 ms` to `4.49 ms` on quiet Gamma-64GB (`4.8x` faster) and `13.25 ms` under 9-12 concurrent CI jobs on Gamma-128GB; retained restart persistence verified across stop/start cycles (`ok=true`); (2) Persistent content-addressed `copyUpMetaCache`: survived `7` `image_lock.drop` calls on Gamma-128GB with `87.1%` hit rate (`27` hits / `4` misses, `0.06 ms` warm TimescaleDB `copy_up_volumes`) and `90.6%` (`29` hits / `3` misses) on Gamma-64GB, up from `40.7%` (`112` hits / `163` misses across `150` drops) on v0.24.15; (3) Offline `ext4` `dir_index` (`0x0020`) enabled once on `/dev/vdb` (`caches.ext4`) and skipped in `<0.05 ms` on subsequent boots.",
+    "rollbackPassed": "On Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.15 (cb95e7186050, switchover 1,794 ms, `Running VM: 0.24.15`, `verdict: healthy`, `cacheDisk: mounted`, `warnings: []`), confirming `caches.ext4` with `dir_index=True` (`0x22c`) is 100% rollback-compatible with v0.24.15. A second `micropod update hvf rollback --previous --force` staged, booted, and restored 0.24.16 (c9d7dc7fbf26, switchover 694 ms, `Running VM: 0.24.16`, `verdict: healthy`, `cacheDisk: mounted`, `warnings: []`) and verified subsequent boot skipped `tune2fs` cleanly."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
