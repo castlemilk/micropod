@@ -204,7 +204,7 @@ func (p *cleanupAPI) handle(w http.ResponseWriter, r *http.Request) error {
 			}
 			return p.engine.containerLifecycle(w, r, c, "")
 		case "networks":
-			return p.engine.deleteNetwork(w, key, func(n *workerNetwork) bool {
+			return p.engine.deleteNetworkCtx(r.Context(), w, key, func(n *workerNetwork) bool {
 				return n.ID == key && p.owns(n.Labels) && (p.family == "" || n.CreatedBy == p.family)
 			})
 		case "volumes":

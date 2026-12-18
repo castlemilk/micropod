@@ -428,6 +428,8 @@ pub struct DiskBlkStats {
     pub flush_syncs: u64,
     pub flush_sync_usec: u64,
     pub flush_sync_usec_max: u64,
+    pub proactive_flushes: u64,
+    pub proactive_flush_usec: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -454,6 +456,8 @@ pub struct TelemetrySnapshot {
     pub blk_flush_syncs: u64,
     pub blk_flush_sync_usec: u64,
     pub blk_flush_sync_usec_max: u64,
+    pub blk_proactive_flushes: u64,
+    pub blk_proactive_flush_usec: u64,
     pub blk_discard_ops: u64,
     /// Bytes of the disk files the host freed for guest discards.
     pub blk_discarded_bytes: u64,
@@ -608,6 +612,8 @@ impl TelemetrySource {
         let mut blk_flush_syncs = 0u64;
         let mut blk_flush_sync_usec = 0u64;
         let mut blk_flush_sync_usec_max = 0u64;
+        let mut blk_proactive_flushes = 0u64;
+        let mut blk_proactive_flush_usec = 0u64;
         let mut blk_discard_ops = 0u64;
         let mut blk_discarded_bytes = 0u64;
         let mut blk_read_sizes = [0u64; BLK_REQUEST_BYTES_BOUNDS.len() + 1];
@@ -622,6 +628,8 @@ impl TelemetrySource {
             let f_syncs = m.flush_syncs.load(Ordering::Relaxed);
             let f_usec = m.flush_sync_usec.load(Ordering::Relaxed);
             let f_max = m.flush_sync_usec_max.load(Ordering::Relaxed);
+            let p_flushes = m.proactive_flushes.load(Ordering::Relaxed);
+            let p_usec = m.proactive_flush_usec.load(Ordering::Relaxed);
             blk_read_ops += r_ops;
             blk_write_ops += w_ops;
             blk_read_bytes += m.read_bytes.load(Ordering::Relaxed);
@@ -630,6 +638,8 @@ impl TelemetrySource {
             blk_flush_syncs += f_syncs;
             blk_flush_sync_usec += f_usec;
             blk_flush_sync_usec_max = blk_flush_sync_usec_max.max(f_max);
+            blk_proactive_flushes += p_flushes;
+            blk_proactive_flush_usec += p_usec;
             blk_discard_ops += d_ops;
             blk_discarded_bytes += m.discarded_bytes.load(Ordering::Relaxed);
             for (dst, src) in blk_read_sizes.iter_mut().zip(&m.read_sizes) {
@@ -641,7 +651,9 @@ impl TelemetrySource {
             for (dst, src) in blk_flush_sync_hist.iter_mut().zip(&m.flush_sync_hist) {
                 *dst += src.load(Ordering::Relaxed);
             }
-            (r_ops, w_ops, f_ops, d_ops, f_syncs, f_usec, f_max)
+            (
+                r_ops, w_ops, f_ops, d_ops, f_syncs, f_usec, f_max, p_flushes, p_usec,
+            )
         };
         if self.blk_disks.is_empty() {
             add_blk(&self.blk);
@@ -655,6 +667,8 @@ impl TelemetrySource {
                     flush_syncs,
                     flush_sync_usec,
                     flush_sync_usec_max,
+                    proactive_flushes,
+                    proactive_flush_usec,
                 ) = add_blk(m);
                 blk_disks.push(DiskBlkStats {
                     name,
@@ -665,6 +679,8 @@ impl TelemetrySource {
                     flush_syncs,
                     flush_sync_usec,
                     flush_sync_usec_max,
+                    proactive_flushes,
+                    proactive_flush_usec,
                 });
             }
         }
@@ -691,6 +707,8 @@ impl TelemetrySource {
             blk_flush_syncs,
             blk_flush_sync_usec,
             blk_flush_sync_usec_max,
+            blk_proactive_flushes,
+            blk_proactive_flush_usec,
             blk_discard_ops,
             blk_discarded_bytes,
             disks: if include_expensive {
@@ -896,6 +914,18 @@ impl TelemetrySource {
                 "gauge",
                 s.blk_flush_sync_usec_max,
             ),
+            (
+                "micropod_vmm_blk_proactive_flushes_total",
+                "Background UBC fsync drains triggered before a guest flush arrives.",
+                "counter",
+                s.blk_proactive_flushes,
+            ),
+            (
+                "micropod_vmm_blk_proactive_flush_microseconds_total",
+                "Time background proactive UBC fsync drains took.",
+                "counter",
+                s.blk_proactive_flush_usec,
+            ),
         ] {
             out.push_str(&format!(
                 "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}\n"
@@ -975,6 +1005,14 @@ impl TelemetrySource {
                 out.push_str(&format!(
                     "micropod_vmm_blk_disk_flush_sync_microseconds_max{{disk=\"{}\"}} {}\n",
                     d.name, d.flush_sync_usec_max
+                ));
+            }
+            out.push_str("# HELP micropod_vmm_blk_disk_proactive_flushes_total Background UBC fsync drains by disk.\n");
+            out.push_str("# TYPE micropod_vmm_blk_disk_proactive_flushes_total counter\n");
+            for d in &s.blk_disks {
+                out.push_str(&format!(
+                    "micropod_vmm_blk_disk_proactive_flushes_total{{disk=\"{}\"}} {}\n",
+                    d.name, d.proactive_flushes
                 ));
             }
         }
@@ -2258,6 +2296,8 @@ mod tests {
         os_blk.flush_syncs.store(3, Ordering::Relaxed);
         os_blk.flush_sync_usec.store(1_500, Ordering::Relaxed);
         os_blk.flush_sync_usec_max.store(900, Ordering::Relaxed);
+        os_blk.proactive_flushes.store(4, Ordering::Relaxed);
+        os_blk.proactive_flush_usec.store(2_200, Ordering::Relaxed);
 
         let cache_blk = Arc::new(BlkMetrics::default());
         cache_blk.write_ops.store(25, Ordering::Relaxed);
@@ -2265,6 +2305,8 @@ mod tests {
         cache_blk.flush_syncs.store(2, Ordering::Relaxed);
         cache_blk.flush_sync_usec.store(400, Ordering::Relaxed);
         cache_blk.flush_sync_usec_max.store(250, Ordering::Relaxed);
+        cache_blk.proactive_flushes.store(1, Ordering::Relaxed);
+        cache_blk.proactive_flush_usec.store(300, Ordering::Relaxed);
 
         let src = TelemetrySource {
             pid: 42,
@@ -2304,6 +2346,10 @@ mod tests {
                 "micropod_vmm_blk_disk_flush_sync_microseconds_max{disk=\"cache\"} 250\n"
             )
         );
+        assert!(prom.contains("micropod_vmm_blk_proactive_flushes_total 5\n"));
+        assert!(prom.contains("micropod_vmm_blk_proactive_flush_microseconds_total 2500\n"));
+        assert!(prom.contains("micropod_vmm_blk_disk_proactive_flushes_total{disk=\"os\"} 4\n"));
+        assert!(prom.contains("micropod_vmm_blk_disk_proactive_flushes_total{disk=\"cache\"} 1\n"));
     }
 
     #[test]

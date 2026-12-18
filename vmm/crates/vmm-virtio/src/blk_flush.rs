@@ -119,6 +119,14 @@ impl FlushPolicy {
         DiskFlush::from_u8(self.mode.load(Ordering::Relaxed))
     }
 
+    /// Push dirty host buffer-cache pages toward the drive via plain `fsync(2)`
+    /// without issuing a drive-level write barrier (`F_BARRIERFSYNC` / `F_FULLFSYNC`).
+    /// Used for proactive UBC pacing so a later guest `VIRTIO_BLK_T_FLUSH` hits a
+    /// mostly clean cache instead of stalling for seconds draining hundreds of MiB.
+    pub(crate) fn drain_ubc(&self, fd: RawFd) -> io::Result<()> {
+        (self.sync)(fd, DiskFlush::Fsync)
+    }
+
     /// Sync `fd`. An unsupported mode is replaced by its fallback for this
     /// and every later flush; any other error fails this flush (the guest
     /// sees VIRTIO_BLK_S_IOERR) and keeps the mode.

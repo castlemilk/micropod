@@ -54,6 +54,7 @@ func (s *dockerEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rec := &statusRecorder{ResponseWriter: w}
 	r, span := s.traceLifecycleRequest(r)
+	r, phases := s.startPhaseRecorder(r)
 	var errMsg string
 	if err := s.dispatch(rec, r); err != nil {
 		code := 500
@@ -68,6 +69,7 @@ func (s *dockerEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errMsg = err.Error()
 		writeJSON(rec, code, map[string]string{"message": errMsg})
 	}
+	otelSampled := span != nil && span.IsRecording()
 	if span != nil {
 		status := rec.status
 		if status == 0 {
@@ -79,7 +81,7 @@ func (s *dockerEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		span.End()
 	}
-	s.metrics.api.recordHTTP("docker_api", r.Method, r.URL.Path, rec.status, start, time.Since(start), errMsg)
+	s.metrics.api.recordHTTPWithPhases("docker_api", r.Method, r.URL.Path, rec.status, start, time.Since(start), errMsg, phases, otelSampled)
 }
 func isClientCanceled(ctx context.Context, err error) bool {
 	if ctx.Err() == nil {
@@ -180,6 +182,9 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		}
 		for k, v := range s.memoryPressure.metrics.snapshot(s.cachePolicy.get().memoryPressure()) {
 			metrics[k] = v
+		}
+		if jbd2 := readJBD2Stats(); len(jbd2) > 0 {
+			metrics["jbd2"] = jbd2
 		}
 		if r.URL.Query().Get("host") == "1" {
 			// Walks every process: asked for by a scale run, not by the

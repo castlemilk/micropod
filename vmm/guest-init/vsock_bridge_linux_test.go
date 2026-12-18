@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"net"
 	"os"
 	"syscall"
 	"testing"
@@ -86,5 +87,74 @@ func TestWaitVsockPeerEOFAfterLocalShutWR(t *testing.T) {
 	}
 	if elapsed > 250*time.Millisecond {
 		t.Fatalf("waitVsockPeerEOF did not wake promptly on peer close: %v", elapsed)
+	}
+}
+
+func TestConfigureVsockBuffersAndNonBlockingHostBridge(t *testing.T) {
+	// Best-effort buffer tuning must succeed cleanly (no panic) even on a non-vsock fd.
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureVsockBuffers(pair[0])
+	if err := syscall.SetNonblock(pair[0], true); err != nil {
+		_ = syscall.Close(pair[0])
+		_ = syscall.Close(pair[1])
+		t.Fatal(err)
+	}
+	vsFile := os.NewFile(uintptr(pair[0]), "vsock-host-test")
+	defer vsFile.Close()
+	peerFD := pair[1]
+	defer syscall.Close(peerFD)
+
+	// Build a second socketpair for the Unix side of bridgeUnixToVsockRW.
+	uPair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uFile0 := os.NewFile(uintptr(uPair[0]), "u0")
+	uFile1 := os.NewFile(uintptr(uPair[1]), "u1")
+	defer uFile0.Close()
+	defer uFile1.Close()
+	uConn0, err := net.FileConn(uFile0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uConn0.Close()
+	uConn1, err := net.FileConn(uFile1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uConn1.Close()
+
+	done := make(chan struct{})
+	go func() {
+		bridgeUnixToVsockRW(uConn0.(*net.UnixConn), vsFile, pair[0])
+		close(done)
+	}()
+
+	// Client writes -> bridge forwards -> peer receives, replies, and closes.
+	if _, err := uConn1.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	_ = uConn1.(*net.UnixConn).CloseWrite()
+
+	var buf [4]byte
+	if _, err := io.ReadFull(fdRW{fd: peerFD}, buf[:]); err != nil || string(buf[:]) != "ping" {
+		t.Fatalf("peer got %q, %v; want ping", buf, err)
+	}
+	if _, err := (fdRW{fd: peerFD}).Write([]byte("pong")); err != nil {
+		t.Fatal(err)
+	}
+	_ = syscall.Shutdown(peerFD, syscall.SHUT_WR)
+
+	reply, err := io.ReadAll(uConn1)
+	if err != nil || string(reply) != "pong" {
+		t.Fatalf("client got %q, %v; want pong", reply, err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("bridgeUnixToVsockRW did not return after both sides closed")
 	}
 }

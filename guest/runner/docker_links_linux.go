@@ -223,52 +223,93 @@ func (n *workerNetwork) ensureLink(request netlink.Link) (netlink.Link, bool, er
 	return l, created, netlink.LinkSetUp(l)
 }
 
-func (n *workerNetwork) setup(ctx context.Context) error {
+func (n *workerNetwork) setupLinks() (bool, error) {
 	link, fresh, err := n.ensureLink(&netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: n.linkName(), MTU: n.MTU}})
 	if err != nil {
-		return err
+		return false, err
 	}
 	ok := false
 	defer func() {
 		if !ok {
-			n.teardown()
+			_ = n.teardown()
 		}
 	}()
 	if n.Driver != "bridge" {
 		var gwFresh bool
 		link, gwFresh, err = n.ensureLink(n.endpoint(netlink.LinkAttrs{Name: n.gatewayLink(), ParentIndex: link.Attrs().Index, MTU: n.MTU}))
 		if err != nil {
-			return err
+			return false, err
 		}
 		fresh = fresh && gwFresh
 	}
 	address, err := netlink.ParseAddr(fmt.Sprintf("%s/%d", n.gateway(), n.Subnet.Bits()))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err = netlink.AddrReplace(link, address); err != nil {
+		return false, err
+	}
+	ok = true
+	return fresh, nil
+}
+
+func (n *workerNetwork) setup(ctx context.Context) error {
+	fresh, err := n.setupLinks()
+	if err != nil {
 		return err
 	}
 	if err = n.firewallBatch(ctx, true, fresh); err != nil {
+		_ = n.teardown()
 		return err
 	}
-	ok = true
 	return nil
 }
-func (n *workerNetwork) teardown() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+
+// prepareTeardown synchronously removes the network's iptables rules, verifies
+// link ownership, strips IPv4 addresses, and brings the links down (<1-3 ms) so
+// the subnet route is immediately reusable while the slow cross-vCPU RCU
+// LinkDel (20-35 ms) can complete asynchronously.
+func (n *workerNetwork) prepareTeardown(ctx context.Context) ([]netlink.Link, error) {
 	err := n.firewall(ctx, false)
+	var links []netlink.Link
 	for _, name := range slices.Compact([]string{n.gatewayLink(), n.linkName()}) {
 		l, e := netlink.LinkByName(name)
 		if e == nil {
 			if !n.ownsLink(l) {
-				return errors.Join(err, errors.New("refusing to remove unowned network link"))
+				return nil, errors.Join(err, errors.New("refusing to remove unowned network link"))
 			}
-			err = errors.Join(err, netlink.LinkDel(l))
+			if addrs, aerr := netlink.AddrList(l, netlink.FAMILY_V4); aerr == nil {
+				for _, addr := range addrs {
+					_ = netlink.AddrDel(l, &addr)
+				}
+			}
+			if derr := netlink.LinkSetDown(l); derr != nil && !errors.As(derr, new(netlink.LinkNotFoundError)) {
+				err = errors.Join(err, derr)
+			}
+			links = append(links, l)
 		} else if !errors.As(e, new(netlink.LinkNotFoundError)) {
 			err = errors.Join(err, e)
 		}
+	}
+	return links, err
+}
+
+func deleteNetworkLinks(links []netlink.Link) error {
+	var err error
+	for _, l := range links {
+		if derr := netlink.LinkDel(l); derr != nil && !errors.As(derr, new(netlink.LinkNotFoundError)) {
+			err = errors.Join(err, derr)
+		}
+	}
+	return err
+}
+
+func (n *workerNetwork) teardown() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	links, err := n.prepareTeardown(ctx)
+	if len(links) > 0 {
+		err = errors.Join(err, deleteNetworkLinks(links))
 	}
 	return err
 }

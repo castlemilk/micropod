@@ -62,6 +62,99 @@ func writeFileOut(path string, data []byte, mode os.FileMode) error {
 	return err
 }
 
+type fileOutSpec struct {
+	path  string
+	data  []byte
+	mode  os.FileMode
+	chmod bool
+}
+
+var defaultWriteOutPtr = reflect.ValueOf(writeOut).Pointer()
+
+func usingDefaultWriteOut() bool {
+	return writeOut != nil && reflect.ValueOf(writeOut).Pointer() == defaultWriteOutPtr
+}
+
+// writeFilesOut writes every file in specs and ensures all data reaches the
+// device before returning. On journaled ext4 (when writeOut is not hooked by
+// tests), it overlaps SYNC_FILE_RANGE_WRITE across all files before waiting
+// so a multi-file record commit (e.g. resolv.conf + network.tmp) pays one
+// writeback wait instead of N serial ones.
+func writeFilesOut(specs ...fileOutSpec) error {
+	if len(specs) == 0 {
+		return nil
+	}
+	if len(specs) == 1 || !usingDefaultWriteOut() {
+		for _, sp := range specs {
+			if err := writeFileOut(sp.path, sp.data, sp.mode); err != nil {
+				return err
+			}
+			if sp.chmod {
+				if err := os.Chmod(sp.path, sp.mode); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	files := make([]*os.File, 0, len(specs))
+	ext4 := make([]bool, 0, len(specs))
+	closeAll := func() {
+		for _, f := range files {
+			if f != nil {
+				_ = f.Close()
+			}
+		}
+	}
+	for _, sp := range specs {
+		f, err := os.OpenFile(sp.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, sp.mode)
+		if err != nil {
+			closeAll()
+			return err
+		}
+		if _, err := f.Write(sp.data); err != nil {
+			_ = f.Close()
+			closeAll()
+			return err
+		}
+		if sp.chmod {
+			if err := f.Chmod(sp.mode); err != nil {
+				_ = f.Close()
+				closeAll()
+				return err
+			}
+		}
+		files = append(files, f)
+		ext4 = append(ext4, onJournaledExt4(f))
+	}
+	// Kick off asynchronous page writeback for every ext4 file first so the
+	// block layer merges/pipelines their extents concurrently.
+	for i, f := range files {
+		if ext4[i] {
+			_ = unix.SyncFileRange(int(f.Fd()), 0, 0, unix.SYNC_FILE_RANGE_WRITE)
+		}
+	}
+	var err error
+	for i, f := range files {
+		if err == nil {
+			if ext4[i] {
+				for {
+					err = unix.SyncFileRange(int(f.Fd()), 0, 0, unix.SYNC_FILE_RANGE_WAIT_BEFORE|unix.SYNC_FILE_RANGE_WRITE|unix.SYNC_FILE_RANGE_WAIT_AFTER)
+					if err != unix.EINTR {
+						break
+					}
+				}
+			} else {
+				err = f.Sync()
+			}
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}
+	return err
+}
+
 func journaledExt4Device(f *os.File) (uint64, bool) {
 	var fs unix.Statfs_t
 	if unix.Fstatfs(int(f.Fd()), &fs) != nil || fs.Type != unix.EXT4_SUPER_MAGIC {

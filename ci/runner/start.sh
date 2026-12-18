@@ -139,9 +139,27 @@ configure_sysctls() (
     apply_sysctl vm/compaction_proactiveness 0
     apply_sysctl vm/watermark_boost_factor 0
     apply_sysctl vm/overcommit_memory 1
-    apply_sysctl vm/dirty_background_ratio 5
-    apply_sysctl vm/dirty_ratio 15
-    apply_sysctl vm/dirty_expire_centisecs 1500
+    mem_total_kb=0
+    if [ -r /proc/meminfo ]; then
+        while read -r _mi_k _mi_v _mi_rest; do
+            case "$_mi_k" in
+                MemTotal:) mem_total_kb="$_mi_v"; break ;;
+            esac
+        done </proc/meminfo
+    fi
+    if [ "$mem_total_kb" -ge 4194304 ] 2>/dev/null; then
+        # Cap guest dirty writeback backlog to 64 MiB background / 512 MiB hard
+        # on >= 4 GiB VMs instead of 5%/15% RAM ratios (which let multi-GiB write
+        # bursts accumulate on 24-48 GiB rigs and stall jbd2 / host UBC fsyncs).
+        apply_sysctl vm/dirty_background_bytes 67108864
+        apply_sysctl vm/dirty_bytes 536870912
+    else
+        apply_sysctl vm/dirty_background_ratio 5
+        apply_sysctl vm/dirty_ratio 15
+    fi
+    apply_sysctl vm/dirty_writeback_centisecs 100
+    apply_sysctl vm/dirty_expire_centisecs 500
+    apply_sysctl vm/vfs_cache_pressure 50
     apply_sysctl kernel/sched_rt_runtime_us 1000000
     apply_sysctl kernel/pid_max 4194304
     apply_sysctl kernel/task_delayacct 1

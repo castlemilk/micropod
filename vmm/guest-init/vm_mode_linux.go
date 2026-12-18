@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -215,14 +216,32 @@ func writeVMNetFiles(hostname string, dns []string) {
 	_ = os.WriteFile("/etc/hosts", []byte(hosts), 0644)
 }
 
+func guestMemTotalKB() uint64 {
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				v, _ := strconv.ParseUint(fields[1], 10, 64)
+				return v
+			}
+			break
+		}
+	}
+	return 0
+}
+
 func applyVMPerfSysctls(enableNet bool) {
 	baseSysctls := [][2]string{
 		{"/proc/sys/vm/compaction_proactiveness", "0\n"},
 		{"/proc/sys/vm/watermark_boost_factor", "0\n"},
 		{"/proc/sys/vm/overcommit_memory", "1\n"},
-		{"/proc/sys/vm/dirty_background_ratio", "5\n"},
-		{"/proc/sys/vm/dirty_ratio", "15\n"},
-		{"/proc/sys/vm/dirty_expire_centisecs", "1500\n"},
+		{"/proc/sys/vm/dirty_writeback_centisecs", "100\n"},
+		{"/proc/sys/vm/dirty_expire_centisecs", "500\n"},
+		{"/proc/sys/vm/vfs_cache_pressure", "50\n"},
 		{"/proc/sys/kernel/sched_rt_runtime_us", "1000000\n"},
 		{"/proc/sys/kernel/pid_max", "4194304\n"},
 		{"/proc/sys/kernel/task_delayacct", "1\n"},
@@ -234,6 +253,13 @@ func applyVMPerfSysctls(enableNet bool) {
 	}
 	for _, kv := range baseSysctls {
 		_ = os.WriteFile(kv[0], []byte(kv[1]), 0644)
+	}
+	if guestMemTotalKB() >= 4*1024*1024 {
+		_ = os.WriteFile("/proc/sys/vm/dirty_background_bytes", []byte("67108864\n"), 0644)
+		_ = os.WriteFile("/proc/sys/vm/dirty_bytes", []byte("536870912\n"), 0644)
+	} else {
+		_ = os.WriteFile("/proc/sys/vm/dirty_background_ratio", []byte("5\n"), 0644)
+		_ = os.WriteFile("/proc/sys/vm/dirty_ratio", []byte("15\n"), 0644)
 	}
 	if enableNet {
 		netSysctls := [][2]string{

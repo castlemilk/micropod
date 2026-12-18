@@ -1075,6 +1075,10 @@ pub struct BlkMetrics {
     /// Time those host syncs took, in microseconds, and the longest one.
     pub flush_sync_usec: AtomicU64,
     pub flush_sync_usec_max: AtomicU64,
+    /// Background UBC dirty-page drains (`fsync`) triggered before a guest flush arrives.
+    pub proactive_flushes: AtomicU64,
+    /// Time those proactive UBC drains took, in microseconds.
+    pub proactive_flush_usec: AtomicU64,
     /// Read and write requests by data bytes (`BLK_REQUEST_BYTES_BOUNDS`,
     /// not cumulative).
     pub read_sizes: [AtomicU64; BLK_REQUEST_BYTES_BOUNDS.len() + 1],
@@ -1091,6 +1095,12 @@ impl BlkMetrics {
         self.flush_sync_usec_max.fetch_max(us, Ordering::Relaxed);
         let bucket = BLK_FLUSH_SYNC_USEC_BOUNDS.partition_point(|&bound| bound < us);
         self.flush_sync_hist[bucket].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_proactive_flush(&self, took: Duration) {
+        let us = took.as_micros() as u64;
+        self.proactive_flushes.fetch_add(1, Ordering::Relaxed);
+        self.proactive_flush_usec.fetch_add(us, Ordering::Relaxed);
     }
 
     #[allow(dead_code)]
@@ -1157,6 +1167,13 @@ struct BlkShared {
     /// without blocking any `vmm-blk-io-{q}` worker thread).
     flush_queue: Mutex<FlushQueueState>,
     flush_cv: Condvar,
+    /// Proactive UBC dirty-write pacing: once un-synced host writes cross this
+    /// threshold, wake `vmm-blk-flush` (when idle) to issue a non-barrier `fsync`
+    /// so macOS's Unified Buffer Cache never piles up hundreds of MiB behind the
+    /// next foreground `F_BARRIERFSYNC` journal commit.
+    proactive_flush_bytes: u64,
+    unflushed_write_bytes: AtomicU64,
+    proactive_flush_requested: AtomicBool,
     /// True for throwaway ephemeral disks deleted right after VM exit: skips host fsync/flush.
     ephemeral: AtomicBool,
     paused: AtomicBool,
@@ -1176,6 +1193,12 @@ pub struct VirtioBlk {
 /// vCPUs across concurrent virtqueues (clamped by `num_vcpus`) and saturates Apple
 /// Silicon NVMe queue depth without cross-vCPU tag contention on 16-vCPU rigs.
 pub const BLK_DEFAULT_QUEUES: usize = 16;
+
+/// Trigger a background UBC `fsync(2)` drain on `vmm-blk-flush` once this many
+/// bytes of guest writes accumulate since the last host sync. Keeps macOS UBC
+/// dirty backlogs bounded so foreground ext4 `jbd2` `F_BARRIERFSYNC` commits do
+/// not hit multi-second tail stalls during parallel CI builds.
+const BLK_PROACTIVE_FLUSH_BYTES: u64 = 32 * 1024 * 1024;
 
 const VIRTIO_BLK_F_SEG_MAX: u64 = 1 << 2;
 const VIRTIO_BLK_F_RO: u64 = 1 << 5;
@@ -1352,16 +1375,60 @@ fn run_blk_flush_loop(shared: Arc<BlkShared>) {
 
     loop {
         batch.clear();
+        let mut proactive = false;
         {
             let mut fq = shared.flush_queue.lock().unwrap();
-            while fq.pending.is_empty() && !shared.shutdown.load(Ordering::Relaxed) {
+            while fq.pending.is_empty()
+                && !shared.proactive_flush_requested.load(Ordering::Acquire)
+                && !shared.shutdown.load(Ordering::Relaxed)
+            {
                 fq = shared.flush_cv.wait(fq).unwrap();
             }
             if shared.shutdown.load(Ordering::Relaxed) {
                 return;
             }
-            std::mem::swap(&mut batch, &mut fq.pending);
+            if !fq.pending.is_empty() {
+                std::mem::swap(&mut batch, &mut fq.pending);
+                shared
+                    .proactive_flush_requested
+                    .store(false, Ordering::Relaxed);
+            } else {
+                shared
+                    .proactive_flush_requested
+                    .store(false, Ordering::Release);
+                proactive = true;
+            }
             fq.in_flight = true;
+        }
+
+        if proactive {
+            if !shared.ephemeral.load(Ordering::Relaxed)
+                && !shared.read_only
+                && !shared.paused.load(Ordering::Acquire)
+            {
+                shared.unflushed_write_bytes.store(0, Ordering::Relaxed);
+                let sync_epoch = shared.write_epoch.load(Ordering::Acquire);
+                if shared.flushed_epoch.load(Ordering::Acquire) < sync_epoch {
+                    let began = Instant::now();
+                    let ok = shared.flush.drain_ubc(fd).is_ok();
+                    shared.metrics.record_proactive_flush(began.elapsed());
+                    // Only advance `flushed_epoch` when the configured flush policy is
+                    // already plain `Fsync`. `Barrier` and `Full` still require their
+                    // drive-level ordering barrier on the next guest `VIRTIO_BLK_T_FLUSH`,
+                    // which now hits an almost-clean UBC and completes rapidly.
+                    if ok && shared.flush.mode() == DiskFlush::Fsync {
+                        shared
+                            .flushed_epoch
+                            .fetch_max(sync_epoch, Ordering::Release);
+                    }
+                }
+            }
+            let mut fq = shared.flush_queue.lock().unwrap();
+            fq.in_flight = false;
+            if fq.pending.is_empty() {
+                shared.flush_cv.notify_all();
+            }
+            continue;
         }
 
         // Coalesce every queued flush across all virtqueues into at most one host sync.
@@ -1373,6 +1440,7 @@ fn run_blk_flush_loop(shared: Arc<BlkShared>) {
         } else {
             // Snapshot write_epoch BEFORE starting host sync so concurrent pwritev calls
             // that complete after sync begins are never falsely marked durable.
+            shared.unflushed_write_bytes.store(0, Ordering::Relaxed);
             let sync_epoch = shared.write_epoch.load(Ordering::Acquire).max(max_target);
             let began = Instant::now();
             let ok = shared.flush.flush(fd).is_ok();
@@ -1882,6 +1950,28 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                 }
             }
 
+            if batch_write_bytes > 0
+                && pending_flushes.is_empty()
+                && !shared.read_only
+                && !shared.ephemeral.load(Ordering::Relaxed)
+                && shared.proactive_flush_bytes > 0
+            {
+                let prev = shared
+                    .unflushed_write_bytes
+                    .fetch_add(batch_write_bytes, Ordering::Relaxed);
+                if prev.saturating_add(batch_write_bytes) >= shared.proactive_flush_bytes
+                    && shared
+                        .proactive_flush_requested
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                        .is_ok()
+                {
+                    let fq = shared.flush_queue.lock().unwrap();
+                    if !fq.in_flight {
+                        shared.flush_cv.notify_one();
+                    }
+                }
+            }
+
             if batch_read_ops > 0 {
                 shared
                     .metrics
@@ -1999,6 +2089,7 @@ impl VirtioBlk {
             FlushPolicy::new(flush),
             num_queues,
             disk_id,
+            BLK_PROACTIVE_FLUSH_BYTES,
         )
     }
 
@@ -2016,6 +2107,26 @@ impl VirtioBlk {
             flush,
             BLK_DEFAULT_QUEUES,
             "micropod-vmm-blk0",
+            BLK_PROACTIVE_FLUSH_BYTES,
+        )
+    }
+
+    #[cfg(test)]
+    fn with_flush_policy_and_proactive_bytes(
+        file: File,
+        read_only: bool,
+        metrics: Arc<BlkMetrics>,
+        flush: FlushPolicy,
+        proactive_flush_bytes: u64,
+    ) -> std::io::Result<Self> {
+        Self::with_options(
+            file,
+            read_only,
+            metrics,
+            flush,
+            BLK_DEFAULT_QUEUES,
+            "micropod-vmm-blk0",
+            proactive_flush_bytes,
         )
     }
 
@@ -2026,6 +2137,7 @@ impl VirtioBlk {
         flush: FlushPolicy,
         num_queues: usize,
         disk_id: &str,
+        proactive_flush_bytes: u64,
     ) -> std::io::Result<Self> {
         let len = file.metadata()?.len();
         let num_queues = num_queues.clamp(1, 16);
@@ -2069,6 +2181,9 @@ impl VirtioBlk {
                     in_flight: false,
                 }),
                 flush_cv: Condvar::new(),
+                proactive_flush_bytes,
+                unflushed_write_bytes: AtomicU64::new(0),
+                proactive_flush_requested: AtomicBool::new(false),
                 ephemeral: AtomicBool::new(false),
                 paused: AtomicBool::new(false),
                 shutdown: AtomicBool::new(false),
@@ -2120,6 +2235,9 @@ impl VirtioBlk {
         // Wait for any already-popped flushes to finish their host sync and return
         // completions so no guest descriptor is ever dropped across pause/snapshot.
         if self.flush_handle.is_some() {
+            self.shared
+                .proactive_flush_requested
+                .store(false, Ordering::Release);
             let mut fq = self.shared.flush_queue.lock().unwrap();
             while !fq.pending.is_empty() || fq.in_flight {
                 fq = self.shared.flush_cv.wait(fq).unwrap();
@@ -4107,5 +4225,283 @@ mod tests {
         let mut single = vec![(4096, 4096)];
         coalesce_discard_ranges(&mut single);
         assert_eq!(single, vec![(4096, 4096)]);
+    }
+
+    #[test]
+    fn virtio_blk_proactive_ubc_drain_preserves_barrier_ordering() {
+        static CALLS: Mutex<Vec<DiskFlush>> = Mutex::new(Vec::new());
+        fn record_sync(_fd: std::os::fd::RawFd, mode: DiskFlush) -> std::io::Result<()> {
+            CALLS.lock().unwrap().push(mode);
+            Ok(())
+        }
+        CALLS.lock().unwrap().clear();
+
+        let path =
+            std::env::temp_dir().join(format!("mp-blk-proactive-bar-{}.img", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(1 << 20).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let metrics = Arc::new(BlkMetrics::default());
+        let block = VirtioBlk::with_flush_policy_and_proactive_bytes(
+            file,
+            false,
+            metrics.clone(),
+            FlushPolicy::with_sync(DiskFlush::Barrier, record_sync),
+            1024,
+        )
+        .unwrap();
+        let mut backing = vec![0u64; 1024];
+        let mem = Arc::new(unsafe {
+            GuestMemory::new(backing.as_mut_ptr().cast(), 0, backing.len() * 8)
+        });
+        let mut dev = VirtioMmioDevice::new(32, mem.clone(), Box::new(block));
+
+        const DESC: u64 = 0x100;
+        const AVAIL: u64 = 0x300;
+        const USED: u64 = 0x400;
+        const HDR_W: u64 = 0x500;
+        const HDR_F: u64 = 0x520;
+        const DATA: u64 = 0x600;
+        const ST_W: u64 = 0xA00;
+        const ST_F: u64 = 0xA01;
+
+        let write_desc = |idx: u64, addr: u64, len: u32, flags: u16, next: u16| {
+            let d = DESC + idx * 16;
+            mem.write_slice(d, 8)
+                .unwrap()
+                .copy_from_slice(&addr.to_le_bytes());
+            mem.write_u32(d + 8, len).unwrap();
+            mem.write_u16(d + 12, flags).unwrap();
+            mem.write_u16(d + 14, next).unwrap();
+        };
+        mem.write_u32(HDR_W, VIRTIO_BLK_T_OUT).unwrap();
+        mem.write_slice(DATA, 1024).unwrap().fill(0x3C);
+        write_desc(0, HDR_W, 16, VIRTQ_DESC_F_NEXT, 1);
+        write_desc(1, DATA, 1024, VIRTQ_DESC_F_NEXT, 2);
+        write_desc(2, ST_W, 1, VIRTQ_DESC_F_WRITE, 0);
+
+        mem.write_u32(HDR_F, VIRTIO_BLK_T_FLUSH).unwrap();
+        write_desc(3, HDR_F, 16, VIRTQ_DESC_F_NEXT, 4);
+        write_desc(4, ST_F, 1, VIRTQ_DESC_F_WRITE, 0);
+
+        for (reg, value) in [
+            (0x030, 0),
+            (0x038, 8),
+            (0x080, DESC),
+            (0x090, AVAIL),
+            (0x0a0, USED),
+            (0x044, 1),
+        ] {
+            dev.mmio_write(reg, 4, value);
+        }
+
+        // Write 1024B (>= threshold) without any guest FLUSH.
+        mem.write_slice(ST_W, 1).unwrap()[0] = 0xff;
+        mem.write_u16(AVAIL + 4, 0).unwrap();
+        mem.write_u16_release(AVAIL + 2, 1).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while mem.read_u16_acquire(USED + 2) != Some(1) {
+            assert!(Instant::now() < limit, "write stalled");
+            thread::yield_now();
+        }
+        assert_eq!(mem.read_slice(ST_W, 1).unwrap(), &[0]);
+
+        // Wait for background proactive UBC fsync drain.
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while metrics.proactive_flushes.load(Ordering::Acquire) < 1 {
+            assert!(Instant::now() < limit, "proactive UBC drain never ran");
+            thread::yield_now();
+        }
+        assert_eq!(metrics.flush_syncs.load(Ordering::Relaxed), 0);
+        assert_eq!(*CALLS.lock().unwrap(), vec![DiskFlush::Fsync]);
+
+        // Subsequent guest FLUSH must STILL run a real Barrier (proactive Fsync
+        // must not advance flushed_epoch on a Barrier disk).
+        mem.write_slice(ST_F, 1).unwrap()[0] = 0xff;
+        mem.write_u16(AVAIL + 4 + 2, 3).unwrap();
+        mem.write_u16_release(AVAIL + 2, 2).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while mem.read_u16_acquire(USED + 2) != Some(2) {
+            assert!(Instant::now() < limit, "guest flush stalled");
+            thread::yield_now();
+        }
+        assert_eq!(mem.read_slice(ST_F, 1).unwrap(), &[0]);
+        assert_eq!(metrics.flush_syncs.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            *CALLS.lock().unwrap(),
+            vec![DiskFlush::Fsync, DiskFlush::Barrier]
+        );
+    }
+
+    #[test]
+    fn virtio_blk_proactive_ubc_drain_elides_fsync_flush_and_skips_ephemeral() {
+        static CALLS: Mutex<Vec<DiskFlush>> = Mutex::new(Vec::new());
+        fn record_sync(_fd: std::os::fd::RawFd, mode: DiskFlush) -> std::io::Result<()> {
+            CALLS.lock().unwrap().push(mode);
+            Ok(())
+        }
+        CALLS.lock().unwrap().clear();
+
+        let path =
+            std::env::temp_dir().join(format!("mp-blk-proactive-fsync-{}.img", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(1 << 20).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        // 1. Fsync policy: proactive UBC drain satisfies the next clean guest FLUSH.
+        {
+            let metrics = Arc::new(BlkMetrics::default());
+            let block = VirtioBlk::with_flush_policy_and_proactive_bytes(
+                file.try_clone().unwrap(),
+                false,
+                metrics.clone(),
+                FlushPolicy::with_sync(DiskFlush::Fsync, record_sync),
+                1024,
+            )
+            .unwrap();
+            let mut backing = vec![0u64; 1024];
+            let mem = Arc::new(unsafe {
+                GuestMemory::new(backing.as_mut_ptr().cast(), 0, backing.len() * 8)
+            });
+            let mut dev = VirtioMmioDevice::new(32, mem.clone(), Box::new(block));
+
+            const DESC: u64 = 0x100;
+            const AVAIL: u64 = 0x300;
+            const USED: u64 = 0x400;
+            const HDR_W: u64 = 0x500;
+            const HDR_F: u64 = 0x520;
+            const DATA: u64 = 0x600;
+            const ST_W: u64 = 0xA00;
+            const ST_F: u64 = 0xA01;
+
+            let write_desc = |idx: u64, addr: u64, len: u32, flags: u16, next: u16| {
+                let d = DESC + idx * 16;
+                mem.write_slice(d, 8)
+                    .unwrap()
+                    .copy_from_slice(&addr.to_le_bytes());
+                mem.write_u32(d + 8, len).unwrap();
+                mem.write_u16(d + 12, flags).unwrap();
+                mem.write_u16(d + 14, next).unwrap();
+            };
+            mem.write_u32(HDR_W, VIRTIO_BLK_T_OUT).unwrap();
+            write_desc(0, HDR_W, 16, VIRTQ_DESC_F_NEXT, 1);
+            write_desc(1, DATA, 1024, VIRTQ_DESC_F_NEXT, 2);
+            write_desc(2, ST_W, 1, VIRTQ_DESC_F_WRITE, 0);
+            mem.write_u32(HDR_F, VIRTIO_BLK_T_FLUSH).unwrap();
+            write_desc(3, HDR_F, 16, VIRTQ_DESC_F_NEXT, 4);
+            write_desc(4, ST_F, 1, VIRTQ_DESC_F_WRITE, 0);
+
+            for (reg, value) in [
+                (0x030, 0),
+                (0x038, 8),
+                (0x080, DESC),
+                (0x090, AVAIL),
+                (0x0a0, USED),
+                (0x044, 1),
+            ] {
+                dev.mmio_write(reg, 4, value);
+            }
+
+            mem.write_u16(AVAIL + 4, 0).unwrap();
+            mem.write_u16_release(AVAIL + 2, 1).unwrap();
+            dev.mmio_write(0x050, 4, 0);
+            let limit = Instant::now() + COMPLETION_BOUND;
+            while metrics.proactive_flushes.load(Ordering::Acquire) < 1 {
+                assert!(Instant::now() < limit, "fsync proactive drain never ran");
+                thread::yield_now();
+            }
+
+            // Guest FLUSH with no intervening writes is now elided!
+            mem.write_slice(ST_F, 1).unwrap()[0] = 0xff;
+            mem.write_u16(AVAIL + 4 + 2, 3).unwrap();
+            mem.write_u16_release(AVAIL + 2, 2).unwrap();
+            dev.mmio_write(0x050, 4, 0);
+            let limit = Instant::now() + COMPLETION_BOUND;
+            while mem.read_u16_acquire(USED + 2) != Some(2) {
+                assert!(Instant::now() < limit, "elided guest flush stalled");
+                thread::yield_now();
+            }
+            assert_eq!(mem.read_slice(ST_F, 1).unwrap(), &[0]);
+            assert_eq!(metrics.flush_ops.load(Ordering::Relaxed), 1);
+            assert_eq!(metrics.flush_syncs.load(Ordering::Relaxed), 0);
+            assert_eq!(*CALLS.lock().unwrap(), vec![DiskFlush::Fsync]);
+        }
+
+        // 2. Ephemeral disk never triggers proactive drains (nor Drop flush).
+        CALLS.lock().unwrap().clear();
+        {
+            let metrics = Arc::new(BlkMetrics::default());
+            let block = VirtioBlk::with_flush_policy_and_proactive_bytes(
+                file,
+                false,
+                metrics.clone(),
+                FlushPolicy::with_sync(DiskFlush::Barrier, record_sync),
+                1024,
+            )
+            .unwrap()
+            .with_ephemeral(true);
+            let mut backing = vec![0u64; 1024];
+            let mem = Arc::new(unsafe {
+                GuestMemory::new(backing.as_mut_ptr().cast(), 0, backing.len() * 8)
+            });
+            let mut dev = VirtioMmioDevice::new(32, mem.clone(), Box::new(block));
+
+            const DESC: u64 = 0x100;
+            const AVAIL: u64 = 0x300;
+            const USED: u64 = 0x400;
+            const HDR_W: u64 = 0x500;
+            const DATA: u64 = 0x600;
+            const ST_W: u64 = 0xA00;
+            let write_desc = |idx: u64, addr: u64, len: u32, flags: u16, next: u16| {
+                let d = DESC + idx * 16;
+                mem.write_slice(d, 8)
+                    .unwrap()
+                    .copy_from_slice(&addr.to_le_bytes());
+                mem.write_u32(d + 8, len).unwrap();
+                mem.write_u16(d + 12, flags).unwrap();
+                mem.write_u16(d + 14, next).unwrap();
+            };
+            mem.write_u32(HDR_W, VIRTIO_BLK_T_OUT).unwrap();
+            write_desc(0, HDR_W, 16, VIRTQ_DESC_F_NEXT, 1);
+            write_desc(1, DATA, 1024, VIRTQ_DESC_F_NEXT, 2);
+            write_desc(2, ST_W, 1, VIRTQ_DESC_F_WRITE, 0);
+            for (reg, value) in [
+                (0x030, 0),
+                (0x038, 8),
+                (0x080, DESC),
+                (0x090, AVAIL),
+                (0x0a0, USED),
+                (0x044, 1),
+            ] {
+                dev.mmio_write(reg, 4, value);
+            }
+            mem.write_u16(AVAIL + 4, 0).unwrap();
+            mem.write_u16_release(AVAIL + 2, 1).unwrap();
+            dev.mmio_write(0x050, 4, 0);
+            let limit = Instant::now() + COMPLETION_BOUND;
+            while mem.read_u16_acquire(USED + 2) != Some(1) {
+                assert!(Instant::now() < limit, "ephemeral write stalled");
+                thread::yield_now();
+            }
+            assert_eq!(metrics.proactive_flushes.load(Ordering::Relaxed), 0);
+        }
+        assert!(CALLS.lock().unwrap().is_empty());
     }
 }
