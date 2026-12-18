@@ -72,7 +72,7 @@ func (n node) cleanup(id string) error {
 }
 
 func (n node) attest(ctx context.Context, p ownedPod, handler string) error {
-	resp, err := n.runtime.PodSandboxStatus(ctx, &cri.PodSandboxStatusRequest{PodSandboxId: p.pod})
+	resp, err := n.cachedPodSandboxStatus(ctx, p.pod, false)
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
@@ -23,10 +24,56 @@ func (n node) podNetwork(ctx context.Context, id string) (*os.File, error) {
 	return n.podNamespace(ctx, id, "net")
 }
 
+type podStatusCacheKey struct{}
+
+// podStatusCache memoizes PodSandboxStatus(Verbose: true) responses per pod ID
+// for the lifetime of a single container start so attest, publish,
+// configurePodNetwork, direct.attach, openDockerBridgeSandbox and
+// setPodHostname share one CRI RPC instead of issuing up to five identical
+// round-trips. Every podNamespace call still verifies /proc/<pid>/cgroup and
+// namespace identity on each open.
+type podStatusCache struct {
+	mu      sync.Mutex
+	entries map[string]*cri.PodSandboxStatusResponse
+}
+
+func withPodStatusCache(ctx context.Context) context.Context {
+	if ctx.Value(podStatusCacheKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, podStatusCacheKey{}, &podStatusCache{})
+}
+
+func (n node) cachedPodSandboxStatus(ctx context.Context, id string, verbose bool) (*cri.PodSandboxStatusResponse, error) {
+	cache, _ := ctx.Value(podStatusCacheKey{}).(*podStatusCache)
+	if cache == nil {
+		return n.runtime.PodSandboxStatus(ctx, &cri.PodSandboxStatusRequest{PodSandboxId: id, Verbose: verbose})
+	}
+	cache.mu.Lock()
+	resp := cache.entries[id]
+	cache.mu.Unlock()
+	if resp != nil && (!verbose || resp.GetInfo()["info"] != "") {
+		return resp, nil
+	}
+	// Request Verbose: true once so both network status and pause PID are cached.
+	r, err := n.runtime.PodSandboxStatus(ctx, &cri.PodSandboxStatusRequest{PodSandboxId: id, Verbose: true})
+	if err != nil {
+		return nil, err
+	}
+	cache.mu.Lock()
+	if cache.entries == nil {
+		cache.entries = map[string]*cri.PodSandboxStatusResponse{id: r}
+	} else {
+		cache.entries[id] = r
+	}
+	cache.mu.Unlock()
+	return r, nil
+}
+
 // podNamespace opens the pod's namespace kind (net, uts) through its pause
 // process, refusing one that is the engine's own.
 func (n node) podNamespace(ctx context.Context, id, kind string) (*os.File, error) {
-	r, err := n.runtime.PodSandboxStatus(ctx, &cri.PodSandboxStatusRequest{PodSandboxId: id, Verbose: true})
+	r, err := n.cachedPodSandboxStatus(ctx, id, true)
 	if err != nil {
 		return nil, err
 	}
