@@ -331,6 +331,10 @@ type dockerEngine struct {
 	// memoryPressure: the running containers the memory-pressure rule
 	// follows (docker_memory_pressure_linux.go).
 	memoryPressure memoryPressureWatch
+	// networkCleanupWG tracks background RCU netlink.LinkDel + dir removals
+	// launched by removeNetwork so orderly engine shutdown drains them cleanly.
+	networkCleanupWG   sync.WaitGroup
+	syncNetworkCleanup bool
 }
 
 type dockerCPUGroup struct {
@@ -1014,6 +1018,15 @@ func serveEngine(ctx context.Context, n node) error {
 		case <-standbyDone:
 		case <-time.After(10 * time.Second):
 		}
+	}
+	netDone := make(chan struct{})
+	go func() {
+		s.networkCleanupWG.Wait()
+		close(netDone)
+	}()
+	select {
+	case <-netDone:
+	case <-time.After(5 * time.Second):
 	}
 	if !privateRootless() {
 		// An orderly stop: units no writer holds are synced and unmarked.
@@ -1828,7 +1841,10 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 	if err != nil {
 		return s.failedStart(c, err)
 	}
-	if err := s.copyUpVolumes(c); err != nil {
+	_, copySpan := lifecycleStep(request, "container.copy_up_volumes")
+	err = s.copyUpVolumes(c)
+	endStep(copySpan, err)
+	if err != nil {
 		lease.Close()
 		return s.failedStart(c, err)
 	}
@@ -1845,6 +1861,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 	write, sealLog, ctx, cancel, before := p.write, p.sealLog, p.ctx, p.cancel, p.before
 	// The container keeps its own cancellation lifetime after the start request returns.
 	ctx = trace.ContextWithSpan(ctx, trace.SpanFromContext(request))
+	ctx = withPhaseRecorder(ctx, phaseRecorderFrom(request))
 	started := make(chan error, 1)
 	go func() {
 		defer lease.Close()

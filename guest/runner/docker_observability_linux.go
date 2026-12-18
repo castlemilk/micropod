@@ -18,6 +18,7 @@ const (
 	maxRecentIssues       = 64
 	maxRecentTraceSpans   = 256
 	maxTrackedRoutes      = 64
+	maxTrackedPhases      = 64
 	maxIssueMessageLength = 180
 )
 
@@ -58,6 +59,29 @@ func (r *atomicRouteStats) snapshot() routeStats {
 	}
 }
 
+type phaseStats struct {
+	Count           uint64 `json:"count"`
+	Errors          uint64 `json:"errors,omitempty"`
+	DurationUSTotal int64  `json:"duration_usec_total"`
+	MaxDurationUS   int64  `json:"max_duration_usec"`
+}
+
+type atomicPhaseStats struct {
+	count           atomic.Uint64
+	errors          atomic.Uint64
+	durationUSTotal atomic.Int64
+	maxDurationUS   atomic.Int64
+}
+
+func (p *atomicPhaseStats) snapshot() phaseStats {
+	return phaseStats{
+		Count:           p.count.Load(),
+		Errors:          p.errors.Load(),
+		DurationUSTotal: p.durationUSTotal.Load(),
+		MaxDurationUS:   p.maxDurationUS.Load(),
+	}
+}
+
 type guestTraceSpan struct {
 	TraceID, ParentID string
 	Kind              int
@@ -82,6 +106,8 @@ type apiMetrics struct {
 	spanSeq           atomic.Uint64
 	routeCount        atomic.Int32
 	routes            sync.Map // string ("METHOD /route") -> *atomicRouteStats
+	phaseCount        atomic.Int32
+	phases            sync.Map // string ("container.prepare_start", ...) -> *atomicPhaseStats
 	traceID           string
 
 	mu     sync.Mutex
@@ -126,6 +152,41 @@ func (m *apiMetrics) routeEntry(routeKey string) *atomicRouteStats {
 		m.routeCount.Add(1)
 	}
 	return actual.(*atomicRouteStats)
+}
+
+func (m *apiMetrics) phaseEntry(name string) *atomicPhaseStats {
+	if v, ok := m.phases.Load(name); ok {
+		return v.(*atomicPhaseStats)
+	}
+	if m.phaseCount.Load() >= maxTrackedPhases {
+		return nil
+	}
+	entry := &atomicPhaseStats{}
+	actual, loaded := m.phases.LoadOrStore(name, entry)
+	if !loaded {
+		m.phaseCount.Add(1)
+	}
+	return actual.(*atomicPhaseStats)
+}
+
+func (m *apiMetrics) recordPhase(name string, dur time.Duration, failed bool) {
+	if m == nil || name == "" {
+		return
+	}
+	ps := m.phaseEntry(name)
+	if ps == nil {
+		return
+	}
+	us := dur.Microseconds()
+	if us < 0 {
+		us = 0
+	}
+	ps.count.Add(1)
+	if failed {
+		ps.errors.Add(1)
+	}
+	ps.durationUSTotal.Add(us)
+	updateAtomicMax(&ps.maxDurationUS, us)
 }
 
 func updateAtomicMax(target *atomic.Int64, val int64) {
@@ -363,6 +424,10 @@ func normalizeDockerRoute(rawPath string) string {
 }
 
 func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, start time.Time, dur time.Duration, errMsg string) {
+	m.recordHTTPWithPhases(source, method, rawPath, status, start, dur, errMsg, nil, false)
+}
+
+func (m *apiMetrics) recordHTTPWithPhases(source, method, rawPath string, status int, start time.Time, dur time.Duration, errMsg string, phases *phaseRecorder, otelSampled bool) {
 	if status == 0 {
 		status = 200
 	}
@@ -479,6 +544,25 @@ func (m *apiMetrics) recordHTTP(source, method, rawPath string, status int, star
 		Attrs:       attrs,
 	}
 	m.appendSpanLocked(span)
+	if phases != nil && !otelSampled {
+		for _, step := range phases.snapshot() {
+			cseq := m.spanSeq.Add(1)
+			cSpanID := fmt.Sprintf("%016x", (cseq*0x9e3779b97f4a7c15)|1)
+			m.appendSpanLocked(guestTraceSpan{
+				ParentID:    spanID,
+				Kind:        1,
+				SpanID:      cSpanID,
+				Name:        step.name,
+				StartUnixNS: step.start.UnixNano(),
+				EndUnixNS:   step.end.UnixNano(),
+				StatusOK:    step.ok,
+				Attrs: map[string]string{
+					"http.route":     route,
+					"micropod.phase": step.name,
+				},
+			})
+		}
+	}
 	m.mu.Unlock()
 }
 
@@ -513,6 +597,11 @@ func (m *apiMetrics) snapshot() (map[string]any, []apiIssue) {
 		routesCopy[k.(string)] = v.(*atomicRouteStats).snapshot()
 		return true
 	})
+	phasesCopy := make(map[string]phaseStats, int(m.phaseCount.Load()))
+	m.phases.Range(func(k, v any) bool {
+		phasesCopy[k.(string)] = v.(*atomicPhaseStats).snapshot()
+		return true
+	})
 	m.mu.Lock()
 	issuesCopy := make([]apiIssue, len(m.issues))
 	copy(issuesCopy, m.issues)
@@ -529,6 +618,7 @@ func (m *apiMetrics) snapshot() (map[string]any, []apiIssue) {
 		"duration_usec_total":  m.durationUSTotal.Load(),
 		"max_duration_usec":    m.maxDurationUS.Load(),
 		"routes":               routesCopy,
+		"phases":               phasesCopy,
 	}
 	return summary, issuesCopy
 }

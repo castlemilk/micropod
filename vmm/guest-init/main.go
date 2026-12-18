@@ -69,15 +69,23 @@ const (
 )
 
 const (
-	afVsock       = 40
-	vmaddrCidAny  = 0xffffffff
-	vmaddrCidHost = 2
-	portDocker    = 2375
-	portOCI       = 2376
-	portBuildkit  = 2377
-	portBroker    = 2378
-	portCtrl      = 2379
-	portDepProxy  = 2381
+	afVsock                  = 40
+	solVsock                 = 287
+	soVMSocketsBufferSize    = 0
+	soVMSocketsBufferMaxSize = 2
+	// Match the Rust VMM's 2 MiB virtio-vsock BUF_ALLOC window so host-to-guest
+	// streaming (docker load, buildkit, exec, port broker) never hits Linux's
+	// 256 KiB default zero-credit stalls.
+	vsockBufferSize    uint64 = 2 * 1024 * 1024
+	vsockBufferMaxSize uint64 = 4 * 1024 * 1024
+	vmaddrCidAny              = 0xffffffff
+	vmaddrCidHost             = 2
+	portDocker                = 2375
+	portOCI                   = 2376
+	portBuildkit              = 2377
+	portBroker                = 2378
+	portCtrl                  = 2379
+	portDepProxy              = 2381
 )
 
 type sockaddrVM struct {
@@ -89,11 +97,47 @@ type sockaddrVM struct {
 	Zero      [3]byte
 }
 
+func setVsockOptU64(fd int, opt int, val uint64) syscall.Errno {
+	v := val
+	_, _, errno := syscall.Syscall6(
+		syscall.SYS_SETSOCKOPT,
+		uintptr(fd),
+		uintptr(afVsock),
+		uintptr(opt),
+		uintptr(unsafe.Pointer(&v)),
+		unsafe.Sizeof(v),
+		0,
+	)
+	if errno == syscall.ENOPROTOOPT {
+		_, _, errno = syscall.Syscall6(
+			syscall.SYS_SETSOCKOPT,
+			uintptr(fd),
+			uintptr(solVsock),
+			uintptr(opt),
+			uintptr(unsafe.Pointer(&v)),
+			unsafe.Sizeof(v),
+			0,
+		)
+	}
+	return errno
+}
+
+// configureVsockBuffers raises an AF_VSOCK socket's max and target buffer size
+// to match the VMM's 2 MiB credit window. Best-effort: ignores unsupported
+// kernels or non-vsock test descriptors.
+func configureVsockBuffers(fd int) {
+	// Raise the ceiling before the target size so the kernel does not clamp
+	// SO_VM_SOCKETS_BUFFER_SIZE down to the 256 KiB default maximum.
+	_ = setVsockOptU64(fd, soVMSocketsBufferMaxSize, vsockBufferMaxSize)
+	_ = setVsockOptU64(fd, soVMSocketsBufferSize, vsockBufferSize)
+}
+
 func vsockListen(port uint32) (int, error) {
 	fd, err := syscall.Socket(afVsock, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return -1, err
 	}
+	configureVsockBuffers(fd)
 	sa := sockaddrVM{Family: afVsock, Port: port, CID: vmaddrCidAny}
 	_, _, errno := syscall.Syscall(syscall.SYS_BIND, uintptr(fd), uintptr(unsafe.Pointer(&sa)), unsafe.Sizeof(sa))
 	if errno != 0 {
@@ -114,6 +158,7 @@ func vsockAccept(lfd int) (int, error) {
 	if errno != 0 {
 		return -1, errno
 	}
+	configureVsockBuffers(int(r))
 	return int(r), nil
 }
 
@@ -122,6 +167,7 @@ func vsockDialHost(port uint32) (int, error) {
 	if err != nil {
 		return -1, err
 	}
+	configureVsockBuffers(fd)
 	sa := sockaddrVM{Family: afVsock, Port: port, CID: vmaddrCidHost}
 	_, _, errno := syscall.Syscall(syscall.SYS_CONNECT, uintptr(fd), uintptr(unsafe.Pointer(&sa)), unsafe.Sizeof(sa))
 	if errno != 0 {
@@ -267,6 +313,21 @@ func bridgeVsockToUnix(guestPort uint32, unixPath string) {
 	}
 }
 
+func bridgeUnixToVsockRW(c interface {
+	io.ReadWriter
+	CloseWrite() error
+}, vs io.ReadWriter, vfd int) {
+	done := make(chan struct{})
+	go func() {
+		_, _ = copyPooled(vs, c)
+		_ = syscall.Shutdown(vfd, syscall.SHUT_WR)
+		close(done)
+	}()
+	_, _ = copyPooled(c, vs)
+	_ = c.CloseWrite()
+	<-done
+}
+
 func bridgeUnixToVsockHost(unixPath string, hostPort uint32) {
 	_ = os.MkdirAll(filepath.Dir(unixPath), 0700)
 	_ = os.Remove(unixPath)
@@ -287,17 +348,16 @@ func bridgeUnixToVsockHost(unixPath string, hostPort uint32) {
 			if err != nil {
 				return
 			}
-			defer syscall.Close(vfd)
-			vs := fdRW{fd: vfd}
-			done := make(chan struct{})
-			go func() {
-				_, _ = copyPooled(vs, c)
-				_ = syscall.Shutdown(vfd, syscall.SHUT_WR)
-				close(done)
-			}()
-			_, _ = copyPooled(c, vs)
-			_ = c.CloseWrite()
-			<-done
+			// Integrate AF_VSOCK with Go's epoll netpoller so concurrent
+			// port-broker and proxy streams do not pin two OS threads each.
+			if err := syscall.SetNonblock(vfd, true); err != nil {
+				defer syscall.Close(vfd)
+				bridgeUnixToVsockRW(c, fdRW{fd: vfd}, vfd)
+				return
+			}
+			vf := os.NewFile(uintptr(vfd), "vsock-host")
+			defer vf.Close()
+			bridgeUnixToVsockRW(c, vf, vfd)
 		}(uconn)
 	}
 }

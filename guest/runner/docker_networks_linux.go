@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -169,12 +170,39 @@ func firstAutomaticSubnet(readRoutes workerRouteReader) netip.Prefix {
 }
 
 func (s *dockerEngine) startNetwork(ctx context.Context, n *workerNetwork) error {
-	if err := n.setup(ctx); err != nil {
+	_, linkSpan := lifecycleStep(ctx, "network.setup_links")
+	fresh, err := n.setupLinks()
+	endStep(linkSpan, err)
+	if err != nil {
 		return err
 	}
-	dns, err := s.listenDNS(n)
-	if err != nil {
-		return errors.Join(err, n.teardown())
+	// Once the bridge and gateway address are up, iptables-restore and DNS
+	// listener binding are independent and overlap cleanly.
+	var (
+		fwErr  error
+		dns    *networkDNS
+		dnsErr error
+		wg     sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		fwCtx, fwSpan := lifecycleStep(ctx, "network.firewall")
+		fwErr = n.firewallBatch(fwCtx, true, fresh)
+		endStep(fwSpan, fwErr)
+	}()
+	go func() {
+		defer wg.Done()
+		_, dnsSpan := lifecycleStep(ctx, "network.dns")
+		dns, dnsErr = s.listenDNS(n)
+		endStep(dnsSpan, dnsErr)
+	}()
+	wg.Wait()
+	if fwErr != nil || dnsErr != nil {
+		if dns != nil {
+			dns.close()
+		}
+		return errors.Join(fwErr, dnsErr, n.teardown())
 	}
 	n.dns = dns
 	return nil
@@ -346,23 +374,29 @@ func (s *dockerEngine) createNetwork(w http.ResponseWriter, r *http.Request) err
 	if err = os.Mkdir(n.dir(), 0700); err != nil {
 		return err
 	}
-	if err = writeNetworkResolver(n, true); err != nil {
-		return errors.Join(err, os.RemoveAll(n.dir()))
-	}
 	// Commit ownership before creating links. Startup can finish an interrupted
 	// operation using the same ID; incomplete catalog writes own no interfaces.
+	_, recSpan := lifecycleStep(r.Context(), "network.write_record")
+	resolvData := []byte("nameserver " + n.gateway().String() + "\noptions ndots:1\n")
 	payload, _ := json.Marshal(n)
-	err = writeFileOut(filepath.Join(n.dir(), "network.tmp"), payload, 0600)
+	err = writeFilesOut(
+		fileOutSpec{path: filepath.Join(n.dir(), "resolv.conf"), data: resolvData, mode: 0644, chmod: true},
+		fileOutSpec{path: filepath.Join(n.dir(), "network.tmp"), data: payload, mode: 0600},
+	)
 	if err == nil {
 		err = os.Rename(filepath.Join(n.dir(), "network.tmp"), filepath.Join(n.dir(), "network.json"))
 	}
 	if err == nil {
 		err = syncDirs(n.dir(), filepath.Dir(n.dir()))
 	}
+	endStep(recSpan, err)
 	if err != nil {
 		return errors.Join(err, os.RemoveAll(n.dir()))
 	}
-	if err = s.startNetwork(r.Context(), n); err != nil {
+	startCtx, startSpan := lifecycleStep(r.Context(), "network.start")
+	err = s.startNetwork(startCtx, n)
+	endStep(startSpan, err)
+	if err != nil {
 		// Any partial start has its own rollback. Keep a removal intent until
 		// a subsequent boot can finish cleanup if a firewall or unlink failed.
 		if mark := os.WriteFile(filepath.Join(n.dir(), "removing"), nil, 0600); mark != nil {
@@ -415,7 +449,11 @@ func (s *dockerEngine) socketOwnerGoneLocked(owner string) error {
 	return nil
 }
 func (s *dockerEngine) deleteNetwork(w http.ResponseWriter, key string, canRemove func(*workerNetwork) bool) error {
-	if err := s.removeNetwork(key, canRemove); err != nil {
+	return s.deleteNetworkCtx(context.Background(), w, key, canRemove)
+}
+
+func (s *dockerEngine) deleteNetworkCtx(ctx context.Context, w http.ResponseWriter, key string, canRemove func(*workerNetwork) bool) error {
+	if err := s.removeNetworkCtx(ctx, key, canRemove); err != nil {
 		return err
 	}
 	w.WriteHeader(204)
@@ -425,6 +463,10 @@ func (s *dockerEngine) deleteNetwork(w http.ResponseWriter, key string, canRemov
 // removeNetwork removes the network key names, when canRemove (nil for any)
 // allows it and no container has an endpoint on it.
 func (s *dockerEngine) removeNetwork(key string, canRemove func(*workerNetwork) bool) error {
+	return s.removeNetworkCtx(context.Background(), key, canRemove)
+}
+
+func (s *dockerEngine) removeNetworkCtx(reqCtx context.Context, key string, canRemove func(*workerNetwork) bool) error {
 	s.networkMu.Lock()
 	defer s.networkMu.Unlock()
 	s.mu.Lock()
@@ -447,20 +489,25 @@ func (s *dockerEngine) removeNetwork(key string, canRemove func(*workerNetwork) 
 	}
 	n.deleting = true
 	s.mu.Unlock()
-	if err := os.WriteFile(filepath.Join(n.dir(), "removing"), nil, 0600); err != nil {
-		return err
+	_, syncSpan := lifecycleStep(reqCtx, "network.sync_removing")
+	err = os.WriteFile(filepath.Join(n.dir(), "removing"), nil, 0600)
+	if err == nil {
+		err = syncDir(n.dir())
 	}
-	if err := syncDir(n.dir()); err != nil {
+	endStep(syncSpan, err)
+	if err != nil {
 		return err
 	}
 	if n.dns != nil {
 		n.dns.close()
 		n.dns = nil
 	}
-	if err := n.teardown(); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(n.dir()); err != nil {
+	_, tdSpan := lifecycleStep(reqCtx, "network.prepare_teardown")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	links, err := n.prepareTeardown(ctx)
+	cancel()
+	endStep(tdSpan, err)
+	if err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -479,7 +526,33 @@ func (s *dockerEngine) removeNetwork(key string, canRemove func(*workerNetwork) 
 			log.Printf("close the relays of %.12s at %s: %v", c.ID, n.gateway(), err)
 		}
 	}
-	return syncDir(filepath.Dir(n.dir()))
+	// The removal intent ("removing") is durable, DNS is closed, firewall rules
+	// are removed, and the link is DOWN with no IPv4 addresses (subnet route
+	// freed). Run the slow cross-vCPU RCU netlink.LinkDel (20-35 ms) and
+	// directory removal outside s.networkMu; on a crash before completion,
+	// recoverNetworks finishes teardown from the durable "removing" marker.
+	dir := n.dir()
+	id := n.ID
+	finish := func() {
+		if err := deleteNetworkLinks(links); err != nil {
+			log.Printf("delete network links %.12s: %v", id, err)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("remove network dir %.12s: %v", id, err)
+		} else if err := syncDir(filepath.Dir(dir)); err != nil {
+			log.Printf("sync networks dir after %.12s: %v", id, err)
+		}
+	}
+	if s.syncNetworkCleanup {
+		finish()
+		return nil
+	}
+	s.networkCleanupWG.Add(1)
+	go func() {
+		defer s.networkCleanupWG.Done()
+		finish()
+	}()
+	return nil
 }
 func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path string) error {
 	key := strings.TrimPrefix(path, "/")
@@ -501,7 +574,7 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 			// Only a network created on this delegated socket.
 			canRemove = func(n *workerNetwork) bool { return n.CreatedBy == viewer }
 		}
-		return s.deleteNetwork(w, key, canRemove)
+		return s.deleteNetworkCtx(r.Context(), w, key, canRemove)
 	}
 	if r.Method != "GET" {
 		return fail(501, "unsupported network operation")
