@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "7bcef7f333dcc0057c50bb7b60bb31521a20f347",
+  "targetVersion": "0.24.14",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-18",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB [10 vCPU / 24 GiB VM], macOS 26.5.1, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "Qualification publication run 50201144779 (HVF payload run 50194101130, SHA-256 98bf077fed2f308692db51ca9bddd95847464620a3bf3b83fe4e99bfb4fe4c1d; signed/notarized qualification run 50195974980): release-manifest.json Ed25519 signature valid (digest f753b2799a1fb9f5...), qualification-appcast.xml item matches signed manifest (source revision 7bcef7f333dcc0057c50bb7b60bb31521a20f347), v0.24.14 and sdk/go/v0.24.14 tags present, all 7 Pages routes HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.13 (67ecaf386839) to 0.24.14 (7bcef7f333dc) via `cuttle micropod upgrade --channel qualification --version 0.24.14 --yes --wait-for-drain`: Gamma-64GB completed in 1m31s (downloaded/verified 42.6s, installed 24.6s, verified 6.4s, reclaimed 1.2 GiB) and Gamma-128GB completed in 42s (downloaded/verified 22.2s, verified 2.1s, brandbrain-flaresolverr restarted automatically, reclaimed 1.2 GiB).",
+    "smokePassed": "Verified live on both Gamma-128GB (2,050 API reqs under 5 concurrent Cuttlefish CI jobs, 0 5xx) and Gamma-64GB with `telemetry health` verdict `healthy` and zero warnings: (1) VMM proactive UBC dirty-write pacing & kernel writeback sysctls (`dirty_background_bytes=64 MiB`, `dirty_bytes=512 MiB`, `dirty_writeback_centisecs=100`, `dirty_expire_centisecs=500`, `vfs_cache_pressure=50`): under 11.76 GiB of live 5-job writes on Gamma-128GB, `micropod_vmm_blk_proactive_flushes_total` fired 201 background UBC `fsync` drains absorbing 12.65 s off the foreground path, cutting foreground `F_BARRIERFSYNC` mean from 4.70 ms to 2.67 ms and max from 6,708.6 ms to 272.9 ms (24.6x lower tail, 0.43% >100 ms); (2) 2 MiB `AF_VSOCK` buffers & epoll netpoller port broker: `micropod_vmm_vsock_credit_stalls_total: 0` on both rigs; (3) Async `netlink.LinkDel()` teardown + overlapped `writeFilesOut` + concurrent `firewallBatch`/`listenDNS`: on Gamma-128GB, `DELETE /networks/{id}` dropped from 22.3-40.0 ms (median 28.2 ms) on v0.24.13 to 1.37-1.93 ms (median 1.71 ms, 16.5x faster), `POST /networks/create` dropped from 3.3-5.5 ms to 1.80-2.97 ms (median 1.98 ms, 2.1x faster), and on Gamma-64GB warm `DELETE /networks/{id}` dropped to 3.00-5.78 ms; (4) Always-on `api.phases` counters, automatic slow-request sub-span flame trees in `/micropod/traces` (verified live 8-span breakdown of an 87.47 ms container start on Gamma-64GB with zero OTLP collector), live `jbd2` metrics, and CO-RE-free in-kernel eBPF `ext4_sync_file_enter -> ext4_sync_file_exit` latency histograms (15/15 raw tracepoints attached, 103 live samples captured with 0 errors, avg 2.70 ms, 75% <= 500 us, max 91.9 ms).",
+    "rollbackPassed": "On idle Gamma-64GB (0 CI jobs running, standby listener `Listening for Jobs`), `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.13 (67ecaf386839, switchover 2,118 ms, `Running VM: 0.24.13`). `micropod update hvf rollback --previous --force` then staged, booted, and restored 0.24.14 (7bcef7f333dc, switchover 10,287 ms, `Running VM: 0.24.14`), followed by passing `telemetry health` (`verdict: healthy`, `warnings: []`)."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
