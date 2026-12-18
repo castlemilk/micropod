@@ -291,6 +291,14 @@ func (s *dockerEngine) directRetainedRootFSStatus() string {
 	}
 }
 
+// canElideRootFSPrepareCommit reports whether prepareDirectDockerRootFS can
+// safely rely on cri.CreateContainer's immediately-following containerd
+// meta.db fdatasync to make RootFS.Ready=true and Phase="starting" durable on
+// the same full-journal ext4 device (overridable in tests).
+var canElideRootFSPrepareCommit = func(dir string) bool {
+	return usingDefaultWriteRecord() && sameJournaledExt4Device(dir, containerdMetaDir)
+}
+
 // prepareDirectDockerRootFS prepares (or attests) c's durable writable
 // snapshot BEFORE cri.CreateContainer so patched containerd can attach it
 // directly via io.micropod.cri.snapshot-key without allocating or removing a
@@ -312,6 +320,11 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 	imageID := c.ImageID
 	s.mu.Unlock()
 
+	var (
+		initialStatRes *snapshots.StatSnapshotResponse
+		initialStatErr error
+		hasInitialStat bool
+	)
 	if first {
 		var parent string
 		if cfg, ok := s.imageConfigFor(ctx, imageID); ok {
@@ -326,13 +339,27 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 			parent = p
 		}
 		if parent != "" {
-			// Verify the parent image snapshot is already unpacked before writing
-			// any PrepareBootID fence; if absent, fall back so CRI unpacks it.
-			if _, err := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{
+			// Overlap verifying the unpacked parent image snapshot and
+			// checking whether mp-rootfs-<id> already exists in one RTT.
+			type statRes struct {
+				res *snapshots.StatSnapshotResponse
+				err error
+			}
+			ownCh := make(chan statRes, 1)
+			go func() {
+				r, serr := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{
+					Snapshotter: dockerRootFSSnapshotter, Key: dockerRootFSKey(c.ID),
+				})
+				ownCh <- statRes{res: r, err: serr}
+			}()
+			_, parentErr := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{
 				Snapshotter: dockerRootFSSnapshotter, Key: parent,
-			}); err != nil {
+			})
+			own := <-ownCh
+			if parentErr != nil {
 				return "", false, nil
 			}
+			initialStatRes, initialStatErr, hasInitialStat = own.res, own.err, true
 		}
 		root = dockerRootFS{Parent: parent}
 	}
@@ -357,20 +384,29 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 		}
 		return nil
 	}
-	if err := root.ensure(ctx, s.node.snapshots, c.ID, bootID, first, savePrepare); err != nil {
+	if err := root.ensureWithStat(ctx, s.node.snapshots, c.ID, bootID, first, savePrepare, initialStatRes, initialStatErr, hasInitialStat); err != nil {
 		return "", false, err
 	}
 
-	// Durably persist RootFS.Ready=true and Phase="starting" before
-	// cri.CreateContainer / cri.StartContainer so start intent is durable even
-	// without a subsequent bindDockerRootFS record write.
+	// Persist RootFS.Ready=true and Phase="starting" before
+	// cri.CreateContainer / cri.StartContainer. When direct retained attach is
+	// confirmed and containerd's meta.db shares the same full-journal ext4
+	// device (fast_commit disabled), write the whole record atomically without
+	// an extra dir fsync: cri.CreateContainer's immediately-following meta.db
+	// fdatasync forces a full jbd2 commit strictly before cri.StartContainer
+	// can execute any container code.
 	c.saveMu.Lock()
 	s.mu.Lock()
 	previousRoot := c.RootFS
 	c.RootFS = &dockerRootFS{Parent: root.Parent, Ready: true}
 	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
 	s.mu.Unlock()
-	err = snap.saveIn(dir)
+	elideCommit := s.directRetainedRootFS.Load() == 1 && canElideRootFSPrepareCommit(dir)
+	if elideCommit {
+		_, err = writeRecord(snap, dir, false)
+	} else {
+		err = snap.saveIn(dir)
+	}
 	if err != nil {
 		s.mu.Lock()
 		c.RootFS = previousRoot
@@ -379,6 +415,9 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 	c.saveMu.Unlock()
 	if err != nil {
 		return "", false, fmt.Errorf("record writable rootfs: %w", err)
+	}
+	if elideCommit {
+		s.rootfsPrepareCommitsElided.Add(1)
 	}
 	return dockerRootFSKey(c.ID), true, nil
 }

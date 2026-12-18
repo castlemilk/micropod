@@ -373,10 +373,39 @@ func syncedByEarlierCommit(anchor, path string) bool {
 	return okB && devA == devB
 }
 
+var containerdMetaDir = "/var/lib/containerd/io.containerd.metadata.v1.bolt"
+
+// sameJournaledExt4Device reports whether pathA and pathB reside on the same
+// full-journal ext4 block device (fast_commit disabled), so a subsequent
+// fdatasync/commit on pathB's device is guaranteed to commit metadata updates
+// previously renamed on pathA.
+func sameJournaledExt4Device(pathA, pathB string) bool {
+	devA, okA := pathJournaledExt4Device(pathA)
+	if !okA {
+		return false
+	}
+	devB, okB := pathJournaledExt4Device(pathB)
+	return okB && devA == devB
+}
+
 var journaledDevices sync.Map // device number -> bool
 
+// ext4FastCommitActive reports whether Linux ext4 fast_commit is enabled on
+// block device name (e.g. "vda"). Under fast_commit, fsync(dirA) may fast-commit
+// only dirA rather than forcing a full jbd2 transaction commit, so
+// multi-directory coalescing and cross-file commit piggybacking must not assume
+// a single full journal commit.
+func ext4FastCommitActive(devName string) bool {
+	b, err := os.ReadFile("/proc/fs/ext4/" + devName + "/fc_info")
+	if err != nil {
+		return false
+	}
+	return !strings.Contains(string(b), "not enabled")
+}
+
 // journaled reports whether the ext4 filesystem on dev has a loaded internal
-// journal: jbd2 names it <block device>-8 under /proc/fs/jbd2 (inode 8).
+// journal without fast_commit: jbd2 names it <block device>-8 under
+// /proc/fs/jbd2 (inode 8).
 func journaled(dev uint64) bool {
 	if v, ok := journaledDevices.Load(dev); ok {
 		return v.(bool)
@@ -385,8 +414,9 @@ func journaled(dev uint64) bool {
 	if b, err := os.ReadFile(fmt.Sprintf("/sys/dev/block/%d:%d/uevent", unix.Major(dev), unix.Minor(dev))); err == nil {
 		for _, line := range strings.Split(string(b), "\n") {
 			if name, found := strings.CutPrefix(line, "DEVNAME="); found && name != "" && !strings.Contains(name, "/") {
-				_, err := os.Stat("/proc/fs/jbd2/" + name + "-8")
-				ok = err == nil
+				if _, err := os.Stat("/proc/fs/jbd2/" + name + "-8"); err == nil && !ext4FastCommitActive(name) {
+					ok = true
+				}
 			}
 		}
 	}

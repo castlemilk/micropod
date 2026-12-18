@@ -212,8 +212,13 @@ type dockerImageLabelResult struct {
 // image's OCI config, as `docker image inspect` decodes it) that listings use.
 type dockerImageConfigSpec struct {
 	ImageSpec *struct {
-		Created      *time.Time `json:"created"`
-		Config       *struct{ Labels map[string]string }
+		Created *time.Time `json:"created"`
+		Config  *struct {
+			Labels     map[string]string
+			Entrypoint []string
+			Cmd        []string
+			Env        []string
+		}
 		RootFS       ocispec.RootFS `json:"rootfs"`
 		OS           string         `json:"os"`
 		Architecture string         `json:"architecture"`
@@ -232,8 +237,20 @@ func (spec dockerImageConfigSpec) config() dockerImageConfig {
 	for _, chain := range identity.ChainIDs(slices.Clone(spec.ImageSpec.RootFS.DiffIDs)) {
 		c.chains = append(c.chains, chain.String())
 	}
-	if spec.ImageSpec.Config != nil && len(spec.ImageSpec.Config.Labels) > 0 {
-		c.labels = maps.Clone(spec.ImageSpec.Config.Labels)
+	if spec.ImageSpec.Config != nil {
+		c.hasConfig = true
+		if len(spec.ImageSpec.Config.Labels) > 0 {
+			c.labels = maps.Clone(spec.ImageSpec.Config.Labels)
+		}
+		if len(spec.ImageSpec.Config.Entrypoint) > 0 {
+			c.entrypoint = slices.Clone(spec.ImageSpec.Config.Entrypoint)
+		}
+		if len(spec.ImageSpec.Config.Cmd) > 0 {
+			c.cmd = slices.Clone(spec.ImageSpec.Config.Cmd)
+		}
+		if len(spec.ImageSpec.Config.Env) > 0 {
+			c.env = slices.Clone(spec.ImageSpec.Config.Env)
+		}
 	}
 	if spec.ImageSpec.Architecture != "" {
 		os := spec.ImageSpec.OS
@@ -269,9 +286,13 @@ func (n node) dockerImageListLabels(ctx context.Context, id string) (dockerImage
 // layers. An image ID is the digest of that config, so neither ever changes
 // for an ID.
 type dockerImageConfig struct {
-	created int64             // Unix seconds; 0 when the config records no time
-	chains  []string          // the layers' chain IDs (their snapshot keys), base first
-	labels  map[string]string // image config labels (cached alongside created & platform)
+	created    int64             // Unix seconds; 0 when the config records no time
+	chains     []string          // the layers' chain IDs (their snapshot keys), base first
+	labels     map[string]string // image config labels (cached alongside created & platform)
+	hasConfig  bool              // whether ImageSpec.Config was decoded
+	entrypoint []string          // image OCI Config.Entrypoint
+	cmd        []string          // image OCI Config.Cmd
+	env        []string          // image OCI Config.Env
 	// platform is the config's; zero when it names none.
 	platform ocispec.Platform
 }

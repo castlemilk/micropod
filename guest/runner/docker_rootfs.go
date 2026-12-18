@@ -65,21 +65,25 @@ type dockerSnapshotClient interface {
 
 func dockerRootFSKey(id string) string { return "mp-rootfs-" + id }
 
-func (r dockerRootFS) attest(ctx context.Context, client dockerSnapshotClient, id string) error {
-	if !fullContainerID.MatchString(id) {
-		return errors.New("invalid writable rootfs owner")
-	}
-	key := dockerRootFSKey(id)
-	res, err := client.Stat(ctx, &snapshots.StatSnapshotRequest{Snapshotter: dockerRootFSSnapshotter, Key: key})
+func (r dockerRootFS) attestInfo(id string, res *snapshots.StatSnapshotResponse, err error) error {
 	if err != nil {
 		return err
 	}
+	key := dockerRootFSKey(id)
 	info := res.GetInfo()
 	if info.GetName() != key || info.GetKind() != snapshots.Kind_ACTIVE || info.GetParent() != r.Parent ||
 		info.GetLabels()[dockerRootFSOwner] != id || info.GetLabels()[snapshotGCRoot] == "" {
 		return errors.New("writable rootfs ownership or parent differs from its Docker record")
 	}
 	return nil
+}
+
+func (r dockerRootFS) attest(ctx context.Context, client dockerSnapshotClient, id string) error {
+	if !fullContainerID.MatchString(id) {
+		return errors.New("invalid writable rootfs owner")
+	}
+	res, err := client.Stat(ctx, &snapshots.StatSnapshotRequest{Snapshotter: dockerRootFSSnapshotter, Key: dockerRootFSKey(id)})
+	return r.attestInfo(id, res, err)
 }
 
 func (r dockerRootFS) fenceLegacyPrepare(bootID string, save func(dockerRootFS) error) error {
@@ -104,12 +108,24 @@ func (r dockerRootFS) fenceLegacyPrepare(bootID string, save func(dockerRootFS) 
 }
 
 func (r dockerRootFS) ensure(ctx context.Context, client dockerSnapshotClient, id, bootID string, first bool, save func(dockerRootFS) error) error {
+	return r.ensureWithStat(ctx, client, id, bootID, first, save, nil, nil, false)
+}
+
+func (r dockerRootFS) ensureWithStat(ctx context.Context, client dockerSnapshotClient, id, bootID string, first bool, save func(dockerRootFS) error, initialRes *snapshots.StatSnapshotResponse, initialErr error, hasInitial bool) error {
 	if !first {
 		if err := r.fenceLegacyPrepare(bootID, save); err != nil {
 			return err
 		}
 	}
-	err := r.attest(ctx, client, id)
+	var err error
+	if hasInitial {
+		if !fullContainerID.MatchString(id) {
+			return errors.New("invalid writable rootfs owner")
+		}
+		err = r.attestInfo(id, initialRes, initialErr)
+	} else {
+		err = r.attest(ctx, client, id)
+	}
 	if status.Code(err) != codes.NotFound {
 		return err
 	}
@@ -128,7 +144,10 @@ func (r dockerRootFS) ensure(ctx context.Context, client dockerSnapshotClient, i
 		Snapshotter: dockerRootFSSnapshotter, Key: dockerRootFSKey(id), Parent: r.Parent,
 		Labels: map[string]string{dockerRootFSOwner: id, snapshotGCRoot: time.Now().UTC().Format(time.RFC3339Nano)},
 	})
-	if err != nil && status.Code(err) != codes.AlreadyExists {
+	if err == nil {
+		return nil
+	}
+	if status.Code(err) != codes.AlreadyExists {
 		return fmt.Errorf("prepare writable rootfs: %w", err)
 	}
 	return r.attest(ctx, client, id)

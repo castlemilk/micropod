@@ -301,8 +301,10 @@ type dockerEngine struct {
 	// directRetainedRootFS tracks whether containerd supports attaching an
 	// existing durable snapshot directly via io.micropod.cri.snapshot-key
 	// (0 = unprobed, 1 = supported, -1 = legacy swap/detach fallback).
-	directRetainedRootFS atomic.Int32
-	directRetainedStarts atomic.Int64
+	directRetainedRootFS       atomic.Int32
+	directRetainedStarts       atomic.Int64
+	consoleInlinedStarts       atomic.Int64
+	rootfsPrepareCommitsElided atomic.Int64
 	// infoStatic caches host/kernel/cgroup/sysinfo facts read once by GET /info.
 	infoStaticOnce sync.Once
 	infoStatic     struct {
@@ -1258,6 +1260,12 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	// The image's VOLUMEs get their anonymous volumes once the cache plan
 	// and the project's volumes are known: they keep their paths.
 	imgInfoJSON := img.GetInfo()["info"]
+	if imgInfoJSON != "" {
+		var details dockerImageConfigSpec
+		if json.Unmarshal([]byte(imgInfoJSON), &details) == nil && details.ImageSpec != nil {
+			s.imageConfigs.store(img.GetImage().GetId(), details.config())
+		}
+	}
 	imageVolumePaths := imageVolumes(imgInfoJSON)
 	imgEntrypoint, imgCmd := imageEntrypointAndCmd(imgInfoJSON)
 	if err := s.configureDockerHealth(ctx, &spec, img.GetImage().GetId()); err != nil {
@@ -1903,9 +1911,15 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		var bridgeRetireErr error
 		var directPrepared bool
 		unset := c.Config.unsetEnv(caches.env)
-		needsOCI := console != nil || len(c.Config.HostConfig.Tmpfs) != 0 || jobParent != "" || len(c.Config.HostConfig.Ulimits) != 0 || c.Config.needsOCISpec() || c.Config.HostConfig.Privileged || len(unset) != 0
+		needsOtherOCI := len(c.Config.HostConfig.Tmpfs) != 0 || jobParent != "" || len(c.Config.HostConfig.Ulimits) != 0 || c.Config.needsOCISpec() || c.Config.HostConfig.Privileged || len(unset) != 0
+		needsOCI := console != nil || needsOtherOCI
 		usesPrepared := c.usesPreparedRootFS()
+		var resolvedImage string
+		if _, cached := s.imageConfigs.configs.Load(c.ImageID); cached && c.ImageID != "" {
+			resolvedImage = c.ImageID
+		}
 		hooks := processHooks{
+			resolvedImage: resolvedImage,
 			retire: func() error {
 				if bridgeEnabled {
 					bridgeRetireErr = s.retireDockerBridge(c)
@@ -1971,6 +1985,16 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 				mounts = append(mounts, etc...)
 				if err := c.Config.configure(cfg, mounts, containerExtras{Env: caches.env, RunAs: c.RunAs}); err != nil {
 					return err
+				}
+				if console != nil && !needsOtherOCI {
+					var imgCfg dockerImageConfig
+					if console.command == nil {
+						imgCfg, _ = s.imageConfigFor(startCtx, c.ImageID)
+					}
+					if console.configureCRI(cfg, imgCfg) {
+						needsOCI = false
+						s.consoleInlinedStarts.Add(1)
+					}
 				}
 				if usesPrepared {
 					prepCtx, prepSpan := lifecycleStep(startCtx, "rootfs.prepare")
@@ -2111,6 +2135,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 				return nil
 			}
 		} else if needsOCI {
+			hooks.skipCreated = func() bool { return !needsOCI }
 			hooks.created = func(ctx context.Context, podID, id string) error {
 				if jobParent != "" {
 					if err := s.jobParents.retain(jobParent); err != nil {
