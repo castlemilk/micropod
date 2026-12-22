@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "22975e17c254defae950b6824b0b30e82004c2cb",
+  "targetVersion": "0.24.18",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-22",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB [10 vCPU / 24 GiB VM], macOS 26.5, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "Qualification publication run 50419891462 (HVF payload run 50413357585, SHA-256 c41a28e89ed9d42fc67b2193d38e2ddf6949ea3ee0158916c0784916796f9efa; full CI run 50413997624; signed/notarized qualification run 50415655349): `task release:publish VERSION=0.24.18` verified Ed25519 signature valid (schema 1, 38 HVF files, digest 4bb4552fd845a4c8...), qualification-appcast.xml matches signed manifest, v0.24.18 and sdk/go/v0.24.18 tags present, all 7 Pages routes HTTP 200.",
+    "upgradePassed": "Upgraded both Cuttlefish rigs to 0.24.18 (22975e17c254) via `cuttle micropod upgrade --channel qualification --version 0.24.18 --yes --wait-for-drain`: Gamma-64GB upgraded from 0.24.17 in 1m51s (downloaded/verified 1m17s, installed 18.7s, verified 3.3s, reclaimed 1.2 GiB) and Gamma-128GB upgraded from 0.24.16 in 1m00s (downloaded/verified 36.3s, verified 2.2s, reclaimed 1.2 GiB). Both rigs passed `micropod telemetry health` with `verdict: healthy` and `warnings: []`, reporting `journaled_ext4_os_disk=true` (fixing the v0.24.17 `/proc/fs/ext4/<dev>/fc_info` false-positive that held v0.24.17 off stable) and `direct_retained_rootfs=supported`.",
+    "smokePassed": "Verified live across both rigs with zero 5xx errors and zero runtime failures: (1) Inline `dockerPID1` (`container-stdio`) in `cri.ContainerConfig` eliminated `container.install_oci` (`n=0`, down from `10 x 4.92 ms` on v0.24.16) and dropped `rootfs.bind` to `0.00 ms` across 100% of starts (`console_inlined_starts` 10/10 on Gamma-128GB busybox, 4/4 on TimescaleDB, 12/12 on Gamma-64GB), with all stdio modes verified (`stdout`/`stderr` separation, `-i` stdin pipe, `-t` TTY `TERM=xterm`, and retained stop/start persistence `ok=true`); (2) Elided Step-6 `Ready=true` `syncDir` + overlapped `Stat` in `prepareDirectDockerRootFS` with authoritative ext4 superblock fast_commit check (`journaled_ext4_os_disk=true`) elided 100% of Step-6 commits (`rootfs_prepare_commits_elided` 10/10 busybox + 4/4 TimescaleDB on Gamma-128GB, 10/10 on Gamma-64GB), dropping `jbd2/vda-8` transactions for 10 retained containers from `192` on v0.24.17 and `100` on v0.24.16 down to `83` on Gamma-64GB and `90` on Gamma-128GB; (3) On Gamma-128GB, 10 retained `busybox:1.36.1` create+start+wait+rm lifecycles averaged `108.58 ms`/container (`POST /containers/create` `1.52 ms`, `POST /containers/{id}/start` `21.89 ms`, `DELETE /containers/{id}` `1.69 ms`, `rootfs.prepare` `2.80 ms`, `cri.CreateContainer` `2.63 ms`, `cri.StartContainer` `5.31 ms`, `rootfs.detach` `0`), and 4 retained `timescale/timescaledb:2.30.2-pg18` containers averaged `22.73 ms` start and `1.90 ms` delete with `rootfs.bind=0.00 ms` and `container.install_oci=0`.",
+    "rollbackPassed": "On idle Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.17 (b49e7aefd8a6, switchover 907 ms, `Running VM: 0.24.17`, `verdict: healthy`, `warnings: []`, container run `ROLLBACK_02417_OK`). A second `micropod update hvf rollback --previous --force` staged, booted, and restored 0.24.18 (22975e17c254, switchover 7,915 ms, `Running VM: 0.24.18`, `verdict: healthy`, `warnings: []`, `journaled_ext4_os_disk: true`, container run `RESTORE_02418_OK`)."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
