@@ -1054,3 +1054,44 @@ func TestLiveTrimQuarantineIsPutBackAtStart(t *testing.T) {
 		t.Fatalf("left %d", len(entries))
 	}
 }
+
+func TestDropDentryCachesRaisesAndRestoresLowVFSCachePressure(t *testing.T) {
+	dir := t.TempDir()
+	pressureFile := filepath.Join(dir, "vfs_cache_pressure")
+	dropFile := filepath.Join(dir, "drop_caches")
+	if err := os.WriteFile(pressureFile, []byte("50\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dropFile, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldDropPath, oldPressurePath := dropCachesPath, vfsCachePressurePath
+	dropCachesPath, vfsCachePressurePath = dropFile, pressureFile
+	t.Cleanup(func() {
+		dropCachesPath, vfsCachePressurePath = oldDropPath, oldPressurePath
+	})
+
+	if err := realDropDentryCaches(); err != nil {
+		t.Fatalf("dropDentryCaches: %v", err)
+	}
+	gotPressure, err := os.ReadFile(pressureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotPressure) != "50\n" {
+		t.Fatalf("vfs_cache_pressure not restored: got %q, want %q", string(gotPressure), "50\n")
+	}
+	gotDrop, err := os.ReadFile(dropFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(gotDrop)) != "2" {
+		t.Fatalf("drop_caches = %q, want 2", string(gotDrop))
+	}
+
+	// Missing vfs_cache_pressure must not fail the drop.
+	vfsCachePressurePath = filepath.Join(dir, "missing_pressure")
+	if err := realDropDentryCaches(); err != nil {
+		t.Fatalf("dropDentryCaches without vfs_cache_pressure: %v", err)
+	}
+}

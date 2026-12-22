@@ -287,7 +287,7 @@ func TestDepProxyChainsInFrontOfExternalPolicyAndStripsNpmPrefix(t *testing.T) {
 	pol := proxyPolicy()
 	up := cacheRequest{origin: cacheOrigin{hostFacing: true}, proxyUp: func(string) bool { return true }}
 	pBridge := decideFor(t, pol, dockerConfig{}, nodeGoFacts(), up)
-	if v, _ := envOf(pBridge, "GOPROXY"); v != "http://10.42.0.2:7677/go,http://10.42.0.1:7677/go|direct" {
+	if v, _ := envOf(pBridge, "GOPROXY"); v != "http://10.42.0.2:7677/go|http://10.42.0.1:7677/go|direct" {
 		t.Fatalf("bridge GOPROXY = %q", v)
 	}
 	if v, _ := envOf(pBridge, "npm_config_registry"); v != "http://10.42.0.2:7677/npm" {
@@ -296,7 +296,7 @@ func TestDepProxyChainsInFrontOfExternalPolicyAndStripsNpmPrefix(t *testing.T) {
 
 	// Host network mode uses 127.0.0.1.
 	pHost := decideFor(t, pol, dockerConfig{HostConfig: dockerHost{NetworkMode: "host"}}, nodeGoFacts(), up)
-	if v, _ := envOf(pHost, "GOPROXY"); v != "http://127.0.0.1:7677/go,http://10.42.0.1:7677/go|direct" {
+	if v, _ := envOf(pHost, "GOPROXY"); v != "http://127.0.0.1:7677/go|http://10.42.0.1:7677/go|direct" {
 		t.Fatalf("host GOPROXY = %q", v)
 	}
 	if v, _ := envOf(pHost, "npm_config_registry"); v != "http://127.0.0.1:7677/npm" {
@@ -635,5 +635,158 @@ func TestDepProxySyntheticETagWhenUpstreamOmitsETag(t *testing.T) {
 	}
 	if sawUpstreamINM.Load() {
 		t.Fatal("synthetic ETag was leaked to upstream If-None-Match")
+	}
+}
+
+func TestBuildkitEnvChainsBuiltinDepproxyWithFallbackPipe(t *testing.T) {
+	dir := t.TempDir()
+	polPath := filepath.Join(dir, "cache-policy.json")
+	if err := os.WriteFile(polPath, []byte(`{"version":1,"goProxy":"http://10.42.0.1:7677/go","npmRegistry":"http://10.42.0.1:7677/npm"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldBuiltin := builtinDepproxy
+	dp := newDepProxyServer(dir, "http://10.42.0.1:7677/go", "http://10.42.0.1:7677/npm", "")
+	dp.running.Store(true)
+	builtinDepproxy = dp
+	t.Cleanup(func() {
+		builtinDepproxy = oldBuiltin
+	})
+
+	env := buildkitEnvForPolicyFile(polPath)
+	if got, ok := envLookup(env, "GOPROXY", false); !ok || got != "http://127.0.0.1:7677/go|http://10.42.0.1:7677/go|direct" {
+		t.Fatalf("buildkitEnv GOPROXY = %q (ok=%v)", got, ok)
+	}
+	if got, ok := envLookup(env, "npm_config_registry", false); !ok || got != "http://127.0.0.1:7677/npm" {
+		t.Fatalf("buildkitEnv npm_config_registry = %q (ok=%v)", got, ok)
+	}
+}
+
+func TestDepProxyFallsBackWhenRigHostProxyRejectsUnauthenticatedRequests(t *testing.T) {
+	base := t.TempDir()
+	oldRoot := cacheRoot
+	cacheRoot = base
+	t.Cleanup(func() { cacheRoot = oldRoot })
+
+	var rigHits atomic.Int32
+	rigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rigHits.Add(1)
+		http.Error(w, "proxy token required", http.StatusUnauthorized)
+	}))
+	defer rigSrv.Close()
+
+	tarballBytes := []byte("fallback-tarball-payload")
+	tarballSum := sha512.Sum512(tarballBytes)
+	tarballIntegrity := "sha512-" + base64.StdEncoding.EncodeToString(tarballSum[:])
+
+	var fallbackHits atomic.Int32
+	var fallbackSrv srvHolder
+	fallbackSrv.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackHits.Add(1)
+		switch r.URL.Path {
+		case "/go/example.com/mod/@v/v1.0.0.mod":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("module example.com/mod\n"))
+		case "/go/example.com/mod/@v/v1.0.1.mod":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("module example.com/mod\n"))
+		case "/npm/demo":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"name":"demo","versions":{"1.0.0":{"dist":{"tarball":"%s/npm/demo/-/demo-1.0.0.tgz","integrity":%q}}}}`, fallbackSrv.srv.URL, tarballIntegrity)
+		case "/npm/demo/-/demo-1.0.0.tgz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(tarballBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fallbackSrv.srv.Close()
+
+	// 1. Rig host proxy returning 401 falls back cleanly for Go and npm, populates
+	//    caches.ext4, rewrites packument tarball URLs, and skips repeated 401 hops
+	//    during cooldown.
+	dp := newDepProxyServer(base, rigSrv.URL+"/go", rigSrv.URL+"/npm", "")
+	dp.goFallbackUpstream = fallbackSrv.srv.URL + "/go"
+	dp.npmFallbackUpstream = fallbackSrv.srv.URL + "/npm"
+	dp.allowFallbackForHost = func(raw string) bool { return strings.HasPrefix(raw, rigSrv.URL) }
+	proxySrv := httptest.NewServer(dp)
+	defer proxySrv.Close()
+
+	resp, err := http.Get(proxySrv.URL + "/go/example.com/mod/@v/v1.0.0.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "module example.com/mod\n" {
+		t.Fatalf("Go fallback fetch: status=%d body=%q", resp.StatusCode, string(body))
+	}
+	if rigHits.Load() != 1 || fallbackHits.Load() != 1 {
+		t.Fatalf("after first Go fallback: rigHits=%d fallbackHits=%d", rigHits.Load(), fallbackHits.Load())
+	}
+
+	// Second distinct Go miss during cooldown goes directly to fallback (no extra 401 hop).
+	resp2, err := http.Get(proxySrv.URL + "/go/example.com/mod/@v/v1.0.1.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK || rigHits.Load() != 1 {
+		t.Fatalf("cooldown Go miss: status=%d rigHits=%d, want 200 and rigHits=1", resp2.StatusCode, rigHits.Load())
+	}
+
+	// npm packument + tarball fall back on 401 and rewrite tarball URL to local proxy.
+	pkgResp, err := http.Get(proxySrv.URL + "/npm/demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgBody, _ := io.ReadAll(pkgResp.Body)
+	pkgResp.Body.Close()
+	if pkgResp.StatusCode != http.StatusOK || !strings.Contains(string(pkgBody), proxySrv.URL+"/npm/demo/-/demo-1.0.0.tgz") {
+		t.Fatalf("npm packument fallback: status=%d body=%s", pkgResp.StatusCode, string(pkgBody))
+	}
+	tgzResp, err := http.Get(proxySrv.URL + "/npm/demo/-/demo-1.0.0.tgz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tgzBody, _ := io.ReadAll(tgzResp.Body)
+	tgzResp.Body.Close()
+	if tgzResp.StatusCode != http.StatusOK || string(tgzBody) != string(tarballBytes) {
+		t.Fatalf("npm tarball fallback: status=%d body=%q", tgzResp.StatusCode, string(tgzBody))
+	}
+	// Only 1 rig hit for Go + 1 rig hit for npm packument (tarball skipped 401 via cooldown).
+	if rigHits.Load() != 2 {
+		t.Fatalf("expected 2 total rig hits across Go+npm, got %d", rigHits.Load())
+	}
+
+	// 2. Non-rig private upstream returning 401 fails closed (502) without leaking
+	//    requests to public fallback upstreams.
+	privateBase := t.TempDir()
+	privDP := newDepProxyServer(privateBase, rigSrv.URL+"/go", rigSrv.URL+"/npm", "")
+	privDP.goFallbackUpstream = fallbackSrv.srv.URL + "/go"
+	privDP.npmFallbackUpstream = fallbackSrv.srv.URL + "/npm"
+	// Default isRigHostProxyURL rejects 127.0.0.1 and corporate hostnames alike.
+	privSrv := httptest.NewServer(privDP)
+	defer privSrv.Close()
+
+	fbBefore := fallbackHits.Load()
+	privGo, err := http.Get(privSrv.URL + "/go/example.com/mod/@v/v1.0.0.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privGo.Body.Close()
+	if privGo.StatusCode != http.StatusBadGateway || fallbackHits.Load() != fbBefore {
+		t.Fatalf("private Go upstream leaked to fallback: status=%d fallbackDelta=%d", privGo.StatusCode, fallbackHits.Load()-fbBefore)
+	}
+	privNpm, err := http.Get(privSrv.URL + "/npm/demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privNpm.Body.Close()
+	if privNpm.StatusCode != http.StatusBadGateway || fallbackHits.Load() != fbBefore {
+		t.Fatalf("private npm upstream leaked to fallback: status=%d fallbackDelta=%d", privNpm.StatusCode, fallbackHits.Load()-fbBefore)
+	}
+	if !isRigHostProxyURL("http://10.42.0.1:7677/go") || !isRigHostProxyURL("http://host.micropod.internal:7677/npm") || isRigHostProxyURL("https://npm.corp.internal") {
+		t.Fatal("isRigHostProxyURL classification mismatch")
 	}
 }

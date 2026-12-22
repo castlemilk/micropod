@@ -51,21 +51,22 @@ import (
 //     and bounded LRU eviction under disk pressure.
 
 const (
-	depProxyListenPort        = 7677
-	depProxyUnixSocket        = "/var/lib/micropod/depproxy.sock"
-	defaultGoUpstream         = "https://proxy.golang.org"
-	defaultNpmUpstream        = "https://registry.npmjs.org"
-	defaultSumdbUpstream      = "https://sum.golang.org"
-	depProxyPackumentTTL      = 180 * time.Second
-	depProxyGoListTTL         = 60 * time.Second
-	depProxySumdbLatestTTL    = 30 * time.Second
-	depProxyMaxGoZip          = 512 << 20
-	depProxyMaxNpmTarball     = 256 << 20
-	depProxyMaxPackument      = 64 << 20
-	depProxyDefaultMaxSize    = 4 << 30 // 4 GiB standing cap for proxy-owned dir
-	depProxyMemPackumentMax   = 256
-	depProxyMemPackumentBytes = 32 << 20
-	depProxyVerifiedSRIMax    = 16384
+	depProxyListenPort          = 7677
+	depProxyUnixSocket          = "/var/lib/micropod/depproxy.sock"
+	defaultGoUpstream           = "https://proxy.golang.org"
+	defaultNpmUpstream          = "https://registry.npmjs.org"
+	defaultSumdbUpstream        = "https://sum.golang.org"
+	depProxyPackumentTTL        = 180 * time.Second
+	depProxyGoListTTL           = 60 * time.Second
+	depProxySumdbLatestTTL      = 30 * time.Second
+	depProxyMaxGoZip            = 512 << 20
+	depProxyMaxNpmTarball       = 256 << 20
+	depProxyMaxPackument        = 64 << 20
+	depProxyDefaultMaxSize      = 4 << 30 // 4 GiB standing cap for proxy-owned dir
+	depProxyMemPackumentMax     = 256
+	depProxyMemPackumentBytes   = 32 << 20
+	depProxyVerifiedSRIMax      = 16384
+	depProxyRigFallbackCooldown = 60 * time.Second
 )
 
 type depProxyStats struct {
@@ -111,13 +112,20 @@ type verifiedSRIKey struct {
 }
 
 type depProxyServer struct {
-	proxyRoot     string // <cacheRoot>/proxy
-	scopesRoot    string // <cacheRoot>/scopes (read-through into existing gomod/npm stores)
-	goUpstream    string
-	npmUpstream   string
-	sumdbUpstream string
-	policy        func() cachePolicy // optional live policy reader for dynamic upstream updates
-	client        *http.Client
+	proxyRoot            string // <cacheRoot>/proxy
+	scopesRoot           string // <cacheRoot>/scopes (read-through into existing gomod/npm stores)
+	goUpstream           string
+	npmUpstream          string
+	sumdbUpstream        string
+	goFallbackUpstream   string
+	npmFallbackUpstream  string
+	rigFallbackCooldown  time.Duration
+	allowFallbackForHost func(string) bool  // nil defaults to isRigHostProxyURL
+	policy               func() cachePolicy // optional live policy reader for dynamic upstream updates
+	client               *http.Client
+
+	goRigFallbackUntil  atomic.Int64
+	npmRigFallbackUntil atomic.Int64
 
 	tcpLn  net.Listener
 	unixLn net.Listener
@@ -186,11 +194,14 @@ func newDepProxyServer(cacheBase, goUpstream, npmUpstream, sumdbUpstream string)
 		ForceAttemptHTTP2:     true,
 	}
 	return &depProxyServer{
-		proxyRoot:     filepath.Join(cacheBase, "proxy"),
-		scopesRoot:    filepath.Join(cacheBase, "scopes"),
-		goUpstream:    strings.TrimRight(goUpstream, "/"),
-		npmUpstream:   strings.TrimRight(npmUpstream, "/"),
-		sumdbUpstream: strings.TrimRight(sumdbUpstream, "/"),
+		proxyRoot:           filepath.Join(cacheBase, "proxy"),
+		scopesRoot:          filepath.Join(cacheBase, "scopes"),
+		goUpstream:          strings.TrimRight(goUpstream, "/"),
+		npmUpstream:         strings.TrimRight(npmUpstream, "/"),
+		sumdbUpstream:       strings.TrimRight(sumdbUpstream, "/"),
+		goFallbackUpstream:  defaultGoUpstream,
+		npmFallbackUpstream: defaultNpmUpstream,
+		rigFallbackCooldown: depProxyRigFallbackCooldown,
 		client: &http.Client{
 			Transport: tr,
 			Timeout:   5 * time.Minute,
@@ -364,6 +375,68 @@ func isLocalDepProxyURL(raw string) bool {
 	return strings.Contains(raw, "127.0.0.1:7677") || strings.Contains(raw, "10.42.0.2:7677")
 }
 
+// isRigHostProxyURL reports whether raw points at the Mac host's local rig
+// caching proxy (10.42.0.1 / host.micropod.internal / host.docker.internal)
+// rather than an external/private corporate registry.
+func isRigHostProxyURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "10.42.0.1", "host.micropod.internal", "host.docker.internal":
+		return true
+	default:
+		return false
+	}
+}
+
+// shouldFallbackRigUpstream reports whether a primary rig-host proxy failure
+// should fall back to the public default upstream. 404/410 are authoritative
+// misses; transport errors, 401/403 (e.g. an authenticated host depproxy
+// requiring a proxy token), and 5xx fall back so containers stay cached and working.
+func shouldFallbackRigUpstream(status int, err error) bool {
+	if err == nil {
+		return false
+	}
+	if status == 0 {
+		return true
+	}
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status >= 500
+}
+
+func (p *depProxyServer) canFallbackUpstream(primary, fallback string) bool {
+	if fallback == "" || primary == "" || strings.TrimRight(primary, "/") == strings.TrimRight(fallback, "/") {
+		return false
+	}
+	if p.allowFallbackForHost != nil {
+		return p.allowFallbackForHost(primary)
+	}
+	return isRigHostProxyURL(primary)
+}
+
+func (p *depProxyServer) activeUpstream(primary, fallback string, until *atomic.Int64) (effective string, fallbackAllowed bool) {
+	if !p.canFallbackUpstream(primary, fallback) {
+		return primary, false
+	}
+	if until != nil && time.Now().UnixNano() < until.Load() {
+		return fallback, false
+	}
+	return primary, true
+}
+
+func (p *depProxyServer) noteRigFallback(kind, primary, fallback string, until *atomic.Int64, status int, err error) {
+	cd := p.rigFallbackCooldown
+	if cd <= 0 {
+		cd = depProxyRigFallbackCooldown
+	}
+	now := time.Now()
+	prev := until.Swap(now.Add(cd).UnixNano())
+	if now.UnixNano() >= prev {
+		log.Printf("depproxy: %s rig upstream %s unusable (status=%d err=%v); falling back to %s for %s", kind, primary, status, err, fallback, cd)
+	}
+}
+
 func (p *depProxyServer) currentGoUpstream() string {
 	if p.policy != nil {
 		if up := firstProxyURL(p.policy().GoProxy); up != "" && !isLocalDepProxyURL(up) {
@@ -449,7 +522,7 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 
 	// 3. Singleflight upstream fetch.
 	p.goMisses.Add(1)
-	upstreamURL := goUpstream + "/" + rel
+	effectiveGo, canFallback := p.activeUpstream(goUpstream, p.goFallbackUpstream, &p.goRigFallbackUntil)
 	var upstreamStatus int
 	err := p.doSingleFlight("go:"+rel, func() error {
 		// Re-check inside singleflight in case another caller just populated it.
@@ -458,7 +531,11 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 				return nil
 			}
 		}
-		status, ferr := p.fetchAndStoreGo(r.Context(), upstreamURL, proxyPath, rel)
+		status, ferr := p.fetchAndStoreGo(r.Context(), effectiveGo+"/"+rel, proxyPath, rel)
+		if ferr != nil && canFallback && shouldFallbackRigUpstream(status, ferr) {
+			p.noteRigFallback("go", effectiveGo, p.goFallbackUpstream, &p.goRigFallbackUntil, status, ferr)
+			status, ferr = p.fetchAndStoreGo(r.Context(), p.goFallbackUpstream+"/"+rel, proxyPath, rel)
+		}
 		upstreamStatus = status
 		return ferr
 	})
@@ -735,13 +812,19 @@ func (p *depProxyServer) serveNpmTarball(w http.ResponseWriter, r *http.Request,
 	expectedIntegrity := p.integrityByTarball[relPath]
 	p.integrityMu.RUnlock()
 
+	npmUpstream := p.currentNpmUpstream()
+	effectiveNpm, canFallback := p.activeUpstream(npmUpstream, p.npmFallbackUpstream, &p.npmRigFallbackUntil)
 	var status int
 	err := p.doSingleFlight("npm-tgz:"+relPath, func() error {
 		if st, err := os.Stat(dst); err == nil && st.Mode().IsRegular() {
 			return nil
 		}
 		var ferr error
-		status, ferr = p.fetchAndStoreNpmTarball(r.Context(), p.currentNpmUpstream()+relPath, dst, expectedIntegrity)
+		status, ferr = p.fetchAndStoreNpmTarball(r.Context(), effectiveNpm+relPath, dst, expectedIntegrity)
+		if ferr != nil && canFallback && shouldFallbackRigUpstream(status, ferr) {
+			p.noteRigFallback("npm", effectiveNpm, p.npmFallbackUpstream, &p.npmRigFallbackUntil, status, ferr)
+			status, ferr = p.fetchAndStoreNpmTarball(r.Context(), p.npmFallbackUpstream+relPath, dst, expectedIntegrity)
+		}
 		return ferr
 	})
 	if err != nil {
@@ -1015,27 +1098,59 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 	}
 
 	p.npmMisses.Add(1)
+	effectiveNpm, canFallback := p.activeUpstream(npmUpstream, p.npmFallbackUpstream, &p.npmRigFallbackUntil)
 	var status int
 	err := p.doSingleFlight("npm-pkg:"+memKey, func() error {
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, npmUpstream+relPath, nil)
-		if err != nil {
-			return err
+		ifNoneMatch := ""
+		if hasCached && meta.ETag != "" && !isSyntheticPackumentETag(meta.ETag) && effectiveNpm == npmUpstream {
+			ifNoneMatch = meta.ETag
 		}
-		if corgi {
-			req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
-		} else {
-			req.Header.Set("Accept", "application/json")
+		fetchOnce := func(base, inm string) (int, []byte, string, string, error) {
+			req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, base+relPath, nil)
+			if err != nil {
+				return 0, nil, "", "", err
+			}
+			if corgi {
+				req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
+			} else {
+				req.Header.Set("Accept", "application/json")
+			}
+			if inm != "" {
+				req.Header.Set("If-None-Match", inm)
+			}
+			resp, err := p.client.Do(req)
+			if err != nil {
+				return 0, nil, "", "", err
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusNotModified {
+				return resp.StatusCode, nil, "", "", nil
+			}
+			if resp.StatusCode != http.StatusOK {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+				return resp.StatusCode, nil, "", "", fmt.Errorf("upstream status %d", resp.StatusCode)
+			}
+			body, err := io.ReadAll(io.LimitReader(resp.Body, depProxyMaxPackument+1))
+			if err != nil {
+				return resp.StatusCode, nil, "", "", err
+			}
+			if len(body) > depProxyMaxPackument || !json.Valid(body) {
+				return resp.StatusCode, nil, "", "", errors.New("invalid or oversized packument")
+			}
+			return resp.StatusCode, body, strings.TrimSpace(resp.Header.Get("ETag")), resp.Header.Get("Content-Type"), nil
 		}
-		if hasCached && meta.ETag != "" && !isSyntheticPackumentETag(meta.ETag) {
-			req.Header.Set("If-None-Match", meta.ETag)
+		var body []byte
+		var etag, contentType string
+		var ferr error
+		status, body, etag, contentType, ferr = fetchOnce(effectiveNpm, ifNoneMatch)
+		if ferr != nil && canFallback && shouldFallbackRigUpstream(status, ferr) {
+			p.noteRigFallback("npm", effectiveNpm, p.npmFallbackUpstream, &p.npmRigFallbackUntil, status, ferr)
+			status, body, etag, contentType, ferr = fetchOnce(p.npmFallbackUpstream, "")
 		}
-		resp, err := p.client.Do(req)
-		if err != nil {
-			return err
+		if ferr != nil {
+			return ferr
 		}
-		defer resp.Body.Close()
-		status = resp.StatusCode
-		if resp.StatusCode == http.StatusNotModified && hasCached {
+		if status == http.StatusNotModified && hasCached {
 			p.npmNotModified.Add(1)
 			meta.FetchedUnix = time.Now().Unix()
 			if raw, err := json.Marshal(meta); err == nil {
@@ -1043,17 +1158,6 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 			}
 			p.refreshMemPackumentTime(memKey, meta.FetchedUnix)
 			return nil
-		}
-		if resp.StatusCode != http.StatusOK {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-			return fmt.Errorf("upstream status %d", resp.StatusCode)
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, depProxyMaxPackument+1))
-		if err != nil {
-			return err
-		}
-		if len(body) > depProxyMaxPackument || !json.Valid(body) {
-			return errors.New("invalid or oversized packument")
 		}
 		p.learnPackumentIntegrities(body)
 		if err := os.MkdirAll(filepath.Dir(bodyPath), 0700); err != nil {
@@ -1077,13 +1181,12 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 			_ = os.Remove(tmpName)
 			return err
 		}
-		etag := strings.TrimSpace(resp.Header.Get("ETag"))
 		if etag == "" {
 			etag = syntheticPackumentETag(body)
 		}
 		newMeta := npmPackumentMeta{
 			ETag:        etag,
-			ContentType: resp.Header.Get("Content-Type"),
+			ContentType: contentType,
 			FetchedUnix: time.Now().Unix(),
 		}
 		if raw, err := json.Marshal(newMeta); err == nil {
@@ -1167,11 +1270,14 @@ func acceptsGzip(r *http.Request) bool {
 	return false
 }
 
-func rewritePackumentBody(body []byte, host, npmUpstream string) []byte {
+func rewritePackumentBody(body []byte, host, npmUpstream, fallbackUpstream string) []byte {
 	proxyBase := "http://" + host + "/npm"
 	rewritten := bytes.ReplaceAll(body, []byte(npmUpstream+"/"), []byte(proxyBase+"/"))
 	if npmUpstream != defaultNpmUpstream {
 		rewritten = bytes.ReplaceAll(rewritten, []byte(defaultNpmUpstream+"/"), []byte(proxyBase+"/"))
+	}
+	if fallbackUpstream != "" && fallbackUpstream != npmUpstream && fallbackUpstream != defaultNpmUpstream {
+		rewritten = bytes.ReplaceAll(rewritten, []byte(fallbackUpstream+"/"), []byte(proxyBase+"/"))
 	}
 	return rewritten
 }
@@ -1197,7 +1303,7 @@ func (p *depProxyServer) refreshMemPackumentTime(key string, fetchedUnix int64) 
 }
 
 func (p *depProxyServer) storeMemPackument(key, host, upstream string, body []byte, meta npmPackumentMeta) *cachedPackumentEntry {
-	rewritten := rewritePackumentBody(body, host, upstream)
+	rewritten := rewritePackumentBody(body, host, upstream, p.npmFallbackUpstream)
 	ct := meta.ContentType
 	if ct == "" {
 		ct = "application/json"
@@ -1325,9 +1431,16 @@ func (p *depProxyServer) learnPackumentIntegrities(body []byte) {
 	if len(p.integrityByTarball) > 100_000 {
 		p.integrityByTarball = map[string]string{}
 	}
-	var upstreamPrefix string
-	if uUp, err := url.Parse(p.currentNpmUpstream()); err == nil {
-		upstreamPrefix = strings.TrimRight(uUp.EscapedPath(), "/")
+	var prefixes []string
+	for _, raw := range []string{p.currentNpmUpstream(), p.npmFallbackUpstream} {
+		if raw == "" {
+			continue
+		}
+		if uUp, err := url.Parse(raw); err == nil {
+			if pref := strings.TrimRight(uUp.EscapedPath(), "/"); pref != "" {
+				prefixes = append(prefixes, pref)
+			}
+		}
 	}
 	for _, v := range doc.Versions {
 		if v.Dist.Tarball == "" || v.Dist.Integrity == "" {
@@ -1335,8 +1448,11 @@ func (p *depProxyServer) learnPackumentIntegrities(body []byte) {
 		}
 		if u, err := url.Parse(v.Dist.Tarball); err == nil && strings.Contains(u.EscapedPath(), "/-/") {
 			ep := u.EscapedPath()
-			if upstreamPrefix != "" && strings.HasPrefix(ep, upstreamPrefix+"/") {
-				ep = strings.TrimPrefix(ep, upstreamPrefix)
+			for _, pref := range prefixes {
+				if strings.HasPrefix(ep, pref+"/") {
+					ep = strings.TrimPrefix(ep, pref)
+					break
+				}
 			}
 			p.integrityByTarball[ep] = v.Dist.Integrity
 		}
@@ -1348,12 +1464,8 @@ func (p *depProxyServer) writeRewrittenPackument(w http.ResponseWriter, r *http.
 	if host == "" {
 		host = fmt.Sprintf("127.0.0.1:%d", depProxyListenPort)
 	}
-	proxyBase := "http://" + host + "/npm"
 	npmUpstream := p.currentNpmUpstream()
-	rewritten := bytes.ReplaceAll(body, []byte(npmUpstream+"/"), []byte(proxyBase+"/"))
-	if npmUpstream != defaultNpmUpstream {
-		rewritten = bytes.ReplaceAll(rewritten, []byte(defaultNpmUpstream+"/"), []byte(proxyBase+"/"))
-	}
+	rewritten := rewritePackumentBody(body, host, npmUpstream, p.npmFallbackUpstream)
 	if contentType == "" {
 		contentType = "application/json"
 	}

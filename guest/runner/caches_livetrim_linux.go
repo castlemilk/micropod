@@ -484,17 +484,52 @@ var liveTrimBeforeTake func(name string)
 // its unlink.
 var liveTrimBeforeRemoval func(names []string)
 
+var (
+	dropDentryCachesMu   sync.Mutex
+	dropCachesPath       = "/proc/sys/vm/drop_caches"
+	vfsCachePressurePath = "/proc/sys/vm/vfs_cache_pressure"
+)
+
 // dropDentryCaches drops the kernel's unused dentries and inodes
 // (vm.drop_caches=2, no page cache): every view's dentry of a quarantined
 // entry goes, so a later lookup misses instead of copying up what is about to
-// be unlinked. A variable so tests can count it.
+// be unlinked.
+//
+// Linux's super_cache_count() scales each superblock's freeable dentry/inode
+// count by vm.vfs_cache_pressure/100 via integer division. Under Micropod's
+// default vm.vfs_cache_pressure=50, an overlayfs superblock holding a single
+// unused dentry reports (1*50)/100 == 0 and drop_caches=2 skips it completely.
+// Temporarily raising vfs_cache_pressure to 100 and running two passes (the
+// second reclaims lower dentries unpinned by the first pass when freed <= 10)
+// guarantees every unused overlayfs dentry is evicted, then restores the prior
+// sysctl value. A variable so tests can count or replace it.
 var dropDentryCaches = func() error {
-	f, err := os.OpenFile("/proc/sys/vm/drop_caches", os.O_WRONLY, 0)
-	if err != nil {
-		return err
+	dropDentryCachesMu.Lock()
+	defer dropDentryCachesMu.Unlock()
+
+	var restorePressure []byte
+	if raw, err := os.ReadFile(vfsCachePressurePath); err == nil {
+		if v, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && v < 100 {
+			if os.WriteFile(vfsCachePressurePath, []byte("100\n"), 0644) == nil {
+				restorePressure = raw
+			}
+		}
 	}
-	_, err = f.WriteString("2")
-	return errors.Join(err, f.Close())
+	if len(restorePressure) > 0 {
+		defer func() { _ = os.WriteFile(vfsCachePressurePath, restorePressure, 0644) }()
+	}
+
+	for range 2 {
+		f, err := os.OpenFile(dropCachesPath, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_, werr := f.WriteString("2\n")
+		if err := errors.Join(werr, f.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // liveTrimQuarantineDir holds what live trims are about to remove, one

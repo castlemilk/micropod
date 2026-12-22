@@ -378,6 +378,10 @@ func pruneOldTornBuildkitDBs(db string, keep int) {
 }
 
 func buildkitEnv() []string {
+	return buildkitEnvForPolicyFile(cachePolicyFile)
+}
+
+func buildkitEnvForPolicyFile(policyFile string) []string {
 	env := append([]string(nil), os.Environ()...)
 	// Bound buildkitd's Go heap so concurrent builds don't OOM the guest VM.
 	if os.Getenv("GOGC") == "" {
@@ -391,7 +395,7 @@ func buildkitEnv() []string {
 		}
 	}
 	goProxy, npmReg := "", ""
-	if raw, err := os.ReadFile(cachePolicyFile); err == nil {
+	if raw, err := os.ReadFile(policyFile); err == nil {
 		if pol, err := parseCachePolicy(raw); err == nil {
 			goProxy = pol.GoProxy
 			npmReg = pol.NpmRegistry
@@ -403,7 +407,7 @@ func buildkitEnv() []string {
 		if goProxy == "" {
 			goProxy = localGo + "|direct"
 		} else if first := firstProxyURL(goProxy); first != "" && !isLocalDepProxyURL(first) {
-			goProxy = localGo + "," + goProxy
+			goProxy = goProxyWithDirect(localGo + "|" + goProxy)
 		}
 		if npmReg == "" || ((strings.HasPrefix(npmReg, "http://") || strings.HasPrefix(npmReg, "https://")) && !isLocalDepProxyURL(npmReg)) {
 			npmReg = localNpm

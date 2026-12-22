@@ -261,6 +261,23 @@ final class ProtocolSandboxCredsMountQualificationTests: XCTestCase {
         XCTAssertThrowsError(try HVFSandboxVM.parseMountSpec("/:/mnt:overlay", runDir: runDir, index: 1))
         XCTAssertThrowsError(try HVFSandboxVM.parseMountSpec("\(hostDir.path):/:ro", runDir: runDir, index: 2))
         XCTAssertThrowsError(try HVFSandboxVM.parseMountSpec("\(hostDir.path):/work:bogus", runDir: runDir, index: 3))
+        // Path traversal, reserved guest paths, and host HVF machine dir exposure are refused.
+        let fakeHVF = scratch.appendingPathComponent("fake-hvf")
+        let fakeHVFSub = fakeHVF.appendingPathComponent("run")
+        try FileManager.default.createDirectory(at: fakeHVFSub, withIntermediateDirectories: true)
+        XCTAssertThrowsError(
+            try HVFSandboxVM.parseMountSpec(
+                "\(hostDir.path):/work/..:ro", runDir: runDir, index: 4, machineRoot: fakeHVF))
+        XCTAssertThrowsError(
+            try HVFSandboxVM.parseMountSpec("\(hostDir.path):/proc:ro", runDir: runDir, index: 5, machineRoot: fakeHVF))
+        XCTAssertThrowsError(
+            try HVFSandboxVM.parseMountSpec(
+                "\(hostDir.path):/var/lib/micropod:ro", runDir: runDir, index: 6, machineRoot: fakeHVF))
+        XCTAssertThrowsError(
+            try HVFSandboxVM.parseMountSpec("\(fakeHVF.path):/leak:ro", runDir: runDir, index: 7, machineRoot: fakeHVF))
+        XCTAssertThrowsError(
+            try HVFSandboxVM.parseMountSpec(
+                "\(fakeHVFSub.path):/leak-sub:ro", runDir: runDir, index: 8, machineRoot: fakeHVF))
     }
 
     // MARK: - #151 Keychain & registry credential zero-leakage guarantees
