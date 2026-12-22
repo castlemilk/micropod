@@ -96,26 +96,33 @@ jobs:
           retention-days: 90
 
   base-disk:
-    runs-on: [self-hosted, cuttlefish, linux, ARM64]
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-ci]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: Install ext4 and zstd tooling
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+      - name: Rig checkout
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci_rig_workspace.sh
+      # Run ci/build-base-disk.sh inside a hardware-isolated ephemeral micropod
+      # sandbox microVM (full Linux root + CAP_SYS_CHROOT for Alpine apk triggers,
+      # mke2fs, e2fsck, and zstd) instead of an unprivileged shared-engine container.
+      - name: Build deterministic HVF base disk in micropod sandbox
         run: |
           set -euo pipefail
-          missing=0
-          for tool in mke2fs e2fsck zstd curl; do
-            command -v "$tool" >/dev/null 2>&1 || missing=1
+          micropod_bin=""
+          for candidate in /Applications/Micropod.app/Contents/MacOS/micropod-cli "$HOME/.local/bin/micropod" "$(command -v micropod 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then micropod_bin="$candidate"; break; fi
           done
-          if [ "$missing" = 1 ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends e2fsprogs zstd curl
-          fi
-      - name: Build deterministic HVF base disk
-        run: |
-          set -euo pipefail
-          sudo bash ci/build-base-disk.sh --output-dir "$RUNNER_TEMP/base-disk"
-          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/base-disk"
+          [ -n "$micropod_bin" ] || { echo "::error::micropod CLI not found on rig"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/base-disk"
+          "$micropod_bin" sandbox run --allow-net --no-tmpfs -m 4096 -c 4 \
+            -v "$PWD:/repo:ro" \
+            -v "$RUNNER_TEMP/base-disk:/out:rw" \
+            cuttlefish-registry.benebsworth.com/cuttlefish/gha-job@sha256:acc64bec2fab8a090433d7821ccccd2424f20dbc5388c949d562c5e4c419f1c6 -- \
+            bash /repo/ci/build-base-disk.sh --output-dir /out
           digest=$(awk '{print $1}' "$RUNNER_TEMP/base-disk/hvf-base-disk.ext4.zst.sha256")
           {
             echo "### micropod-hvf-base-disk for $GITHUB_SHA"
