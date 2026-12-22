@@ -33,7 +33,7 @@ jobs:
   # which every job ran (release_qualify.sh, release.yml). Jobs run unless
   # their output is exactly 'false', so a missing output runs them.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, isolated, linux]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -51,15 +51,12 @@ jobs:
       record_check: ${{ steps.decide.outputs.record_check }}
       records: ${{ steps.decide.outputs.records }}
       base: ${{ steps.decide.outputs.base }}
-      macos_runner: ${{ steps.runner.outputs.runs_on }}
-      swift_runner: ${{ steps.runner.outputs.swift_runs_on }}
     steps:
       # Where the macOS jobs run: on the owner's Cuttlefish rigs (self-hosted
       # runners labelled micropod-ci, installed by scripts/ci_rig_runner.sh;
       # build-test's parts only on those also labelled micropod-ci-swift)
       # for a push, a dispatch, or a pull request from a branch of this
-      # repository; on GitHub's macos-26 for anything else, so a fork's
-      # pull request never reaches a rig. That routing is only a default: a
+      # repository. Block other events before scheduling macOS work. A
       # fork's pull request runs ci.yml as the fork wrote it, so each rig
       # runner's job-started hook (scripts/ci_rig_hook.sh with
       # ci_rig_guard.py, installed outside any checkout) stops every job but
@@ -67,32 +64,26 @@ jobs:
       # a failed hook alone still lets the runner run the job's always()
       # steps. Such a job fails with no log on GitHub; the rig's
       # stopped-jobs.log (scripts/ci_rig_runner.sh status) says why.
-      #
-      # The repository variable CI_RUNNER=hosted sends every job to GitHub's
-      # runners: a rig job waits in GitHub's queue while every rig runner is
-      # busy or offline, up to 24 hours, so flip it when the rigs are down.
       - id: runner
         env:
-          RIG: ${{ vars.CI_RUNNER != 'hosted' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+          TRUSTED: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
         run: |
           set -euo pipefail
-          if [ "$RIG" = true ]; then
-            label=micropod-ci swift=micropod-ci-swift
-            echo "macOS jobs: the Cuttlefish rigs ($label; build-test on $swift)"
+          if [ "$TRUSTED" != true ]; then
+            echo "::error::This event is not eligible for the Cuttlefish Mac pool."
+            exit 1
+          fi
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            runner_env="cuttlefish-${ImageOS:-linux}-$(uname -m)"
           else
-            label=macos-26 swift=macos-26
-            echo "macOS jobs: GitHub's macos-26"
+            runner_env="${ImageOS}-${ImageVersion}"
           fi
           {
-            echo "label=$label"
-            echo "swift_label=$swift"
-            if [ "$label" = macos-26 ]; then
-              echo 'runs_on="macos-26"'
-              echo 'swift_runs_on="macos-26"'
-            else
-              echo "runs_on=[\"self-hosted\",\"macOS\",\"ARM64\",\"$label\"]"
-              echo "swift_runs_on=[\"self-hosted\",\"macOS\",\"ARM64\",\"$swift\"]"
-            fi
+            echo "label=micropod-ci"
+            echo "swift_label=micropod-ci-swift"
+            echo "linux_label=isolated"
+            echo "guest_label=micropod-ci"
+            echo "runner_env=$runner_env"
           } >> "$GITHUB_OUTPUT"
       # History and trees for the diffs; of the files, only the decision script.
       - uses: actions/checkout@v7
@@ -113,6 +104,9 @@ jobs:
           CI_FULL: ${{ inputs.full }}
           CI_MACOS_LABEL: ${{ steps.runner.outputs.label }}
           CI_SWIFT_LABEL: ${{ steps.runner.outputs.swift_label }}
+          CI_LINUX_LABEL: ${{ steps.runner.outputs.linux_label }}
+          CI_GUEST_LABEL: ${{ steps.runner.outputs.guest_label }}
+          CI_RUNNER_ENV: ${{ steps.runner.outputs.runner_env }}
         run: node scripts/ci_changes.mjs
 
   # Reviewed release records (docs/qualified-releases/vX.Y.Z.json): what a
@@ -123,7 +117,7 @@ jobs:
   release-record:
     needs: changes
     if: needs.changes.outputs.record_check == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, isolated, linux]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -156,11 +150,16 @@ jobs:
   generated-sdk:
     needs: changes
     if: needs.changes.outputs.sdk != 'false'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, isolated, linux]
     timeout-minutes: 10
     steps:
       - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "::notice title=ci-environment::cuttlefish-${ImageOS:-linux}-$(uname -m)"
+          else
+            echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+          fi
       - uses: actions/checkout@v7
       - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
         with:
@@ -198,11 +197,16 @@ jobs:
   lint:
     needs: changes
     if: needs.changes.outputs.lint != 'false'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, isolated, linux]
     timeout-minutes: 10
     steps:
       - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "::notice title=ci-environment::cuttlefish-${ImageOS:-linux}-$(uname -m)"
+          else
+            echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+          fi
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
@@ -214,9 +218,20 @@ jobs:
       - name: Lint workflows, shell scripts and protos
         run: |
           set -euo pipefail
+          case "$(uname -m)" in
+            aarch64|arm64)
+              actionlint_arch=arm64
+              actionlint_sha=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+              ;;
+            x86_64|amd64)
+              actionlint_arch=amd64
+              actionlint_sha=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+              ;;
+            *) echo "::error::unsupported architecture $(uname -m)"; exit 1 ;;
+          esac
           curl -sSfL -o "$RUNNER_TEMP/actionlint.tgz" \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_${actionlint_arch}.tar.gz"
+          echo "${actionlint_sha}  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" .github/workflows/*.yml
           bash scripts/check_shell_syntax.sh
@@ -242,7 +257,7 @@ jobs:
   macos-scripts:
     needs: changes
     if: needs.changes.outputs.macos != 'false'
-    runs-on: ${{ fromJSON(needs.changes.outputs.macos_runner) }}
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-ci]
     timeout-minutes: 20
     steps:
       - name: Runner image
@@ -331,7 +346,7 @@ jobs:
     name: build-test (part ${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.swift != 'false'
-    runs-on: ${{ fromJSON(needs.changes.outputs.swift_runner) }}
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-ci-swift]
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -491,7 +506,7 @@ jobs:
   build-test:
     needs: [changes, build-test-part]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, isolated, linux]
     timeout-minutes: 5
     steps:
       - name: Every part passed, or nothing Swift reads changed
@@ -514,7 +529,7 @@ jobs:
   vmm-rust:
     needs: changes
     if: needs.changes.outputs.vmm != 'false'
-    runs-on: ${{ fromJSON(needs.changes.outputs.macos_runner) }}
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-ci]
     timeout-minutes: 20
     steps:
       - name: Runner image
@@ -546,50 +561,70 @@ jobs:
   guest-go:
     needs: changes
     if: needs.changes.outputs.guest != 'false'
-    runs-on: ubuntu-24.04-arm
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-ci]
     timeout-minutes: 20
     steps:
       - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "::notice title=ci-environment::rig-macos$(sw_vers -buildVersion)-xcode$(xcodebuild -version | awk '/^Build version/ {print $3}')-sandbox"
+          else
+            echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+          fi
       - uses: actions/checkout@v7
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+      - name: Rig checkout
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci_rig_workspace.sh
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
+          cache: ${{ runner.environment != 'self-hosted' }}
           cache-dependency-path: |
             guest/go.sum
             guest/runner/go.sum
       - name: Format
         run: test -z "$(gofmt -l guest vmm/guest-init)" || { gofmt -l guest vmm/guest-init; exit 1; }
-      # The sandbox guest helper's (guest/) tests need the sandbox guest (its
-      # umask and mounts); they run there. Here it is vetted and built.
-      - name: Test vmm/guest-init, vet and build the sandbox guest helper
+      # Cross-compile Linux ARM64 test binaries on the Mac rig (using its warm Go
+      # caches), then run them inside a hardware-isolated ephemeral micropod
+      # sandbox microVM with real overlayfs (metacopy/index), drop_caches, and
+      # ext4 loop-mount FITRIM support.
+      - name: Vet, build sandbox guest helper, and cross-compile Linux ARM64 tests
         run: |
           set -euo pipefail
-          (cd vmm/guest-init && go vet ./... && go test ./...)
-          (cd guest && go vet ./... && CGO_ENABLED=0 go build -o /dev/null .)
-      - name: Test guest/runner
+          out="$RUNNER_TEMP/guest-tests"
+          mkdir -p "$out"
+          (cd vmm/guest-init && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go vet ./... && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$out/guest-init.test" .)
+          (cd guest && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go vet ./... && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .)
+          (cd guest/runner && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go vet ./... \
+            && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$out/runner.test" . \
+            && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$out/dontcache.test" ./cmd/dontcache \
+            && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$out/porttrace.test" ./cmd/porttrace)
+      - name: Test guest/runner and vmm/guest-init in micropod sandbox (including real overlay + FITRIM)
         run: |
           set -euo pipefail
-          cd guest/runner
-          go vet ./...
-          # As root, with the module and build caches setup-go restored
-          # (root's own are empty: every module downloaded, everything compiled).
-          # MICROPOD_REQUIRE_OVERLAY: the tests that need a real overlayfs
-          # with the guest's features (metacopy, index) and the right to drop
-          # the dentry cache fail here rather than skip.
-          # Skip the three real-overlayfs/FITRIM tests here; the next step runs
-          # them once verbosely so they do not pay mkfs.ext4 + loop-mount twice.
-          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 \
-            go test -skip '^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$' ./...
-      # Live trim under real overlayfs views (the EIO a metadata-only
-      # copy-up without its data gives, and the guards that prevent it),
-      # verbosely, so the log shows each case ran and what it read.
-      - name: Live trim on a real overlay
-        run: |
-          set -euo pipefail
-          cd guest/runner
-          sudo env "PATH=$PATH" "GOCACHE=$(go env GOCACHE)" "GOMODCACHE=$(go env GOMODCACHE)" MICROPOD_REQUIRE_OVERLAY=1 \
-            go test -count=1 -v -run '^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$' .
+          micropod_bin=""
+          for candidate in /Applications/Micropod.app/Contents/MacOS/micropod-cli "$HOME/.local/bin/micropod" "$(command -v micropod 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then micropod_bin="$candidate"; break; fi
+          done
+          [ -n "$micropod_bin" ] || { echo "::error::micropod CLI not found on rig"; exit 1; }
+          "$micropod_bin" sandbox run --no-tmpfs -m 4096 -c 4 \
+            -v "$PWD:/repo:ro" \
+            -v "$RUNNER_TEMP/guest-tests:/work:rw" \
+            -w /repo \
+            -e MICROPOD_REQUIRE_OVERLAY=1 \
+            cuttlefish-registry.benebsworth.com/cuttlefish/gha-job@sha256:acc64bec2fab8a090433d7821ccccd2424f20dbc5388c949d562c5e4c419f1c6 -- \
+            sh -c '
+              set -eu
+              echo 100 > /proc/sys/vm/vfs_cache_pressure
+              (cd /repo/vmm/guest-init && /work/guest-init.test)
+              (cd /repo/guest/runner/cmd/dontcache && /work/dontcache.test)
+              (cd /repo/guest/runner/cmd/porttrace && /work/porttrace.test)
+              (cd /repo/guest/runner && /work/runner.test -test.skip "^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$")
+              (cd /repo/guest/runner && /work/runner.test -test.count=1 -test.v -test.run "^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$")
+            '
 
   # Micropod's docker command (dockercli/, a Go module of its own, shipped in
   # the app as micropod-docker): gofmt, vet, its tests (the no-Docker-
@@ -601,7 +636,7 @@ jobs:
   docker-cli:
     needs: changes
     if: needs.changes.outputs.dockercli != 'false'
-    runs-on: ${{ fromJSON(needs.changes.outputs.macos_runner) }}
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-ci]
     timeout-minutes: 15
     steps:
       - name: Runner image
@@ -639,11 +674,16 @@ jobs:
   cache-eval-fast:
     needs: changes
     if: needs.changes.outputs.other != 'false'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, isolated, linux]
     timeout-minutes: 10
     steps:
       - name: Runner image
-        run: echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "::notice title=ci-environment::cuttlefish-${ImageOS:-linux}-$(uname -m)"
+          else
+            echo "::notice title=ci-environment::${ImageOS}-${ImageVersion}"
+          fi
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:

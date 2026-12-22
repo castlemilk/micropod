@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   guest:
-    runs-on: ubuntu-24.04-arm
+    runs-on: [self-hosted, cuttlefish, linux, ARM64]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -45,7 +45,7 @@ jobs:
     # dedicated label, so this never lands on ci.yml's Cuttlefish rig runners
     # (micropod-ci), where its clean checkout would delete the builds ci.yml
     # keeps there.
-    runs-on: [self-hosted, ARM64, micropod-benchmark, "${{ inputs.apple_runner || 'macOS' }}"]
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-benchmark, "${{ inputs.apple_runner || 'macOS' }}"]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

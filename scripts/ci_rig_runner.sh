@@ -5,9 +5,9 @@
 # when), and build-test's parts to those also labelled micropod-ci-swift; run
 # this on each rig that should take them, as the rig's user.
 #
-#   scripts/ci_rig_runner.sh install     [--cuttle PATH] [--swift | --no-swift] [--force]
-#   scripts/ci_rig_runner.sh uninstall   [--force]
-#   scripts/ci_rig_runner.sh status
+#   scripts/ci_rig_runner.sh install     [--cuttle PATH] [--swift | --no-swift] [--release-signing] [--force]
+#   scripts/ci_rig_runner.sh uninstall   [--release-signing] [--force]
+#   scripts/ci_rig_runner.sh status      [--release-signing]
 #
 # The runner is a Cuttlefish one, laid out as Cuttlefish's
 # scripts/onboard-repo.sh --persist lays it out, so the agent's runner
@@ -124,26 +124,38 @@
 # directory and its build included.
 set -euo pipefail
 
+RELEASE_SIGNING=0
+
+configure_profile() {
+    if [ "$RELEASE_SIGNING" = 1 ]; then
+        SLUG="${REPO//\//_}_release"
+        LABELS="self-hosted,cuttlefish,release-signing"
+        NAME="cuttlefish-$(hostname -s)-release"
+    else
+        SLUG="${REPO//\//_}"
+        LABELS="self-hosted,cuttlefish,micropod-ci"
+        NAME="cuttlefish-$(hostname -s)"
+    fi
+    RUNNER_DIR="${RIG_HOME}/github-runners/${SLUG}"
+    HOOK_DIR="${RIG_HOME}/runner-hooks/${SLUG}"
+    WRAPPER="${RIG_HOME}/runners/keepalive-${SLUG}.sh"
+    LABEL="sh.cuttlefish.github-runner.${SLUG}"
+    PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
+    LOG="/tmp/cuttlefish-runner-${SLUG}.log"
+    RECORD="${HOOK_DIR}/checksums.sha256"
+}
+
 REPO="castlemilk/micropod"
-SLUG="${REPO//\//_}"
-LABELS="self-hosted,cuttlefish,micropod-ci"
 SWIFT_LABEL="micropod-ci-swift"
 RIG_HOME="${HOME}/.cuttlefish"
-RUNNER_DIR="${RIG_HOME}/github-runners/${SLUG}"
-HOOK_DIR="${RIG_HOME}/runner-hooks/${SLUG}"
-WRAPPER="${RIG_HOME}/runners/keepalive-${SLUG}.sh"
-LABEL="sh.cuttlefish.github-runner.${SLUG}"
-PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
-LOG="/tmp/cuttlefish-runner-${SLUG}.log"
 RIG_HOOK="${RIG_HOME}/bin/runner-pre-job-hook.sh"
-RECORD="${HOOK_DIR}/checksums.sha256"
 # How often install asks GitHub whether the runner is online (scripts/test_ci_rig_runner.py: less).
 POLL_SECONDS="${CI_RIG_POLL_SECONDS:-10}"
 # The PATH of the keepalive, so of the runner and its jobs (write_keepalive).
 RUNNER_PATH="/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.cargo/bin:/usr/local/bin:/opt/homebrew/bin"
-NAME="cuttlefish-$(hostname -s)"
 DOMAIN="gui/$(id -u)"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+configure_profile
 
 die() { echo "ci_rig_runner: $*" >&2; exit 1; }
 ok() { echo "  ok  $*"; }
@@ -179,16 +191,19 @@ set_env() {
 }
 
 cmd_install() {
-    local cuttle="" gh swift="" labels="$LABELS" force=0
+    local cuttle="" gh swift="" labels="" force=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --cuttle) cuttle="$2"; shift 2 ;;
             --swift) swift=yes; shift ;;
             --no-swift) swift=no; shift ;;
+            --release-signing) RELEASE_SIGNING=1; shift ;;
             --force) force=1; shift ;;
             *) die "unknown install option $1" ;;
         esac
     done
+    configure_profile
+    labels="$LABELS"
     [ "$(uname -s)" = Darwin ] || die "a rig is a Mac"
     gh="$(gh_bin)"
     [ "$(gh api "repos/${REPO}" --jq .permissions.admin)" = true ] || die "gh's account is not an admin of ${REPO}"
@@ -201,13 +216,15 @@ cmd_install() {
     /usr/bin/python3 -I -c 'import json' || die "/usr/bin/python3 does not run (the hook needs it)"
     xcodebuild -version >/dev/null || die "xcodebuild does not run: ci.yml's macOS jobs need Xcode"
     ok "$(xcodebuild -version | tr '\n' ' ')"
-    if [ -z "$swift" ]; then
-        if runs_a_copied_system_tool; then swift=yes; else
-            swift=no
-            echo "  ..  a copy of /bin/sleep is killed at launch on this Mac (macOS $(sw_vers -productVersion)), as some Swift tests' copies would be: no ${SWIFT_LABEL}"
+    if [ "$RELEASE_SIGNING" = 0 ]; then
+        if [ -z "$swift" ]; then
+            if runs_a_copied_system_tool; then swift=yes; else
+                swift=no
+                echo "  ..  a copy of /bin/sleep is killed at launch on this Mac (macOS $(sw_vers -productVersion)), as some Swift tests' copies would be: no ${SWIFT_LABEL}"
+            fi
         fi
+        if [ "$swift" = yes ]; then labels="${labels},${SWIFT_LABEL}"; fi
     fi
-    if [ "$swift" = yes ]; then labels="${labels},${SWIFT_LABEL}"; fi
     ok "labels ${labels}"
 
     # The runner stops before its hook and record change: a job that started
@@ -223,15 +240,40 @@ cmd_install() {
     ok "hook ${HOOK_DIR}/job-started.sh"
 
     write_plist
-    # Cuttlefish's register replaces a runner directory that holds no
-    # complete runner, .env included, so a new runner registers once first,
-    # under a label no workflow asks for, and gets its environment and its
-    # micropod-ci label after: it never takes a job without its hook.
-    if ! [ -x "${RUNNER_DIR}/config.sh" ] || ! [ -x "${RUNNER_DIR}/run.sh" ] || ! [ -e "${RUNNER_DIR}/bin/Runner.Listener" ]; then
-        write_keepalive "$gh" "$cuttle" "self-hosted,cuttlefish,micropod-ci-setup"
-        start_and_wait micropod-ci-setup
-        stop_agent
-        ok "runner downloaded and registered; stopped to set its environment"
+    if [ "$RELEASE_SIGNING" = 1 ]; then
+        if ! [ -x "${RUNNER_DIR}/config.sh" ] || ! [ -x "${RUNNER_DIR}/run.sh" ] || ! [ -e "${RUNNER_DIR}/bin/Runner.Listener" ]; then
+            local src="${RIG_HOME}/github-runners/${REPO//\//_}"
+            if [ -x "${src}/config.sh" ] && [ -x "${src}/run.sh" ] && [ -d "${src}/bin" ] && [ -d "${src}/externals" ]; then
+                cp -RL "${src}/bin" "${src}/externals" "${RUNNER_DIR}/"
+                for f in config.sh env.sh run.sh run-helper.sh run-helper.sh.template safe_sleep.sh; do
+                    [ -e "${src}/${f}" ] && cp -L "${src}/${f}" "${RUNNER_DIR}/${f}"
+                done
+                ok "copied actions/runner runtime from ${src}"
+            else
+                die "install the base micropod-ci runner first (${src}) before installing --release-signing"
+            fi
+        fi
+        # Configure unattended registration with --replace under release-signing labels.
+        local token
+        token="$(gh api -X POST "repos/${REPO}/actions/runners/registration-token" --jq .token)"
+        (
+            cd "$RUNNER_DIR"
+            export PATH="$RUNNER_PATH"
+            ./config.sh --unattended --replace --url "https://github.com/${REPO}" \
+                --name "$NAME" --labels "$labels" --work "_work" --token "$token"
+        )
+        ok "configured ${NAME} (${labels})"
+    else
+        # Cuttlefish's register replaces a runner directory that holds no
+        # complete runner, .env included, so a new runner registers once first,
+        # under a label no workflow asks for, and gets its environment and its
+        # micropod-ci label after: it never takes a job without its hook.
+        if ! [ -x "${RUNNER_DIR}/config.sh" ] || ! [ -x "${RUNNER_DIR}/run.sh" ] || ! [ -e "${RUNNER_DIR}/bin/Runner.Listener" ]; then
+            write_keepalive "$gh" "$cuttle" "self-hosted,cuttlefish,micropod-ci-setup"
+            start_and_wait micropod-ci-setup
+            stop_agent
+            ok "runner downloaded and registered; stopped to set its environment"
+        fi
     fi
 
     # register keeps these from now on (config.sh keeps the lines it finds,
@@ -247,6 +289,11 @@ cmd_install() {
     set_env DOCKER_CONFIG "${RUNNER_DIR}/_docker-empty"
     set_env SSH_AUTH_SOCK /dev/null
     set_env RIG_SKIP_DOCKER_PREFLIGHT 1
+    if [ "$RELEASE_SIGNING" = 1 ]; then
+        set_env CI_RIG_RELEASE_ONLY 1
+    else
+        set_env CI_RIG_RELEASE_ONLY 0
+    fi
     # What register's config.sh writes there (env.sh: echo $PATH>.path).
     printf '%s\n' "$RUNNER_PATH" | replace "${RUNNER_DIR}/.path" 644
     ok "runner environment ${RUNNER_DIR}/.env and .path"
@@ -326,12 +373,23 @@ runs_a_copied_system_tool() {
 # printf, not heredocs, as Cuttlefish's scripts/onboard-repo.sh writes its
 # files: bash 5.1 and later can deadlock on a heredoc bigger than a pipe.
 write_keepalive() {
+    if [ "$RELEASE_SIGNING" = 1 ]; then
+        printf '%s\n' \
+            '#!/usr/bin/env bash' \
+            'set -euo pipefail' \
+            "export PATH=\"${RUNNER_PATH}\"" \
+            "cd '${RUNNER_DIR}'" \
+            "exec '${RUNNER_DIR}/run.sh'" \
+            | replace "$WRAPPER" 755 || die "could not write $WRAPPER"
+        ok "keepalive $WRAPPER (labels $3)"
+        return 0
+    fi
     printf '%s\n' \
         '#!/usr/bin/env bash' \
         'set -euo pipefail' \
         "export PATH=\"${RUNNER_PATH}\"" \
         "TOKEN=\"\$('$1' api -X POST 'repos/${REPO}/actions/runners/registration-token' --jq .token)\"" \
-        "exec '$2' agent github-runner register --watchdog-min-offline 35m --repo '${REPO}' --name \"cuttlefish-\$(hostname -s)\" --labels '$3' --token \"\$TOKEN\"" \
+        "exec '$2' agent github-runner register --watchdog-min-offline 35m --repo '${REPO}' --name '${NAME}' --labels '$3' --token \"\$TOKEN\"" \
         | replace "$WRAPPER" 755 || die "could not write $WRAPPER"
     ok "keepalive $WRAPPER (labels $3)"
 }
@@ -390,7 +448,14 @@ start_and_wait() {
 
 cmd_uninstall() {
     local force=0 busy id
-    [ "${1:-}" = --force ] && force=1
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --release-signing) RELEASE_SIGNING=1; shift ;;
+            --force) force=1; shift ;;
+            *) die "unknown uninstall option $1" ;;
+        esac
+    done
+    configure_profile
     busy="$(runner_field .busy 2>/dev/null || true)"
     if [ "$busy" = true ] && [ "$force" = 0 ]; then
         die "${NAME} is running a job; wait for it, or pass --force to fail that job"
@@ -402,13 +467,22 @@ cmd_uninstall() {
         gh api -X DELETE "repos/${REPO}/actions/runners/${id}" && ok "GitHub registration ${NAME} (${id}) deleted"
     fi
     # The supervisor's record in ~/.cuttlefish/github-runners/state.json.
-    "$(cuttle_bin)" agent github-runner deregister --repo "$REPO" >/dev/null 2>&1 || true
+    if [ "$RELEASE_SIGNING" = 0 ]; then
+        "$(cuttle_bin)" agent github-runner deregister --repo "$REPO" >/dev/null 2>&1 || true
+    fi
     rm -f "$PLIST" "$WRAPPER"
     rm -rf "$HOOK_DIR" "$RUNNER_DIR"
     ok "removed ${PLIST}, ${WRAPPER}, ${HOOK_DIR} and ${RUNNER_DIR}"
 }
 
 cmd_status() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --release-signing) RELEASE_SIGNING=1; shift ;;
+            *) die "unknown status option $1" ;;
+        esac
+    done
+    configure_profile
     launchctl print "${DOMAIN}/${LABEL}" 2>/dev/null | grep -E '^\s+(state|pid|last exit code) =' || echo "  ${LABEL} is not loaded"
     if check_record >/dev/null 2>&1; then echo "  record ${RECORD} matches"; else
         echo "  record ${RECORD} does not match: the hook refuses every job"
@@ -427,6 +501,6 @@ cmd="${1:-}"
 case "$cmd" in
     install) cmd_install "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
-    status) cmd_status ;;
+    status) cmd_status "$@" ;;
     *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

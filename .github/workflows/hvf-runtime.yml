@@ -27,13 +27,22 @@ permissions:
 
 jobs:
   runtime:
-    runs-on: macos-26
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-ci]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+      - name: Rig checkout and build directory
+        if: runner.environment == 'self-hosted'
+        env:
+          CLEAN_BUILD: ${{ runner.debug == '1' }}
+        run: bash scripts/ci_rig_workspace.sh vmm
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
+          cache: ${{ runner.environment != 'self-hosted' }}
           cache-dependency-path: guest/runner/go.sum
       - name: Fetch the pinned kernel
         env:
@@ -87,15 +96,21 @@ jobs:
           retention-days: 90
 
   base-disk:
-    runs-on: ubuntu-24.04-arm
+    runs-on: [self-hosted, cuttlefish, linux, ARM64]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Install ext4 and zstd tooling
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends e2fsprogs zstd curl
+          missing=0
+          for tool in mke2fs e2fsck zstd curl; do
+            command -v "$tool" >/dev/null 2>&1 || missing=1
+          done
+          if [ "$missing" = 1 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends e2fsprogs zstd curl
+          fi
       - name: Build deterministic HVF base disk
         run: |
           set -euo pipefail

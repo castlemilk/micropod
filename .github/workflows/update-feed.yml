@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   policy:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, linux]
     steps:
       - uses: actions/checkout@v7
         with:

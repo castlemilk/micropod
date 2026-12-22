@@ -58,6 +58,23 @@ class DecideTest(unittest.TestCase):
         self.assertFalse(self.allowed(*event("push", ["not", "an", "object"])))
         self.assertFalse(self.allowed(*event("push", {"repository": {"full_name": "someone/micropod"}})))
 
+    def test_release_only_allows_only_master_dispatch_and_version_tags(self):
+        repo_payload = {"repository": {"full_name": REPO}}
+        ok, _ = guard.decide(REPO, dict(ENV, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/master"),
+                             repo_payload, release_only=True)
+        self.assertTrue(ok)
+        ok, _ = guard.decide(REPO, dict(ENV, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v0.25.0"),
+                             repo_payload, release_only=True)
+        self.assertTrue(ok)
+        for bad_env, bad_payload in (
+            (dict(ENV, GITHUB_EVENT_NAME="pull_request", GITHUB_REF="refs/pull/1/merge"), pull(REPO)),
+            (dict(ENV, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/master"), repo_payload),
+            (dict(ENV, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/feature"), repo_payload),
+            (dict(ENV, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/not-a-release"), repo_payload),
+        ):
+            allowed, _ = guard.decide(REPO, bad_env, bad_payload, release_only=True)
+            self.assertFalse(allowed, bad_env)
+
 
 class HookTest(unittest.TestCase):
     """The script as the runner's hook runs it: exit status and job log."""
@@ -305,6 +322,17 @@ class PrepareTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.workspace, ".build", "part1")))
         ok, lines = self.prepare(full, GITHUB_RUN_ID="6", RUNNER_DEBUG="1", **dispatch)
         self.assertEqual(os.listdir(self.workspace), [], "a stamp a later job could have left is gone")
+
+    def test_release_only_prepare_cleans_builds_every_job(self):
+        checkout(self.workspace)
+        write(os.path.join(self.workspace, ".build", "stale"), "old")
+        write(os.path.join(self.workspace, "vmm", "target", "stale"), "old")
+        ok, lines = guard.prepare(self.runner, REPO, self.env(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/master"),
+                                  {"repository": {"full_name": REPO}}, wait=True, release_only=True)
+        self.assertTrue(ok, lines)
+        self.assertFalse(os.path.exists(os.path.join(self.workspace, ".build")))
+        self.assertFalse(os.path.exists(os.path.join(self.workspace, "vmm")))
+        self.assertIn("removed all untracked files including builds", lines[-1])
 
 
 class JobStartedHookTest(unittest.TestCase):
