@@ -153,9 +153,10 @@ jobs:
     runs-on: [self-hosted, cuttlefish, isolated, linux]
     timeout-minutes: 10
     env:
-      # Override any rig-injected L0 proxy comma chain so a rig with an
-      # authenticated depproxy (401 -> 502) does not block Go tool installs.
+      # Override any rig-injected L0 proxy so a rig with an authenticated
+      # depproxy (401 -> 502) does not block Go or npm fetches.
       GOPROXY: https://proxy.golang.org,direct
+      npm_config_registry: https://registry.npmjs.org
     steps:
       - name: Runner image
         run: |
@@ -172,14 +173,10 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
-          cache-dependency-path: |
-            sdk/go/go.sum
-            api/go.sum
+          cache: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: sdk/ts/package-lock.json
       - name: Verify generated SDKs
         run: scripts/gen-sdk.sh --check
       - name: Test Go SDK and API server

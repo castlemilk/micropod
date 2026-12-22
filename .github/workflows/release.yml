@@ -595,7 +595,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
-          cache-dependency-path: sdk/go/go.sum
+          cache: false
 
       - name: Verify generated code is in sync
         run: scripts/gen-sdk.sh --check
