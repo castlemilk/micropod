@@ -67,7 +67,12 @@ version,revision=sys.argv[2],sys.argv[3]
 (root.parent/'empty-entitlements.plist').write_bytes(plistlib.dumps({}))
 PY
 runtime_signature_options=(--options runtime)
-if [[ "$runtime_identity" != - ]]; then runtime_signature_options+=(--timestamp); fi
+if [[ "$runtime_identity" != - ]]; then
+    runtime_signature_options+=(--timestamp)
+    if [[ -n "${CODESIGN_KEYCHAIN:-}" ]]; then
+        runtime_signature_options+=(--keychain "$CODESIGN_KEYCHAIN")
+    fi
+fi
 codesign --force --sign "$runtime_identity" "${runtime_signature_options[@]}" --entitlements "$runtime_stage_root/empty-entitlements.plist" --identifier com.skunkworq.micropod.runtime-authority "$runtime_stage/Contents/MacOS/MicropodRuntimeHost"
 codesign --force --sign "$runtime_identity" "${runtime_signature_options[@]}" --entitlements "$runtime_project/signing/micropod-cli.entitlements" --identifier com.skunkworq.micropod.api "$runtime_stage/Contents/MacOS/MicropodAPI"
 codesign --force --sign "$runtime_identity" "${runtime_signature_options[@]}" --entitlements "$runtime_stage_root/empty-entitlements.plist" --identifier com.skunkworq.micropod.runtime-setup "$runtime_stage/Contents/MacOS/MicropodRuntimeSetup"
@@ -86,7 +91,11 @@ if [[ -n "${MICROPOD_RUNTIME_NOTARY_PROFILE:-}" ]]; then
     runtime_notary_zip="$runtime_notary_dir/candidate.zip"
     trap 'rm -f "$runtime_notary_zip"; rmdir "$runtime_notary_dir"' EXIT
     /usr/bin/ditto -c -k --keepParent "$runtime_app" "$runtime_notary_zip"
-    xcrun notarytool submit "$runtime_notary_zip" --keychain-profile "$MICROPOD_RUNTIME_NOTARY_PROFILE" --wait --timeout 10m --output-format json > "$runtime_project/dist/runtime-setup-notary.json"
+    runtime_notary_keychain_args=()
+    if [[ -n "${NOTARY_KEYCHAIN:-}" ]]; then
+        runtime_notary_keychain_args=(--keychain "$NOTARY_KEYCHAIN")
+    fi
+    xcrun notarytool submit "$runtime_notary_zip" --keychain-profile "$MICROPOD_RUNTIME_NOTARY_PROFILE" ${runtime_notary_keychain_args[@]+"${runtime_notary_keychain_args[@]}"} --wait --timeout 10m --output-format json > "$runtime_project/dist/runtime-setup-notary.json"
     python3 - "$runtime_project/dist/runtime-setup-notary.json" <<'PYNOTARY'
 import json,sys
 result=json.load(open(sys.argv[1]))

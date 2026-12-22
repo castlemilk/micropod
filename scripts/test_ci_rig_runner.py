@@ -114,7 +114,40 @@ if [ -n "$filter" ]; then printf '%s' "$json" | jq -r "$filter"; else printf '%s
         self.assertIn(f"GIT_CONFIG_GLOBAL={self.runner}/_gitconfig", env)
         self.assertIn("GIT_CONFIG_NOSYSTEM=1", env)
         self.assertIn(f"ACTIONS_RUNNER_HOOK_JOB_STARTED={self.hook}", env)
+        self.assertIn("CI_RIG_RELEASE_ONLY=0", env)
         self.assertEqual(os.path.getsize(os.path.join(self.runner, "_gitconfig")), 0)
+
+    def test_release_signing_installs_isolated_release_only_runner(self):
+        name = "cuttlefish-" + subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip() + "-release"
+        self.runners["runners"].append({
+            "id": 2, "name": name, "status": "online", "busy": False,
+            "labels": [{"name": l} for l in ("self-hosted", "macOS", "ARM64", "cuttlefish", "release-signing")],
+        })
+        self.write_runners()
+        os.makedirs(os.path.join(self.runner, "externals"), exist_ok=True)
+        write(os.path.join(self.runner, "config.sh"), "#!/bin/sh\nexit 0\n", 0o755)
+        write(os.path.join(self.stubs, "gh"), f"""#!/bin/bash
+filter="" path=""
+while [ $# -gt 0 ]; do
+    case "$1" in api) shift ;; --jq) filter="$2"; shift 2 ;; -X) shift 2 ;; *) path="$1"; shift ;; esac
+done
+case "$path" in
+repos/castlemilk/micropod) json='{{"permissions":{{"admin":true}}}}' ;;
+repos/castlemilk/micropod/actions/runners/registration-token) json='{{"token":"tok"}}' ;;
+repos/castlemilk/micropod/actions/runners*) json="$(cat '{self.state}/runners.json')" ;;
+*) echo "unexpected gh api $path" >&2; exit 1 ;;
+esac
+if [ -n "$filter" ]; then printf '%s' "$json" | jq -r "$filter"; else printf '%s' "$json"; fi
+""", 0o755)
+        env = {"HOME": self.home, "PATH": f"{self.stubs}:/usr/bin:/bin:/usr/sbin:/sbin", "CI_RIG_POLL_SECONDS": "0"}
+        done = subprocess.run(["/bin/bash", RUNNER, "install", "--release-signing"], env=env, capture_output=True,
+                              text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        rel_runner = os.path.join(self.home, ".cuttlefish", "github-runners", SLUG + "_release")
+        with open(os.path.join(rel_runner, ".env")) as handle:
+            rel_env = handle.read().splitlines()
+        self.assertIn("CI_RIG_RELEASE_ONLY=1", rel_env)
+        self.assertIn(f"ACTIONS_RUNNER_HOOK_JOB_STARTED={os.path.join(self.home, '.cuttlefish', 'runner-hooks', SLUG + '_release', 'job-started.sh')}", rel_env)
 
     def test_install_leaves_a_runner_that_runs_a_job_alone(self):
         self.runners["runners"][0]["busy"] = True

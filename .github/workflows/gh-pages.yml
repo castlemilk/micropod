@@ -23,7 +23,9 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, linux]
+    env:
+      npm_config_registry: https://registry.npmjs.org
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,8 +45,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       # Builds the Next.js API explorer (web/) as a static export. prebuild
       # syncs the generated artifacts into web/public/specs/ so they ship

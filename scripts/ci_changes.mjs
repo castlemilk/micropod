@@ -253,11 +253,14 @@ export function githubIO(call = gh) {
         jobs,
         environment,
         runsOn: (label, group) => runsOn(label, group),
-        // This job runs on ubuntu-latest; for another label, the newest image
-        // a matching ci.yml job reported there, walking completed runs newest
-        // first and stopping as soon as one yields a ci-environment notice.
+        // This job runs on the Linux label (isolated on Cuttlefish, or ubuntu-latest);
+        // for another label, the newest image a matching ci.yml job reported there,
+        // walking completed runs newest first and stopping as soon as one yields a
+        // ci-environment notice.
         currentEnvironment: (label, ofGroup = () => true) => {
-            if (label === "ubuntu-latest") return environmentOfThisRunner();
+            if (label === "ubuntu-latest" || (process.env.CI_LINUX_LABEL && label === process.env.CI_LINUX_LABEL)) {
+                return environmentOfThisRunner();
+            }
             const recent = recentRuns().filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
             let checked = 0;
             for (const run of recent) {
@@ -276,18 +279,26 @@ export function githubIO(call = gh) {
     };
 }
 
-// The label a group's jobs run on in this run: the macOS jobs go where
-// ci.yml's changes job sent them (CI_MACOS_LABEL, CI_SWIFT_LABEL for
-// build-test's parts: macos-26, or micropod-ci and micropod-ci-swift on the
-// Cuttlefish rigs), so a skip needs evidence from the environment they get
-// there.
+// The label a group's jobs run on in this run: ci.yml's changes job maps each
+// group to its Cuttlefish runner label (CI_MACOS_LABEL, CI_SWIFT_LABEL,
+// CI_LINUX_LABEL, CI_GUEST_LABEL), so a skip needs evidence from the
+// environment it gets there.
 export function runsOn(label, group, env = process.env) {
-    if (label !== "macos-26") return label;
-    return (group === "swift" && env.CI_SWIFT_LABEL) || env.CI_MACOS_LABEL || label;
+    if (label === "macos-26") {
+        return (group === "swift" && env.CI_SWIFT_LABEL) || env.CI_MACOS_LABEL || label;
+    }
+    if (label === "ubuntu-latest") {
+        return env.CI_LINUX_LABEL || label;
+    }
+    if (label === "ubuntu-24.04-arm") {
+        return env.CI_GUEST_LABEL || env.CI_LINUX_ARM_LABEL || label;
+    }
+    return label;
 }
 
 // What ci.yml's jobs post as their ci-environment notice.
 export function environmentOfThisRunner(env = process.env) {
+    if (env.CI_RUNNER_ENV) return env.CI_RUNNER_ENV;
     return env.ImageOS && env.ImageVersion ? `${env.ImageOS}-${env.ImageVersion}` : "";
 }
 

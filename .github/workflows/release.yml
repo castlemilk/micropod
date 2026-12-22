@@ -78,7 +78,7 @@ jobs:
   # the tag before uploading them). A build for it would replace them, so a
   # tag push for one skips the build.
   frozen-qualification:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, linux]
     outputs:
       frozen: ${{ steps.check.outputs.frozen }}
     steps:
@@ -110,7 +110,7 @@ jobs:
   release:
     needs: frozen-qualification
     if: needs.frozen-qualification.outputs.frozen != 'true' && (github.event_name != 'workflow_dispatch' || (inputs.qualification_version != '' && inputs.publication_version == ''))
-    runs-on: macos-26
+    runs-on: [self-hosted, cuttlefish, macOS, release-signing]
     env:
       VERSION: ${{ inputs.qualification_version || github.ref_name }}
     steps:
@@ -175,7 +175,10 @@ jobs:
           reserve "$VERSION"
 
       - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+        run: |
+          if [ "$(xcode-select -p 2>/dev/null || true)" != "/Applications/Xcode.app/Contents/Developer" ]; then
+            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+          fi
 
       - name: Import signing certificate
         if: env.MACOS_CERTIFICATE != ''
@@ -183,20 +186,37 @@ jobs:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/ci.keychain-db"
+          # Record the runner user's existing keychain search list so self-hosted
+          # Macs keep login.keychain-db intact for concurrent tools and restore
+          # cleanly in the always() cleanup step.
+          security list-keychains -d user | sed 's/^[[:space:]]*"//; s/"$//' > "$RUNNER_TEMP/orig-keychains.txt"
           echo "$MACOS_CERTIFICATE" | base64 -d > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p ci "$RUNNER_TEMP/ci.keychain-db"
+          security create-keychain -p ci "$kc"
           # Keychains default to lock-after-300s — the package build now
           # outlasts that, so the first codesign in Build DMG would block on
           # an unlock prompt that can never render on a headless runner.
-          security set-keychain-settings -lut 21600 "$RUNNER_TEMP/ci.keychain-db"
-          security default-keychain -s "$RUNNER_TEMP/ci.keychain-db"
-          security unlock-keychain -p ci "$RUNNER_TEMP/ci.keychain-db"
+          security set-keychain-settings -lut 21600 "$kc"
+          existing=()
+          while IFS= read -r line; do
+            [ -n "$line" ] && existing+=("$line")
+          done < "$RUNNER_TEMP/orig-keychains.txt"
+          security list-keychains -d user -s "$kc" ${existing[@]+"${existing[@]}"}
+          if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+            security default-keychain -s "$kc"
+          fi
+          security unlock-keychain -p ci "$kc"
           security import "$RUNNER_TEMP/cert.p12" \
-            -k "$RUNNER_TEMP/ci.keychain-db" \
+            -k "$kc" \
             -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: \
-            -k ci "$RUNNER_TEMP/ci.keychain-db"
-          rm "$RUNNER_TEMP/cert.p12"
+            -k ci "$kc"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          {
+            echo "CODESIGN_KEYCHAIN=$kc"
+            echo "NOTARY_KEYCHAIN=$kc"
+          } >> "$GITHUB_ENV"
 
       - name: Store notary credentials
         if: env.MACOS_CERTIFICATE != ''
@@ -527,13 +547,34 @@ jobs:
           [ "$reserved_sha" = "$GITHUB_SHA" ] || exit 0
           gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$VERSION"
 
+      - name: Clean temporary signing keychain and credentials
+        if: always()
+        run: |
+          set +e
+          if [ -f "$RUNNER_TEMP/orig-keychains.txt" ]; then
+            orig=()
+            while IFS= read -r line; do
+              [ -n "$line" ] && orig+=("$line")
+            done < "$RUNNER_TEMP/orig-keychains.txt"
+            if [ "${#orig[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${orig[@]}" >/dev/null 2>&1 || true
+            fi
+          fi
+          if [ -n "${CODESIGN_KEYCHAIN:-}" ] && [ -f "$CODESIGN_KEYCHAIN" ]; then
+            security delete-keychain "$CODESIGN_KEYCHAIN" >/dev/null 2>&1 || true
+            rm -f "$CODESIGN_KEYCHAIN"
+          fi
+          rm -rf "$RUNNER_TEMP/notary" "$RUNNER_TEMP/cert.p12" \
+            "$RUNNER_TEMP/components-ed.key" "$RUNNER_TEMP/release-ed.key" \
+            "$RUNNER_TEMP/ed.key" "$RUNNER_TEMP/orig-keychains.txt"
+
       # Stable and qualification feeds are published only from a frozen,
       # reviewed manifest by publish-qualified. Tag builds never enable installs.
 
   sdk:
     needs: frozen-qualification
     if: needs.frozen-qualification.outputs.frozen != 'true' && (github.event_name != 'workflow_dispatch' || (inputs.qualification_version != '' && inputs.publication_version == ''))
-    runs-on: macos-26
+    runs-on: [self-hosted, cuttlefish, macOS, release-signing]
     env:
       VERSION: ${{ inputs.qualification_version || github.ref_name }}
     steps:
@@ -554,7 +595,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: .go-version
-          cache-dependency-path: sdk/go/go.sum
+          cache: false
 
       - name: Verify generated code is in sync
         run: scripts/gen-sdk.sh --check
@@ -587,7 +628,7 @@ jobs:
   sdk-publish:
     if: github.event_name != 'workflow_dispatch'
     needs: [release, sdk]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, linux]
     env:
       VERSION: ${{ inputs.qualification_version || github.ref_name }}
     steps:
@@ -621,7 +662,7 @@ jobs:
 
   publication-inputs:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, linux]
     steps:
       # This job has no environment. If it can see RELEASE_WORKFLOWS_TOKEN, the
       # token is a repository or organization secret, available to every job,
@@ -654,7 +695,7 @@ jobs:
   qualified-payload:
     if: github.event_name == 'workflow_dispatch' && inputs.publication_version != '' && inputs.qualification_version == ''
     needs: publication-inputs
-    runs-on: macos-26
+    runs-on: [self-hosted, cuttlefish, macOS, release-signing]
     env:
       VERSION: ${{ inputs.publication_version }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -695,7 +736,7 @@ jobs:
   publish-qualified:
     if: github.event_name == 'workflow_dispatch' && inputs.publication_version != '' && inputs.qualification_version == ''
     needs: [publication-inputs, qualified-payload]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, cuttlefish, linux]
     # The optional RELEASE_WORKFLOWS_TOKEN is an environment secret here, used
     # only from master for the Go module tag and the release PATCH
     # (docs/qualified-release-publication.md).

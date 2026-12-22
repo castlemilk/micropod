@@ -21,7 +21,7 @@ permissions:
 jobs:
   apfs:
     if: inputs.suite == 'storage' || inputs.suite == 'storage-scale' || inputs.suite == 'all'
-    runs-on: macos-26
+    runs-on: [self-hosted, cuttlefish, macOS]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -87,7 +87,7 @@ jobs:
 
   apple-rig:
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'apple-rig'
-    runs-on: [self-hosted, macOS, ARM64, "${{ inputs.apple_runner }}"]
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, "${{ inputs.apple_runner }}"]
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
@@ -124,7 +124,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04-arm, ubuntu-24.04]
-    runs-on: ${{ matrix.runner }}
+    runs-on: [self-hosted, cuttlefish, "${{ startsWith(matrix.runner, 'macos') && 'macOS' || startsWith(matrix.runner, 'windows') && 'Windows' || 'linux' }}", "${{ (endsWith(matrix.runner, '-arm') || (startsWith(matrix.runner, 'macos') && !endsWith(matrix.runner, '-intel'))) && 'ARM64' || 'X64' }}"]
     env:
       IMAGE: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
     timeout-minutes: 8
@@ -142,7 +142,7 @@ jobs:
 
   package-reference:
     if: inputs.suite == 'packages' || inputs.suite == 'all'
-    runs-on: ubuntu-24.04-arm
+    runs-on: [self-hosted, cuttlefish, linux, ARM64]
     timeout-minutes: 16
     env:
       IMAGE: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
@@ -170,7 +170,7 @@ jobs:
 
   warm-orbstack:
     if: inputs.suite == 'orbstack' || inputs.suite == 'all'
-    runs-on: macos-26-intel
+    runs-on: [self-hosted, cuttlefish, macOS, X64]
     timeout-minutes: 22
     env:
       ORB_APP: /Applications/OrbStack.app

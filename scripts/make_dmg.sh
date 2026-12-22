@@ -37,6 +37,10 @@ bash "$ROOT/scripts/verify_release_payload.sh" "$APP" ||
 
 if [ -n "$IDENTITY" ]; then
     echo "==> Signing app bundle ($IDENTITY)"
+    codesign_keychain_args=()
+    if [ -n "${CODESIGN_KEYCHAIN:-}" ]; then
+        codesign_keychain_args=(--keychain "$CODESIGN_KEYCHAIN")
+    fi
     # Hardened runtime is required for notarization. Sign inside-out:
     # helper binaries first, then the bundle itself.
     for bin in "$APP"/Contents/MacOS/*; do
@@ -56,7 +60,7 @@ if [ -n "$IDENTITY" ]; then
             micropod-docker) identifiers=(--identifier com.skunkworq.micropod.docker) ;;
             micropod-sharedfs) identifiers=(--identifier com.skunkworq.micropod.sharedfs) ;;
         esac
-        codesign --force --options runtime --timestamp ${identifiers[@]+"${identifiers[@]}"} ${entitlements[@]+"${entitlements[@]}"} \
+        codesign --force --options runtime --timestamp ${codesign_keychain_args[@]+"${codesign_keychain_args[@]}"} ${identifiers[@]+"${identifiers[@]}"} ${entitlements[@]+"${entitlements[@]}"} \
             --sign "$IDENTITY" "$bin"
     done
     # Re-sign the setup app as the same release the desktop bundle declares.
@@ -73,16 +77,16 @@ if [ -n "$IDENTITY" ]; then
     if [ -d "$FW" ]; then
         for piece in "$FW"/Versions/B/XPCServices/*.xpc \
             "$FW"/Versions/B/Updater.app "$FW"/Versions/B/Autoupdate; do
-            [ -e "$piece" ] && codesign --force --options runtime --timestamp \
+            [ -e "$piece" ] && codesign --force --options runtime --timestamp ${codesign_keychain_args[@]+"${codesign_keychain_args[@]}"} \
                 --sign "$IDENTITY" "$piece"
         done
-        codesign --force --options runtime --timestamp --sign "$IDENTITY" "$FW"
+        codesign --force --options runtime --timestamp ${codesign_keychain_args[@]+"${codesign_keychain_args[@]}"} --sign "$IDENTITY" "$FW"
     fi
     # The setup app's signature is final now: pin it in the signed runtime
     # component manifest and release manifest before the outer seal covers both.
     bash "$ROOT/scripts/write_runtime_components.sh" "$APP"
     bash "$ROOT/scripts/write_release_manifest.sh" "$APP"
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
+    codesign --force --options runtime --timestamp ${codesign_keychain_args[@]+"${codesign_keychain_args[@]}"} --sign "$IDENTITY" "$APP"
     codesign --verify --deep --strict --verbose=2 "$APP"
     # The VMM and host helpers are now Developer ID signed with the hardened
     # runtime and their entitlements, by the app's team.
@@ -91,11 +95,15 @@ fi
 
 if [ "$NOTARIZE" = "1" ]; then
     [ -n "$PROFILE" ] || { echo "!! --notarize needs --key-profile <profile>" >&2; exit 1; }
+    notary_keychain_args=()
+    if [ -n "${NOTARY_KEYCHAIN:-}" ]; then
+        notary_keychain_args=(--keychain "$NOTARY_KEYCHAIN")
+    fi
     echo "==> Notarizing app bundle before DMG creation (profile: $PROFILE)"
     APP_ZIP="$(mktemp "${TMPDIR:-/tmp}/Micropod-app-notarize.XXXXXX.zip")"
     rm -f "$APP_ZIP"
     /usr/bin/ditto -c -k --keepParent "$APP" "$APP_ZIP"
-    xcrun notarytool submit "$APP_ZIP" --keychain-profile "$PROFILE" --wait
+    xcrun notarytool submit "$APP_ZIP" --keychain-profile "$PROFILE" ${notary_keychain_args[@]+"${notary_keychain_args[@]}"} --wait
     rm -f "$APP_ZIP"
     xcrun stapler staple "$APP"
     xcrun stapler validate "$APP"
@@ -113,12 +121,12 @@ hdiutil create -volname Micropod -srcfolder "$STAGING" -ov -format UDZO "$DMG"
 rm -rf "$STAGING"
 
 if [ -n "$IDENTITY" ]; then
-    codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+    codesign --force --timestamp ${codesign_keychain_args[@]+"${codesign_keychain_args[@]}"} --sign "$IDENTITY" "$DMG"
 fi
 
 if [ "$NOTARIZE" = "1" ]; then
     echo "==> Notarizing DMG (profile: $PROFILE)"
-    xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait
+    xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" ${notary_keychain_args[@]+"${notary_keychain_args[@]}"} --wait
     xcrun stapler staple "$DMG"
 fi
 

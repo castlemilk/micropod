@@ -93,7 +93,7 @@ def same(a, b) -> bool:
     return isinstance(a, str) and isinstance(b, str) and a.lower() == b.lower()
 
 
-def decide(repository: str, env: dict, payload) -> tuple:
+def decide(repository: str, env: dict, payload, release_only: bool = False) -> tuple:
     """(allowed, reason) for the job `env` (its GITHUB_* variables) describes."""
     repo = env.get("GITHUB_REPOSITORY", "")
     if not same(repo, repository):
@@ -104,6 +104,14 @@ def decide(repository: str, env: dict, payload) -> tuple:
     named = (payload.get("repository") or {}).get("full_name")
     if not same(named, repository):
         return False, f"the {event or 'unnamed'} event names repository {named or 'none'}"
+    if release_only:
+        ref = env.get("GITHUB_REF", "")
+        if event == "workflow_dispatch" and ref == "refs/heads/master":
+            return True, f"release workflow_dispatch of {repository} on {ref}"
+        if event == "push" and ref.startswith("refs/tags/v"):
+            return True, f"release tag push {ref} of {repository}"
+        return False, (f"a {event or 'unnamed'} event on {ref or 'unknown ref'} never runs on a release-signing rig "
+                       f"(only master workflow_dispatch or v* tag push)")
     if event in TRUSTED_EVENTS:
         return True, f"{event} of {repository}"
     if event == "pull_request":
@@ -199,20 +207,24 @@ def git_env(runner_dir: str) -> dict:
             "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 
 
-def clean_untracked(workspace: str, runner_dir: str) -> str:
-    """git clean -ffdx but the builds, in the scrubbed .git; say what was done."""
+def clean_untracked(workspace: str, runner_dir: str, keep_builds: bool = True) -> str:
+    """git clean -ffdx (optionally keeping .build and vmm/target), in the scrubbed .git; say what was done."""
     if not os.path.isdir(os.path.join(workspace, ".git")):
         return ""
+    cmd = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "clean", "-ffdxq"]
+    if keep_builds:
+        cmd.extend(["-e", "/.build", "-e", "/vmm/target"])
     try:
-        subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-                        "clean", "-ffdxq", "-e", "/.build", "-e", "/vmm/target"],
+        subprocess.run(cmd,
                        cwd=workspace, env=git_env(runner_dir), check=True, timeout=600,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     except (OSError, subprocess.SubprocessError) as error:
         detail = getattr(error, "stderr", b"") or b""
         fresh_dir(workspace)
         return f"; deleted the checkout: git clean failed ({detail.decode(errors='replace').strip() or error})"
-    return "; removed what git does not track but .build and vmm/target"
+    if keep_builds:
+        return "; removed what git does not track but .build and vmm/target"
+    return "; removed all untracked files including builds"
 
 
 def read(path: str) -> str:
@@ -223,7 +235,7 @@ def read(path: str) -> str:
         return ""
 
 
-def prepare(runner_dir: str, repository: str, env: dict, payload, wait: bool = False) -> tuple:
+def prepare(runner_dir: str, repository: str, env: dict, payload, wait: bool = False, release_only: bool = False) -> tuple:
     """(ok, lines): the runner's workspace made ready for this job's checkout."""
     name = repository.split("/")[-1]
     work = os.path.join(runner_dir, "_work")
@@ -262,7 +274,7 @@ def prepare(runner_dir: str, repository: str, env: dict, payload, wait: bool = F
         remove(stamp)
     os.makedirs(workspace, exist_ok=True)
     scrubbed = scrub_git(workspace, repository)
-    cleaned = clean_untracked(workspace, runner_dir)
+    cleaned = clean_untracked(workspace, runner_dir, keep_builds=not release_only)
     lines.append(f"workspace: {scrubbed}{cleaned}; _work/_tool and gh's and git's configuration emptied")
     sweep(work, wait)
     return True, lines
@@ -284,9 +296,12 @@ def main(argv) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repository", required=True, help="owner/name this runner serves")
     parser.add_argument("--runner-dir", help="the runner's directory: prepare its workspace for a job let through")
+    parser.add_argument("--release-only", action="store_true",
+                        help="allow only master workflow_dispatch and v* tag pushes, and always clean builds")
     args = parser.parse_args(argv)
+    release_only = args.release_only or os.environ.get("CI_RIG_RELEASE_ONLY") == "1"
     payload = load(os.environ.get("GITHUB_EVENT_PATH", ""))
-    allowed, reason = decide(args.repository, os.environ, payload)
+    allowed, reason = decide(args.repository, os.environ, payload, release_only=release_only)
     runner = os.environ.get("RUNNER_NAME", "this rig runner")
     if not allowed:
         print(f"::error title=Not run on a Cuttlefish rig::{runner} refused this job: {reason}. "
@@ -296,7 +311,7 @@ def main(argv) -> int:
     print(f"cuttlefish rig {runner}: runs this job ({reason})")
     if args.runner_dir:
         try:
-            ok, lines = prepare(args.runner_dir, args.repository, os.environ, payload)
+            ok, lines = prepare(args.runner_dir, args.repository, os.environ, payload, release_only=release_only)
         except OSError as error:
             ok, lines = False, [f"its workspace could not be prepared: {error}"]
         if not ok:

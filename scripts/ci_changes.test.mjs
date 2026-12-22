@@ -252,7 +252,9 @@ test("on the Cuttlefish rigs a skip needs the environment the rig jobs report no
     assert.equal(runsOn("macos-26", "swift", rigEnv), "micropod-ci-swift");
     assert.equal(runsOn("macos-26", "swift", { CI_MACOS_LABEL: "micropod-ci" }), "micropod-ci");
     assert.equal(runsOn("macos-26", "swift", {}), "macos-26");
-    assert.equal(runsOn("ubuntu-latest", "lint", rigEnv), "ubuntu-latest", "only the macOS jobs move");
+    assert.equal(runsOn("ubuntu-latest", "lint", rigEnv), "ubuntu-latest", "without CI_LINUX_LABEL ubuntu-latest stays");
+    assert.equal(runsOn("ubuntu-latest", "lint", { ...rigEnv, CI_LINUX_LABEL: "isolated" }), "isolated");
+    assert.equal(runsOn("ubuntu-24.04-arm", "guest", { ...rigEnv, CI_GUEST_LABEL: "micropod-ci" }), "micropod-ci");
     const rig = "rig-macos25F80-xcode17F42";
     const rigJobs = Object.fromEntries(["build-test (part 1)", "build-test (part 2)", "vmm-rust", "docker-cli", "macos-scripts"]
         .map((name) => [`10/${name}`, rig]));
@@ -332,6 +334,7 @@ test("without evidence everything runs", () => {
 
 test("a runner's environment is its image OS and version", () => {
     assert.equal(environmentOfThisRunner({ ImageOS: "ubuntu24", ImageVersion: "20261201.2" }), "ubuntu24-20261201.2");
+    assert.equal(environmentOfThisRunner({ CI_RUNNER_ENV: "cuttlefish-ubuntu24-aarch64", ImageOS: "ubuntu24" }), "cuttlefish-ubuntu24-aarch64");
     assert.equal(environmentOfThisRunner({}), "");
 });
 
