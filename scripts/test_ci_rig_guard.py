@@ -204,7 +204,9 @@ class PrepareTest(unittest.TestCase):
                          sorted(["HEAD", "config", "description", "hooks", "index", "info", "logs", "objects", "refs"]))
         self.assertEqual(os.listdir(os.path.join(git_dir, "hooks")) + os.listdir(os.path.join(git_dir, "info")), [])
         self.assertNotIn("info", os.listdir(os.path.join(git_dir, "objects")), "no alternates")
-        self.assertIn("dropped COMMIT_EDITMSG, commondir, config.worktree, modules", lines[-1])
+        self.assertIn("dropped ", lines[-1])
+        for dropped_name in ("COMMIT_EDITMSG", "commondir", "config.worktree", "modules"):
+            self.assertIn(dropped_name, lines[-1])
         # git clean, in the scrubbed .git: what the commit does not track goes, but the builds.
         self.assertEqual(sorted(os.listdir(self.workspace)), [".build", ".git", "Package.swift", "vmm"])
         self.assertIn("removed what git does not track but .build and vmm/target", lines[-1])

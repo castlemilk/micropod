@@ -2,7 +2,14 @@
 # Run both sides of the SQL check on a unique guest bridge on the selected engine.
 set -euo pipefail
 [[ ${DOCKER_HOST:-} == unix:///* ]] || { echo "Expected a local worker Docker endpoint" >&2; exit 2; }
-job="mp-pg-$(uuidgen | tr '[:upper:]' '[:lower:]')"
+if command -v uuidgen >/dev/null 2>&1; then
+    job_id="$(uuidgen)"
+elif [ -r /proc/sys/kernel/random/uuid ]; then
+    job_id="$(cat /proc/sys/kernel/random/uuid)"
+else
+    job_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+fi
+job="mp-pg-$(printf '%s' "$job_id" | tr '[:upper:]' '[:lower:]')"
 network=
 server=
 cleanup() {
