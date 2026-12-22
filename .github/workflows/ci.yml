@@ -619,7 +619,6 @@ jobs:
             cuttlefish-registry.benebsworth.com/cuttlefish/gha-job@sha256:acc64bec2fab8a090433d7821ccccd2424f20dbc5388c949d562c5e4c419f1c6 -- \
             sh -c '
               set -eu
-              echo 100 > /proc/sys/vm/vfs_cache_pressure
               (cd /repo/vmm/guest-init && /work/guest-init.test)
               (cd /repo/guest/runner/cmd/dontcache && /work/dontcache.test)
               (cd /repo/guest/runner/cmd/porttrace && /work/porttrace.test)

@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -41,6 +45,7 @@ type ExecRequest struct {
 	Rows           uint16   `json:"rows,omitempty"`
 	UID            uint32   `json:"uid,omitempty"`
 	GID            uint32   `json:"gid,omitempty"`
+	User           string   `json:"user,omitempty"`
 	PoweroffOnExit bool     `json:"poweroff_on_exit,omitempty"`
 }
 
@@ -155,4 +160,184 @@ func decodeSignalPayload(payload []byte) (int, bool) {
 		return 0, false
 	}
 	return int(binary.BigEndian.Uint32(payload[0:4])), true
+}
+
+type passwdEntry struct {
+	name string
+	uid  uint32
+	gid  uint32
+	home string
+}
+
+func readPasswdFile(path string) []passwdEntry {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []passwdEntry
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Split(line, ":")
+		if len(fields) < 6 {
+			continue
+		}
+		u, err1 := strconv.ParseUint(fields[2], 10, 32)
+		g, err2 := strconv.ParseUint(fields[3], 10, 32)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		out = append(out, passwdEntry{name: fields[0], uid: uint32(u), gid: uint32(g), home: fields[5]})
+	}
+	return out
+}
+
+type groupEntry struct {
+	name    string
+	gid     uint32
+	members []string
+}
+
+func readGroupFile(path string) []groupEntry {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []groupEntry
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Split(line, ":")
+		if len(fields) < 4 {
+			continue
+		}
+		g, err := strconv.ParseUint(fields[2], 10, 32)
+		if err != nil {
+			continue
+		}
+		var members []string
+		for _, m := range strings.Split(fields[3], ",") {
+			if m = strings.TrimSpace(m); m != "" {
+				members = append(members, m)
+			}
+		}
+		out = append(out, groupEntry{name: fields[0], gid: uint32(g), members: members})
+	}
+	return out
+}
+
+// resolveExecUser resolves an OCI Config.User string (user, uid, user:group,
+// uid:gid, user:gid, uid:group) against guest /etc/passwd and /etc/group.
+// Named users or groups that cannot be resolved fail closed instead of
+// silently escalating to UID 0 (root).
+func resolveExecUser(spec string, fallbackUID, fallbackGID uint32, passwdPath, groupPath string) (uid, gid uint32, suppGroups []uint32, home string, err error) {
+	spec = strings.TrimSpace(spec)
+	passwd := readPasswdFile(passwdPath)
+	groups := readGroupFile(groupPath)
+
+	findByUID := func(target uint32) (passwdEntry, bool) {
+		for _, e := range passwd {
+			if e.uid == target {
+				return e, true
+			}
+		}
+		return passwdEntry{}, false
+	}
+	findByName := func(name string) (passwdEntry, bool) {
+		for _, e := range passwd {
+			if e.name == name {
+				return e, true
+			}
+		}
+		return passwdEntry{}, false
+	}
+	collectSupp := func(username string, primaryGID uint32) []uint32 {
+		if username == "" {
+			return nil
+		}
+		var out []uint32
+		seen := map[uint32]bool{primaryGID: true}
+		for _, g := range groups {
+			if seen[g.gid] {
+				continue
+			}
+			for _, m := range g.members {
+				if m == username {
+					out = append(out, g.gid)
+					seen[g.gid] = true
+					break
+				}
+			}
+		}
+		return out
+	}
+
+	if spec == "" {
+		uid, gid = fallbackUID, fallbackGID
+		if e, ok := findByUID(uid); ok {
+			home = e.home
+			if uid != 0 || gid != 0 {
+				suppGroups = collectSupp(e.name, gid)
+			}
+		}
+		return uid, gid, suppGroups, home, nil
+	}
+
+	userPart, groupPart, hasGroup := strings.Cut(spec, ":")
+	userPart = strings.TrimSpace(userPart)
+	groupPart = strings.TrimSpace(groupPart)
+	if userPart == "" {
+		return 0, 0, nil, "", fmt.Errorf("invalid user spec %q", spec)
+	}
+
+	var username string
+	if parsedUID, perr := strconv.ParseUint(userPart, 10, 32); perr == nil {
+		uid = uint32(parsedUID)
+		if e, ok := findByUID(uid); ok {
+			gid = e.gid
+			home = e.home
+			username = e.name
+		} else if !hasGroup {
+			gid = uid
+		}
+	} else {
+		e, ok := findByName(userPart)
+		if !ok {
+			return 0, 0, nil, "", fmt.Errorf("unknown user %q in %s", userPart, passwdPath)
+		}
+		uid, gid, home, username = e.uid, e.gid, e.home, e.name
+	}
+
+	if hasGroup {
+		if groupPart == "" {
+			return 0, 0, nil, "", fmt.Errorf("invalid group in user spec %q", spec)
+		}
+		if parsedGID, gerr := strconv.ParseUint(groupPart, 10, 32); gerr == nil {
+			gid = uint32(parsedGID)
+		} else {
+			found := false
+			for _, g := range groups {
+				if g.name == groupPart {
+					gid = g.gid
+					found = true
+					break
+				}
+			}
+			if !found {
+				return 0, 0, nil, "", fmt.Errorf("unknown group %q in %s", groupPart, groupPath)
+			}
+		}
+	} else if username != "" {
+		suppGroups = collectSupp(username, gid)
+	}
+
+	return uid, gid, suppGroups, home, nil
 }

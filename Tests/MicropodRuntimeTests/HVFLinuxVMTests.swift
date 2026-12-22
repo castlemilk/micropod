@@ -83,12 +83,24 @@ struct HVFLinuxVMTests {
         #expect(!HVFSandboxVM.canRun(opts, environment: env))
         opts.rootlessDocker = false
 
+        // `--expose-host` without `--allow-net` must stay air-gapped (host-only VZ),
+        // never silently promoted to HVF's full NAT egress.
+        opts.network = false
+        opts.exposeHost = [8080]
+        #expect(!HVFSandboxVM.canRun(opts, environment: env))
+
         opts.network = true
         opts.exposeHost = [8080]
         #expect(HVFSandboxVM.canRun(opts, environment: env))
 
         opts.egress = EgressPolicy(allowHosts: ["example.com"], secrets: [])
         #expect(!HVFSandboxVM.canRun(opts, environment: env))
+
+        // ExecRequest preserves optional OCI `user` string for guest-side passwd resolution.
+        let withUser = HVFVsockExecClient.ExecRequest(argv: ["/bin/id"], user: "runner:staff")
+        let decoded = try JSONDecoder().decode(
+            HVFVsockExecClient.ExecRequest.self, from: try JSONEncoder().encode(withUser))
+        #expect(decoded.user == "runner:staff")
     }
 
     @Test("HVFLinuxVMManager resolves distro aliases, validates names, and persists configs")

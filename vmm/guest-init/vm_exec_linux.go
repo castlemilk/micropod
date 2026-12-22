@@ -193,11 +193,31 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}, readyCh <-chan struct{}
 		_ = fw.write(frameError, []byte(fmt.Sprintf("decode EXEC_REQ: %v", err)))
 		return
 	}
-	// Ensure network, shares, /tmp, and /dev/pts are mounted before acknowledging
-	// and spawning the command, while already holding the accepted vsock stream
-	// so the host never retries or hits RST during boot.
+	if req.PoweroffOnExit {
+		// Always trigger clean VM poweroff on exit—even on early exec/user errors—
+		// after shutting down our write half and waiting for the host to drain the
+		// final frame (never use vsockPeerClosedBoth after local SHUT_WR; Linux's
+		// af_vsock returns EPIPE immediately before virtio_vsock flushes frames).
+		defer func() {
+			_ = syscall.Shutdown(cfd, syscall.SHUT_WR)
+			waitVsockPeerEOF(cfd, vf, 500*time.Millisecond)
+			select {
+			case poweroffCh <- struct{}{}:
+			default:
+			}
+		}()
+	}
+	// Ensure network, sysctls, shares, /tmp, and /dev/pts are mounted before
+	// acknowledging and spawning the command, while already holding the accepted
+	// vsock stream so the host never retries or hits RST during boot.
 	if readyCh != nil {
 		<-readyCh
+	}
+
+	resolvedUID, resolvedGID, suppGroups, resolvedHome, uerr := resolveExecUser(req.User, req.UID, req.GID, "/etc/passwd", "/etc/group")
+	if uerr != nil {
+		_ = fw.write(frameError, []byte(uerr.Error()))
+		return
 	}
 	if err := fw.write(frameExecAck, nil); err != nil {
 		return
@@ -229,7 +249,13 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}, readyCh <-chan struct{}
 		env = append(env, "TERM=xterm-256color")
 	}
 	if !hasHome {
-		env = append(env, "HOME=/root")
+		if resolvedHome != "" {
+			env = append(env, "HOME="+resolvedHome)
+		} else if resolvedUID == 0 {
+			env = append(env, "HOME=/root")
+		} else {
+			env = append(env, "HOME=/")
+		}
 	}
 
 	exePath := argv[0]
@@ -246,8 +272,8 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}, readyCh <-chan struct{}
 	}
 
 	var sysAttr syscall.SysProcAttr
-	if req.UID != 0 || req.GID != 0 {
-		sysAttr.Credential = &syscall.Credential{Uid: req.UID, Gid: req.GID}
+	if resolvedUID != 0 || resolvedGID != 0 {
+		sysAttr.Credential = &syscall.Credential{Uid: resolvedUID, Gid: resolvedGID, Groups: suppGroups}
 	}
 
 	if req.TTY {
@@ -421,22 +447,6 @@ func handleExecConn(cfd int, poweroffCh chan<- struct{}, readyCh <-chan struct{}
 		if vf != nil {
 			_ = vf.SetReadDeadline(time.Now())
 			inWG.Wait()
-		}
-	}
-
-	if req.PoweroffOnExit {
-		// Signal EOF on our write half so the host knows no more frames will follow,
-		// then block until the host finishes reading frameStdout/frameExit and closes
-		// its end of the stream (delivering EOF/ECONNRESET on read).
-		// NOTE: Never use vsockPeerClosedBoth() after local SHUT_WR: Linux's af_vsock
-		// returns EPIPE on zero-byte sendto immediately once local SEND_SHUTDOWN is set,
-		// which would trigger PSCI_SYSTEM_OFF before the kernel's virtio_vsock workqueue
-		// even submits frameStdout/frameExit to the virtqueue!
-		_ = syscall.Shutdown(cfd, syscall.SHUT_WR)
-		waitVsockPeerEOF(cfd, vf, 500*time.Millisecond)
-		select {
-		case poweroffCh <- struct{}{}:
-		default:
 		}
 	}
 }

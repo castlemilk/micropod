@@ -38,10 +38,11 @@ public enum HVFVsockExecClient {
         public var rows: UInt16
         public var uid: UInt32
         public var gid: UInt32
+        public var user: String?
         public var poweroffOnExit: Bool
 
         private enum CodingKeys: String, CodingKey {
-            case argv, env, workdir, tty, cols, rows, uid, gid
+            case argv, env, workdir, tty, cols, rows, uid, gid, user
             case poweroffOnExit = "poweroff_on_exit"
         }
 
@@ -54,6 +55,7 @@ public enum HVFVsockExecClient {
             rows: UInt16 = 24,
             uid: UInt32 = 0,
             gid: UInt32 = 0,
+            user: String? = nil,
             poweroffOnExit: Bool = false
         ) {
             self.argv = argv
@@ -64,6 +66,7 @@ public enum HVFVsockExecClient {
             self.rows = rows
             self.uid = uid
             self.gid = gid
+            self.user = user
             self.poweroffOnExit = poweroffOnExit
         }
     }

@@ -2132,7 +2132,9 @@ func (req cacheRequest) decideProxy(pol cachePolicy, plan *cachePlan, spec docke
 		if goProxyVal == "" {
 			goProxyVal = localGo
 		} else if first := firstProxyURL(goProxyVal); first != "" && !isLocalDepProxyURL(first) {
-			goProxyVal = localGo + "," + goProxyVal
+			// Use '|' (fall through on any error, not only 404/410) so an upstream
+			// failure such as 502 from a rig proxy still reaches the rest of GOPROXY.
+			goProxyVal = localGo + "|" + goProxyVal
 		}
 		if npmRegVal == "" || ((strings.HasPrefix(npmRegVal, "http://") || strings.HasPrefix(npmRegVal, "https://")) && !isLocalDepProxyURL(npmRegVal)) {
 			npmRegVal = localNpm

@@ -5,6 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -126,5 +129,66 @@ func TestPingPongAndInlineVMSpec(t *testing.T) {
 	}
 	if got.Hostname != want.Hostname || !got.Network || !got.FastPoweroff || len(got.Shares) != 1 || got.Shares[0].Target != "/work" {
 		t.Fatalf("decoded spec mismatch: got=%+v want=%+v", got, want)
+	}
+}
+
+func TestResolveExecUser(t *testing.T) {
+	dir := t.TempDir()
+	passwd := filepath.Join(dir, "passwd")
+	group := filepath.Join(dir, "group")
+	if err := os.WriteFile(passwd, []byte(
+		"root:x:0:0:root:/root:/bin/sh\n"+
+			"nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"+
+			"runner:x:1001:1001:CI Runner:/home/runner:/bin/bash\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(group, []byte(
+		"root:x:0:\n"+
+			"staff:x:50:runner\n"+
+			"docker:x:999:runner,other\n"+
+			"runner:x:1001:\n"+
+			"nogroup:x:65534:\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Named user resolves UID/GID, HOME, and supplementary groups.
+	uid, gid, supp, home, err := resolveExecUser("runner", 0, 0, passwd, group)
+	if err != nil || uid != 1001 || gid != 1001 || home != "/home/runner" || !slices.Equal(supp, []uint32{50, 999}) {
+		t.Fatalf("runner: uid=%d gid=%d supp=%v home=%q err=%v", uid, gid, supp, home, err)
+	}
+
+	// Named user with explicit named group overrides primary GID and drops supplementary groups.
+	uid, gid, supp, home, err = resolveExecUser("runner:staff", 0, 0, passwd, group)
+	if err != nil || uid != 1001 || gid != 50 || len(supp) != 0 || home != "/home/runner" {
+		t.Fatalf("runner:staff: uid=%d gid=%d supp=%v home=%q err=%v", uid, gid, supp, home, err)
+	}
+
+	// Numeric UID resolves matching passwd GID/home/supp, or falls back to uid:uid when absent.
+	uid, gid, supp, home, err = resolveExecUser("1001", 0, 0, passwd, group)
+	if err != nil || uid != 1001 || gid != 1001 || home != "/home/runner" || !slices.Equal(supp, []uint32{50, 999}) {
+		t.Fatalf("1001: uid=%d gid=%d supp=%v home=%q err=%v", uid, gid, supp, home, err)
+	}
+	uid, gid, supp, home, err = resolveExecUser("2000:3000", 0, 0, passwd, group)
+	if err != nil || uid != 2000 || gid != 3000 || len(supp) != 0 || home != "" {
+		t.Fatalf("2000:3000: uid=%d gid=%d supp=%v home=%q err=%v", uid, gid, supp, home, err)
+	}
+
+	// Unknown named user or group MUST fail closed instead of escalating to root.
+	if _, _, _, _, err := resolveExecUser("ghost", 0, 0, passwd, group); err == nil {
+		t.Fatal("expected unknown user to fail closed")
+	}
+	if _, _, _, _, err := resolveExecUser("runner:ghostgroup", 0, 0, passwd, group); err == nil {
+		t.Fatal("expected unknown group to fail closed")
+	}
+	if _, _, _, _, err := resolveExecUser(":staff", 0, 0, passwd, group); err == nil {
+		t.Fatal("expected empty username to fail closed")
+	}
+
+	// Empty spec uses numeric fallback UID/GID.
+	uid, gid, supp, home, err = resolveExecUser("", 0, 0, passwd, group)
+	if err != nil || uid != 0 || gid != 0 || len(supp) != 0 || home != "/root" {
+		t.Fatalf("empty root: uid=%d gid=%d supp=%v home=%q err=%v", uid, gid, supp, home, err)
 	}
 }

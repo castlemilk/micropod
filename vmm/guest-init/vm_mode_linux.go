@@ -87,9 +87,11 @@ func stage2VMMode(mode string, params map[string]string) {
 		mustMount("tmpfs", "/tmp", "tmpfs", syscall.MS_NOSUID|syscall.MS_NODEV, opts)
 	}
 
-	// Parallelize network setup and Virtio-FS share mounts.
+	// Parallelize network setup, performance/security sysctls, and Virtio-FS
+	// share mounts so unprivileged_bpf_disabled=1 and VM sysctls are guaranteed
+	// active before readyCh unblocks any guest workload (zero boot-time race).
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		if spec.Network {
@@ -100,6 +102,10 @@ func stage2VMMode(mode string, params map[string]string) {
 			setupLoopbackOnly()
 			writeVMHostsOnly(spec.Hostname)
 		}
+	}()
+	go func() {
+		defer wg.Done()
+		applyVMPerfSysctls(spec.Network)
 	}()
 
 	var mountedShares []string
@@ -134,10 +140,8 @@ func stage2VMMode(mode string, params map[string]string) {
 	}
 	fmt.Println("MICROPOD_VM_READY")
 
-	// Apply non-blocking sysctls, scheduler tuning, and host control loop
-	// asynchronously so they never delay first-command execution.
+	// Scheduler slice tuning and host control loop never race with guest sysctls.
 	go func() {
-		applyVMPerfSysctls(spec.Network)
 		if !(mode == "sandbox" && spec.FastPoweroff && params[schedSliceArg] == "") {
 			configureSchedulerSlice(params)
 		}

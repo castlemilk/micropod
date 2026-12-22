@@ -127,6 +127,10 @@ public enum HVFSandboxVM {
         if backend == "vz" || backend == "apple" { return false }
         if options.rootlessDocker { return false }
         if options.isolatedCIJob { return false }
+        // `--expose-host` without `--allow-net` requires a host-only network (no
+        // outbound internet egress). micropod-vmm's egress NIC provides full NAT,
+        // so fall back to VZ `.VMNET_HOST_MODE` to preserve air-gap isolation.
+        if !options.network && !options.exposeHost.isEmpty { return false }
         if !options.egress.isEmpty { return false }
         if !options.ports.isEmpty { return false }
         if options.guestTool != nil { return false }
@@ -224,7 +228,9 @@ public enum HVFSandboxVM {
         }
         let env = SandboxVM.mergeEnv(imageConfig?.env ?? [], options.env)
         let workdir = options.workdir ?? imageConfig?.workingDir
-        let (uid, gid) = parseNumericUser(imageConfig?.user)
+        let imageUser = imageConfig?.user?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (uid, gid) = parseNumericUser(imageUser)
+        let execUser = (imageUser?.isEmpty == false) ? imageUser : nil
 
         let execSock = runDir.appendingPathComponent("exec.sock")
         let consoleLog = runDir.appendingPathComponent("console.log")
@@ -299,16 +305,29 @@ public enum HVFSandboxVM {
             tty: options.tty,
             uid: uid,
             gid: gid,
+            user: execUser,
             poweroffOnExit: true
         )
-        let exitCode = try await HVFVsockExecClient.run(
-            socketPath: execSock.path,
-            request: execReq,
-            interactive: options.interactive,
-            bootTimeout: options.bootTimeout,
-            commandTimeoutSeconds: options.timeoutSeconds,
-            isVMAlive: { proc.isRunning }
-        )
+        let exitCode: Int32
+        do {
+            exitCode = try await HVFVsockExecClient.run(
+                socketPath: execSock.path,
+                request: execReq,
+                interactive: options.interactive,
+                bootTimeout: options.bootTimeout,
+                commandTimeoutSeconds: options.timeoutSeconds,
+                isVMAlive: { proc.isRunning }
+            )
+        } catch {
+            try? logHandle.synchronize()
+            let tail =
+                (try? String(contentsOf: consoleLog, encoding: .utf8))?
+                .split(separator: "\n").suffix(10).joined(separator: "\n") ?? ""
+            if tail.isEmpty {
+                throw error
+            }
+            throw MicropodError.message("\(error.localizedDescription)\n\(tail)")
+        }
         trace.mark("exec")
 
         // Event-driven wait for clean PSCI poweroff (zero polling lag).
@@ -335,15 +354,31 @@ public enum HVFSandboxVM {
         let readOnly: Bool
     }
 
-    static func parseMountSpec(_ spec: String, runDir: URL, index: Int) throws -> ParsedShare {
+    static func parseMountSpec(
+        _ spec: String,
+        runDir: URL,
+        index: Int,
+        machineRoot: URL = HVFMachineLayout().root
+    ) throws -> ParsedShare {
         let parts = spec.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2 || (parts.count == 3 && ["ro", "rw", "overlay"].contains(parts[2])),
             !parts[0].isEmpty, parts[1].hasPrefix("/"), parts[1] != "/"
         else { throw MicropodError.message("mount '\(spec)' — want host:/guest[:ro|rw|overlay] (guest cannot be /)") }
+        let guestPath = URL(fileURLWithPath: parts[1]).standardizedFileURL.path
+        if guestPath == "/" || HVFMachineShare.isReservedGuestPath(guestPath) {
+            throw MicropodError.message(
+                "invalidArgument: mount guest path '\(guestPath)' collides with a reserved VM path")
+        }
         let expandedHost = (parts[0] as NSString).expandingTildeInPath
         let host = URL(fileURLWithPath: expandedHost).standardizedFileURL.path
         guard FileManager.default.fileExists(atPath: host) else {
             throw MicropodError.message("mount source \(host) does not exist")
+        }
+        let hvfRoot = HVFMachineLayout.canonicalPath(machineRoot.path)
+        let canonicalHost = HVFMachineLayout.canonicalPath(host)
+        if canonicalHost == hvfRoot || canonicalHost.hasPrefix(hvfRoot + "/") {
+            throw MicropodError.message(
+                "invalidArgument: mount host path '\(host)' must not expose the HVF machine directory '\(hvfRoot)'")
         }
         let mode = parts.count == 3 ? parts[2] : "rw"
         if mode == "overlay" {
@@ -355,9 +390,9 @@ public enum HVFSandboxVM {
             try FileManager.default.createDirectory(
                 at: cloneDst.deletingLastPathComponent(), withIntermediateDirectories: true)
             try SandboxVM.cloneTree(host, to: cloneDst.path)
-            return ParsedShare(hostPath: cloneDst.path, guestPath: parts[1], readOnly: false)
+            return ParsedShare(hostPath: cloneDst.path, guestPath: guestPath, readOnly: false)
         }
-        return ParsedShare(hostPath: host, guestPath: parts[1], readOnly: mode == "ro")
+        return ParsedShare(hostPath: host, guestPath: guestPath, readOnly: mode == "ro")
     }
 }
 
