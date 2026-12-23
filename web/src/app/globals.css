@@ -3,16 +3,16 @@
 @tailwind utilities;
 
 :root {
-  --bg: #070d16;
-  --bg-card: #0d1626;
-  --bg-secondary: #111c30;
-  --fg: #e8eefc;
-  --fg-muted: #8b9bb8;
-  --border: #1b2a45;
-  --primary: #0a84ff;
-  --success: #32d74b;
-  --warn: #ffd60a;
-  --destructive: #ff453a;
+  --bg: #08090a;
+  --bg-card: #101114;
+  --bg-secondary: #1f2226;
+  --fg: #f2f3f1;
+  --fg-muted: #a2a6ab;
+  --border: #2a2d31;
+  --primary: #f2f3f1;
+  --success: #3f9bff;
+  --warn: #f0b84e;
+  --destructive: #ff7a70;
 }
 
 html {
@@ -24,19 +24,44 @@ body {
   color: var(--fg);
 }
 
-::selection {
-  background: rgba(10, 132, 255, 0.35);
+/* The same type as the home page: wide, medium headings */
+h1,
+h2,
+h3 {
+  font-stretch: 112%;
+  font-weight: 560;
+  letter-spacing: -0.03em;
 }
 
-/* Prism token palette (keys blue, strings green, numbers amber, keywords sky-cobalt, punctuation muted). */
-.tok-comment { color: #5f7191; font-style: italic; }
-.tok-string { color: #5fd68b; }
-.tok-number { color: #ffd60a; }
-.tok-keyword { color: #5eb2ff; }
-.tok-function { color: #7cb3ff; }
-.tok-property { color: #7cb3ff; }
-.tok-operator { color: #8b9bb8; }
-.tok-punct { color: #8b9bb8; }
-.tok-type { color: #6fd0e0; }
-.tok-variable { color: #ffb86c; }
-.tok-deleted { color: #ff453a; }
+::selection {
+  background: rgba(242, 243, 241, 0.25);
+}
+
+:focus-visible {
+  outline: 2px solid var(--success);
+  outline-offset: 2px;
+}
+
+/* The selected page takes the logo's outline: pointed on the right */
+.pod-tag {
+  background: var(--fg);
+  color: var(--bg);
+  padding-right: 22px;
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 50%, calc(100% - 14px) 100%, 0 100%);
+}
+.pod-tag * {
+  color: inherit;
+}
+
+/* Code: ink for names, quiet for punctuation, amber for numbers. */
+.tok-comment { color: #7f848b; font-style: italic; }
+.tok-string { color: #c9ccc8; }
+.tok-number { color: #f0b84e; }
+.tok-keyword { color: #f2f3f1; font-weight: 500; }
+.tok-function { color: #f2f3f1; }
+.tok-property { color: #f2f3f1; }
+.tok-operator { color: #a2a6ab; }
+.tok-punct { color: #a2a6ab; }
+.tok-type { color: #dadbd8; }
+.tok-variable { color: #f0b84e; }
+.tok-deleted { color: #ff7a70; }

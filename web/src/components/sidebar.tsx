@@ -24,7 +24,7 @@ export function Sidebar({ sections }: { sections: NavSection[] }) {
     <nav className="h-full space-y-6 overflow-y-auto py-6 pr-4">
       {sections.map((section) => (
         <div key={section.title} className="border-b border-border pb-4 last:border-0">
-          <h4 className="mb-2 px-2 text-xs font-bold uppercase tracking-wider text-muted">
+          <h4 className="mb-2 px-2 text-sm font-semibold text-foreground">
             {section.title}
           </h4>
           <div className="grid auto-rows-max grid-flow-row gap-0.5 text-sm">
@@ -36,7 +36,7 @@ export function Sidebar({ sections }: { sections: NavSection[] }) {
                   href={item.href}
                   className={cn(
                     "group flex w-full items-center rounded-md px-2 py-1 transition-colors hover:bg-secondary/60",
-                    isActive ? "bg-secondary font-medium text-foreground" : "text-muted",
+                    isActive ? "pod-tag font-medium hover:bg-foreground" : "text-muted",
                   )}
                 >
                   {item.method && (

@@ -13,14 +13,25 @@
   <meta property="og:description" content="Interactive OpenAPI reference for Micropod's local REST API and all 12 micropod.v1 Connect/gRPC services." />
   <meta property="og:image" content="https://castlemilk.github.io/micropod/icon.png" />
   <meta name="twitter:card" content="summary" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Mona+Sans:wdth,wght@75..125,300..800&display=swap" />
 </head>
 <body>
   <div id="app"></div>
   <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
   <script>
     Scalar.createApiReference('#app', {
-      theme: 'kepler',
+      theme: 'none',
       darkMode: false,
+      withDefaultFonts: false,
+      customCss: `
+        .light-mode {
+          --scalar-background-1: #f7f7f5; --scalar-background-2: #eeefec; --scalar-background-3: #e1e2df; --scalar-background-accent: #e9eae7;
+          --scalar-color-1: #0b0c0e; --scalar-color-2: #3a3e44; --scalar-color-3: #5f6369; --scalar-color-accent: #0b0c0e; --scalar-border-color: #dadbd8;
+          --scalar-button-1: #0b0c0e; --scalar-button-1-hover: #3a3e44; --scalar-button-1-color: #f7f7f5;
+          --scalar-color-blue: #1263d2; --scalar-color-green: #1263d2; --scalar-color-orange: #8a5900; --scalar-color-red: #b9281c;
+        }
+        :root { --scalar-font: "Mona Sans", system-ui, sans-serif; --scalar-font-code: "JetBrains Mono", ui-monospace, monospace; --scalar-radius: 0; --scalar-radius-lg: 0; --scalar-radius-xl: 0; }
+      `,
       layout: 'modern',
       showSidebar: true,
       sources: [

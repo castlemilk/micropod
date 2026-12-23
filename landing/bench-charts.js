@@ -79,14 +79,14 @@
       // Baseline 100% track
       svgEl("rect", { x: 0, y: 2, width: 240, height: 7, rx: 2, fill: "#c6cfdd" }, svg);
       // Optimized remaining track
-      svgEl("rect", { x: 0, y: 15, width: 240, height: 9, rx: 2, fill: "#e6ecf5" }, svg);
+      svgEl("rect", { x: 0, y: 15, width: 240, height: 9, rx: 2, fill: "#e1e2df" }, svg);
       svgEl("rect", {
         x: 0,
         y: 15,
         width: Math.max(6, 240 * remainFrac).toFixed(1),
         height: 9,
         rx: 2,
-        fill: item.color || "#1d5fe0",
+        fill: item.color || "#0b0c0e",
       }, svg);
 
       var sub = document.createElement("div");
@@ -123,8 +123,8 @@
     container.innerHTML = "";
 
     var visible = { a: true, b: true };
-    var seriesA = config.seriesA || { label: "Micropod HVF", color: "#1d5fe0" };
-    var seriesB = config.seriesB || { label: "Baseline", color: "#98a4b8" };
+    var seriesA = config.seriesA || { label: "Micropod HVF", color: "#0b0c0e" };
+    var seriesB = config.seriesB || { label: "Baseline", color: "#aeb2b6" };
 
     // Optional clickable legend
     var legendEl = config.legendEl;
@@ -192,14 +192,14 @@
 
         // Hairline divider
         if (idx > 0) {
-          svgEl("line", { x1: 0, y1: y0, x2: W, y2: y0, stroke: "#e8edf4", "stroke-width": 1 }, g);
+          svgEl("line", { x1: 0, y1: y0, x2: W, y2: y0, stroke: "#e1e2df", "stroke-width": 1 }, g);
         }
 
         // Row label + sub
         var tName = svgEl("text", {
           x: 0,
           y: y0 + 21,
-          fill: "#1b1f2e",
+          fill: "#0b0c0e",
           "font-family": "Familjen Grotesk, sans-serif",
           "font-size": 12.5,
           "font-weight": 600,
@@ -209,7 +209,7 @@
         var tSub = svgEl("text", {
           x: 0,
           y: y0 + 36,
-          fill: "#3d4554",
+          fill: "#3a3e44",
           "font-family": "JetBrains Mono, ui-monospace, monospace",
           "font-size": 9.5,
         }, g);
@@ -221,12 +221,12 @@
 
         // Track backgrounds
         if (visible.a) {
-          svgEl("rect", { x: plotX, y: y0 + 11, width: plotW - 58, height: 11, rx: 3, fill: "#edf1f7" }, g);
+          svgEl("rect", { x: plotX, y: y0 + 11, width: plotW - 58, height: 11, rx: 3, fill: "#eeefec" }, g);
           svgEl("rect", { x: plotX, y: y0 + 11, width: wA.toFixed(1), height: 11, rx: 3, fill: row.colorA || seriesA.color }, g);
           var vA = svgEl("text", {
             x: (plotX + wA + 6).toFixed(1),
             y: y0 + 20,
-            fill: "#1b1f2e",
+            fill: "#0b0c0e",
             "font-family": "JetBrains Mono, ui-monospace, monospace",
             "font-size": 10,
             "font-weight": 500,
@@ -235,12 +235,12 @@
         }
 
         if (visible.b) {
-          svgEl("rect", { x: plotX, y: y0 + 27, width: plotW - 58, height: 11, rx: 3, fill: "#edf1f7" }, g);
+          svgEl("rect", { x: plotX, y: y0 + 27, width: plotW - 58, height: 11, rx: 3, fill: "#eeefec" }, g);
           svgEl("rect", { x: plotX, y: y0 + 27, width: wB.toFixed(1), height: 11, rx: 3, fill: row.colorB || seriesB.color }, g);
           var vB = svgEl("text", {
             x: (plotX + wB + 6).toFixed(1),
             y: y0 + 36,
-            fill: "#3d4554",
+            fill: "#3a3e44",
             "font-family": "JetBrains Mono, ui-monospace, monospace",
             "font-size": 10,
           }, g);
@@ -257,8 +257,8 @@
           width: pillW,
           height: 22,
           rx: 11,
-          fill: isWarn ? "rgba(156,92,0,0.10)" : "rgba(29,95,224,0.09)",
-          stroke: isWarn ? "rgba(156,92,0,0.35)" : "rgba(29,95,224,0.28)",
+          fill: isWarn ? "rgba(156,92,0,0.10)" : "rgba(11,12,14,0.09)",
+          stroke: isWarn ? "rgba(156,92,0,0.35)" : "rgba(11,12,14,0.28)",
           "stroke-width": 1,
         }, g);
 
@@ -266,7 +266,7 @@
           x: pillX + pillW / 2,
           y: y0 + 29.5,
           "text-anchor": "middle",
-          fill: isWarn ? "#9c5c00" : "#1546b5",
+          fill: isWarn ? "#9c5c00" : "#0b0c0e",
           "font-family": "JetBrains Mono, ui-monospace, monospace",
           "font-size": 10.5,
           "font-weight": 600,
@@ -330,7 +330,7 @@
         x: padL - 8,
         y: (gy + 3.5).toFixed(1),
         "text-anchor": "end",
-        fill: "#3d4554",
+        fill: "#3a3e44",
         "font-family": "JetBrains Mono, ui-monospace, monospace",
         "font-size": 9.5,
       }, svg);
@@ -347,7 +347,7 @@
       var cx = padL + slotW * (idx + 0.5);
       var bh = Math.max(4, (d.val / maxV) * plotH);
       var by = padT + plotH - bh;
-      var color = d.tone === "win" ? "#1d5fe0" : d.tone === "warn" ? "#c2571a" : "#98a4b8";
+      var color = d.tone === "win" ? "#0b0c0e" : d.tone === "warn" ? "#c2571a" : "#aeb2b6";
 
       svgEl("rect", { x: (cx - barW / 2).toFixed(1), y: by.toFixed(1), width: barW.toFixed(1), height: bh.toFixed(1), rx: 4, fill: color }, g);
 
@@ -355,7 +355,7 @@
         x: cx.toFixed(1),
         y: (by - 7).toFixed(1),
         "text-anchor": "middle",
-        fill: d.tone === "warn" ? "#9c3e0a" : d.tone === "win" ? "#1546b5" : "#1b1f2e",
+        fill: d.tone === "warn" ? "#9c3e0a" : d.tone === "win" ? "#0b0c0e" : "#0b0c0e",
         "font-family": "JetBrains Mono, ui-monospace, monospace",
         "font-size": 10.5,
         "font-weight": 600,
@@ -366,7 +366,7 @@
         x: cx.toFixed(1),
         y: H - 24,
         "text-anchor": "middle",
-        fill: "#1b1f2e",
+        fill: "#0b0c0e",
         "font-family": "Familjen Grotesk, sans-serif",
         "font-size": 11.5,
         "font-weight": 600,
@@ -377,7 +377,7 @@
         x: cx.toFixed(1),
         y: H - 10,
         "text-anchor": "middle",
-        fill: "#3d4554",
+        fill: "#3a3e44",
         "font-family": "JetBrains Mono, ui-monospace, monospace",
         "font-size": 9,
       }, g);
