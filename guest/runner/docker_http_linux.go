@@ -317,6 +317,35 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		return s.exec(w, r, strings.TrimPrefix(path, "exec/"))
 	case strings.HasPrefix(path, "containers/"):
 		key, op, _ := strings.Cut(strings.TrimPrefix(path, "containers/"), "/")
+		if method == "GET" && op == "json" {
+			wantSize := truth(r.URL.Query().Get("size"))
+			viewer := viewerOf(r.Context())
+			s.mu.RLock()
+			c, err := s.resolveContainerLocked(viewer, key)
+			if err != nil {
+				s.mu.RUnlock()
+				return err
+			}
+			if err := refuseOwnerSelf(r.Context(), c, method, op); err != nil {
+				s.mu.RUnlock()
+				return err
+			}
+			v := s.inspectDockerContainer(c)
+			var sizeRows []dockerContainerListRow
+			var sizeLayers map[string]string
+			if wantSize {
+				sizeRows = []dockerContainerListRow{{ID: c.ID, ImageID: c.ImageID}}
+				sizeLayers = map[string]string{c.ID: c.writableLayer()}
+			}
+			s.mu.RUnlock()
+			if wantSize {
+				s.containerListSizes(r.Context(), sizeRows, sizeLayers)
+				v["SizeRw"] = sizeRows[0].SizeRw
+				v["SizeRootFs"] = sizeRows[0].SizeRootFs
+			}
+			writeJSON(w, 200, v)
+			return nil
+		}
 		c, err := s.lookupFor(r.Context(), key)
 		if err != nil {
 			return err
@@ -329,24 +358,6 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 			return s.stats(w, r, c)
 		case "GET archive", "HEAD archive", "PUT archive":
 			return s.serveArchive(w, r, c)
-		case "GET json":
-			wantSize := truth(r.URL.Query().Get("size"))
-			s.mu.Lock()
-			v := s.inspectDockerContainer(c)
-			var sizeRows []dockerContainerListRow
-			var sizeLayers map[string]string
-			if wantSize {
-				sizeRows = []dockerContainerListRow{{ID: c.ID, ImageID: c.ImageID}}
-				sizeLayers = map[string]string{c.ID: c.writableLayer()}
-			}
-			s.mu.Unlock()
-			if wantSize {
-				s.containerListSizes(r.Context(), sizeRows, sizeLayers)
-				v["SizeRw"] = sizeRows[0].SizeRw
-				v["SizeRootFs"] = sizeRows[0].SizeRootFs
-			}
-			writeJSON(w, 200, v)
-			return nil
 		case "POST start", "POST stop", "POST kill", "POST restart", "DELETE ":
 			return s.containerLifecycle(w, r, c, op)
 		case "POST wait":
@@ -513,7 +524,7 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 	all := truth(q.Get("all")) || limit > 0 || len(filters["status"]) != 0 || len(more.exited) != 0
 	list := []dockerContainerListRow{}
 	viewer := viewerOf(r.Context())
-	s.mu.Lock()
+	s.mu.RLock()
 	for _, c := range s.containers {
 		if !all && c.stopped() || !seesContainer(viewer, c) {
 			continue
@@ -547,7 +558,7 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	if filterAncestor {
 		ids := make(map[string]bool)
 		for _, row := range list {

@@ -368,15 +368,31 @@ func (m *cacheMetrics) recordLiveTrimSafety(o liveTrimOutcome) {
 	}
 }
 
+// hasExpiredCacheUnit reports whether any unit's metadata timestamp is older
+// than maxAgeDays using only .meta/<scope>/<unit>.used stat calls (no store
+// directory walks).
+func hasExpiredCacheUnit(maxAgeDays int) bool {
+	if maxAgeDays <= 0 {
+		return false
+	}
+	cutoff := cacheClock.cutoff(time.Duration(maxAgeDays) * 24 * time.Hour).Unix()
+	_, units := discoverCacheUnits()
+	for _, u := range units {
+		if u.LastUsedUnix > 0 && u.LastUsedUnix < cutoff {
+			return true
+		}
+	}
+	return false
+}
+
 // janitorHasWork reports whether a pass could find anything to do without
-// measuring the stores: a budget, an age, the disk under its reserve, a scope
-// cap, or a unit that may be over its cap. The last is decided from the last
-// measurement (s.cacheMeasured): no unit over its cap then, taken within
-// janitorRemeasureEvery, and the disk's used bytes grown by less than
-// janitorRegrowBytes since, is no work, so a machine without a budget is not
-// walked every interval.
+// measuring the stores: the disk under its reserve, a scope cap, an aged-out
+// unit (checked cheaply from .meta timestamps), disk usage exceeding the store
+// budget, or a unit that may be over its cap. Because whole-disk used bytes is
+// an upper bound on store bytes, used <= pol.MaxBytes guarantees the budget is
+// not exceeded without walking 500k+ cache files every timer tick.
 func (s *dockerEngine) janitorHasWork(pol cachePolicy, total, free uint64, diskOK bool) bool {
-	if pol.MaxBytes > 0 || pol.MaxAgeDays > 0 || diskOK && free < cacheDiskReserve(pol, total) {
+	if diskOK && free < cacheDiskReserve(pol, total) {
 		return true
 	}
 	evp := pol.eviction()
@@ -385,10 +401,16 @@ func (s *dockerEngine) janitorHasWork(pol cachePolicy, total, free uint64, diskO
 			return true
 		}
 	}
+	if pol.MaxAgeDays > 0 && hasExpiredCacheUnit(pol.MaxAgeDays) {
+		return true
+	}
 	if !diskOK {
-		return false
+		return pol.MaxBytes > 0
 	}
 	used := total - min(total, free)
+	if pol.MaxBytes > 0 && used > pol.MaxBytes {
+		return true
+	}
 	smallest := uint64(math.MaxUint64)
 	for _, kind := range allCacheKinds() {
 		if c, _ := cacheUnitCap(pol, total, kind); c > 0 {
@@ -560,18 +582,41 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		}
 	}
 	// Bound the built-in dependency proxy cache directory (caches/proxy) so it
-	// stays under its cap (min(4 GiB, 15% of disk), or 256 MiB under pressure).
+	// stays under its cap (min(4 GiB, 15% of disk), 1 GiB under warn pressure,
+	// or 256 MiB under critical free-space/ENOSPC pressure). Skip the full proxy
+	// tree walk on non-pressure passes when nothing was fetched since the last check.
 	if proxyCap := uint64(depProxyDefaultMaxSize); diskOK && total > 0 {
 		if pctCap := total * 15 / 100; pctCap < proxyCap {
 			proxyCap = pctCap
 		}
 		if pressure {
-			proxyCap = min(proxyCap, 256<<20)
+			criticalFree := pol.MinFreeBytes > 0 && free < pol.MinFreeBytes
+			if enospc || inodePressure || criticalFree {
+				proxyCap = min(proxyCap, 256<<20)
+			} else {
+				proxyCap = min(proxyCap, 1<<30)
+			}
 		}
-		if fb, ff := pruneDepProxyCache(filepath.Join(cacheRoot, "proxy"), proxyCap); fb > 0 {
-			out.freedBytes += fb
-			rec.FreedFiles += ff
-			cacheReclaim.noteFreed(fb)
+		shouldWalkProxy := pressure
+		var fetchedNow uint64
+		if builtinDepproxy != nil {
+			fetchedNow = builtinDepproxy.bytesFetched.Load()
+			if !s.depProxyPrunedOnce.Load() || fetchedNow != s.depProxyPrunedBytes.Load() {
+				shouldWalkProxy = true
+			}
+		} else {
+			shouldWalkProxy = true
+		}
+		if shouldWalkProxy {
+			if fb, ff := pruneDepProxyCache(filepath.Join(cacheRoot, "proxy"), proxyCap); fb > 0 {
+				out.freedBytes += fb
+				rec.FreedFiles += ff
+				cacheReclaim.noteFreed(fb)
+			}
+			if builtinDepproxy != nil {
+				s.depProxyPrunedBytes.Store(fetchedNow)
+				s.depProxyPrunedOnce.Store(true)
+			}
 		}
 	}
 	out.freeAfter, out.storesAfter = free, stores

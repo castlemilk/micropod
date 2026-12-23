@@ -187,8 +187,8 @@ func (c *dockerContainer) mountsVolumeSubpathWritable(name, sub string) bool {
 // lookupFor is lookup among the containers the request's viewer may see, so
 // a name or ID prefix never resolves to, or is ambiguous with, another job's.
 func (s *dockerEngine) lookupFor(ctx context.Context, key string) (*dockerContainer, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.resolveContainerLocked(viewerOf(ctx), key)
 }
 

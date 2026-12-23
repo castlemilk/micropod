@@ -171,6 +171,10 @@ func (c *dockerContainer) claimDockerNetworkPod(dir string, pod ownedPod) error 
 // claimDockerNetworkPod durably records c's named-network pod generation while
 // keeping disk writes and directory fsyncs off the global engine mutex s.mu.
 func (s *dockerEngine) claimDockerNetworkPod(c *dockerContainer, pod ownedPod) error {
+	return s.claimDockerNetworkPodWithDurability(c, pod, true)
+}
+
+func (s *dockerEngine) claimDockerNetworkPodWithDurability(c *dockerContainer, pod ownedPod, durable bool) error {
 	generation := dockerBridgeGeneration{JobID: pod.id, PodID: pod.pod}
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()
@@ -183,7 +187,7 @@ func (s *dockerEngine) claimDockerNetworkPod(c *dockerContainer, pod ownedPod) e
 	record.BridgeGeneration = &generation
 	dir := c.dir()
 	s.mu.Unlock()
-	visible, err := record.commitIn(dir)
+	visible, err := writeRecord(record, dir, durable)
 	if visible {
 		s.mu.Lock()
 		c.BridgeGeneration = &generation

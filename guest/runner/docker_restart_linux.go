@@ -495,10 +495,10 @@ func (s *dockerEngine) stopWithSignal(ctx context.Context, c *dockerContainer, i
 	deadline := time.NewTimer(time.Duration(timeout) * time.Second)
 	defer deadline.Stop()
 	for {
-		s.mu.Lock()
-		done := c.Exits != exits || !c.busy()
+		s.mu.RLock()
+		done := c.taskEnded || c.Exits != exits || !c.busy()
 		changed := c.changed
-		s.mu.Unlock()
+		s.mu.RUnlock()
 		if done {
 			return true
 		}

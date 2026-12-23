@@ -59,6 +59,7 @@ type statsQuery struct {
 	fields, mcols []int
 	family, state string
 	labels        string
+	nanString     bool
 }
 
 // parseStatsDuration reads a Go duration ("10m") or a number of seconds.
@@ -138,6 +139,13 @@ func parseStatsQuery(q url.Values, machineRoute bool) (statsQuery, error) {
 	case "", "default", "all", "none":
 	default:
 		return out, fail(http.StatusBadRequest, "labels: expected default, all or none")
+	}
+	switch q.Get("nan") {
+	case "", "null":
+	case "string":
+		out.nanString = true
+	default:
+		return out, fail(http.StatusBadRequest, "nan: expected null or string")
 	}
 	out.family = q.Get("family")
 	return out, nil
@@ -326,6 +334,7 @@ type statsExtra struct {
 }
 
 // statsSampleJSON is one sample: its time and every column, then extras.
+// Singular optional fields always encode unknown as JSON null (proto3 unset).
 type statsSampleJSON struct {
 	t      int64
 	fields []statsField
@@ -355,10 +364,11 @@ func (s statsSampleJSON) MarshalJSON() ([]byte, error) {
 // statsSeriesJSON is a series on an answer's grid: start_unix_ms, step_ms,
 // count, then one array of count values per column.
 type statsSeriesJSON struct {
-	w      statsWindow
-	fields []statsField
-	cols   []int
-	vals   [][]float32
+	w         statsWindow
+	fields    []statsField
+	cols      []int
+	vals      [][]float32
+	nanString bool
 }
 
 func (s statsSeriesJSON) MarshalJSON() ([]byte, error) {
@@ -378,7 +388,7 @@ func (s statsSeriesJSON) MarshalJSON() ([]byte, error) {
 			if i > 0 {
 				b = append(b, ',')
 			}
-			b = appendStatsValue(b, v, f.decimals)
+			b = appendStatsValueNaN(b, v, f.decimals, s.nanString)
 		}
 		b = append(b, ']')
 	}
@@ -469,9 +479,15 @@ func (e *statsEntry) latestOf() *statsSampleJSON {
 
 func (cs *containerStats) containerJSON(e *statsEntry, q statsQuery, w statsWindow, series bool) statsContainerJSON {
 	id := e.ident
+	var labels map[string]string
+	if (q.labels == "" || q.labels == "default") && id.defaultLabelsReady {
+		labels = id.defaultLabels
+	} else {
+		labels = statsLabels(id.labels, q.labels)
+	}
 	out := statsContainerJSON{ID: e.id, Name: id.name, Image: id.image, ImageID: id.imageID, Family: id.family,
 		OwnerID: id.ownerID, Trust: id.trust, CacheScope: id.cacheScope, StandIn: id.standIn,
-		Labels: statsLabels(id.labels, q.labels), State: id.state,
+		Labels: labels, State: id.state,
 		Limits:        statsLimitsJSON{CPUs: id.cpus, MemoryBytes: id.memoryLimit, Pids: id.pidsLimit},
 		CreatedUnixMs: unixMs(id.created), StartedUnixMs: unixMs(id.started), FinishedUnixMs: unixMs(id.finished),
 		ExitCode: id.exit, OOMKilled: id.oomKilled, Restarts: id.restarts, Latest: e.latestOf(),
@@ -483,7 +499,7 @@ func (cs *containerStats) containerJSON(e *statsEntry, q statsQuery, w statsWind
 		} else {
 			vals = emptyColumns(len(q.fields), w.count)
 		}
-		out.Series = &statsSeriesJSON{w: w, fields: containerFields[:], cols: q.fields, vals: vals}
+		out.Series = &statsSeriesJSON{w: w, fields: containerFields[:], cols: q.fields, vals: vals, nanString: q.nanString}
 	}
 	return out
 }
@@ -565,13 +581,20 @@ func (cs *containerStats) visible(q statsQuery, scope statsScope) []*statsEntry 
 // families sums entries by family: the running members' latest samples,
 // and with a window their series.
 func (cs *containerStats) families(entries []*statsEntry, q statsQuery, w statsWindow, series bool) []statsFamilyJSON {
+	return cs.familiesFromContainers(entries, nil, q, w, series)
+}
+
+// familiesFromContainers sums entries by family, reusing each entry's already-
+// bucketed series in containers[i].Series when provided by listAnswer so each
+// container series is bucketed once per request instead of twice.
+func (cs *containerStats) familiesFromContainers(entries []*statsEntry, containers []statsContainerJSON, q statsQuery, w statsWindow, series bool) []statsFamilyJSON {
 	type acc struct {
 		row    statsFamilyJSON
 		latest []float32
 		cols   [][]float32
 	}
 	byName := map[string]*acc{}
-	for _, e := range entries {
+	for i, e := range entries {
 		a := byName[e.ident.family]
 		if a == nil {
 			a = &acc{row: statsFamilyJSON{Name: e.ident.family}}
@@ -586,15 +609,19 @@ func (cs *containerStats) families(entries []*statsEntry, q statsQuery, w statsW
 			if _, vals, ok := e.series.latest(); ok {
 				if a.latest == nil {
 					a.latest = make([]float32, containerFieldCount)
-					for i := range a.latest {
-						a.latest[i] = unknown
+					for j := range a.latest {
+						a.latest[j] = unknown
 					}
 				}
 				sumColumns([][]float32{a.latest}, [][]float32{vals})
 			}
 		}
 		if series && e.series != nil {
-			sumColumns(a.cols, e.series.bucket(w, q.fields))
+			if i < len(containers) && containers[i].Series != nil {
+				sumColumns(a.cols, containers[i].Series.vals)
+			} else {
+				sumColumns(a.cols, e.series.bucket(w, q.fields))
+			}
 		}
 	}
 	out := make([]statsFamilyJSON, 0, len(byName))
@@ -603,7 +630,7 @@ func (cs *containerStats) families(entries []*statsEntry, q statsQuery, w statsW
 			a.row.Latest = &statsSampleJSON{t: cs.lastPass, fields: containerFields[:], vals: a.latest}
 		}
 		if series {
-			a.row.Series = &statsSeriesJSON{w: w, fields: containerFields[:], cols: q.fields, vals: a.cols}
+			a.row.Series = &statsSeriesJSON{w: w, fields: containerFields[:], cols: q.fields, vals: a.cols, nanString: q.nanString}
 		}
 		out = append(out, a.row)
 	}
@@ -619,14 +646,14 @@ func (cs *containerStats) families(entries []*statsEntry, q statsQuery, w statsW
 	return out
 }
 
-func (cs *containerStats) machineJSON(cols []int, w statsWindow, series bool, guard *statsGuardSummaryJSON) *statsMachineJSON {
+func (cs *containerStats) machineJSON(cols []int, w statsWindow, series, nanString bool, guard *statsGuardSummaryJSON) *statsMachineJSON {
 	m := &statsMachineJSON{CPUs: cs.machineCap.cpus, MemoryBytes: cs.machineCap.memory,
 		OSDiskTotalBytes: cs.machineCap.osTotal, CacheDiskTotalBytes: cs.machineCap.cacheTotal, PressureGuard: guard}
 	if t, vals, ok := cs.machine.latest(); ok {
 		m.Latest = &statsSampleJSON{t: t, fields: machineFields[:], vals: vals}
 	}
 	if series {
-		m.Series = &statsSeriesJSON{w: w, fields: machineFields[:], cols: cols, vals: cs.machine.bucket(w, cols)}
+		m.Series = &statsSeriesJSON{w: w, fields: machineFields[:], cols: cols, vals: cs.machine.bucket(w, cols), nanString: nanString}
 	}
 	return m
 }
@@ -664,9 +691,9 @@ func (cs *containerStats) listAnswer(q statsQuery, scope statsScope) statsListJS
 	for _, e := range entries {
 		out.Containers = append(out.Containers, cs.containerJSON(e, q, w, series))
 	}
-	out.Families = cs.families(entries, q, w, series)
+	out.Families = cs.familiesFromContainers(entries, out.Containers, q, w, series)
 	if scope.viewer == "" {
-		out.Machine = cs.machineJSON(q.mcols, w, series, guard)
+		out.Machine = cs.machineJSON(q.mcols, w, series, q.nanString, guard)
 		info := cs.samplerInfo()
 		out.Sampler = &info
 	}
@@ -722,5 +749,5 @@ func (cs *containerStats) machineAnswer(q statsQuery) statsMachineAnswerJSON {
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
 	w, series := cs.window(q, statsDefaultSince)
-	return statsMachineAnswerJSON{statsHeader: cs.header(), Machine: *cs.machineJSON(q.fields, w, series, guard), Sampler: cs.samplerInfo()}
+	return statsMachineAnswerJSON{statsHeader: cs.header(), Machine: *cs.machineJSON(q.fields, w, series, q.nanString, guard), Sampler: cs.samplerInfo()}
 }

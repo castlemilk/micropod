@@ -539,8 +539,6 @@ func (s *dockerEngine) removeNetworkCtx(reqCtx context.Context, key string, canR
 		}
 		if err := os.RemoveAll(dir); err != nil {
 			log.Printf("remove network dir %.12s: %v", id, err)
-		} else if err := syncDir(filepath.Dir(dir)); err != nil {
-			log.Printf("sync networks dir after %.12s: %v", id, err)
 		}
 	}
 	if s.syncNetworkCleanup {

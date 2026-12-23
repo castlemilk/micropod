@@ -83,13 +83,17 @@ func (s *dockerEngine) renameContainer(w http.ResponseWriter, r *http.Request, c
 	// Reserve the new name under s.mu, persist off s.mu while c.saveMu keeps
 	// the container's record and bridge state stable, then publish DNS names
 	// and the rename event once durable.
+	s.unindexContainerNameLocked(c, old)
 	c.Name = name
+	s.indexContainerNameLocked(c)
 	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
 	s.mu.Unlock()
 	err = snap.saveIn(dir)
 	s.mu.Lock()
 	if err != nil {
+		s.unindexContainerNameLocked(c, name)
 		c.Name = old
+		s.indexContainerNameLocked(c)
 		s.mu.Unlock()
 		return fmt.Errorf("rename container: %w", err)
 	}

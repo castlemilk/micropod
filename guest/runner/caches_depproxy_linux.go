@@ -67,6 +67,10 @@ const (
 	depProxyMemPackumentBytes   = 32 << 20
 	depProxyVerifiedSRIMax      = 16384
 	depProxyRigFallbackCooldown = 60 * time.Second
+	depProxyGoNegCacheTTL       = 30 * time.Second
+	depProxyGoNegCacheMax       = 2048
+	depProxyMetaFetchTimeout    = 90 * time.Second
+	depProxyBlobFetchTimeout    = 5 * time.Minute
 )
 
 type depProxyStats struct {
@@ -111,6 +115,11 @@ type verifiedSRIKey struct {
 	integrity string
 }
 
+type goNegEntry struct {
+	status  int
+	expires int64 // unix nanos
+}
+
 type depProxyServer struct {
 	proxyRoot            string // <cacheRoot>/proxy
 	scopesRoot           string // <cacheRoot>/scopes (read-through into existing gomod/npm stores)
@@ -152,6 +161,11 @@ type depProxyServer struct {
 	// re-hashing multi-MB tarballs on every request.
 	verifiedSRIMu sync.RWMutex
 	verifiedSRI   map[verifiedSRIKey]struct{}
+
+	// Short negative TTL cache for authoritative Go 404/410 misses so repeated
+	// cmd/go parent-path probes do not hammer the host depcache.
+	goNegMu sync.RWMutex
+	goNeg   map[string]goNegEntry
 
 	// Atomic metrics.
 	requests          atomic.Uint64
@@ -393,16 +407,59 @@ func isRigHostProxyURL(raw string) bool {
 
 // shouldFallbackRigUpstream reports whether a primary rig-host proxy failure
 // should fall back to the public default upstream. 404/410 are authoritative
-// misses; transport errors, 401/403 (e.g. an authenticated host depproxy
-// requiring a proxy token), and 5xx fall back so containers stay cached and working.
+// misses and client context.Canceled must never trip the shared circuit breaker;
+// transport errors, 401/403 (e.g. an authenticated host depproxy requiring a
+// proxy token), and 5xx fall back so containers stay cached and working.
 func shouldFallbackRigUpstream(status int, err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 	if status == 0 {
 		return true
 	}
 	return status == http.StatusUnauthorized || status == http.StatusForbidden || status >= 500
+}
+
+func (p *depProxyServer) lookupGoNeg(key string) (int, bool) {
+	p.goNegMu.RLock()
+	e, ok := p.goNeg[key]
+	p.goNegMu.RUnlock()
+	if !ok || time.Now().UnixNano() >= e.expires {
+		return 0, false
+	}
+	return e.status, true
+}
+
+func (p *depProxyServer) storeGoNeg(key string, status int) {
+	now := time.Now()
+	exp := now.Add(depProxyGoNegCacheTTL).UnixNano()
+	p.goNegMu.Lock()
+	if p.goNeg == nil {
+		p.goNeg = make(map[string]goNegEntry, 64)
+	}
+	if len(p.goNeg) >= depProxyGoNegCacheMax {
+		nowNs := now.UnixNano()
+		for k, v := range p.goNeg {
+			if nowNs >= v.expires {
+				delete(p.goNeg, k)
+			}
+		}
+		if len(p.goNeg) >= depProxyGoNegCacheMax {
+			clear(p.goNeg)
+		}
+	}
+	p.goNeg[key] = goNegEntry{status: status, expires: exp}
+	p.goNegMu.Unlock()
+}
+
+// normalizeNpmRelPath canonicalizes scoped npm package path encoding
+// (`/@scope%2Fpkg` -> `/@scope%2fpkg`) so npm, pnpm, yarn, and bun share
+// identical cache keys and read-through _cacache hits.
+func normalizeNpmRelPath(relPath string) string {
+	if strings.HasPrefix(relPath, "/@") && strings.Contains(relPath, "%2F") {
+		return strings.ReplaceAll(relPath, "%2F", "%2f")
+	}
+	return relPath
 }
 
 func (p *depProxyServer) canFallbackUpstream(primary, fallback string) bool {
@@ -465,7 +522,7 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 	}
 	// Sumdb endpoints (/go/sumdb/sum.golang.org/...)
 	if strings.HasPrefix(rel, "sumdb/sum.golang.org/") {
-		p.serveSumdb(w, r, strings.TrimPrefix(rel, "sumdb/sum.golang.org/"))
+		p.serveSumdb(w, r, strings.TrimPrefix(rel, "sumdb/sum.golang.org/"), cacheOnly)
 		return
 	}
 
@@ -488,17 +545,18 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 		return
 	}
 
-	proxyPath := filepath.Join(p.proxyRoot, "go", filepath.FromSlash(rel))
+	canonRel := unescapeGoRelPath(rel)
+	proxyPath := filepath.Join(p.proxyRoot, "go", filepath.FromSlash(canonRel))
 
 	// 1. Check proxy-owned root cache first.
 	if isImmutable {
-		if p.serveFile(w, r, proxyPath, goContentType(rel), true) {
+		if p.serveFile(w, r, proxyPath, goContentType(canonRel), true) {
 			p.goHits.Add(1)
 			return
 		}
 		// 2. Read-through fallback into existing caches.ext4 gomod stores!
-		if existing := p.findInExistingGoMod(rel); existing != "" {
-			if p.serveFile(w, r, existing, goContentType(rel), true) {
+		if existing := p.findInExistingGoMod(canonRel); existing != "" {
+			if p.serveFile(w, r, existing, goContentType(canonRel), true) {
 				p.goExistingHits.Add(1)
 				return
 			}
@@ -513,28 +571,40 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 			return
 		}
 		if info, err := os.Stat(proxyPath); err == nil && time.Since(info.ModTime()) < depProxyGoListTTL {
-			if p.serveFile(w, r, proxyPath, goContentType(rel), false) {
+			if p.serveFile(w, r, proxyPath, goContentType(canonRel), false) {
 				p.goHits.Add(1)
 				return
 			}
 		}
 	}
 
-	// 3. Singleflight upstream fetch.
+	if negStatus, ok := p.lookupGoNeg(canonRel); ok {
+		http.Error(w, "not found", negStatus)
+		return
+	}
+
+	// 3. Singleflight upstream fetch (detached context so one client disconnect
+	// never aborts a shared upstream download or trips the rig circuit breaker).
 	p.goMisses.Add(1)
 	effectiveGo, canFallback := p.activeUpstream(goUpstream, p.goFallbackUpstream, &p.goRigFallbackUntil)
 	var upstreamStatus int
-	err := p.doSingleFlight("go:"+rel, func() error {
+	err := p.doSingleFlight("go:"+canonRel, func() error {
 		// Re-check inside singleflight in case another caller just populated it.
 		if isImmutable {
 			if st, err := os.Stat(proxyPath); err == nil && st.Mode().IsRegular() {
 				return nil
 			}
 		}
-		status, ferr := p.fetchAndStoreGo(r.Context(), effectiveGo+"/"+rel, proxyPath, rel)
+		timeout := depProxyMetaFetchTimeout
+		if strings.HasSuffix(canonRel, ".zip") {
+			timeout = depProxyBlobFetchTimeout
+		}
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), timeout)
+		defer cancel()
+		status, ferr := p.fetchAndStoreGo(sfCtx, effectiveGo+"/"+rel, proxyPath, canonRel)
 		if ferr != nil && canFallback && shouldFallbackRigUpstream(status, ferr) {
 			p.noteRigFallback("go", effectiveGo, p.goFallbackUpstream, &p.goRigFallbackUntil, status, ferr)
-			status, ferr = p.fetchAndStoreGo(r.Context(), p.goFallbackUpstream+"/"+rel, proxyPath, rel)
+			status, ferr = p.fetchAndStoreGo(sfCtx, p.goFallbackUpstream+"/"+rel, proxyPath, canonRel)
 		}
 		upstreamStatus = status
 		return ferr
@@ -542,11 +612,12 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 	if err != nil {
 		if isVolatile {
 			// Stale-if-error fallback for /@v/list and /@latest.
-			if p.serveFile(w, r, proxyPath, goContentType(rel), false) {
+			if p.serveFile(w, r, proxyPath, goContentType(canonRel), false) {
 				return
 			}
 		}
 		if upstreamStatus == http.StatusNotFound || upstreamStatus == http.StatusGone {
+			p.storeGoNeg(canonRel, upstreamStatus)
 			http.Error(w, "not found", upstreamStatus)
 			return
 		}
@@ -554,7 +625,7 @@ func (p *depProxyServer) serveGo(w http.ResponseWriter, r *http.Request, rel str
 		http.Error(w, "upstream error", http.StatusBadGateway)
 		return
 	}
-	if !p.serveFile(w, r, proxyPath, goContentType(rel), isImmutable) {
+	if !p.serveFile(w, r, proxyPath, goContentType(canonRel), isImmutable) {
 		http.Error(w, "cache read failed", http.StatusInternalServerError)
 	}
 }
@@ -714,7 +785,7 @@ func (p *depProxyServer) fetchAndStoreGo(ctx context.Context, upstreamURL, dst, 
 	return http.StatusOK, nil
 }
 
-func (p *depProxyServer) serveSumdb(w http.ResponseWriter, r *http.Request, rel string) {
+func (p *depProxyServer) serveSumdb(w http.ResponseWriter, r *http.Request, rel string, cacheOnly bool) {
 	if rel == "supported" {
 		w.WriteHeader(http.StatusOK)
 		return
@@ -731,17 +802,36 @@ func (p *depProxyServer) serveSumdb(w http.ResponseWriter, r *http.Request, rel 
 			return
 		}
 	} else if rel == "latest" {
-		if st, err := os.Stat(dst); err == nil && time.Since(st.ModTime()) < depProxySumdbLatestTTL {
+		if st, err := os.Stat(dst); err == nil && (cacheOnly || time.Since(st.ModTime()) < depProxySumdbLatestTTL) {
 			if p.serveFile(w, r, dst, "text/plain; charset=utf-8", false) {
 				p.goHits.Add(1)
 				return
 			}
 		}
 	}
+	if cacheOnly {
+		http.NotFound(w, r)
+		return
+	}
+	goUpstream := p.currentGoUpstream()
+	effectiveGo, canRigSumdb := p.activeUpstream(goUpstream, p.goFallbackUpstream, &p.goRigFallbackUntil)
 	var status int
 	err := p.doSingleFlight("sumdb:"+rel, func() error {
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), depProxyMetaFetchTimeout)
+		defer cancel()
 		var ferr error
-		status, ferr = p.fetchAndStoreRaw(r.Context(), p.sumdbUpstream+"/"+rel, dst, 4<<20)
+		if canRigSumdb && effectiveGo == goUpstream {
+			status, ferr = p.fetchAndStoreRaw(sfCtx, effectiveGo+"/sumdb/sum.golang.org/"+rel, dst, 4<<20)
+			if ferr == nil {
+				return nil
+			}
+			// Rig proxy might not mirror sumdb (404/405/501) or be unreachable; fall back directly.
+			if status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotImplemented || shouldFallbackRigUpstream(status, ferr) {
+				status, ferr = p.fetchAndStoreRaw(sfCtx, p.sumdbUpstream+"/"+rel, dst, 4<<20)
+			}
+			return ferr
+		}
+		status, ferr = p.fetchAndStoreRaw(sfCtx, p.sumdbUpstream+"/"+rel, dst, 4<<20)
 		return ferr
 	})
 	if err != nil {
@@ -772,6 +862,7 @@ type npmPackumentMeta struct {
 func (p *depProxyServer) serveNpm(w http.ResponseWriter, r *http.Request, relPath string) {
 	// relPath begins with "/" (e.g. "/lodash" or "/lodash/-/lodash-4.17.21.tgz"
 	// or "/@types%2fnode" or "/@types/node/-/node-20.0.0.tgz").
+	relPath = normalizeNpmRelPath(relPath)
 	if !strings.HasPrefix(relPath, "/") || strings.Contains(relPath, "..") || strings.Contains(relPath, "\\") {
 		http.Error(w, "invalid npm path", http.StatusBadRequest)
 		return
@@ -819,11 +910,13 @@ func (p *depProxyServer) serveNpmTarball(w http.ResponseWriter, r *http.Request,
 		if st, err := os.Stat(dst); err == nil && st.Mode().IsRegular() {
 			return nil
 		}
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), depProxyBlobFetchTimeout)
+		defer cancel()
 		var ferr error
-		status, ferr = p.fetchAndStoreNpmTarball(r.Context(), effectiveNpm+relPath, dst, expectedIntegrity)
+		status, ferr = p.fetchAndStoreNpmTarball(sfCtx, effectiveNpm+relPath, dst, expectedIntegrity)
 		if ferr != nil && canFallback && shouldFallbackRigUpstream(status, ferr) {
 			p.noteRigFallback("npm", effectiveNpm, p.npmFallbackUpstream, &p.npmRigFallbackUntil, status, ferr)
-			status, ferr = p.fetchAndStoreNpmTarball(r.Context(), p.npmFallbackUpstream+relPath, dst, expectedIntegrity)
+			status, ferr = p.fetchAndStoreNpmTarball(sfCtx, p.npmFallbackUpstream+relPath, dst, expectedIntegrity)
 		}
 		return ferr
 	})
@@ -1101,12 +1194,14 @@ func (p *depProxyServer) serveNpmPackument(w http.ResponseWriter, r *http.Reques
 	effectiveNpm, canFallback := p.activeUpstream(npmUpstream, p.npmFallbackUpstream, &p.npmRigFallbackUntil)
 	var status int
 	err := p.doSingleFlight("npm-pkg:"+memKey, func() error {
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), depProxyMetaFetchTimeout)
+		defer cancel()
 		ifNoneMatch := ""
 		if hasCached && meta.ETag != "" && !isSyntheticPackumentETag(meta.ETag) && effectiveNpm == npmUpstream {
 			ifNoneMatch = meta.ETag
 		}
 		fetchOnce := func(base, inm string) (int, []byte, string, string, error) {
-			req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, base+relPath, nil)
+			req, err := http.NewRequestWithContext(sfCtx, http.MethodGet, base+relPath, nil)
 			if err != nil {
 				return 0, nil, "", "", err
 			}

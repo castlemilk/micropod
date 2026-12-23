@@ -506,16 +506,33 @@ func sumColumns(a, b [][]float32) {
 // field has no decimals, else at most decimals places with trailing zeros
 // dropped.
 func appendStatsValue(b []byte, v float32, decimals int) []byte {
+	return appendStatsValueNaN(b, v, decimals, false)
+}
+
+// appendStatsValueNaN is appendStatsValue with nanString controlling how
+// unknown/NaN values serialize: `"NaN"` (protobuf JSON) when true, `null` when
+// false.
+func appendStatsValueNaN(b []byte, v float32, decimals int, nanString bool) []byte {
 	if isUnknown(v) {
+		if nanString {
+			return append(b, `"NaN"`...)
+		}
 		return append(b, "null"...)
 	}
-	return appendStatsFloat(b, float64(v), decimals, 32)
+	return appendStatsFloatNaN(b, float64(v), decimals, 32, nanString)
 }
 
 // appendStatsFloat is appendStatsValue for a float64 of the given precision
 // (64 for figures that must stay exact, such as Unix milliseconds).
 func appendStatsFloat(b []byte, v float64, decimals, bits int) []byte {
+	return appendStatsFloatNaN(b, v, decimals, bits, false)
+}
+
+func appendStatsFloatNaN(b []byte, v float64, decimals, bits int, nanString bool) []byte {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
+		if nanString {
+			return append(b, `"NaN"`...)
+		}
 		return append(b, "null"...)
 	}
 	if decimals == 0 {
