@@ -243,23 +243,21 @@ struct AccelerateView: View {
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
                                         .background(
-                                            (active ? Tokens.Palette.accent : Tokens.Palette.separator).opacity(0.22),
+                                            (active ? Tokens.Palette.onAction : Tokens.Palette.separator).opacity(0.22),
                                             in: Capsule())
                                 }
                             }
                             .padding(.horizontal, Tokens.Spacing.sm)
                             .padding(.vertical, 5)
-                            .foregroundStyle(active ? Tokens.Palette.accentText : Tokens.Palette.secondary)
+                            .foregroundStyle(active ? Tokens.Palette.onAction : Tokens.Palette.secondary)
                             .background(
-                                active ? Tokens.Palette.selection : Tokens.Palette.surface,
+                                active ? Tokens.Palette.action : Tokens.Palette.surface,
                                 in: RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
                             )
                             .overlay {
                                 RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
                                     .strokeBorder(
-                                        active
-                                            ? Tokens.Palette.accent.opacity(0.45)
-                                            : Tokens.Palette.separator.opacity(0.8),
+                                        active ? Color.clear : Tokens.Palette.separator.opacity(0.8),
                                         lineWidth: 1)
                             }
                         }
@@ -370,12 +368,11 @@ struct AccelerateView: View {
     // MARK: - Active Accelerators Grid
 
     private func activeAcceleratorsCard(_ snapshot: RigRecommendationsSnapshot) -> some View {
-        let columns = [GridItem(.adaptive(minimum: 280, maximum: 560), spacing: Tokens.Spacing.md)]
-        return PanelCard(
+        PanelCard(
             title: "Engine Accelerators",
             subtitle: "Live status of Micropod's built-in cache, storage, and container lifecycle accelerators."
         ) {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: Tokens.Spacing.md) {
+            TileGrid(minimum: 280, spacing: Tokens.Spacing.md) {
                 ForEach(snapshot.accelerators) { acc in
                     VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
                         HStack(spacing: Tokens.Spacing.sm) {

@@ -285,11 +285,11 @@ struct MainPanelView: View {
                                         Text("\(count)")
                                             .font(.system(size: 8, weight: .semibold).monospacedDigit())
                                             .foregroundStyle(
-                                                isSelected ? Tokens.Palette.action : Tokens.Palette.onAction
+                                                isSelected ? Tokens.Palette.action : Tokens.Palette.secondary
                                             )
                                             .padding(.horizontal, Tokens.Spacing.xs)
                                             .padding(.vertical, 1)
-                                            .background(isSelected ? Tokens.Palette.onAction : Tokens.Palette.action)
+                                            .background(isSelected ? Tokens.Palette.onAction : Tokens.Palette.elevated)
                                             .contentTransition(.numericText())
                                             .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: count)
                                             .offset(x: -1, y: -1)
