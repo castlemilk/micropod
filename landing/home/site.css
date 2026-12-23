@@ -6,7 +6,7 @@
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:smooth;-webkit-text-size-adjust:100%;scroll-padding-top:84px;background:var(--obsidian)}
 body{margin:0;background:var(--obsidian);color:var(--ivory);font:400 17px/1.5 var(--sans);overflow-x:clip;-webkit-font-smoothing:antialiased}
-h1,h2,h3,p,ol,ul,dl,dd,pre{margin:0}ol,ul{padding:0;list-style:none}img{display:block;max-width:100%;height:auto}
+h1,h2,h3,p,ol,ul,dl,dd,pre{margin:0}ol,ul{padding:0;list-style:none}.mark{position:absolute;scroll-margin-top:80px}img{display:block;max-width:100%;height:auto}
 h1,h2,h3{font-weight:560;font-stretch:112%;letter-spacing:-.028em;line-height:1.02;text-wrap:balance}
 h1{font-size:clamp(46px,6.5vw,108px);line-height:.94;letter-spacing:-.042em}h2{font-size:clamp(36px,4.6vw,74px)}h3{font-size:clamp(21px,1.7vw,27px);line-height:1.12;letter-spacing:-.018em}
 a{color:inherit;text-underline-offset:.22em}button,input{font:inherit;color:inherit}code,pre{font-family:var(--mono);font-size:.875em}

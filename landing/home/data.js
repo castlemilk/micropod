@@ -17,7 +17,8 @@ export const BEHIND = [
   ['OrbStack', 'moves data between containers about 12% faster while 32 compilers run, and answers tiny in-guest requests in about half the time.'],
   ['OrbStack and Colima', 'use less processor with an idle stock kind cluster: 10.9% and 12.9% of a core, against 16.9%.'],
   ['Docker Desktop', 'adds two workers to a kind cluster in 8.6 s, against 10.7 s.'],
-  ['Heavy Intel builds', 'ran 11 to 13 times slower than native ones, because Micropod uses QEMU and stays clear of Rosetta.']];
+  ['Heavy Intel builds', 'ran 11 to 13 times slower than native ones, because Micropod uses QEMU and stays clear of Rosetta.'],
+  ['Disks under heavy syncing', 'can still hold up a single write for 111 to 138 ms, and network upload is no faster than in version 0.20.']];
 // a line starting with $ is typed; ok lines get a blue mark
 export const TERM = [
   ['run', ['# The commands you know, on Micropod', '$ docker run --rm alpine:3.20 uname -rs', 'Linux 7.3.5-micropod-cc', '', '$ docker run -d --name web -p 8080:80 nginx:alpine', '$ docker ps --format "{{.Names}}  {{.Status}}"', 'web  Up 1 second', '', '$ docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m', 'x86_64']],
