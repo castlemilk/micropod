@@ -2384,10 +2384,82 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 }
 
 const (
-	emptyScopeRetention  = 6 * time.Hour
-	hollowScopeRetention = 5 * time.Minute
-	emptyDirSweepBudget  = 512
+	emptyScopeRetention    = 6 * time.Hour
+	emptyIdleUnitRetention = 15 * time.Minute
+	hollowScopeRetention   = 5 * time.Minute
+	emptyDirSweepBudget    = 512
 )
+
+// isCargoSkeletonFile reports whether name/st is one of the two zero-byte lock
+// files prepareStoreKind("cargo") pre-creates at the root of every cargo cache
+// store (.package-cache, .package-cache-mutate). Treating untouched 0-byte
+// lock files as part of the empty skeleton lets idle unused cargo units be
+// reaped just like empty directory skeletons (corepack, uv, pip, yarn).
+func isCargoSkeletonFile(name string, st unix.Stat_t) bool {
+	return (name == ".package-cache" || name == ".package-cache-mutate") &&
+		(st.Mode&unix.S_IFMT) == unix.S_IFREG && st.Size == 0
+}
+
+// isEmptyUnitTree reports whether dir contains only empty subdirectories (plus,
+// for cargo units, at most the untouched zero-byte root lock files).
+func isEmptyUnitTree(kind, dir string, maxDepth int, budget *int) bool {
+	if kind != "cargo" {
+		return isDirEmptyTree(dir, maxDepth, budget)
+	}
+	if *budget <= 0 {
+		return false
+	}
+	*budget--
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), dir)
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return false
+	}
+	for _, name := range names {
+		child := filepath.Join(dir, name)
+		var st unix.Stat_t
+		if unix.Lstat(child, &st) != nil {
+			return false
+		}
+		if isCargoSkeletonFile(name, st) {
+			continue
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			return false
+		}
+		if maxDepth <= 0 || !isDirEmptyTree(child, maxDepth-1, budget) {
+			return false
+		}
+	}
+	return true
+}
+
+// removeEmptyUnitTree removes an empty unit skeleton verified by
+// isEmptyUnitTree. For cargo units it validates that every subdirectory is
+// empty before unlinking the zero-byte root lock files, then removes the
+// remaining empty directories non-recursively.
+func removeEmptyUnitTree(kind, dir string, maxDepth int, budget *int) bool {
+	if kind != "cargo" {
+		return removeEmptyDirTree(dir, maxDepth, budget)
+	}
+	checkBudget := *budget
+	if !isEmptyUnitTree(kind, dir, maxDepth, &checkBudget) {
+		return false
+	}
+	for _, name := range []string{".package-cache", ".package-cache-mutate"} {
+		p := filepath.Join(dir, name)
+		var st unix.Stat_t
+		if unix.Lstat(p, &st) == nil && isCargoSkeletonFile(name, st) {
+			_ = os.Remove(p)
+		}
+	}
+	return removeEmptyDirTree(dir, maxDepth, budget)
+}
 
 // isDirEmptyTree checks whether dir contains only empty subdirectories (no
 // regular files, symlinks, or special files) up to maxDepth and *budget visits.
@@ -2479,7 +2551,7 @@ func sweepIdleEmptyCacheUnits(now time.Time, grace time.Duration) int {
 			continue
 		}
 		budget := emptyDirSweepBudget
-		if isDirEmptyTree(storeDir, 3, &budget) {
+		if isEmptyUnitTree(u.Kind, storeDir, 3, &budget) {
 			empty = append(empty, u)
 		}
 	}
@@ -2527,7 +2599,10 @@ func pruneEmptyCacheScopes(units []cacheUnitUsage, now time.Time, grace time.Dur
 	reapedUnitScopes := map[string]bool{}
 	removed := 0
 	for _, u := range units {
-		if u.InUse || u.Dirty || u.Bytes > 0 || u.Files > 0 || u.Scope == "" || u.Scope == "global" {
+		if u.InUse || u.Dirty || u.Bytes > 0 || u.Scope == "" || u.Scope == "global" {
+			continue
+		}
+		if u.Files > 0 && !(u.Kind == "cargo" && u.Files <= 2) {
 			continue
 		}
 		storeDir := filepath.Join(cacheRoot, u.Path)
@@ -2549,7 +2624,7 @@ func pruneEmptyCacheScopes(units []cacheUnitUsage, now time.Time, grace time.Dur
 		}
 		if len(markedGuards(u.Scope, guards)) == 0 {
 			budget := emptyDirSweepBudget
-			if removeEmptyDirTree(storeDir, 3, &budget) {
+			if removeEmptyUnitTree(u.Kind, storeDir, 3, &budget) {
 				removed++
 				reapedUnitScopes[u.Scope] = true
 				if u.UID != nil {

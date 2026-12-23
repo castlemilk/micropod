@@ -1168,10 +1168,17 @@ struct BlkShared {
     flush_queue: Mutex<FlushQueueState>,
     flush_cv: Condvar,
     /// Proactive UBC dirty-write pacing: once un-synced host writes cross this
-    /// threshold, wake `vmm-blk-flush` (when idle) to issue a non-barrier `fsync`
-    /// so macOS's Unified Buffer Cache never piles up hundreds of MiB behind the
-    /// next foreground `F_BARRIERFSYNC` journal commit.
+    /// threshold (and either the post-sync cooldown elapsed or writes hit 2x),
+    /// wake `vmm-blk-flush` (when idle) to issue a non-barrier `fsync` so
+    /// macOS's Unified Buffer Cache never piles up hundreds of MiB behind the
+    /// next foreground `F_BARRIERFSYNC` journal commit, without head-of-line
+    /// blocking active foreground `jbd2` commits.
     proactive_flush_bytes: u64,
+    proactive_flush_cooldown_ms: u64,
+    created_at: Instant,
+    /// Milliseconds since `created_at` (+1 so 0 means "no host sync yet") when
+    /// the last host sync (`flush` or `drain_ubc`) completed.
+    last_host_sync_ms: AtomicU64,
     unflushed_write_bytes: AtomicU64,
     proactive_flush_requested: AtomicBool,
     /// True for throwaway ephemeral disks deleted right after VM exit: skips host fsync/flush.
@@ -1195,10 +1202,41 @@ pub struct VirtioBlk {
 pub const BLK_DEFAULT_QUEUES: usize = 16;
 
 /// Trigger a background UBC `fsync(2)` drain on `vmm-blk-flush` once this many
-/// bytes of guest writes accumulate since the last host sync. Keeps macOS UBC
-/// dirty backlogs bounded so foreground ext4 `jbd2` `F_BARRIERFSYNC` commits do
-/// not hit multi-second tail stalls during parallel CI builds.
-const BLK_PROACTIVE_FLUSH_BYTES: u64 = 32 * 1024 * 1024;
+/// bytes of guest writes accumulate since the last host sync (subject to
+/// `BLK_PROACTIVE_FLUSH_COOLDOWN_MS`, overridden at 2x = 256 MiB). Keeps macOS
+/// UBC dirty backlogs bounded while avoiding head-of-line-blocking proactive
+/// `fsync` storms in front of active foreground `jbd2` commits on 16-vCPU rigs.
+const BLK_PROACTIVE_FLUSH_BYTES: u64 = 128 * 1024 * 1024;
+const BLK_PROACTIVE_FLUSH_COOLDOWN_MS: u64 = 250;
+
+impl BlkShared {
+    #[inline]
+    fn record_host_sync_completed(&self) {
+        let now_ms = (self.created_at.elapsed().as_millis() as u64).saturating_add(1);
+        self.last_host_sync_ms.store(now_ms, Ordering::Release);
+    }
+
+    #[inline]
+    fn proactive_drain_due(&self, unflushed: u64) -> bool {
+        if self.proactive_flush_bytes == 0 || unflushed < self.proactive_flush_bytes {
+            return false;
+        }
+        if self.proactive_flush_cooldown_ms == 0 {
+            return true;
+        }
+        // Emergency high-water mark (2x threshold = 256 MiB): drain even inside
+        // the cooldown window if writes are streaming without guest flushes.
+        if unflushed >= self.proactive_flush_bytes.saturating_mul(2) {
+            return true;
+        }
+        let last = self.last_host_sync_ms.load(Ordering::Acquire);
+        if last == 0 {
+            return true;
+        }
+        let now_ms = (self.created_at.elapsed().as_millis() as u64).saturating_add(1);
+        now_ms.saturating_sub(last) >= self.proactive_flush_cooldown_ms
+    }
+}
 
 const VIRTIO_BLK_F_SEG_MAX: u64 = 1 << 2;
 const VIRTIO_BLK_F_RO: u64 = 1 << 5;
@@ -1405,6 +1443,7 @@ fn run_blk_flush_loop(shared: Arc<BlkShared>) {
             if !shared.ephemeral.load(Ordering::Relaxed)
                 && !shared.read_only
                 && !shared.paused.load(Ordering::Acquire)
+                && shared.proactive_drain_due(shared.unflushed_write_bytes.load(Ordering::Relaxed))
             {
                 shared.unflushed_write_bytes.store(0, Ordering::Relaxed);
                 let sync_epoch = shared.write_epoch.load(Ordering::Acquire);
@@ -1412,6 +1451,7 @@ fn run_blk_flush_loop(shared: Arc<BlkShared>) {
                     let began = Instant::now();
                     let ok = shared.flush.drain_ubc(fd).is_ok();
                     shared.metrics.record_proactive_flush(began.elapsed());
+                    shared.record_host_sync_completed();
                     // Only advance `flushed_epoch` when the configured flush policy is
                     // already plain `Fsync`. `Barrier` and `Full` still require their
                     // drive-level ordering barrier on the next guest `VIRTIO_BLK_T_FLUSH`,
@@ -1445,6 +1485,13 @@ fn run_blk_flush_loop(shared: Arc<BlkShared>) {
             let began = Instant::now();
             let ok = shared.flush.flush(fd).is_ok();
             shared.metrics.record_flush_sync(began.elapsed());
+            shared.record_host_sync_completed();
+            // Clear any proactive drain request that raced with this real host
+            // sync so the next loop iteration never launches an immediate
+            // back-to-back proactive fsync ahead of foreground guest flushes.
+            shared
+                .proactive_flush_requested
+                .store(false, Ordering::Release);
             if ok {
                 shared
                     .flushed_epoch
@@ -1956,10 +2003,11 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                 && !shared.ephemeral.load(Ordering::Relaxed)
                 && shared.proactive_flush_bytes > 0
             {
-                let prev = shared
+                let unflushed = shared
                     .unflushed_write_bytes
-                    .fetch_add(batch_write_bytes, Ordering::Relaxed);
-                if prev.saturating_add(batch_write_bytes) >= shared.proactive_flush_bytes
+                    .fetch_add(batch_write_bytes, Ordering::Relaxed)
+                    .saturating_add(batch_write_bytes);
+                if shared.proactive_drain_due(unflushed)
                     && shared
                         .proactive_flush_requested
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
@@ -2090,6 +2138,7 @@ impl VirtioBlk {
             num_queues,
             disk_id,
             BLK_PROACTIVE_FLUSH_BYTES,
+            BLK_PROACTIVE_FLUSH_COOLDOWN_MS,
         )
     }
 
@@ -2108,6 +2157,7 @@ impl VirtioBlk {
             BLK_DEFAULT_QUEUES,
             "micropod-vmm-blk0",
             BLK_PROACTIVE_FLUSH_BYTES,
+            0,
         )
     }
 
@@ -2127,9 +2177,32 @@ impl VirtioBlk {
             BLK_DEFAULT_QUEUES,
             "micropod-vmm-blk0",
             proactive_flush_bytes,
+            0,
         )
     }
 
+    #[cfg(test)]
+    fn with_flush_policy_and_proactive_config(
+        file: File,
+        read_only: bool,
+        metrics: Arc<BlkMetrics>,
+        flush: FlushPolicy,
+        proactive_flush_bytes: u64,
+        proactive_flush_cooldown_ms: u64,
+    ) -> std::io::Result<Self> {
+        Self::with_options(
+            file,
+            read_only,
+            metrics,
+            flush,
+            BLK_DEFAULT_QUEUES,
+            "micropod-vmm-blk0",
+            proactive_flush_bytes,
+            proactive_flush_cooldown_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn with_options(
         file: File,
         read_only: bool,
@@ -2138,6 +2211,7 @@ impl VirtioBlk {
         num_queues: usize,
         disk_id: &str,
         proactive_flush_bytes: u64,
+        proactive_flush_cooldown_ms: u64,
     ) -> std::io::Result<Self> {
         let len = file.metadata()?.len();
         let num_queues = num_queues.clamp(1, 16);
@@ -2182,6 +2256,9 @@ impl VirtioBlk {
                 }),
                 flush_cv: Condvar::new(),
                 proactive_flush_bytes,
+                proactive_flush_cooldown_ms,
+                created_at: Instant::now(),
+                last_host_sync_ms: AtomicU64::new(0),
                 unflushed_write_bytes: AtomicU64::new(0),
                 proactive_flush_requested: AtomicBool::new(false),
                 ephemeral: AtomicBool::new(false),
@@ -4503,5 +4580,131 @@ mod tests {
             assert_eq!(metrics.proactive_flushes.load(Ordering::Relaxed), 0);
         }
         assert!(CALLS.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn virtio_blk_proactive_drain_respects_cooldown_after_guest_flush() {
+        static CALLS: Mutex<Vec<DiskFlush>> = Mutex::new(Vec::new());
+        fn record_sync(_fd: std::os::fd::RawFd, mode: DiskFlush) -> std::io::Result<()> {
+            CALLS.lock().unwrap().push(mode);
+            Ok(())
+        }
+        CALLS.lock().unwrap().clear();
+
+        let path = std::env::temp_dir().join(format!(
+            "mp-blk-proactive-cooldown-{}.img",
+            std::process::id()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(1 << 20).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let metrics = Arc::new(BlkMetrics::default());
+        // 1 KiB threshold, 60 s cooldown -> normal 1 KiB writes after a real
+        // guest flush must NOT launch a proactive drain, whereas crossing 2x
+        // (2 KiB emergency watermark) MUST still drain.
+        let block = VirtioBlk::with_flush_policy_and_proactive_config(
+            file,
+            false,
+            metrics.clone(),
+            FlushPolicy::with_sync(DiskFlush::Barrier, record_sync),
+            1024,
+            60_000,
+        )
+        .unwrap();
+        let mut backing = vec![0u64; 1024];
+        let mem = Arc::new(unsafe {
+            GuestMemory::new(backing.as_mut_ptr().cast(), 0, backing.len() * 8)
+        });
+        let mut dev = VirtioMmioDevice::new(32, mem.clone(), Box::new(block));
+
+        const DESC: u64 = 0x100;
+        const AVAIL: u64 = 0x300;
+        const USED: u64 = 0x400;
+        const HDR_W: u64 = 0x500;
+        const HDR_F: u64 = 0x520;
+        const DATA: u64 = 0x600;
+        const ST_W: u64 = 0xA00;
+        const ST_F: u64 = 0xA01;
+
+        let write_desc = |idx: u64, addr: u64, len: u32, flags: u16, next: u16| {
+            let d = DESC + idx * 16;
+            mem.write_slice(d, 8)
+                .unwrap()
+                .copy_from_slice(&addr.to_le_bytes());
+            mem.write_u32(d + 8, len).unwrap();
+            mem.write_u16(d + 12, flags).unwrap();
+            mem.write_u16(d + 14, next).unwrap();
+        };
+        mem.write_u32(HDR_W, VIRTIO_BLK_T_OUT).unwrap();
+        write_desc(0, HDR_W, 16, VIRTQ_DESC_F_NEXT, 1);
+        write_desc(1, DATA, 1024, VIRTQ_DESC_F_NEXT, 2);
+        write_desc(2, ST_W, 1, VIRTQ_DESC_F_WRITE, 0);
+
+        mem.write_u32(HDR_F, VIRTIO_BLK_T_FLUSH).unwrap();
+        write_desc(3, HDR_F, 16, VIRTQ_DESC_F_NEXT, 4);
+        write_desc(4, ST_F, 1, VIRTQ_DESC_F_WRITE, 0);
+
+        for (reg, value) in [
+            (0x030, 0),
+            (0x038, 8),
+            (0x080, DESC),
+            (0x090, AVAIL),
+            (0x0a0, USED),
+            (0x044, 1),
+        ] {
+            dev.mmio_write(reg, 4, value);
+        }
+
+        // 1. Real guest FLUSH establishes `last_host_sync_ms` (starts the 60s cooldown).
+        mem.write_u16(AVAIL + 4, 3).unwrap();
+        mem.write_u16_release(AVAIL + 2, 1).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while mem.read_u16_acquire(USED + 2) != Some(1) {
+            assert!(Instant::now() < limit, "initial guest flush stalled");
+            thread::yield_now();
+        }
+        assert_eq!(metrics.flush_syncs.load(Ordering::Relaxed), 1);
+        assert_eq!(metrics.proactive_flushes.load(Ordering::Relaxed), 0);
+
+        // 2. First 1 KiB write meets the 1x threshold, but falls inside cooldown -> no proactive drain.
+        mem.write_u16(AVAIL + 4 + 2, 0).unwrap();
+        mem.write_u16_release(AVAIL + 2, 2).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while mem.read_u16_acquire(USED + 2) != Some(2) {
+            assert!(Instant::now() < limit, "first write stalled");
+            thread::yield_now();
+        }
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            metrics.proactive_flushes.load(Ordering::Acquire),
+            0,
+            "proactive drain must stay suppressed inside cooldown after a guest flush"
+        );
+
+        // 3. Second 1 KiB write crosses the 2x (2 KiB) emergency watermark -> drains even inside cooldown.
+        mem.write_u16(AVAIL + 4 + 4, 0).unwrap();
+        mem.write_u16_release(AVAIL + 2, 3).unwrap();
+        dev.mmio_write(0x050, 4, 0);
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while metrics.proactive_flushes.load(Ordering::Acquire) < 1 {
+            assert!(
+                Instant::now() < limit,
+                "emergency 2x proactive drain never ran inside cooldown"
+            );
+            thread::yield_now();
+        }
+        assert_eq!(
+            *CALLS.lock().unwrap(),
+            vec![DiskFlush::Barrier, DiskFlush::Fsync]
+        );
     }
 }

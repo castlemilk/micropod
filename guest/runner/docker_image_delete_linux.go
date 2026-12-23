@@ -119,7 +119,9 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 			return fail(400, "invalid image force flag")
 		}
 	}
-	release, err := s.dropImageNames(r.Context(), "rmi "+name)
+	lockCtx, lockSpan := lifecycleStep(r.Context(), "image.drop_lock")
+	release, err := s.dropImageNames(lockCtx, "rmi "+name)
+	endStep(lockSpan, err)
 	if err != nil {
 		return err
 	}
@@ -132,7 +134,9 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 	}
 	if ref, err := reference.ParseNormalizedNamed(name); err == nil {
 		if canonical, ok := ref.(reference.Canonical); ok {
-			removed, err := s.removeImageDigest(r.Context(), canonical, force, sc)
+			digCtx, digSpan := lifecycleStep(r.Context(), "image.delete_digest")
+			removed, err := s.removeImageDigest(digCtx, canonical, force, sc)
+			endStep(digSpan, err)
 			if err != nil {
 				return err
 			}
@@ -149,27 +153,32 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 	// when it was the last of its repository, its repository's digest names
 	// go too, and the image with them when nothing else names or holds it
 	// (releaseMachineTag).
-	var own, machineTag *images.Image
+	var own, machineTag, preloadedTag *images.Image
 	var ownID, machineID string
 	if key := imageRecordKey(name); sc.family() && key == sc.key || key == "" {
 		if tag, err := namedImageTag(name); err == nil {
 			if got, err := s.node.imageStore.Get(imageMetadataContext(r.Context()), &images.GetImageRequest{Name: tag.String()}); err == nil {
 				id := s.node.imageIDOfRecord(r.Context(), tag.String())
+				preloadedTag = got.GetImage()
 				if key == "" {
-					machineTag, machineID = got.GetImage(), id
+					machineTag, machineID = preloadedTag, id
 				} else {
-					own, ownID = got.GetImage(), id
+					own, ownID = preloadedTag, id
 				}
 			}
 		}
 	}
-	untagged, err := s.removeImageTagAs(r.Context(), name, sc.familiarImageName(name), force)
+	tagCtx, tagSpan := lifecycleStep(r.Context(), "image.delete_tag")
+	untagged, err := s.removeImageTagPreloaded(tagCtx, name, sc.familiarImageName(name), force, preloadedTag)
+	endStep(tagSpan, err)
 	var problem apiError
 	if possibleImageID.MatchString(name) && errors.As(err, &problem) && problem.code == http.StatusNotImplemented {
 		if err := s.refuseForeignImageIDRemoval(r.Context(), sc, name); err != nil {
 			return err
 		}
-		removed, err := s.removeUnusedImageID(r.Context(), name, force)
+		idCtx, idSpan := lifecycleStep(r.Context(), "image.delete_id")
+		removed, err := s.removeUnusedImageID(idCtx, name, force)
+		endStep(idSpan, err)
 		if err != nil {
 			return err
 		}
@@ -188,7 +197,9 @@ func (s *dockerEngine) deleteImage(w http.ResponseWriter, r *http.Request, name 
 		}
 	}
 	if machineTag != nil && machineID != "" {
-		removed = append(removed, s.releaseMachineTag(r.Context(), machineTag, machineID)...)
+		relCtx, relSpan := lifecycleStep(r.Context(), "image.release_machine_tag")
+		removed = append(removed, s.releaseMachineTag(relCtx, machineTag, machineID)...)
+		endStep(relSpan, nil)
 	}
 	writeJSON(w, 200, removed)
 	return nil
@@ -248,8 +259,9 @@ func (s *dockerEngine) releaseMachineTag(ctx context.Context, tag *images.Image,
 		others = true
 	}
 	// So is another tag of the repository that runs the image through
-	// another index.
-	if other, err := s.anotherTagRuns(ctx, id, tag.GetName(), named.Name()); err != nil {
+	// another index. Reuse the already-loaded config-ID record to avoid a
+	// duplicate imageStore.Get under the exclusive drop lock.
+	if other, err := s.anotherTagRunsWithRecord(ctx, id, tag.GetName(), named.Name(), record); err != nil {
 		log.Printf("rmi %s: keep its digest names and image %s: %v", reference.FamiliarString(named), id, err)
 		return nil
 	} else if other {
@@ -363,6 +375,13 @@ func (s *dockerEngine) removeImageTag(ctx context.Context, raw string, force boo
 // removeImageTagAs is removeImageTag with the name the request gave for raw
 // (shown), which a refusal names; "" for raw's own familiar name.
 func (s *dockerEngine) removeImageTagAs(ctx context.Context, raw, shown string, force bool) (string, error) {
+	return s.removeImageTagPreloaded(ctx, raw, shown, force, nil)
+}
+
+// removeImageTagPreloaded is removeImageTagAs reusing an already-fetched image
+// record (when its name matches the parsed tag) under the exclusive drop lock
+// to avoid a redundant imageStore.Get RPC.
+func (s *dockerEngine) removeImageTagPreloaded(ctx context.Context, raw, shown string, force bool, preloaded *images.Image) (string, error) {
 	tag := bareHexImageTag(raw)
 	bareHex := tag != nil
 	if !bareHex {
@@ -374,17 +393,22 @@ func (s *dockerEngine) removeImageTagAs(ctx context.Context, raw, shown string, 
 	}
 	name := tag.String()
 	storeCtx := imageMetadataContext(ctx)
-	res, err := s.node.imageStore.Get(storeCtx, &images.GetImageRequest{Name: name})
-	if status.Code(err) == codes.NotFound {
-		if bareHex {
-			return "", fail(http.StatusNotImplemented, "image removal requires a repository tag")
+	var img *images.Image
+	if preloaded != nil && preloaded.GetName() == name {
+		img = preloaded
+	} else {
+		res, err := s.node.imageStore.Get(storeCtx, &images.GetImageRequest{Name: name})
+		if status.Code(err) == codes.NotFound {
+			if bareHex {
+				return "", fail(http.StatusNotImplemented, "image removal requires a repository tag")
+			}
+			return "", fail(404, "No such image: "+reference.FamiliarString(tag))
 		}
-		return "", fail(404, "No such image: "+reference.FamiliarString(tag))
+		if err != nil {
+			return "", fmt.Errorf("read image tag: %w", err)
+		}
+		img = res.GetImage()
 	}
-	if err != nil {
-		return "", fmt.Errorf("read image tag: %w", err)
-	}
-	img := res.GetImage()
 	target := img.GetTarget()
 	if target.GetDigest() == "" {
 		return "", fmt.Errorf("missing target for image %q", name)
@@ -399,7 +423,7 @@ func (s *dockerEngine) removeImageTagAs(ctx context.Context, raw, shown string, 
 		return "", err
 	}
 	// Delete only this name. Other image records and content leases are left to containerd.
-	_, err = s.node.imageStore.Delete(storeCtx, &images.DeleteImageRequest{Name: name, Target: target})
+	_, err := s.node.imageStore.Delete(storeCtx, &images.DeleteImageRequest{Name: name, Target: target})
 	if status.Code(err) == codes.NotFound {
 		return "", fail(409, "image tag changed or disappeared during removal")
 	}
@@ -527,6 +551,10 @@ func (n node) runsOf(ctx context.Context, target *types.Descriptor) (string, err
 // (every record that runs it) that the store still has, whose target is the
 // image's config-ID record's or runs id by its content.
 func (s *dockerEngine) anotherTagRuns(ctx context.Context, id, name, repository string) (bool, error) {
+	return s.anotherTagRunsWithRecord(ctx, id, name, repository, nil)
+}
+
+func (s *dockerEngine) anotherTagRunsWithRecord(ctx context.Context, id, name, repository string, record *images.Image) (bool, error) {
 	st, err := s.node.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: id}})
 	if err != nil {
 		return false, fmt.Errorf("read the image's names: %w", err)
@@ -535,9 +563,11 @@ func (s *dockerEngine) anotherTagRuns(ctx context.Context, id, name, repository 
 		return false, nil
 	}
 	storeCtx := imageMetadataContext(ctx)
-	record, err := s.node.findDockerImageID(storeCtx, id)
-	if err != nil {
-		return false, err
+	if record == nil {
+		record, err = s.node.findDockerImageID(storeCtx, id)
+		if err != nil {
+			return false, err
+		}
 	}
 	for _, other := range st.GetImage().GetRepoTags() {
 		if other == name {
