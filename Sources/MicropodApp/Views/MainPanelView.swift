@@ -285,7 +285,8 @@ struct MainPanelView: View {
                                         Text("\(count)")
                                             .font(.system(size: 8, weight: .semibold).monospacedDigit())
                                             .foregroundStyle(
-                                                isSelected ? Tokens.Palette.action : Tokens.Palette.onAction)
+                                                isSelected ? Tokens.Palette.action : Tokens.Palette.onAction
+                                            )
                                             .padding(.horizontal, Tokens.Spacing.xs)
                                             .padding(.vertical, 1)
                                             .background(isSelected ? Tokens.Palette.onAction : Tokens.Palette.action)
