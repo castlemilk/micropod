@@ -38,6 +38,9 @@ final class UpliftShotsTests: XCTestCase {
             defer { window.orderOut(nil) }
             spin(1.0)
             store.stopPollers()
+            store.activeTab = .workloads
+            try fill(store)
+            spin(1.5)
             for tab in AppStore.ActiveTab.allCases {
                 store.activeTab = tab
                 spin(0.5)
