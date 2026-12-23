@@ -127,28 +127,33 @@ private struct RigPanelNotices: View {
     var body: some View {
         let health = monitor.health(machine: machine)
         // The header has an unhealthy rig's first reason.
-        let reasons = health.indicator == .busy && !machine.transitioning
+        let reasons =
+            health.indicator == .busy && !machine.transitioning
             ? health.reasons : health.indicator == .unhealthy ? Array(health.reasons.dropFirst()) : []
         let failing =
             monitor.caches.value == nil
             ? [] : monitor.cacheHealth(now: Date()).attention.filter { $0.severity == .danger }
-        VStack(spacing: Tokens.Spacing.xs) {
-            if let message = controls.message {
-                PanelNotice(text: message, tone: controls.messageIsError ? .danger : .good)
-            }
-            if !reasons.isEmpty {
-                PanelNotice(
-                    text: PanelNotice.sentence(reasons.joined(separator: "; ")),
-                    tone: health.indicator == .unhealthy ? .danger : .warning)
-            }
-            if let reason = machine.reason, !machine.needsSetup {
-                PanelNotice(text: PanelNotice.sentence(reason), tone: .danger)
-            }
-            if let first = failing.first {
-                PanelNotice(
-                    text: failing.count > 1 ? "\(first.compactTitle), and \(failing.count - 1) more" : first.compactTitle,
-                    tone: .danger
-                ) { open(.rig) }
+        let failure = machine.needsSetup ? nil : machine.reason
+        if controls.message != nil || !reasons.isEmpty || failure != nil || !failing.isEmpty {
+            VStack(spacing: Tokens.Spacing.xs) {
+                if let message = controls.message {
+                    PanelNotice(text: message, tone: controls.messageIsError ? .danger : .good)
+                }
+                if !reasons.isEmpty {
+                    PanelNotice(
+                        text: PanelNotice.sentence(reasons.joined(separator: "; ")),
+                        tone: health.indicator == .unhealthy ? .danger : .warning)
+                }
+                if let failure {
+                    PanelNotice(text: PanelNotice.sentence(failure), tone: .danger)
+                }
+                if let first = failing.first {
+                    PanelNotice(
+                        text: failing.count > 1
+                            ? "\(first.compactTitle), and \(failing.count - 1) more" : first.compactTitle,
+                        tone: .danger
+                    ) { open(.rig) }
+                }
             }
         }
     }
@@ -232,7 +237,7 @@ private struct RigPanelMachine: View {
         let uptime = facts.first { $0.label == "Uptime" }?.value.components(separatedBy: " (").first
         PanelDisclosure(
             section: .machine, title: "Machine", icon: "microvm",
-            summary: machine.phase == .running ? uptime.map { "Up \($0)" } ?? "Running" : machine.headline,
+            summary: machine.phase == .running ? uptime.map { "Up \($0)" } ?? "Running" : "",
             warning: facts.contains { $0.tone == .warning || $0.tone == .danger }, open: $section
         ) {
             if let snapshot = monitor.resources.value { RigPanelSeries(snapshot: snapshot) }
@@ -295,7 +300,8 @@ private struct RigPanelCaches: View {
         if storage.buildBytes != nil || storage.images != nil {
             RigValueRow(title: "BuildKit", value: RigFormat.bytes(storage.buildBytes))
                 .help("\(storage.buildRecords ?? 0) records (/system/df, read every 2 minutes while shown)")
-            RigValueRow(title: "Images", value: RigFormat.bytes(storage.layersBytes)).help("\(storage.images ?? 0) images")
+            RigValueRow(title: "Images", value: RigFormat.bytes(storage.layersBytes)).help(
+                "\(storage.images ?? 0) images")
             RigValueRow(title: "Volumes", value: RigFormat.bytes(storage.volumesBytes))
                 .help("\(storage.volumes ?? 0) volumes")
         }

@@ -139,7 +139,9 @@ struct PanelReading: Identifiable, Equatable, Sendable {
     static func amount(_ used: UInt64, of total: UInt64) -> String {
         let used = ByteFormat.string(used)
         let total = ByteFormat.string(total)
-        guard let unit = total.split(separator: " ").last, used.hasSuffix(" \(unit)") else { return "\(used) of \(total)" }
+        guard let unit = total.split(separator: " ").last, used.hasSuffix(" \(unit)") else {
+            return "\(used) of \(total)"
+        }
         return "\(used.dropLast(unit.count + 1)) of \(total)"
     }
 }
@@ -438,7 +440,9 @@ private struct PanelLine: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: lit)
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: expanded)
         .onHover { hovering = $0 }
-        .accessibilityLabel([title, summary, warning ? "needs a look" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityLabel(
+            [title, summary, warning ? "needs a look" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        )
         .accessibilityValue(expanded ? "Open" : "Closed")
     }
 }
