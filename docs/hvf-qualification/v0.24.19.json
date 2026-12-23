@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "e609f5f21a02c373a40c80e799aa8890e931dfe8",
+  "targetVersion": "0.24.19",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-23",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "100% Cuttlefish-built and published release (zero GitHub-hosted minutes): HVF runtime run 51038553355 (SHA-256 ac7722dab4a8200cd65cff04d2b07c6e21ac2d25a62a19841313a0a41407501b, base-disk built inside ephemeral micropod sandbox in 43s); full CI run 51038152618; signed/notarized qualification run 51041734281 on cuttlefish-Gamma-128GB-release and cf-vm-* runners; qualification publication run 51061155771 (`scripts/release_verify.sh --channel qualification 0.24.19` verified Ed25519 signature valid, schema 1, 38 HVF files, digest 8678820ce3ea7813..., qualification-appcast.xml matches signed manifest, v0.24.19 and sdk/go/v0.24.19 tags present, all 7 GitHub Pages routes HTTP 200).",
+    "upgradePassed": "Upgraded both Cuttlefish rigs from 0.24.18 to 0.24.19 (e609f5f21a02) via `cuttle micropod upgrade --channel qualification --version 0.24.19 --yes`: Gamma-64GB upgraded in 2m33s (Apply app 28.0s, Verify 4.8s, restored intake 211ms, freed 1.2 GiB) and Gamma-128GB upgraded in 3m05s (Apply app 14.0s, Verify 2.7s, restored intake 190ms, restarted brandbrain-flaresolverr, freed 1.2 GiB). Both rigs report `Running VM: 0.24.19`, `Known-good: 0.24.19`, and `micropod telemetry health` `verdict: healthy` with `warnings: []`.",
+    "smokePassed": "Verified all v0.24.19 fixes live on both rigs: (1) Guest `depproxy` rig-host fallback on Gamma-64GB (where host rig proxy `10.42.0.1:7677` returns HTTP 401): with zero container env overrides, injected `GOPROXY=http://10.42.0.2:7677/go|http://10.42.0.1:7677/go|direct` and `npm_config_registry=http://10.42.0.2:7677/npm` automatically fell back to upstream Go/npm registries and served HTTP 200 on both Go module list (`golang.org/x/sys/@v/list`) and npm packument (`is-odd`) fetches; (2) Live `dropDentryCaches` under default `vfs_cache_pressure=50`: `micropod cache reclaim` on Gamma-64GB discarded 13.80 GiB across 126 ranges in 0.9s; (3) Linux HVF sandbox hardening verified on both Gamma-64GB and Gamma-128GB: `micropod sandbox run alpine:3.21` booted cleanly (`vfs_cache_pressure=50`), `--expose-host 8080` without `--allow-net` stayed air-gapped from outbound internet (`airgap-ok` / `GAMMA128_SANDBOX_AIRGAP_OK`), and `-v $HOME:/proc` refused reserved guest paths with `invalidArgument: mount guest path '/proc' collides with a reserved VM path`.",
+    "rollbackPassed": "On Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.18 (22975e17c254, switchover 2,067 ms, `Running VM: 0.24.18`, `verdict: healthy`, `warnings: []`, container run `ROLLBACK_02418_OK`). A second `micropod update hvf rollback --previous --force` staged, booted, and restored 0.24.19 (e609f5f21a02, switchover 2,121 ms, `Running VM: 0.24.19`, `verdict: healthy`, `warnings: []`, container run `RESTORE_02419_OK`)."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
