@@ -90,6 +90,7 @@ struct RegistriesView: View {
                     }
                 }
                 .listStyle(.inset)
+                .listSurface()
             }
         }
         .background(Tokens.Palette.canvas)

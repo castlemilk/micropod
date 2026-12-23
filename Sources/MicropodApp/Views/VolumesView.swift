@@ -68,6 +68,7 @@ struct VolumesView: View {
                     }
                 }
                 .listStyle(.inset)
+                .listSurface()
             }
         }
         .background(Tokens.Palette.canvas)
@@ -135,7 +136,7 @@ struct VolumeRowView: View, @MainActor Equatable {
                     Text(ByteFormat.string(volume.sizeBytes))
                         .font(.caption.monospacedDigit())
                 }
-                Text(volume.createdAt).font(.caption2).foregroundStyle(.tertiary)
+                Text(relativeAge(volume.createdAt)).font(.caption2).foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .help(volume.createdAt)
             }

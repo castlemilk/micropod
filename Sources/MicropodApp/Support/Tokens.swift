@@ -52,6 +52,9 @@ enum Tokens {
         static let inspector: CGFloat = 360
         static let tableRow: CGFloat = 40
         static let trayWidth: CGFloat = 360
+        /// A page header over a grouped form: the form's cards are 704 pt at
+        /// most, so the header's edges meet theirs.
+        static let formWidth: CGFloat = 704 + 2 * Spacing.contentInset
     }
 
     enum Typography {

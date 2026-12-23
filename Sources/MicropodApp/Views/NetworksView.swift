@@ -143,6 +143,7 @@ struct NetworksView: View {
                 }
             }
             .listStyle(.inset)
+            .listSurface()
         }
     }
 }

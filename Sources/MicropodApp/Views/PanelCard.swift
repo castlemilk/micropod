@@ -45,6 +45,12 @@ extension View {
         }
     }
 
+    /// A list on the app's surface in place of the system's list colour,
+    /// which is another grey than the cards and the window in dark mode.
+    func listSurface() -> some View {
+        scrollContentBackground(.hidden).background(Tokens.Palette.surface)
+    }
+
     /// Subtle functional hover surface for clickable rows and interactive tiles.
     func subtleHoverSurface(cornerRadius: CGFloat = Tokens.Radius.md) -> some View {
         modifier(SubtleHoverSurfaceModifier(cornerRadius: cornerRadius))

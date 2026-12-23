@@ -244,7 +244,7 @@ struct WorkloadsView: View {
                     }
                 }
                 .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
+                .listSurface()
             }
         }
         .background(Tokens.Palette.surface)
