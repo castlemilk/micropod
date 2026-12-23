@@ -118,6 +118,16 @@ task release:kernel:publish IMAGE=~/.micropod/hvf/Image LABEL=7.3.5-micropod-cc-
 Then either pass `KERNEL_URL=... KERNEL_SHA256=... task release:hvf` or update the
 defaults in `scripts/release_hvf_runtime.sh`.
 
+Keep the source archive, every patch, the configuration and `PROVENANCE.json` of that build, and
+update `ci/kernel/` and `guest/SOURCES.md` to match. The kernel is under the GPL, so whoever gets
+it has a right to exactly that source.
+
+### Updating the Linux tools
+
+When crun, QEMU, BuildKit, containerd, the CNI plugins, e2fsprogs or the base disk change, update
+`guest/NOTICE` and `guest/SOURCES.md`. `scripts/test_guest_notices.py` fails when a pinned version
+isn't in them.
+
 ### Rebuilding the website and API docs locally
 
 ```sh
