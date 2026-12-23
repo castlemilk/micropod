@@ -563,9 +563,17 @@ final class UpliftShotsTests: XCTestCase {
     /// toolbar's items (it comes out white).
     private func withoutGlass(_ view: NSView) {
         for sub in view.subviews {
-            if String(describing: type(of: sub)).contains("ScrollPocket") { sub.isHidden = true } else { withoutGlass(sub) }
+            if String(describing: type(of: sub)).contains("ScrollPocket")
+                || String(describing: type(of: sub)).contains("GlassEffect") || Self.isGlass(sub.layer)
+            {
+                sub.isHidden = true
+            } else { withoutGlass(sub) }
         }
         if String(describing: type(of: view)) == "NSToolbarView" || view.superview == nil, let layer = view.layer { clear(layer) }
+    }
+
+    private static func isGlass(_ layer: CALayer?) -> Bool {
+        layer?.sublayers?.contains { String(describing: type(of: $0)) == "SDFLayer" } ?? false
     }
 
     private func clear(_ layer: CALayer) {
