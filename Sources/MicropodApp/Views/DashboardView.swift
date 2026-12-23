@@ -26,8 +26,7 @@ struct DashboardView: View {
                                     Text(String(localized: "Run Container…"))
                                 }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Tokens.Palette.action)
+                            .buttonStyle(.pod)
                             Button {
                                 store.activeTab = .images
                                 store.pendingPullSheet = true
@@ -132,10 +131,7 @@ struct DashboardView: View {
                 }
             }
 
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 180), spacing: Tokens.Spacing.md)],
-                spacing: Tokens.Spacing.md
-            ) {
+            TileGrid(minimum: 180, spacing: Tokens.Spacing.md) {
                 WorkspaceMetric(
                     title: "vCPU usage",
                     value: String(format: "%.2f / %u", cap.usage.cpuBusyCpus, cap.cpus),
@@ -356,8 +352,7 @@ struct DashboardView: View {
                                     ? String(localized: "Starting…") : String(localized: "Start Runtime"))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Tokens.Palette.action)
+                    .buttonStyle(.pod)
                     .disabled(store.isStartingRuntime)
                 } else if store.isRuntimeRunning {
                     HStack(spacing: Tokens.Spacing.sm) {
@@ -397,8 +392,7 @@ struct DashboardView: View {
                         Text(String(localized: "Run Container…"))
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Tokens.Palette.action)
+                .buttonStyle(.pod)
                 Button {
                     store.activeTab = .images
                     store.pendingPullSheet = true
@@ -446,8 +440,7 @@ struct DashboardView: View {
                                 title: String(localized: "Install Recommended Kernel"), icon: "pull",
                                 fallback: "arrow.down.circle")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Tokens.Palette.action)
+                        .buttonStyle(.pod)
                         .disabled(store.isInstallingKernel)
                     }
                     if let error = store.kernelInstallError {
@@ -818,10 +811,7 @@ struct DashboardView: View {
 
     /// One glance at every resource class; each tile jumps to its tab.
     private var resourcesGrid: some View {
-        LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 170), spacing: Tokens.Spacing.md)],
-            spacing: Tokens.Spacing.md
-        ) {
+        TileGrid(minimum: 170, spacing: Tokens.Spacing.md) {
             resourceTile(
                 title: "Containers",
                 value: "\(store.runningCount)/\(store.containers.count) running",

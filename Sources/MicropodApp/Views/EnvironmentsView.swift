@@ -293,7 +293,7 @@ struct EnvironmentCardView: View {
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
+        .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
         .onGeometryChange(for: CGFloat.self) {
             $0.size.width
         } action: {
@@ -391,7 +391,7 @@ struct EnvironmentCardView: View {
             } label: {
                 IconLabel(title: String(localized: "Up"), icon: "composeup", fallback: "arrow.up.circle")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.pod)
             .controlSize(.small)
             .disabled(isRunning)
         }

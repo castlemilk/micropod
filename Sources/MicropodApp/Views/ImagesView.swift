@@ -109,6 +109,7 @@ struct ImagesView: View {
                     }
                 }
                 .listStyle(.inset)
+                .listSurface()
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if isSelecting {
                         imageSelectionBar
@@ -128,6 +129,7 @@ struct ImagesView: View {
                     }
                 }
                 .listStyle(.inset)
+                .listSurface()
             }
         }
         .background(Tokens.Palette.canvas)
@@ -259,7 +261,7 @@ struct ImagesView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
     }
 
     private var imageToolbarActions: some View {
@@ -311,9 +313,8 @@ struct ImagesView: View {
             } label: {
                 IconLabel(title: "Pull", icon: "pull")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.pod)
             .controlSize(.small)
-            .tint(Tokens.Palette.action)
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -443,7 +444,7 @@ struct ImageRowView: View, @MainActor Equatable {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(ByteFormat.string(image.sizeBytes))
                         .font(Tokens.Typography.body.monospacedDigit())
-                    Text(image.createdAt)
+                    Text(relativeAge(image.createdAt))
                         .font(Tokens.Typography.metadata)
                         .foregroundStyle(Tokens.Palette.tertiary)
                         .lineLimit(1)
@@ -534,7 +535,7 @@ struct PullImageSheet: View {
                 } label: {
                     IconLabel(title: "Pull", icon: "pull", fallback: "arrow.down.circle")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .keyboardShortcut(.defaultAction)
                 .disabled(reference.isEmpty)
             }
@@ -580,7 +581,7 @@ struct TagImageSheet: View {
                 } label: {
                     IconLabel(title: "Tag", icon: "tag", fallback: "tag")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .keyboardShortcut(.defaultAction)
                 .disabled(target.isEmpty)
             }
@@ -665,13 +666,13 @@ struct PullProgressSheet: View {
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(8)
-                                .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                                .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
                         }
                     }
                 }
                 .padding(8)
             }
-            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
+            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
             HStack {
                 Spacer()
                 Button(finished ? "Done" : "Dismiss") { dismiss() }

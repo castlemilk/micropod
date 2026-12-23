@@ -45,13 +45,13 @@
         }
       }
     },
-    "All set when the checkmarks are green — or skip any time.": {
+    "All set when each step has its checkmark. You can skip this at any time.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "All set when the checkmarks are green — or skip any time."
+            "value": "All set when each step has its checkmark. You can skip this at any time."
           }
         }
       }

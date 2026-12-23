@@ -171,7 +171,7 @@ private struct RigTabMachine: View {
     var body: some View {
         let now = Date()
         PanelCard(title: "Machine", icon: "microvm") {
-            RigMachineCard(machine: machine, monitor: monitor, controls: controls, compact: false, now: now)
+            RigMachineCard(machine: machine, monitor: monitor, controls: controls, now: now)
             if let error = monitor.record.error {
                 RigStaleNote(error: error, since: monitor.record.updatedAt, now: now)
             }

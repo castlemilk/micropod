@@ -159,8 +159,7 @@ struct CacheEvictionSettingsSection: View {
         .help("Scopes (or name* prefixes) no pass evicts or trims (`--protect-scopes`).")
         HStack(spacing: Tokens.Spacing.sm) {
             Button(cache.isUpdatingPolicy ? "Applying…" : "Apply") { apply() }
-                .buttonStyle(.borderedProminent)
-                .tint(Tokens.Palette.action)
+                .buttonStyle(.pod)
                 .disabled(cache.isUpdatingPolicy || form == HVFCacheEvictionForm(policy: loadedFrom))
                 .accessibilityIdentifier("caches.apply")
             Button("Revert") { load(loadedFrom) }

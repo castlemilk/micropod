@@ -62,8 +62,8 @@ struct CommandPaletteView: View {
                     width: min(560, max(0, geometry.size.width - 32)),
                     height: min(380, max(0, geometry.size.height - 32))
                 )
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+                .background(.regularMaterial, in: PodPanel(cut: 18))
+                .overlay(PodPanel(cut: 18).strokeBorder(.quaternary))
                 .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
                 .onExitCommand { store.showCommandPalette = false }
             }
@@ -157,19 +157,21 @@ struct CommandPaletteView: View {
             HStack(spacing: 10) {
                 Image(systemName: item.icon)
                     .font(.system(size: 13))
-                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .foregroundStyle(isSelected ? Tokens.Palette.onAction : Tokens.Palette.secondary)
                     .frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.title)
                         .font(.callout)
-                        .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                        .foregroundStyle(isSelected ? Tokens.Palette.onAction : Tokens.Palette.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(item.title)
                     if let subtitle = item.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(
+                                isSelected ? Tokens.Palette.onAction.opacity(0.7) : Tokens.Palette.secondary
+                            )
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -178,16 +180,13 @@ struct CommandPaletteView: View {
                 if let badge = item.badge {
                     Text(badge)
                         .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isSelected ? Tokens.Palette.onAction.opacity(0.7) : Tokens.Palette.secondary)
                         .fixedSize()
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(
-                isSelected ? Color.accentColor.opacity(0.12) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6)
-            )
+            .background { if isSelected { PodTag().fill(Tokens.Palette.action) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

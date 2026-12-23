@@ -125,8 +125,8 @@ struct MainPanelView: View {
     // MARK: - Full sidebar
 
     private var fullSidebar: some View {
-        List(selection: $store.activeTab) {
-            Section {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: Tokens.Spacing.sm) {
                     BrandMark(size: 28)
                     VStack(alignment: .leading, spacing: 2) {
@@ -138,62 +138,131 @@ struct MainPanelView: View {
                             .foregroundStyle(Tokens.Palette.secondary)
                     }
                 }
-                .padding(.vertical, Tokens.Spacing.sm)
-                .listRowSeparator(.hidden)
-            }
-            Section("Workspace") {
-                if store.showsRigPanel { tabRow(.rig) }
-                tabRow(.recommendations)
-                tabRow(.dashboard)
-                tabRow(.workloads)
-                tabRow(.machines)
-                tabRow(.images)
-                tabRow(.cache)
-                tabRow(.storage)
-                tabRow(.build)
-            }
-            Section {
-                DisclosureGroup("Resources", isExpanded: $resourcesExpanded) {
-                    tabRow(.containers)
-                    tabRow(.volumes)
-                    tabRow(.networks)
-                    tabRow(.registries)
-                }
-                DisclosureGroup("Projects", isExpanded: $projectsExpanded) {
-                    tabRow(.compose)
-                    tabRow(.environments)
+                .padding(Tokens.Spacing.lg)
+                ForEach(sidebarGroups) { group in
+                    sidebarHeading(group)
+                    if isExpanded(group) { ForEach(group.tabs) { tabRow($0) } }
                 }
             }
-            Section("System") {
-                tabRow(.settings)
-            }
+            .padding(.bottom, Tokens.Spacing.md)
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .background(Tokens.Palette.sidebar)
-        .frame(minWidth: 192, idealWidth: Tokens.Layout.sidebar)
+        .focusable()
+        .focusEffectDisabled()
+        .onMoveCommand(perform: moveSelection)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sidebar")
         .safeAreaInset(edge: .bottom) {
             runtimeStatusCard
         }
-        // Cap the whole column (inset included): otherwise the HStack hands
-        // the sidebar half the window whenever a tab's content is narrow.
-        .frame(maxWidth: 220)
+        // The whole column, inset included: otherwise the HStack hands the
+        // sidebar half the window whenever a tab's content is narrow.
+        .frame(width: Tokens.Layout.sidebar)
         .onAppear { revealSelection(store.activeTab) }
         .onChange(of: store.activeTab) { _, tab in revealSelection(tab) }
     }
 
+    /// The sidebar's groups, in order: what you run, the engine it runs on,
+    /// what it is made of, and what describes it.
+    private struct SidebarGroup: Identifiable {
+        let id: String
+        let tabs: [AppStore.ActiveTab]
+        var collapses = false
+    }
+
+    private var sidebarGroups: [SidebarGroup] {
+        [
+            SidebarGroup(
+                id: "Workspace", tabs: [.dashboard, .workloads, .machines, .images, .cache, .storage, .build]),
+            SidebarGroup(id: "Engine", tabs: store.showsRigPanel ? [.rig, .recommendations] : [.recommendations]),
+            SidebarGroup(id: "Resources", tabs: [.containers, .volumes, .networks, .registries], collapses: true),
+            SidebarGroup(id: "Projects", tabs: [.compose, .environments], collapses: true),
+            SidebarGroup(id: "System", tabs: [.settings]),
+        ]
+    }
+
+    private func isExpanded(_ group: SidebarGroup) -> Bool {
+        switch group.id {
+        case "Resources": resourcesExpanded
+        case "Projects": projectsExpanded
+        default: true
+        }
+    }
+
+    @ViewBuilder private func sidebarHeading(_ group: SidebarGroup) -> some View {
+        let expanded = isExpanded(group)
+        let title = Text(group.id)
+            .font(Tokens.Typography.metadata.weight(.semibold))
+            .foregroundStyle(Tokens.Palette.tertiary)
+        if group.collapses {
+            Button {
+                if group.id == "Resources" { resourcesExpanded.toggle() } else { projectsExpanded.toggle() }
+            } label: {
+                HStack(spacing: Tokens.Spacing.xs) {
+                    title
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Tokens.Palette.tertiary)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, Tokens.Spacing.lg)
+            .padding(.top, Tokens.Spacing.md)
+            .padding(.bottom, Tokens.Spacing.xs)
+            .accessibilityLabel(group.id)
+            .accessibilityValue(expanded ? "expanded" : "collapsed")
+        } else {
+            title
+                .padding(.horizontal, Tokens.Spacing.lg)
+                .padding(.top, Tokens.Spacing.md)
+                .padding(.bottom, Tokens.Spacing.xs)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    /// One tab: the selected one is ink in the logo's outline.
     private func tabRow(_ tab: AppStore.ActiveTab) -> some View {
         let selected = store.activeTab == tab
-        return Label {
-            Text(tab.title)
-                .font(Tokens.Typography.body.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Tokens.Palette.accentText : Tokens.Palette.primary)
-        } icon: {
-            WorkspaceIcon(name: pictogram(for: tab), size: 18, fallback: tab.icon)
-                .foregroundStyle(selected ? Tokens.Palette.accentText : Tokens.Palette.secondary)
+        return Button {
+            store.activeTab = tab
+        } label: {
+            HStack(spacing: Tokens.Spacing.sm) {
+                WorkspaceIcon(name: pictogram(for: tab), size: 18, fallback: tab.icon)
+                    .foregroundStyle(selected ? Tokens.Palette.onAction : Tokens.Palette.secondary)
+                Text(tab.title)
+                    .font(Tokens.Typography.body.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Tokens.Palette.onAction : Tokens.Palette.primary)
+                    .lineLimit(1)
+                Spacer(minLength: Tokens.Spacing.xs)
+                if let count = count(for: tab), count > 0 {
+                    Text("\(count)")
+                        .font(Tokens.Typography.metadata.monospacedDigit())
+                        .foregroundStyle(selected ? Tokens.Palette.onAction : Tokens.Palette.tertiary)
+                }
+            }
+            .padding(.leading, Tokens.Spacing.lg)
+            .padding(.trailing, 20)
+            .frame(height: Tokens.RowHeight.standard)
+            .background { if selected { PodTag().fill(Tokens.Palette.action) } }
+            .contentShape(Rectangle())
         }
-        .badge(count(for: tab).flatMap { $0 > 0 ? Text("\($0)") : nil })
-        .tag(tab)
+        .buttonStyle(.plain)
+        .padding(.trailing, Tokens.Spacing.md)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Up and down move through the tabs that are showing, as in a list.
+    private func moveSelection(_ direction: MoveCommandDirection) {
+        let shown = sidebarGroups.filter(isExpanded).flatMap(\.tabs)
+        guard let index = shown.firstIndex(of: store.activeTab) else { return }
+        switch direction {
+        case .up where index > 0: store.activeTab = shown[index - 1]
+        case .down where index + 1 < shown.count: store.activeTab = shown[index + 1]
+        default: break
+        }
     }
 
     // MARK: - Icon rail
@@ -215,10 +284,12 @@ struct MainPanelView: View {
                                     if let count = count(for: tab), count > 0 {
                                         Text("\(count)")
                                             .font(.system(size: 8, weight: .semibold).monospacedDigit())
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(
+                                                isSelected ? Tokens.Palette.action : Tokens.Palette.secondary
+                                            )
                                             .padding(.horizontal, Tokens.Spacing.xs)
                                             .padding(.vertical, 1)
-                                            .background(Tokens.Palette.action, in: Capsule())
+                                            .background(isSelected ? Tokens.Palette.onAction : Tokens.Palette.elevated)
                                             .contentTransition(.numericText())
                                             .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: count)
                                             .offset(x: -1, y: -1)
@@ -228,10 +299,8 @@ struct MainPanelView: View {
                         .buttonStyle(.plain)
                         .help(tab.title)
                         .accessibilityLabel(tab.title)
-                        .foregroundStyle(isSelected ? Tokens.Palette.accentText : Tokens.Palette.secondary)
-                        .background(
-                            isSelected ? Tokens.Palette.selection : Color.clear,
-                            in: RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous))
+                        .foregroundStyle(isSelected ? Tokens.Palette.onAction : Tokens.Palette.secondary)
+                        .background { if isSelected { PodTag().fill(Tokens.Palette.action) } }
                     }
                 }
             }

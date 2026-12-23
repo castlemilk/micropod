@@ -108,8 +108,7 @@ struct NetworksView: View {
             } label: {
                 IconLabel(title: "Create", icon: "create", fallback: "plus")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Tokens.Palette.action)
+            .buttonStyle(.pod)
         }
         .controlSize(.small)
         .fixedSize(horizontal: true, vertical: false)
@@ -144,6 +143,7 @@ struct NetworksView: View {
                 }
             }
             .listStyle(.inset)
+            .listSurface()
         }
     }
 }
@@ -213,7 +213,7 @@ struct CreateNetworkSheet: View {
                 } label: {
                     IconLabel(title: "Create", icon: "create", fallback: "plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.isEmpty)
             }

@@ -6,8 +6,8 @@ rev 3 (`sha256:9093b83d…`), live run `d5b8b85c…` (OpenAI gpt-image-2, high,
 generated sheet locally (2×7 row-major grid per the manifest layout) and trimmed
 to content; each is white-matte navy/blue line art in the Micropod brand style.
 
-Loaded by `EmptyStateView` / `EmptyStateArtwork` (via `Bundle.module`, with
-`Bundle.main` fallback) — SF-symbol fallback applies for any missing stem.
+Not shown at present: empty tabs and setup steps use the icons in
+`Resources/uplift`, which follow light and dark.
 
 Stems: containers-empty, images-empty, volumes-empty, networks-empty,
 registries-empty, build-empty, compose-empty, environments-empty,

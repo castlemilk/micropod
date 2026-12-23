@@ -143,7 +143,7 @@ struct ContainerOverviewView: View {
                 content()
             }
             .padding(8)
-            .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+            .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
         }
     }
 

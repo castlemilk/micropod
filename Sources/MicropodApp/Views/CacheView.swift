@@ -244,10 +244,7 @@ struct CacheView: View {
             }
 
             // L0 vs L1 breakdown
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 180), spacing: Tokens.Spacing.md)],
-                spacing: Tokens.Spacing.md
-            ) {
+            TileGrid(minimum: 180, spacing: Tokens.Spacing.md) {
                 WorkspaceMetric(
                     title: "L0 shared cache",
                     value: bytes(hvfCache.l0Bytes),
@@ -276,12 +273,12 @@ struct CacheView: View {
                 GeometryReader { geo in
                     HStack(spacing: 2) {
                         if hvfCache.l0Bytes > 0 {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
                                 .fill(Tokens.Chart.cpu)
                                 .frame(width: max(4, geo.size.width * l0Frac))
                         }
                         if hvfCache.l1Bytes > 0 {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
                                 .fill(Tokens.Chart.memory)
                                 .frame(maxWidth: .infinity)
                         }
@@ -307,10 +304,7 @@ struct CacheView: View {
                 }
             }
             if status.hasMetrics || hvfCache.sealedGo != nil {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 220), spacing: Tokens.Spacing.sm, alignment: .leading)],
-                    alignment: .leading, spacing: Tokens.Spacing.sm
-                ) {
+                TileGrid(minimum: 220, spacing: Tokens.Spacing.sm) {
                     if status.hasMetrics {
                         let skipSummary =
                             hvfCache.actionableSkipCounts.isEmpty
@@ -340,10 +334,7 @@ struct CacheView: View {
             Text("Host APFS footprint")
                 .font(Tokens.Typography.metadata.weight(.semibold))
                 .foregroundStyle(Tokens.Palette.secondary)
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 180), spacing: Tokens.Spacing.sm, alignment: .leading)],
-                alignment: .leading, spacing: Tokens.Spacing.sm
-            ) {
+            TileGrid(minimum: 180, spacing: Tokens.Spacing.sm) {
                 if let osAlloc = footprint.osAllocatedBytes {
                     let virt = footprint.osImageBytes.map { " / \(bytes($0)) sparse" } ?? ""
                     policyChip("disk.ext4 (OS + BuildKit)", "\(bytes(osAlloc))\(virt)")
@@ -439,10 +430,7 @@ struct CacheView: View {
                     .font(Tokens.Typography.metadata)
                     .foregroundStyle(Tokens.Palette.warning)
             }
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 140), spacing: Tokens.Spacing.sm, alignment: .leading)],
-                alignment: .leading, spacing: Tokens.Spacing.sm
-            ) {
+            TileGrid(minimum: 140, spacing: Tokens.Spacing.sm) {
                 policyChip("Mode", policy.mode.isEmpty ? "auto" : policy.mode)
                 policyChip("Shared L0", policy.sharedL0 ? "on" : "off")
                 policyChip("Default trust", policy.hasDefaultTrust ? policy.defaultTrust : "trusted")
@@ -628,7 +616,7 @@ struct CacheView: View {
                         .padding(.horizontal, Tokens.Spacing.xs)
                         .padding(.vertical, 1)
                         .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
                                 .fill(
                                     (unit.layer == "L0" ? Tokens.Chart.cpu : Tokens.Chart.memory).opacity(0.10))
                         )

@@ -243,6 +243,7 @@ struct ContainersView: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .listSurface()
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if isSelecting {
                         selectionBar(width: width)
@@ -265,6 +266,7 @@ struct ContainersView: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .listSurface()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -506,7 +508,7 @@ struct ContainersView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .cardSurface(cornerRadius: 8, fillOpacity: 0.5)
+        .cardSurface(cornerRadius: Tokens.Radius.sm, fillOpacity: 0.5)
     }
 
     private func applyFilter() {

@@ -68,8 +68,7 @@ struct MachineSetupView: View {
                                 ? String(localized: "Set up Micropod engine") : String(localized: "Try again"),
                             icon: "start", fallback: "play.fill")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Tokens.Palette.action)
+                    .buttonStyle(.pod)
                     .controlSize(compact ? .small : .regular)
                     .accessibilityIdentifier("machineSetup.start")
                     Spacer(minLength: 0)

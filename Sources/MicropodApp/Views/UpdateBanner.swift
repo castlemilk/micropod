@@ -33,8 +33,7 @@ struct UpdateBanner: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if updates.installableVersion != nil {
                 Button("Update") { Task { await updates.applyStagedUpdate() } }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Tokens.Palette.action)
+                    .buttonStyle(.pod)
                     .controlSize(.small)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!updates.restartGuard.isAvailable || updates.restartGuard.state == .preparing)
@@ -82,8 +81,7 @@ struct UpdateBanner: View {
                 Button(machine.updateAction == .apply ? "Applying…" : "Apply") {
                     Task { await machine.applyUpdate() }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Tokens.Palette.action)
+                .buttonStyle(.pod)
                 .controlSize(.small)
                 .disabled(!machine.canApplyUpdate)
             }

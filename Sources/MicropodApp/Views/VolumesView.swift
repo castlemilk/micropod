@@ -28,9 +28,8 @@ struct VolumesView: View {
                     } label: {
                         IconLabel(title: "Create", icon: "create", fallback: "plus")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .controlSize(.small)
-                    .tint(Tokens.Palette.action)
                 }
             }
             .padding(.horizontal, Tokens.Spacing.contentInset)
@@ -69,6 +68,7 @@ struct VolumesView: View {
                     }
                 }
                 .listStyle(.inset)
+                .listSurface()
             }
         }
         .background(Tokens.Palette.canvas)
@@ -136,7 +136,7 @@ struct VolumeRowView: View, @MainActor Equatable {
                     Text(ByteFormat.string(volume.sizeBytes))
                         .font(.caption.monospacedDigit())
                 }
-                Text(volume.createdAt).font(.caption2).foregroundStyle(.tertiary)
+                Text(relativeAge(volume.createdAt)).font(.caption2).foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .help(volume.createdAt)
             }
@@ -167,7 +167,7 @@ struct CreateVolumeSheet: View {
                 } label: {
                     IconLabel(title: "Create", icon: "create", fallback: "plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.isEmpty)
             }

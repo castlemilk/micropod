@@ -1,36 +1,89 @@
 import AppKit
 import CoreText
+import MicropodCore
 import SwiftUI
 
-/// The menu bar's one image: the brand mark with the state in its three
-/// bars (`MenuBarBars`) and the running count as its superscript
+/// How full the machine is, for the mark's three bars: processor, memory
+/// and disk, each in steps of a sixth so that a small change does not make
+/// a new image. Nil is not known, and draws an empty bar.
+struct MenuBarLevels: Hashable, Sendable {
+    static let steps = 6
+    /// At this share of a reading its bar takes the warning colour.
+    static let nearlyFull = 0.9
+
+    struct Level: Hashable, Sendable {
+        let step: Int
+        let nearlyFull: Bool
+
+        init?(_ fraction: Double?) {
+            guard let fraction, fraction.isFinite else { return nil }
+            let share = min(1, max(0, fraction))
+            // Any use shows, and only a full reading fills the bar.
+            step = share == 0 ? 0 : min(steps, max(1, Int((share * Double(steps)).rounded(.down))))
+            nearlyFull = share >= MenuBarLevels.nearlyFull
+        }
+
+        var height: CGFloat { CGFloat(step) / CGFloat(steps) }
+    }
+
+    var cpu: Level?
+    var memory: Level?
+    var disk: Level?
+
+    static let unknown = MenuBarLevels()
+
+    var all: [Level?] { [cpu, memory, disk] }
+}
+
+extension MenuBarLevels {
+    /// The machine's own reading: processors busy, memory used, and the
+    /// fuller of its two disks.
+    init(capacity: Micropod_V1_MachineCapacity?) {
+        guard let capacity else { return }
+        cpu = Level(capacity.usage.cpuBusyFraction)
+        if capacity.memoryBytes > 0 {
+            memory = Level(Double(capacity.usage.memoryUsedBytes) / Double(capacity.memoryBytes))
+        }
+        var disks: [Micropod_V1_MachineDisk] = []
+        if capacity.hasOsDisk { disks.append(capacity.osDisk) }
+        if capacity.hasCacheDisk { disks.append(capacity.cacheDisk) }
+        let used = disks.filter { $0.totalBytes > 0 }
+            .map { 1 - Double(min($0.freeBytes, $0.totalBytes)) / Double($0.totalBytes) }
+        disk = Level(used.max())
+    }
+}
+
+/// The menu bar's one image: the brand mark as a gauge. Its three bars fill
+/// with processor, memory and disk use (`MenuBarLevels`), its chevron says
+/// the state (`MenuBarState`), and the running count is its superscript
 /// (`MenuBarBadge`).
 ///
 /// One image, because the status item keeps only the label's image and
 /// text: an overlay, a font or an offset on the label never reaches the
-/// menu bar. It is not a template (the bars keep their colour), so it draws
-/// its own ink for the bar it is on, when it is drawn: the status item
+/// menu bar. It is not a template (the chevron keeps its colour), so it
+/// draws its own ink for the bar it is on, when it is drawn: the status item
 /// draws it in the menu bar's appearance (vibrant dark or light, which
 /// follows the wallpaper as well as the system setting), while the label's
-/// SwiftUI colour scheme says light in Dark Mode. The outline, the chevron
-/// and the count are white on a dark bar and near-black on a light one.
+/// SwiftUI colour scheme says light in Dark Mode. The outline, the bars and
+/// the count are white on a dark bar and near-black on a light one.
 @MainActor
 enum MenuBarImages {
-    /// The image for a state and a count, made once each: five states by
-    /// at most 102 counts (none, "0" to "99" and "99+", from
-    /// `MenuBarLabel.badgeText`).
-    static func mark(_ indicator: RigIndicator, badge: String?) -> NSImage {
-        let key = key(indicator, badge: badge)
+    /// The image for a state, its levels and a count, made once each and
+    /// kept while there are fewer than `cacheLimit`.
+    static func mark(_ indicator: RigIndicator, levels: MenuBarLevels = .unknown, badge: String?) -> NSImage {
+        let key = key(indicator, levels: levels, badge: badge)
         if let cached = cache[key] { return cached }
-        let image = render(indicator, badge: badge)
+        let image = render(indicator, levels: levels, badge: badge)
+        if cache.count >= cacheLimit { cache.removeAll() }
         cache[key] = image
         return image
     }
 
     /// What tells two images apart: the label's identity, so the status
     /// item takes each new one.
-    nonisolated static func key(_ indicator: RigIndicator, badge: String?) -> String {
-        "\(indicator.rawValue)|\(badge ?? "")"
+    nonisolated static func key(_ indicator: RigIndicator, levels: MenuBarLevels = .unknown, badge: String?) -> String {
+        let bars = levels.all.map { $0.map { "\($0.step)\($0.nearlyFull ? "!" : "")" } ?? "-" }.joined(separator: ",")
+        return "\(indicator.rawValue)|\(bars)|\(badge ?? "")"
     }
 
     /// The bare mark is 24 x 16 pt; a count widens it by what the count
@@ -41,11 +94,12 @@ enum MenuBarImages {
 
     /// The image, drawn when it is shown: in the appearance of what shows
     /// it and at its screen's scale.
-    nonisolated static func render(_ indicator: RigIndicator, badge: String?) -> NSImage {
+    nonisolated static func render(_ indicator: RigIndicator, levels: MenuBarLevels, badge: String?) -> NSImage {
         // Not isolated: whatever draws the image runs this.
         let image = NSImage(size: size(badge: badge), flipped: true) { @Sendable _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            draw(indicator, badge: badge, dark: isDark(NSAppearance.currentDrawing()), in: context)
+            let dark = isDark(NSAppearance.currentDrawing())
+            draw(indicator, levels: levels, badge: badge, dark: dark, in: context)
             return true
         }
         image.isTemplate = false
@@ -61,20 +115,26 @@ enum MenuBarImages {
     }
 
     /// The brand mark's 24 x 16 pt pod (below the count's row when there is
-    /// one): its bars in the state's colour, then its outline and chevron
-    /// in the bar's ink over the bars' halo, then the count.
-    nonisolated static func draw(_ indicator: RigIndicator, badge: String?, dark: Bool, in context: CGContext) {
+    /// one): its bars, its outline in the bar's ink, the state's chevron,
+    /// then the count.
+    nonisolated static func draw(
+        _ indicator: RigIndicator, levels: MenuBarLevels, badge: String?, dark: Bool, in context: CGContext
+    ) {
         let pod = podRect(badge: badge)
-        let ink = MenuBarBars.ink(dark: dark)
+        let ink = MenuBarState.ink(dark: dark)
         // Device pixels per point: 1 or 2 on a screen.
         let scale = max(1, context.userSpaceToDeviceSpaceTransform.a)
-        MenuBarBars.of(indicator).draw(MenuBarBars.rects(in: pod, scale: scale), dark: dark, in: context)
+        let state = MenuBarState.of(indicator)
+        MenuBarBars.draw(
+            state.showsLevels ? levels : .unknown, in: MenuBarBars.rects(in: pod, scale: scale), scale: scale,
+            dark: dark, context: context)
         context.setLineWidth(MicropodGlyph.PodShape.lineWidth(in: pod))
         context.setLineCap(.square)
         context.setLineJoin(.round)
         context.setStrokeColor(ink.cgColor)
-        context.addPath(MicropodGlyph.PodShape.frame(in: pod))
+        context.addPath(MicropodGlyph.PodShape.outline(in: pod))
         context.strokePath()
+        state.draw(in: pod, scale: scale, dark: dark, context: context)
         if let badge { MenuBarBadge.draw(badge, ink: ink, in: context) }
     }
 
@@ -88,39 +148,53 @@ enum MenuBarImages {
         MenuBarBars.rects(in: podRect(badge: badge), scale: 2).reduce(CGRect.null) { $0.union($1) }
     }
 
+    /// Where the state's sign is drawn (flipped, y down): inside the
+    /// outline's point, right of the bars.
+    nonisolated static func signRect(badge: String?) -> CGRect {
+        CGRect(x: 14.5, y: podRect(badge: badge).minY + 4, width: 4.5, height: 8)
+    }
+
+    private static let cacheLimit = 512
     private static var cache: [String: NSImage] = [:]
 }
 
-/// What the menu-bar mark's three bars say about a state: the colour they
-/// take (the palette's, as `RigIndicator.color` maps it) and how many of
-/// them, from the left, are solid, the rest dimmed, so the state also reads
-/// without colour: all three while it runs or idles, two when busy, one when
-/// unhealthy and none when stopped or not yet known.
-struct MenuBarBars: Equatable, Sendable {
+/// What the mark's chevron says about a state: its colour (the palette's,
+/// as `RigIndicator.color` maps it) and its shape, so the state also reads
+/// without colour. It points on while the machine runs or idles, is an
+/// upright bar when busy and a cross when unhealthy, and is faint when
+/// stopped or not yet known.
+struct MenuBarState: Equatable, Sendable {
     enum Tone: Equatable, Sendable {
         case success, warning, danger, neutral
     }
 
-    var tone: Tone
-    var solid: Int
+    enum Sign: Equatable, Sendable {
+        case chevron, upright, cross
+    }
 
-    static func of(_ indicator: RigIndicator) -> MenuBarBars {
+    var tone: Tone
+    var sign: Sign
+    var faint = false
+    /// A stopped machine uses nothing, so its bars are empty.
+    var showsLevels: Bool { !faint }
+
+    static func of(_ indicator: RigIndicator) -> MenuBarState {
         switch indicator {
-        case .running: MenuBarBars(tone: .success, solid: 3)
-        case .idle: MenuBarBars(tone: .neutral, solid: 3)
-        case .busy: MenuBarBars(tone: .warning, solid: 2)
-        case .unhealthy: MenuBarBars(tone: .danger, solid: 1)
-        case .stopped: MenuBarBars(tone: .neutral, solid: 0)
+        case .running: MenuBarState(tone: .success, sign: .chevron)
+        case .idle: MenuBarState(tone: .neutral, sign: .chevron)
+        case .busy: MenuBarState(tone: .warning, sign: .upright)
+        case .unhealthy: MenuBarState(tone: .danger, sign: .cross)
+        case .stopped: MenuBarState(tone: .neutral, sign: .chevron, faint: true)
         }
     }
 
-    /// A dimmed bar: the tone at this opacity.
+    /// A faint sign, and the empty part of a bar: the colour at this opacity.
     static let dimmed: CGFloat = 0.3
-    /// Each solid bar sits on a soft halo of the other tone from the ink (a
-    /// shadow, blur in points), so its colour holds on a wallpaper-tinted
-    /// bar and under the item's highlight, where the bar behind it is
-    /// mid-grey or blue rather than near-black or near-white. On a plain
-    /// dark or light bar it does not show.
+    /// The sign and a warning bar sit on a soft halo of the other tone from
+    /// the ink (a shadow, blur in points), so their colour holds on a
+    /// wallpaper-tinted bar and under the item's highlight, where the bar
+    /// behind them is mid-grey or blue rather than near-black or near-white.
+    /// On a plain dark or light bar it does not show.
     static let haloBlur: CGFloat = 1
     static let haloOpacity: CGFloat = 0.6
 
@@ -138,17 +212,35 @@ struct MenuBarBars: Equatable, Sendable {
         return pair.color(dark: dark)
     }
 
-    /// The outline's, the chevron's and the count's colour: white on a dark
+    /// The outline's, the bars' and the count's colour: white on a dark
     /// bar, near-black on a light one, as the menu bar draws a template.
     static func ink(dark: Bool) -> NSColor {
         dark ? .white : NSColor(white: 0, alpha: 0.85)
     }
 
-    /// The halo behind each bar: dark on a dark bar, light on a light one.
+    /// The halo: dark on a dark bar, light on a light one.
     static func halo(dark: Bool) -> NSColor {
         NSColor(white: dark ? 0 : 1, alpha: haloOpacity)
     }
 
+    func draw(in pod: CGRect, scale: CGFloat, dark: Bool, context: CGContext) {
+        let color = Self.color(tone, dark: dark)
+        context.saveGState()
+        if !faint {
+            // A shadow's blur is in device pixels.
+            context.setShadow(offset: .zero, blur: Self.haloBlur * scale, color: Self.halo(dark: dark).cgColor)
+        }
+        context.setStrokeColor(color.withAlphaComponent(faint ? Self.dimmed : 1).cgColor)
+        context.addPath(MicropodGlyph.PodShape.sign(sign, in: pod))
+        context.strokePath()
+        context.restoreGState()
+    }
+}
+
+/// The mark's three bars as gauges: the empty part faint, the used part in
+/// the bar's ink from the bottom, or in the warning colour when it is
+/// nearly full.
+enum MenuBarBars {
     /// The bars' rectangles, left to right, for a screen's scale. At 2x,
     /// the brand's: 1.75 pt wide, 3.25 pt apart. At 1x those edges fall
     /// between pixels and the three smear into one block, so there each bar
@@ -164,23 +256,32 @@ struct MenuBarBars: Equatable, Sendable {
         return bars.indices.map { snapped.offsetBy(dx: CGFloat($0) * pitch, dy: 0) }
     }
 
-    /// The bars, left to right: the dimmed ones faint in the tone, the
-    /// solid ones in the tone on their halo.
-    func draw(_ bars: [CGRect], dark: Bool, in context: CGContext) {
-        let color = Self.color(tone, dark: dark)
-        let solid = min(max(solid, 0), bars.count)
-        context.setFillColor(color.withAlphaComponent(Self.dimmed).cgColor)
-        context.fill(Array(bars[solid...]))
-        guard solid > 0 else { return }
-        // A shadow's blur is in device pixels.
-        let scale = max(1, context.userSpaceToDeviceSpaceTransform.a)
-        context.saveGState()
-        context.setShadow(offset: .zero, blur: Self.haloBlur * scale, color: Self.halo(dark: dark).cgColor)
-        context.setFillColor(color.cgColor)
-        // Twice: one pass of the shadow is too faint to hold the colour on a
-        // mid-tone bar.
-        for _ in 0..<2 { context.fill(Array(bars[..<solid])) }
-        context.restoreGState()
+    /// The used part of a bar (flipped, y down), its top on a whole pixel.
+    static func filled(_ bar: CGRect, _ level: MenuBarLevels.Level?, scale: CGFloat) -> CGRect {
+        guard let level, level.step > 0 else { return .null }
+        let height = max(1, (bar.height * level.height * scale).rounded()) / scale
+        return CGRect(x: bar.minX, y: bar.maxY - height, width: bar.width, height: height)
+    }
+
+    static func draw(
+        _ levels: MenuBarLevels, in bars: [CGRect], scale: CGFloat, dark: Bool, context: CGContext
+    ) {
+        let ink = MenuBarState.ink(dark: dark)
+        for (bar, level) in zip(bars, levels.all) {
+            context.setFillColor(ink.withAlphaComponent(MenuBarState.dimmed).cgColor)
+            context.fill([bar])
+            let used = filled(bar, level, scale: scale)
+            guard let level, !used.isNull else { continue }
+            context.saveGState()
+            if level.nearlyFull {
+                context.setShadow(
+                    offset: .zero, blur: MenuBarState.haloBlur * scale, color: MenuBarState.halo(dark: dark).cgColor)
+            }
+            let color = level.nearlyFull ? MenuBarState.color(.warning, dark: dark) : ink
+            context.setFillColor(color.cgColor)
+            context.fill([used])
+            context.restoreGState()
+        }
     }
 }
 
@@ -276,12 +377,15 @@ enum MenuBarBadge {
 
 /// The pod/terminal identity, drawn directly at its display scale.
 struct MicropodGlyph: View {
+    /// Draws only the chevron, to lay its own colour over the mark.
+    var chevronOnly = false
+
     var body: some View {
         GeometryReader { geometry in
             let scale = min(geometry.size.width / 96, geometry.size.height / 64)
             let x = (geometry.size.width - 96 * scale) / 2
             let y = (geometry.size.height - 64 * scale) / 2
-            PodShape()
+            PodShape(chevronOnly: chevronOnly)
                 .stroke(style: StrokeStyle(lineWidth: 7 * scale, lineCap: .square, lineJoin: .round))
                 .frame(width: 96 * scale, height: 64 * scale)
                 .offset(x: x, y: y)
@@ -292,8 +396,13 @@ struct MicropodGlyph: View {
     /// The tag's outline, its three bars and its chevron, on a 96 x 64
     /// grid scaled to `rect`.
     fileprivate struct PodShape: Shape {
+        var chevronOnly = false
+
         func path(in rect: CGRect) -> Path {
-            var path = Path(Self.frame(in: rect))
+            let chevron = Path(Self.sign(.chevron, in: rect))
+            if chevronOnly { return chevron }
+            var path = Path(Self.outline(in: rect))
+            path.addPath(chevron)
             for bar in Self.bars(in: rect) { path.addPath(Path(bar)) }
             return path
         }
@@ -302,17 +411,28 @@ struct MicropodGlyph: View {
             CGPoint(x: rect.minX + x * rect.width / 96, y: rect.minY + y * rect.height / 64)
         }
 
-        /// The outline and the chevron.
-        static func frame(in rect: CGRect) -> CGPath {
+        /// The outline.
+        static func outline(in rect: CGRect) -> CGPath {
             let path = CGMutablePath()
             path.move(to: point(10, 10, in: rect))
             for (x, y) in [(65.0, 10.0), (86, 32), (65, 54), (10, 54)] {
                 path.addLine(to: point(x, y, in: rect))
             }
             path.closeSubpath()
-            path.move(to: point(63, 22, in: rect))
-            path.addLine(to: point(72, 32, in: rect))
-            path.addLine(to: point(63, 42, in: rect))
+            return path
+        }
+
+        /// What stands where the chevron does: the chevron itself, an
+        /// upright bar or a cross.
+        static func sign(_ sign: MenuBarState.Sign, in rect: CGRect) -> CGPath {
+            let lines: [[(CGFloat, CGFloat)]] =
+                switch sign {
+                case .chevron: [[(63, 22), (72, 32), (63, 42)]]
+                case .upright: [[(66, 24), (66, 40)]]
+                case .cross: [[(61, 26), (73, 38)], [(73, 26), (61, 38)]]
+                }
+            let path = CGMutablePath()
+            for line in lines { path.addLines(between: line.map { point($0.0, $0.1, in: rect) }) }
             return path
         }
 
@@ -343,24 +463,19 @@ struct MicropodGlyph: View {
     }
 }
 
+/// The mark on its tile: near-black in both appearances, with the chevron
+/// in the running blue.
 struct BrandMark: View {
     var size: CGFloat = 28
 
     var body: some View {
-        MicropodGlyph()
-            .foregroundStyle(.white)
-            .frame(width: size * 0.78, height: size * 0.52)
-            .frame(width: size, height: size)
-            .background {
-                RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.145, green: 0.647, blue: 1),
-                                Tokens.Palette.action,
-                            ],
-                            startPoint: .topLeading, endPoint: .bottomTrailing))
-            }
-            .accessibilityHidden(true)
+        ZStack {
+            MicropodGlyph().foregroundStyle(.white)
+            MicropodGlyph(chevronOnly: true).foregroundStyle(Tokens.Palette.running)
+        }
+        .frame(width: size * 0.78, height: size * 0.52)
+        .frame(width: size, height: size)
+        .background(Tokens.Palette.tile)
+        .accessibilityHidden(true)
     }
 }

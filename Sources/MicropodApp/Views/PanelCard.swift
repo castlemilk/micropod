@@ -36,13 +36,19 @@ extension View {
     /// crisp 1px hairline border and continuous nested radii (no glow/drop shadow).
     func cardSurface(cornerRadius: CGFloat = Tokens.Radius.lg, fillOpacity: Double = 1) -> some View {
         background {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            PodPanel()
                 .fill(Tokens.Palette.surface.opacity(fillOpacity))
                 .overlay {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    PodPanel()
                         .strokeBorder(Tokens.Palette.separator.opacity(0.9), lineWidth: 1)
                 }
         }
+    }
+
+    /// A list on the app's surface in place of the system's list colour,
+    /// which is another grey than the cards and the window in dark mode.
+    func listSurface() -> some View {
+        scrollContentBackground(.hidden).background(Tokens.Palette.surface)
     }
 
     /// Subtle functional hover surface for clickable rows and interactive tiles.

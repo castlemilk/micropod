@@ -100,6 +100,7 @@ final class MachineModelTests: XCTestCase {
         XCTAssertEqual(model.containersLine, "3 running · 5 containers")
         XCTAssertEqual(model.cacheDiskLine, "Cache disk 21.4 GB free of 32 GB")
         XCTAssertEqual(model.diskFlushLine, "Disk flush barrier (both disks)")
+        XCTAssertEqual(model.diskFlushSummary, "Disk flush barrier (both disks)")
         XCTAssertNil(model.reason)
         XCTAssertTrue(model.isShown && model.drivesHeader)
         XCTAssertTrue(model.canStop && model.canRestart)

@@ -50,7 +50,7 @@ struct CreateMachineSheet: View {
                 } label: {
                     IconLabel(title: "Create", icon: "create", fallback: "plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .keyboardShortcut(.defaultAction)
                 .disabled(image.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }

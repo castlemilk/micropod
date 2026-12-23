@@ -43,9 +43,9 @@ struct ComposeEditorSheet: View {
                 .font(.subheadline.monospaced())
                 .frame(minHeight: 120, maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
-                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
+                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: Tokens.Radius.sm)
                         .stroke(validationBorderColor, lineWidth: 1)
                 )
 
@@ -78,7 +78,7 @@ struct ComposeEditorSheet: View {
                 } label: {
                     IconLabel(title: "Save & Up", icon: "saveup", fallback: "arrow.up.square")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .keyboardShortcut(.defaultAction)
                 .disabled(isSaving)
                 .accessibilityIdentifier("composeEditor.saveAndUp")

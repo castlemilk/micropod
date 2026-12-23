@@ -869,42 +869,25 @@ struct RigMountFact: Identifiable, Equatable, Sendable {
 
 // MARK: - Menu-bar panel
 
-/// The panel's resources, inside its Containers card: the machine's CPU,
-/// memory, memory stall and disk IO as small sparklines, and the three
-/// containers using the most CPU and the most memory now.
-struct RigResourcePanelContent: View {
+/// The machine's CPU, memory, memory stall and disk IO as small sparklines,
+/// in the panel's Machine section.
+struct RigPanelSeries: View {
     let snapshot: RigResourceSnapshot
-
-    static let topCount = 3
 
     var body: some View {
         let metrics = Dictionary(
             RigMachineMetrics.make(snapshot).map { ($0.kind, $0) }, uniquingKeysWith: { first, _ in first })
-        let topCPU = RigResourceGrouping.top(snapshot, by: .cpu, count: Self.topCount)
-        let topMemory = RigResourceGrouping.top(snapshot, by: .memory, count: Self.topCount)
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                ForEach([RigMachineMetric.Kind.cpu, .memory, .psiMemory], id: \.self) { kind in
-                    if let metric = metrics[kind] { RigPanelMetric(metric: metric, compactValue: compact(metric)) }
-                }
-                if let read = metrics[.diskRead], let write = metrics[.diskWrite] {
-                    RigPanelMetric(
-                        metric: RigMachineMetric(
-                            kind: .diskWrite, title: "Disk IO", value: diskIO, detail: nil,
-                            series: RigSeries.sum(read.series, write.series), scaleMax: nil,
-                            help: "\(read.help)\n\(write.help)"),
-                        compactValue: diskIO)
-                }
+        HStack(spacing: 8) {
+            ForEach([RigMachineMetric.Kind.cpu, .memory, .psiMemory], id: \.self) { kind in
+                if let metric = metrics[kind] { RigPanelMetric(metric: metric, compactValue: compact(metric)) }
             }
-            if !topCPU.isEmpty || !topMemory.isEmpty {
-                HStack(alignment: .top, spacing: 12) {
-                    RigPanelTopList(
-                        title: "Top CPU", rows: topCPU,
-                        value: {
-                            RigStatsFormat.cores($0.cpu) + ($0.cpuLimit.map { "/\(RigStatsFormat.trimmed($0))" } ?? "")
-                        })
-                    RigPanelTopList(title: "Top memory", rows: topMemory, value: { RigStatsFormat.bytes($0.memory) })
-                }
+            if let read = metrics[.diskRead], let write = metrics[.diskWrite] {
+                RigPanelMetric(
+                    metric: RigMachineMetric(
+                        kind: .diskWrite, title: "Disk IO", value: diskIO, detail: nil,
+                        series: RigSeries.sum(read.series, write.series), scaleMax: nil,
+                        help: "\(read.help)\n\(write.help)"),
+                    compactValue: diskIO)
             }
         }
     }
@@ -981,44 +964,5 @@ private struct RigPanelMetric: View {
         case .diskRead, .diskWrite: 1_048_576
         default: 0
         }
-    }
-}
-
-private struct RigPanelTopList: View {
-    let title: String
-    let rows: [RigResourceRow]
-    let value: (RigResourceRow) -> String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(Tokens.Palette.secondary)
-            ForEach(rows) { row in
-                // A job its creator named (RigSourceLink): its name, and
-                // its page one click away.
-                let link = row.sourceLink
-                HStack(spacing: 4) {
-                    if let state = row.guardState, state.state == .hot || state.state == .wouldKill {
-                        Image(systemName: state.symbol).font(.system(size: 8)).foregroundStyle(Tokens.Palette.warning)
-                            .accessibilityLabel(state.title)
-                    }
-                    Text(link?.title ?? row.name).foregroundStyle(Tokens.Palette.primary).lineLimit(1)
-                        .truncationMode(.middle)
-                    if let link {
-                        Link(destination: link.url) {
-                            Image(systemName: "arrow.up.right.square").font(.system(size: 9))
-                        }
-                        .foregroundStyle(Tokens.Palette.accentText)
-                        .help("Open \(link.label)")
-                        .accessibilityLabel("Open \(link.label)")
-                    }
-                    Spacer(minLength: 2)
-                    Text(value(row)).foregroundStyle(Tokens.Palette.secondary).fixedSize()
-                }
-                .font(.system(size: 10).monospacedDigit())
-                .help(link.map { "\($0.label)\n\(row.name) · \(row.image)" } ?? "\(row.name) · \(row.image)")
-                .accessibilityElement(children: .combine)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

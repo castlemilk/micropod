@@ -26,8 +26,7 @@ struct ContainerFilesView: View {
                         } label: {
                             IconLabel(title: "Choose File…", icon: "choosefile", fallback: "square.and.arrow.down")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Tokens.Palette.action)
+                        .buttonStyle(.pod)
                         .controlSize(.small)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

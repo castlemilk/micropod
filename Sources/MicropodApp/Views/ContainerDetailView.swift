@@ -173,7 +173,7 @@ struct ContainerDetailView: View {
             .controlSize(.small)
         } else if container.runtime == "sandbox" {
             Button("Run image…") { showRunAgainSheet = true }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .controlSize(.small)
                 .help("Ephemeral VMs cannot restart. Open the new-container form using this image.")
         } else {
@@ -182,7 +182,7 @@ struct ContainerDetailView: View {
             } label: {
                 IconLabel(title: "Start", icon: "start", fallback: "play.fill")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.pod)
             .controlSize(.small)
         }
         Menu {

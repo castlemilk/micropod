@@ -225,7 +225,7 @@ struct RigCacheCellShape: View {
     let state: RigCacheHealthState
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
         switch state {
         case .unused:
             shape.fill(Color.clear)
@@ -390,7 +390,7 @@ struct RigCacheMatrixCell: View {
             ZStack {
                 RigCacheCellShape(state: cell.state)
                 if hovering, cell.state != .unused {
-                    RoundedRectangle(cornerRadius: 4).strokeBorder(Tokens.Palette.focus, lineWidth: 1.5)
+                    RoundedRectangle(cornerRadius: Tokens.Radius.sm).strokeBorder(Tokens.Palette.focus, lineWidth: 1.5)
                 }
                 content
             }
@@ -657,12 +657,12 @@ struct RigCacheTimelineLegend: View {
             item(found: 0.5, label: "some missed")
             item(found: 0, label: "none found")
             HStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 2).fill(Tokens.CacheHealth.unused.opacity(0.7)).frame(
+                RoundedRectangle(cornerRadius: Tokens.Radius.sm).fill(Tokens.CacheHealth.unused.opacity(0.7)).frame(
                     width: 12, height: 12)
                 Text("ran, wanted none")
             }
             HStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 2).strokeBorder(Tokens.Palette.separator, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Tokens.Radius.sm).strokeBorder(Tokens.Palette.separator, lineWidth: 1)
                     .frame(width: 12, height: 12)
                 Text("no job")
             }
@@ -737,7 +737,7 @@ struct RigCacheHourBar: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let shape = RoundedRectangle(cornerRadius: 2, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
             switch bucket.state {
             case .none:
                 shape.strokeBorder(Tokens.Palette.separator.opacity(0.7), lineWidth: 0.75)
@@ -883,11 +883,11 @@ struct RigLRUBar: View {
             HStack(spacing: 1) {
                 ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
                     let share = Double(segment.bytes) / total
-                    RoundedRectangle(cornerRadius: 2)
+                    RoundedRectangle(cornerRadius: Tokens.Radius.sm)
                         .fill(color(segment).opacity(index % 2 == 0 ? 0.42 : 0.28))
                         .overlay {
                             if next.contains(segment.id) {
-                                RoundedRectangle(cornerRadius: 2)
+                                RoundedRectangle(cornerRadius: Tokens.Radius.sm)
                                     .strokeBorder(
                                         Tokens.Palette.warning, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
                             }

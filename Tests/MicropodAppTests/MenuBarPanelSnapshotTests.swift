@@ -43,8 +43,15 @@ final class MenuBarPanelSnapshotTests: XCTestCase {
             let size = fittingSize(MenuBarPanelView(store: store, activateRuntimeObservation: false))
             XCTAssertLessThanOrEqual(size.width, 360.5, variant)
             XCTAssertGreaterThanOrEqual(size.width, 359.5, variant)
-            XCTAssertGreaterThan(size.height, 250, variant)
-            XCTAssertLessThanOrEqual(size.height, 640, variant)
+            XCTAssertGreaterThan(size.height, 130, variant)
+            XCTAssertLessThanOrEqual(size.height, 400, "at rest: \(variant)")
+            for section in [PanelSection.machine, .caches, .activity] {
+                let open = fittingSize(
+                    MenuBarPanelView(store: store, activateRuntimeObservation: false)
+                        .environment(\.panelPreview, PanelPreview(section: section, showsAll: true)))
+                XCTAssertEqual(open.width, size.width, accuracy: 0.5, "\(variant) \(section)")
+                XCTAssertLessThanOrEqual(open.height, 760, "\(variant) \(section)")
+            }
         }
     }
 
