@@ -15,7 +15,7 @@ struct OnboardingTourView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                EmptyStateView.brandMark(EmptyStateArtwork.dashboardHero, size: 30)
+                BrandMark(size: 30)
                 Text(String(localized: "Get Started with Micropod"))
                     .font(.title3.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
@@ -58,6 +58,7 @@ struct OnboardingTourView: View {
             }
             .padding(12)
         }
+        .background(Tokens.Palette.canvas)
         .frame(minWidth: 420, idealWidth: 520, maxWidth: .infinity)
         .frame(minHeight: 320, idealHeight: 560, maxHeight: .infinity)
         .sheet(isPresented: $showRunSheet) {
@@ -75,15 +76,15 @@ struct OnboardingTourView: View {
     @ViewBuilder private var machineSteps: some View {
         MachineSetupView(machine: store.hvfMachine)
             .padding(12)
-            .background(
-                Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: Tokens.Radius.lg))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardSurface()
         stepCard(
             index: 1,
             title: String(localized: "2. Use the docker CLI"),
             description: String(
                 localized:
                     "Add a docker context for the machine, so docker, docker compose and docker buildx run there."),
-            artwork: EmptyStateArtwork.onboardingRun,
+            artwork: EmptyStateArtwork.onboardingCLI,
             symbol: "terminal",
             done: false,
             control: {
@@ -197,20 +198,20 @@ struct OnboardingTourView: View {
         index: Int,
         title: String,
         description: String,
-        artwork: String?,
+        artwork: String,
         symbol: String,
         done: Bool,
         @ViewBuilder control: () -> Control
     ) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            EmptyStateView.brandMark(artwork ?? "", size: 44, symbol: symbol)
+            WorkspaceIconTile(name: artwork, size: 40, iconSize: 22, fallback: symbol)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(title).font(.callout.weight(.semibold))
                     if done {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 13))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(Tokens.Palette.success)
                     }
                 }
                 Text(description)
@@ -223,18 +224,11 @@ struct OnboardingTourView: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(
-            done ? Color.green.opacity(0.06) : Color.accentColor.opacity(0.05),
-            in: RoundedRectangle(cornerRadius: Tokens.Radius.lg)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Tokens.Radius.lg)
-                .stroke(done ? Color.green.opacity(0.25) : Color.accentColor.opacity(0.15), lineWidth: 1))
-
+        .cardSurface()
     }
 
     private func statusCheck(_ text: String) -> some View {
-        Text(text).font(.caption.weight(.medium)).foregroundStyle(.green)
+        Text(text).font(.caption.weight(.medium)).foregroundStyle(Tokens.Palette.success)
     }
 
     private func finish() {

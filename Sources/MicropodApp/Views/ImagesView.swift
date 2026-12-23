@@ -109,6 +109,7 @@ struct ImagesView: View {
                     }
                 }
                 .listStyle(.inset)
+                .listSurface()
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if isSelecting {
                         imageSelectionBar
@@ -128,6 +129,7 @@ struct ImagesView: View {
                     }
                 }
                 .listStyle(.inset)
+                .listSurface()
             }
         }
         .background(Tokens.Palette.canvas)
@@ -442,7 +444,7 @@ struct ImageRowView: View, @MainActor Equatable {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(ByteFormat.string(image.sizeBytes))
                         .font(Tokens.Typography.body.monospacedDigit())
-                    Text(image.createdAt)
+                    Text(relativeAge(image.createdAt))
                         .font(Tokens.Typography.metadata)
                         .foregroundStyle(Tokens.Palette.tertiary)
                         .lineLimit(1)

@@ -57,7 +57,7 @@ struct MachineStatusCard: View {
                 capacityStrip(cap)
             }
 
-            let disks = [model.cacheDiskLine, model.diskFlushLine].compactMap { $0 }
+            let disks = [model.cacheDiskLine, model.diskFlushSummary].compactMap { $0 }
             if !disks.isEmpty {
                 Text(disks.joined(separator: "  ·  "))
                     .font(Tokens.Typography.micro)
@@ -65,7 +65,7 @@ struct MachineStatusCard: View {
                     .foregroundStyle(Tokens.Palette.tertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .help(disks.joined(separator: "\n"))
+                    .help([model.cacheDiskLine, model.diskFlushLine].compactMap { $0 }.joined(separator: "\n"))
             }
 
             if model.updatePending {

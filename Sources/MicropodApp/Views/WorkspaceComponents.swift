@@ -215,3 +215,9 @@ struct WorkspaceSelectionPlaceholder: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+/// How long ago a runtime timestamp was, as people say it ("2 hours ago");
+/// one that does not parse shows as it came.
+func relativeAge(_ timestamp: String) -> String {
+    parseDate(timestamp)?.formatted(.relative(presentation: .named)) ?? timestamp
+}

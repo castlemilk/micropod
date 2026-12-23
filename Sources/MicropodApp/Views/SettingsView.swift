@@ -77,7 +77,7 @@ struct SettingsView: View {
                 icon: "settings", fallback: "gearshape"
             )
             .padding(Tokens.Spacing.contentInset)
-            .frame(maxWidth: 860)
+            .frame(maxWidth: Tokens.Layout.formWidth)
             .frame(maxWidth: .infinity, alignment: .top)
             Form {
                 Section("Appearance") {
@@ -516,7 +516,7 @@ struct SettingsView: View {
                 }
                 Section("About") {
                     HStack(spacing: Tokens.Spacing.md) {
-                        EmptyStateView.brandMark(EmptyStateArtwork.dashboardHero, size: 40)
+                        BrandMark(size: 40)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Micropod").font(Tokens.Typography.section)
                             Text("Version \(appVersion)")
@@ -530,6 +530,7 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             .frame(maxWidth: 860)
             .frame(maxWidth: .infinity, alignment: .top)
         }

@@ -37,7 +37,7 @@ struct BuildView: View {
                 icon: "terminal", fallback: "terminal"
             )
             .padding(Tokens.Spacing.contentInset)
-            .frame(maxWidth: 920)
+            .frame(maxWidth: Tokens.Layout.formWidth)
             .frame(maxWidth: .infinity, alignment: .top)
             Form {
                 fileFieldLayout {

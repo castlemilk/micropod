@@ -243,6 +243,7 @@ struct ContainersView: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .listSurface()
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if isSelecting {
                         selectionBar(width: width)
@@ -265,6 +266,7 @@ struct ContainersView: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .listSurface()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

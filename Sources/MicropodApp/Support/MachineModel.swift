@@ -561,6 +561,12 @@ final class MachineModel {
         return disk.summary.isEmpty ? nil : "Cache disk \(disk.summary)"
     }
 
+    /// `diskFlushLine` up to its explanation, for a line that has no room
+    /// for one; the tooltip has the whole.
+    var diskFlushSummary: String? {
+        diskFlushLine.map { line in line.firstRange(of: ": ").map { String(line[..<$0.lowerBound]) } ?? line }
+    }
+
     var diskFlushLine: String? {
         guard let status, status.installed, !status.diskFlush.isEmpty else { return nil }
         return "Disk flush \(status.diskFlush)"
