@@ -62,8 +62,13 @@ It has these libraries inside. nixpkgs at that commit has the build recipe and p
 - **Source:** Debian source package `qemu 10.0.13+ds-0+deb13u1`,
   https://snapshot.debian.org/package/qemu/1:10.0.13+ds-0+deb13u1/
 
-It is a static build, so it also has glibc and GLib inside, and perhaps other libraries. Their
-exact Debian versions aren't recorded in this repository yet.
+It is a static build. Debian's package names the source of each library inside it, at
+`https://snapshot.debian.org/package/<name>/<version>/`:
+
+- **glibc 2.41-12+deb13u3** and **glib2.0 2.84.4-3~deb13u5** (LGPL-2.1-or-later)
+- **gcc-14 14.2.0-19**, for libgcc (GPL-3.0-or-later with the GCC Runtime Library Exception)
+- **capstone 5.0.7-1~deb13u1** (BSD-3-Clause), **sysprof 48.0-2** (BSD-2-Clause-Patent) and
+  **zlib 1:1.3.dfsg+really1.3.1-1** (Zlib), which don't ask for source
 
 ## e2fsprogs 1.47.4 (GPL-2.0, LGPL-2.0) and libblkid 2.42.3 (LGPL-2.1-or-later)
 

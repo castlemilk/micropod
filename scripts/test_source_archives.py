@@ -45,6 +45,15 @@ class Lock(unittest.TestCase):
         self.assertIn(self.parts["qemu"]["covers"]["micropod-oci-tools/runner/emulators/qemu-x86_64"], qemu)
         self.assertIn(self.parts["qemu"]["debian"]["binary"]["sha256"], qemu)
 
+    def test_debians_sources_are_recorded(self):
+        packages = self.parts["qemu"]["debian"]["packages"]
+        self.assertEqual([packages[0]["source"], packages[0]["version"]], self.parts["qemu"]["debian"]["source"])
+        sources = read("guest", "SOURCES.md")
+        for package in packages:
+            self.assertIn(package["version"].split(":", 1)[-1], sources)
+            for f in package["files"]:
+                self.assertRegex(f["sha256"], r"^[0-9a-f]{64}$")
+
     def test_the_source_list_names_the_same_commits(self):
         sources = read("guest", "SOURCES.md")
         for recipe in self.parts["base-disk"]["git"]:
