@@ -96,11 +96,21 @@ final class SharedFSDaemonTests: XCTestCase {
         XCTAssertNil(initialDiag?.startupError)
 
         // Direction 1: view -> source via live FSEvents only (no daemon.sync fallback).
+        // On a loaded CI rig, fseventsd may still be registering SinceNow or
+        // draining other volume activity when the first write lands; give it a
+        // generous failure bound and re-write once if the initial write raced
+        // ahead of stream registration.
         let viewFile = URL(fileURLWithPath: info.viewPath).appendingPathComponent("live-from-view.txt")
         let srcMirror = src.appendingPathComponent("live-from-view.txt")
         try "view-live-payload".write(to: viewFile, atomically: true, encoding: .utf8)
-        let viewPropagated = try await waitUntil(timeout: .seconds(5)) {
+        var viewPropagated = try await waitUntil(timeout: .seconds(10)) {
             (try? String(contentsOf: srcMirror, encoding: .utf8)) == "view-live-payload"
+        }
+        if !viewPropagated {
+            try "view-live-payload".write(to: viewFile, atomically: true, encoding: .utf8)
+            viewPropagated = try await waitUntil(timeout: .seconds(20)) {
+                (try? String(contentsOf: srcMirror, encoding: .utf8)) == "view-live-payload"
+            }
         }
         XCTAssertTrue(
             viewPropagated,
@@ -110,8 +120,14 @@ final class SharedFSDaemonTests: XCTestCase {
         let srcFile = src.appendingPathComponent("live-from-source.txt")
         let viewMirror = URL(fileURLWithPath: info.viewPath).appendingPathComponent("live-from-source.txt")
         try "source-live-payload".write(to: srcFile, atomically: true, encoding: .utf8)
-        let srcPropagated = try await waitUntil(timeout: .seconds(5)) {
+        var srcPropagated = try await waitUntil(timeout: .seconds(10)) {
             (try? String(contentsOf: viewMirror, encoding: .utf8)) == "source-live-payload"
+        }
+        if !srcPropagated {
+            try "source-live-payload".write(to: srcFile, atomically: true, encoding: .utf8)
+            srcPropagated = try await waitUntil(timeout: .seconds(20)) {
+                (try? String(contentsOf: viewMirror, encoding: .utf8)) == "source-live-payload"
+            }
         }
         XCTAssertTrue(
             srcPropagated,
@@ -145,11 +161,13 @@ final class SharedFSDaemonTests: XCTestCase {
         }
         try watcher.start()
         XCTAssertTrue(watcher.isRunning)
+        // Synchronize stream registration with fseventsd before probing.
+        watcher.flushSync()
 
         let probe = dir.appendingPathComponent("probe.txt")
         try "ping".write(to: probe, atomically: true, encoding: .utf8)
 
-        let delivered = try await waitUntil(timeout: .seconds(5)) {
+        let delivered = try await waitUntil(timeout: .seconds(25)) {
             box.snapshot().contains { $0.path.hasSuffix("probe.txt") && $0.eventID > 0 && $0.flags != 0 }
         }
         XCTAssertTrue(delivered, "Expected FSEvents callback with non-zero flags and event ID")

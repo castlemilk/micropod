@@ -152,11 +152,6 @@ jobs:
     if: needs.changes.outputs.sdk != 'false'
     runs-on: [self-hosted, cuttlefish, isolated, linux]
     timeout-minutes: 10
-    env:
-      # Override any rig-injected L0 proxy so a rig with an authenticated
-      # depproxy (401 -> 502) does not block Go or npm fetches.
-      GOPROXY: https://proxy.golang.org,direct
-      npm_config_registry: https://registry.npmjs.org
     steps:
       - name: Runner image
         run: |
