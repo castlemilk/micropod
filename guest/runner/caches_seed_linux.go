@@ -1284,15 +1284,25 @@ func (q *sealedSeeder) readerExit(c *dockerContainer, held *heldBinds, v *goView
 	}
 	key, info, ok := q.pinnedKey(c.ImageID)
 	if !ok {
+		entries := uint64(0)
+		if v.UpperEntries != nil {
+			entries = *v.UpperEntries
+		}
+		// Non-Go workloads running in multi-tool CI images (e.g. Node/Python/Shell
+		// jobs inside gha-job) never write to GOCACHE; classify them as
+		// below-threshold rather than inflating not-pinned harvest counters.
+		if entries == 0 && (c.Cache == nil || !c.Cache.GoImage) {
+			return result(harvestBelowThreshold)
+		}
 		var detectedVer string
-		if v.UpperEntries != nil && *v.UpperEntries > 0 {
+		if entries > 0 {
 			detectedVer = upperGoArchiveVersion(v.upper)
 			if detectedVer != "" {
 				key, info, ok = q.pinnedKeyByGoVersion(detectedVer)
 			}
 		}
 		if !ok {
-			if c.Cache != nil && (c.Cache.GoImage || (v.UpperEntries != nil && *v.UpperEntries >= seedHarvestMinimum)) {
+			if c.Cache != nil && (c.Cache.GoImage || entries >= seedHarvestMinimum) {
 				q.metrics.unpinnedImage(c.ImageID, detectedVer)
 			}
 			return result(harvestNotPinned)

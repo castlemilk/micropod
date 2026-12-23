@@ -368,6 +368,7 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 	if err != nil {
 		return "", false, err
 	}
+	elideCommit := s.directRetainedRootFS.Load() == 1 && canElideRootFSPrepareCommit(c.dir())
 	savePrepare := func(pending dockerRootFS) error {
 		c.saveMu.Lock()
 		defer c.saveMu.Unlock()
@@ -376,11 +377,25 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 		c.RootFS = &pending
 		snap, dir := c.dockerRecord.cloneForSave(), c.dir()
 		s.mu.Unlock()
-		if err := snap.saveIn(dir); err != nil {
+		var saveErr error
+		if elideCommit {
+			// On full-journal ext4 (fast_commit disabled) shared with
+			// containerd's meta.db, write PrepareBootID atomically without an
+			// extra dir fsync: the immediately-following snapshots.Prepare
+			// bbolt fdatasync forces a full jbd2 commit strictly before the
+			// snapshot can exist durably in containerd.
+			_, saveErr = writeRecord(snap, dir, false)
+		} else {
+			saveErr = snap.saveIn(dir)
+		}
+		if saveErr != nil {
 			s.mu.Lock()
 			c.RootFS = previous
 			s.mu.Unlock()
-			return err
+			return saveErr
+		}
+		if elideCommit {
+			s.rootfsPrepareCommitsElided.Add(1)
 		}
 		return nil
 	}
@@ -401,7 +416,6 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 	c.RootFS = &dockerRootFS{Parent: root.Parent, Ready: true}
 	snap, dir := c.dockerRecord.cloneForSave(), c.dir()
 	s.mu.Unlock()
-	elideCommit := s.directRetainedRootFS.Load() == 1 && canElideRootFSPrepareCommit(dir)
 	if elideCommit {
 		_, err = writeRecord(snap, dir, false)
 	} else {

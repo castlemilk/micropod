@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,7 +16,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
+	snapshots "github.com/containerd/containerd/api/services/snapshots/v1"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
@@ -129,65 +132,25 @@ func goVersionNewer(a, b string) bool {
 }
 
 // readerGoMod finds the go.mod of the project a reader built, among the
-// container's own binds and named volumes only: the working directory, then
-// each mount's root, then one directory below each mount's root, the first
-// found. A mount is read through the descriptor its start bound it from
-// (held: the inode the container saw, below its creator's bind for a child
-// of a delegated socket), never by resolving its source path again, so
-// nothing renamed or replaced since can point the read at another
-// project's files. Each candidate is opened below that descriptor without
-// following any symlink (openat2 RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS) and
-// without blocking on a FIFO (O_NONBLOCK, then fstat: a regular file of at
-// most 64 KiB). A go.work beside it refuses it (harvestRefused+"go-work"),
-// as does GOWORK in the reader's environment. Without held descriptors
-// nothing is read.
+// container's own binds and named volumes first, and then in its own retained
+// writable rootfs upperdir (for CI jobs such as Cuttlefish attempts or GitHub
+// Actions runners that check out repositories inside /workspace or
+// /root/actions-runner/_work rather than a bind mount). A bind/volume mount is
+// read through the descriptor its start bound it from (held: the inode the
+// container saw, below its creator's bind for a child of a delegated socket),
+// never by resolving its source path again, so nothing renamed or replaced
+// since can point the read at another project's files. Each candidate is opened
+// below its root descriptor without following any symlink (openat2
+// RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS) and without blocking on a FIFO
+// (O_NONBLOCK, then fstat: a regular file of at most 64 KiB). A go.work beside
+// it refuses it (harvestRefused+"go-work"), as does GOWORK in the reader's
+// environment.
 func (s *dockerEngine) readerGoMod(c *dockerContainer, held *heldBinds) ([]byte, string) {
 	env := append(append([]string{}, c.ImageEnv...), c.Config.Env...)
 	if v, ok := envLookup(env, "GOWORK", false); ok && strings.TrimSpace(v) != "" && strings.TrimSpace(v) != "off" {
 		return nil, harvestRefused + "go-work"
 	}
-	mounts, err := c.Config.mounts()
-	if err != nil || held == nil {
-		return nil, harvestNoGoMod
-	}
-	type root struct {
-		target string
-		open   func() (*os.File, error)
-	}
-	var roots []root
-	for _, m := range mounts {
-		m := m
-		if !filepath.IsAbs(m.Target) || m.tmpfs != nil {
-			continue
-		}
-		switch {
-		case m.Type == "bind" && !dockerSocketMount(m):
-		case m.Type == "volume" && dockerName.MatchString(m.Source):
-			if _, _, cache := legacyCacheVolume(m.Source); cache {
-				continue
-			}
-		default:
-			continue
-		}
-		f := held.byTarget[m.Target]
-		if f == nil {
-			continue
-		}
-		roots = append(roots, root{filepath.Clean(m.Target), func() (*os.File, error) {
-			fd, err := unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
-			if err != nil {
-				return nil, err
-			}
-			return os.NewFile(uintptr(fd), m.Target), nil
-		}})
-	}
-	sort.SliceStable(roots, func(i, j int) bool { return len(roots[i].target) > len(roots[j].target) })
-	try := func(r root, rel string) ([]byte, string, bool) {
-		dir, err := r.open()
-		if err != nil {
-			return nil, "", false
-		}
-		defer dir.Close()
+	try := func(dir *os.File, rel string) ([]byte, string, bool) {
 		b, err := readBeneath(dir, path.Join(rel, "go.mod"), seedGoModLimit)
 		if err != nil {
 			return nil, "", false
@@ -197,41 +160,308 @@ func (s *dockerEngine) readerGoMod(c *dockerContainer, held *heldBinds) ([]byte,
 		}
 		return b, "", true
 	}
-	wd := c.Config.WorkingDir
-	if filepath.IsAbs(wd) {
-		wd = filepath.Clean(wd)
-		for _, r := range roots {
-			if wd == r.target || strings.HasPrefix(wd, r.target+"/") {
-				rel := strings.TrimPrefix(strings.TrimPrefix(wd, r.target), "/")
-				if rel == "" {
-					rel = "."
-				}
-				if b, why, ok := try(r, rel); ok {
-					return b, why
-				}
-				break
+
+	// Collect explicit workspace directories in priority order (WorkingDir,
+	// CUTTLE_WORKSPACE, GITHUB_WORKSPACE).
+	var workspaceDirs []string
+	addWorkspace := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if !filepath.IsAbs(raw) {
+			return
+		}
+		clean := filepath.Clean(raw)
+		for _, prev := range workspaceDirs {
+			if prev == clean {
+				return
 			}
 		}
+		workspaceDirs = append(workspaceDirs, clean)
 	}
-	for _, r := range roots {
-		if b, why, ok := try(r, "."); ok {
-			return b, why
+	addWorkspace(c.Config.WorkingDir)
+	for _, key := range []string{"CUTTLE_WORKSPACE", "GITHUB_WORKSPACE"} {
+		if v, ok := envLookup(env, key, false); ok {
+			addWorkspace(v)
 		}
 	}
-	for _, r := range roots {
-		dir, err := r.open()
+
+	// Search a single opened directory tree for go.mod at rel, depth-1, and
+	// bounded depth-2 below rel. Prefer a go.mod that declares third-party
+	// requirements over a bare wrapper go.mod when descending into nested
+	// module layouts (e.g. guest/runner/go.mod or daemons/go/go.mod).
+	searchTree := func(openRoot func() (*os.File, error), baseRel string, maxDepth int, budget *int) ([]byte, string, bool) {
+		dir, err := openRoot()
 		if err != nil {
-			continue
+			return nil, "", false
 		}
-		names := listBeneath(dir, 64)
-		dir.Close()
-		for _, n := range names {
-			if b, why, ok := try(r, n); ok {
-				return b, why
+		defer dir.Close()
+
+		var fallback []byte
+		check := func(rel string) ([]byte, string, bool) {
+			b, why, ok := try(dir, rel)
+			if !ok {
+				return nil, "", false
 			}
+			if why != "" {
+				return nil, why, true
+			}
+			if bytes.Contains(b, []byte("require")) {
+				return b, "", true
+			}
+			if fallback == nil {
+				fallback = b
+			}
+			return nil, "", false
+		}
+
+		if b, why, done := check(baseRel); done {
+			return b, why, true
+		}
+		if maxDepth < 1 {
+			if fallback != nil {
+				return fallback, "", true
+			}
+			return nil, "", false
+		}
+		d1Names := listSubdirsBeneath(dir, baseRel, 64)
+		for _, n1 := range d1Names {
+			rel1 := path.Join(baseRel, n1)
+			if b, why, done := check(rel1); done {
+				return b, why, true
+			}
+		}
+		if maxDepth >= 2 {
+			for _, n1 := range d1Names {
+				if *budget <= 0 {
+					break
+				}
+				*budget--
+				rel1 := path.Join(baseRel, n1)
+				for _, n2 := range listSubdirsBeneath(dir, rel1, 32) {
+					rel2 := path.Join(rel1, n2)
+					if b, why, done := check(rel2); done {
+						return b, why, true
+					}
+				}
+			}
+		}
+		if fallback != nil {
+			return fallback, "", true
+		}
+		return nil, "", false
+	}
+
+	mounts, err := c.Config.mounts()
+	if err == nil && held != nil {
+		type root struct {
+			target string
+			open   func() (*os.File, error)
+		}
+		var roots []root
+		for _, m := range mounts {
+			m := m
+			if !filepath.IsAbs(m.Target) || m.tmpfs != nil {
+				continue
+			}
+			switch {
+			case m.Type == "bind" && !dockerSocketMount(m):
+			case m.Type == "volume" && dockerName.MatchString(m.Source):
+				if _, _, cache := legacyCacheVolume(m.Source); cache {
+					continue
+				}
+			default:
+				continue
+			}
+			f := held.byTarget[m.Target]
+			if f == nil {
+				continue
+			}
+			roots = append(roots, root{filepath.Clean(m.Target), func() (*os.File, error) {
+				fd, err := unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+				if err != nil {
+					return nil, err
+				}
+				return os.NewFile(uintptr(fd), m.Target), nil
+			}})
+		}
+		sort.SliceStable(roots, func(i, j int) bool { return len(roots[i].target) > len(roots[j].target) })
+
+		var bindFallback []byte
+		recordCandidate := func(b []byte, why string) ([]byte, string, bool) {
+			if why != "" {
+				return nil, why, true
+			}
+			if bytes.Contains(b, []byte("require")) {
+				return b, "", true
+			}
+			if bindFallback == nil {
+				bindFallback = b
+			}
+			return nil, "", false
+		}
+		for _, wd := range workspaceDirs {
+			for _, r := range roots {
+				if wd == r.target || strings.HasPrefix(wd, r.target+"/") {
+					rel := strings.TrimPrefix(strings.TrimPrefix(wd, r.target), "/")
+					if rel == "" {
+						rel = "."
+					}
+					depth2Budget := 32
+					if b, why, ok := searchTree(r.open, rel, 2, &depth2Budget); ok {
+						if retB, retWhy, done := recordCandidate(b, why); done {
+							return retB, retWhy
+						}
+					}
+					break
+				}
+			}
+		}
+		for _, r := range roots {
+			depth2Budget := 32
+			if b, why, ok := searchTree(r.open, ".", 2, &depth2Budget); ok {
+				if retB, retWhy, done := recordCandidate(b, why); done {
+					return retB, retWhy
+				}
+			}
+		}
+		if bindFallback != nil {
+			return bindFallback, ""
+		}
+	}
+
+	// Fallback: search the container's own retained writable rootfs upperdir
+	// (e.g. Cuttlefish cf-attempt-* containers checking out into /workspace,
+	// or GHA runners checking out into /root/actions-runner/_work/<repo>/<repo>).
+	if upperDir := s.openContainerRootFSUpper(c); upperDir != nil {
+		defer upperDir.Close()
+		openUpper := func() (*os.File, error) {
+			fd, err := unix.FcntlInt(upperDir.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+			if err != nil {
+				return nil, err
+			}
+			return os.NewFile(uintptr(fd), upperDir.Name()), nil
+		}
+		var candidates []string
+		addRel := func(rel string) {
+			rel = strings.TrimPrefix(path.Clean("/"+rel), "/")
+			if rel == "" || rel == "." {
+				return
+			}
+			for _, prev := range candidates {
+				if prev == rel {
+					return
+				}
+			}
+			candidates = append(candidates, rel)
+		}
+		for _, wd := range workspaceDirs {
+			addRel(wd)
+		}
+		for _, def := range []string{"workspace", "work", "src", "app", "root/actions-runner/_work"} {
+			addRel(def)
+		}
+		var rootfsFallback []byte
+		depth2Budget := 64
+		for _, base := range candidates {
+			if _, err := statBeneath(upperDir, base); err != nil {
+				continue
+			}
+			if b, why, ok := searchTree(openUpper, base, 2, &depth2Budget); ok {
+				if why != "" {
+					return nil, why
+				}
+				if bytes.Contains(b, []byte("require")) {
+					return b, ""
+				}
+				if rootfsFallback == nil {
+					rootfsFallback = b
+				}
+			}
+		}
+		if rootfsFallback != nil {
+			return rootfsFallback, ""
 		}
 	}
 	return nil, harvestNoGoMod
+}
+
+// openRootFSUpperForHarvest resolves and opens a container's writable overlayfs
+// upperdir read-only for bounded go.mod inspection at exit; overridable in tests.
+var openRootFSUpperForHarvest = defaultOpenRootFSUpperForHarvest
+
+func defaultOpenRootFSUpperForHarvest(s *dockerEngine, c *dockerContainer) *os.File {
+	if s == nil || c == nil || c.RootFS == nil || !c.RootFS.Ready || s.node.snapshots == nil {
+		return nil
+	}
+	client, ok := s.node.snapshots.(archiveSnapshotMountClient)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(dockerRootFSContext(context.Background()), 2*time.Second)
+	defer cancel()
+	res, err := client.Mounts(ctx, &snapshots.MountsRequest{
+		Snapshotter: dockerRootFSSnapshotter,
+		Key:         dockerRootFSKey(c.ID),
+	})
+	if err != nil {
+		return nil
+	}
+	for _, m := range res.GetMounts() {
+		if m.GetType() != "overlay" {
+			continue
+		}
+		for _, opt := range m.GetOptions() {
+			upper, found := strings.CutPrefix(opt, "upperdir=")
+			if !found || !filepath.IsAbs(upper) {
+				continue
+			}
+			fd, err := unix.Open(upper, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+			if err != nil {
+				return nil
+			}
+			return os.NewFile(uintptr(fd), upper)
+		}
+	}
+	return nil
+}
+
+func (s *dockerEngine) openContainerRootFSUpper(c *dockerContainer) *os.File {
+	return openRootFSUpperForHarvest(s, c)
+}
+
+func skipHarvestSubdir(name string) bool {
+	if name == "" || name[0] == '.' {
+		return true
+	}
+	switch name {
+	case "vendor", "node_modules", "testdata", "dist", "build", "target", "__pycache__":
+		return true
+	}
+	return false
+}
+
+// listSubdirsBeneath lists at most limit non-skipped subdirectory names directly
+// below rel under dir, opening everything via openat2 RESOLVE_BENEATH|NO_SYMLINKS.
+func listSubdirsBeneath(dir *os.File, rel string, limit int) []string {
+	sub, err := openBeneath(dir, rel, unix.O_RDONLY|unix.O_DIRECTORY)
+	if err != nil {
+		return nil
+	}
+	defer sub.Close()
+	names, _ := sub.Readdirnames(256)
+	sort.Strings(names)
+	var out []string
+	for _, n := range names {
+		if len(out) >= limit {
+			break
+		}
+		if skipHarvestSubdir(n) {
+			continue
+		}
+		if st, err := statBeneath(sub, n); err == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // openBeneath opens rel below dir without following any symlink and without
@@ -286,30 +516,6 @@ func statBeneath(dir *os.File, rel string) (unix.Stat_t, error) {
 	}
 	defer f.Close()
 	return st, unix.Fstat(int(f.Fd()), &st)
-}
-
-// listBeneath lists at most limit directory names directly below dir.
-func listBeneath(dir *os.File, limit int) []string {
-	f, err := openBeneath(dir, ".", unix.O_RDONLY|unix.O_DIRECTORY)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	names, _ := f.Readdirnames(256)
-	sort.Strings(names)
-	var out []string
-	for _, n := range names {
-		if len(out) >= limit {
-			break
-		}
-		if n == "" || n[0] == '.' {
-			continue
-		}
-		if st, err := statBeneath(dir, n); err == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR {
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 // seedPackagesFromUpper recovers the import paths of the third-party

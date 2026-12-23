@@ -2960,10 +2960,16 @@ func (s *dockerEngine) stopWith(ctx context.Context, c *dockerContainer, timeout
 			}
 			requested = true
 		}
+		_, waitSpan := lifecycleStep(ctx, "stop.wait_exit")
+		var waitErr error
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			waitErr = ctx.Err()
 		case <-changed:
+		}
+		endStep(waitSpan, waitErr)
+		if waitErr != nil {
+			return waitErr
 		}
 		s.mu.Lock()
 	}
@@ -2988,12 +2994,17 @@ func (s *dockerEngine) requestContainerStop(ctx context.Context, c *dockerContai
 		sig = c.stopSignal()
 	}
 	if sig != 0 && killDone == nil && timeout > 0 {
-		if s.stopWithSignal(ctx, c, id, sig, timeout) {
+		sigCtx, sigSpan := lifecycleStep(ctx, "stop.signal")
+		exited := s.stopWithSignal(sigCtx, c, id, sig, timeout)
+		endStep(sigSpan, nil)
+		if exited {
 			return nil
 		}
 		timeout = 0
 	}
-	_, err := s.node.runtime.StopContainer(ctx, &cri.StopContainerRequest{ContainerId: id, Timeout: timeout})
+	criCtx, criSpan := lifecycleStep(ctx, "stop.cri_stop")
+	_, err := s.node.runtime.StopContainer(criCtx, &cri.StopContainerRequest{ContainerId: id, Timeout: timeout})
+	endStep(criSpan, err)
 	if killDone != nil {
 		s.mu.Lock()
 		if err == nil {
