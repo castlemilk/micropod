@@ -205,6 +205,9 @@ echo "==> CLI + MCP server bundled (micropod-cli, MicropodMCP)"
 
 # The notices of the third-party code and icons inside the app.
 install -m 644 THIRD-PARTY-NOTICES.txt "$APP_BUNDLE/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+# And those of the Linux machine it carries, with where their source is.
+install -m 644 guest/NOTICE "$APP_BUNDLE/Contents/Resources/micropod-guest-NOTICE.txt"
+install -m 644 guest/SOURCES.md "$APP_BUNDLE/Contents/Resources/micropod-guest-SOURCES.md"
 
 # Micropod's own docker command (dockercli/, Go): `micropod docker cli install`
 # links it as docker and docker-compose. Built here with the release's version;

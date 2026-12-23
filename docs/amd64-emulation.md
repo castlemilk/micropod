@@ -248,8 +248,9 @@ Debian's copyright file (`runner/emulators/qemu-x86_64.copyright`) and a
 `runner/emulators/SOURCE` naming the exact Debian source package
 (`qemu 1:10.0.13+ds-0+deb13u1`, on snapshot.debian.org). Shipping it adds no new
 kind of obligation: the payload already ships GPL-2.0 binaries, crun and the
-Linux kernel. A release that distributes the bundle should offer that source
-alongside it, as it should for crun and the kernel. The 14 MB binary adds about
+Linux kernel. [`guest/SOURCES.md`](../guest/SOURCES.md) names the source of
+all three, and of the other GPL parts. Up to v0.24.19 no release published
+that source or a written offer of it. The 14 MB binary adds about
 7% to the 191 MB tool bundle. No Apple software is copied or redistributed.
 
 ## Measurements
