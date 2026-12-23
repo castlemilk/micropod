@@ -1302,11 +1302,14 @@ func claimUnitMarking(scope, unit string, exclusive bool, marks markBatch) (cach
 		return cachePin{}, err
 	}
 	pin.marks = markLock
-	if err := cacheDirty.attach(scope, unit); err != nil {
+	markPath, markID, needsSync, err := cacheDirty.attachMark(scope, unit)
+	if err != nil {
 		pin.drop()
 		return cachePin{}, err
 	}
-	marks.add(scope)
+	if needsSync {
+		marks.addMark(scope, markPath, markID)
+	}
 	pin.writer = true
 	return pin, nil
 }

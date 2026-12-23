@@ -12,9 +12,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	content "github.com/containerd/containerd/api/services/content/v1"
 	leases "github.com/containerd/containerd/api/services/leases/v1"
+	snapshots "github.com/containerd/containerd/api/services/snapshots/v1"
 	control "github.com/moby/buildkit/api/services/control"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -320,7 +323,14 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	defer release()
+	released := false
+	releaseOnce := func() {
+		if !released {
+			released = true
+			release()
+		}
+	}
+	defer releaseOnce()
 	// Every unused image includes what families pulled and the engine keeps
 	// for their next pull (docker_image_retain_linux.go), as far as the
 	// filters take it: released before the collection below, so its space
@@ -343,7 +353,7 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 	for _, row := range rows {
 		ids = append(ids, row.GetId())
 	}
-	configs := s.dockerImageConfigs(ctx, ids)
+	configs := s.dockerImageConfigsWithPrune(ctx, ids, false)
 	var candidates []*cri.Image
 	for _, row := range rows {
 		if dangling && !danglingImage(row, pulled[row.GetId()]) {
@@ -377,13 +387,21 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 		writeJSON(w, http.StatusOK, map[string]any{"ImagesDeleted": []any{}, "SpaceReclaimed": 0})
 		return nil
 	}
-	// What the candidates take, measured before they go.
+	// What the candidates take, measured before they go. Overlap listing
+	// content blobs with collecting retained lease resources so the exclusive
+	// imageLock hold stays minimal.
 	store := imageStoreClients{snapshots: s.node.snapStore, content: s.node.content}
 	storeCtx := imageMetadataContext(ctx)
-	blobsBefore, err := store.contentInfos(storeCtx)
-	if err != nil {
-		return err
-	}
+	var (
+		blobsBefore []*content.Info
+		blobsErr    error
+		beforeWG    sync.WaitGroup
+	)
+	beforeWG.Add(1)
+	go func() {
+		defer beforeWG.Done()
+		blobsBefore, blobsErr = store.contentInfos(storeCtx)
+	}()
 	layers := newLayerUsage(s.node)
 	chains := map[string]int64{}
 	var chainKeys []string
@@ -398,19 +416,49 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 	}
 	// The layer snapshots the retained images being released hold, so their
 	// unpacked files count too once the collection takes them.
-	for _, l := range retained {
-		for _, r := range s.node.pulledResources(ctx, l.GetID()) {
-			if _, ok := seenChain[r.GetID()]; !ok && r.GetType() == snapshotLeaseType() && s.node.imageUsage != nil {
-				seenChain[r.GetID()] = struct{}{}
-				chainKeys = append(chainKeys, r.GetID())
+	if len(retained) > 0 && s.node.imageUsage != nil {
+		resLists := make([][]*leases.Resource, len(retained))
+		workers := min(dfConcurrency, len(retained))
+		if workers <= 1 {
+			for i, l := range retained {
+				resLists[i] = s.node.pulledResources(ctx, l.GetID())
+			}
+		} else {
+			jobs := make(chan int, len(retained))
+			for i := range retained {
+				jobs <- i
+			}
+			close(jobs)
+			var rwg sync.WaitGroup
+			rwg.Add(workers)
+			for range workers {
+				go func() {
+					defer rwg.Done()
+					for idx := range jobs {
+						resLists[idx] = s.node.pulledResources(ctx, retained[idx].GetID())
+					}
+				}()
+			}
+			rwg.Wait()
+		}
+		for _, list := range resLists {
+			for _, r := range list {
+				if _, ok := seenChain[r.GetID()]; !ok && r.GetType() == snapshotLeaseType() {
+					seenChain[r.GetID()] = struct{}{}
+					chainKeys = append(chainKeys, r.GetID())
+				}
 			}
 		}
 	}
-	if s.node.imageUsage != nil {
+	if s.node.imageUsage != nil && len(chainKeys) > 0 {
 		_ = layers.prefetchSnapshots(ctx, chainKeys)
 		for _, chain := range chainKeys {
 			chains[chain], _ = layers.snapshot(ctx, chain)
 		}
+	}
+	beforeWG.Wait()
+	if blobsErr != nil {
+		return blobsErr
 	}
 	deleted := []map[string]string{}
 	for _, row := range candidates {
@@ -440,16 +488,37 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 	if len(retained) > 0 {
 		s.node.releasePulledLeases(ctx, retained)
 	}
+	// All image names and retained leases are now dropped. Release the global
+	// exclusive imageLock BEFORE synchronous containerd GC and post-GC catalog
+	// scans (which can take 2–8 s and would otherwise stall every concurrent
+	// inspect, create, and pull). Containerd's GC already runs safely alongside
+	// live images, pulls, and containers via its own leases/metadata.
+	releaseOnce()
 	if err := s.node.collectGarbage(ctx); err != nil {
 		log.Printf("image prune: collect what the removed images held: %v", err)
 	}
-	blobsAfter, err := store.contentInfos(storeCtx)
-	if err != nil {
-		return err
+	var (
+		blobsAfter []*content.Info
+		snapsAfter []*snapshots.Info
+		afterB     error
+		afterS     error
+		afterWG    sync.WaitGroup
+	)
+	afterWG.Add(2)
+	go func() {
+		defer afterWG.Done()
+		blobsAfter, afterB = store.contentInfos(storeCtx)
+	}()
+	go func() {
+		defer afterWG.Done()
+		snapsAfter, afterS = store.snapshotInfos(storeCtx)
+	}()
+	afterWG.Wait()
+	if afterB != nil {
+		return afterB
 	}
-	snapsAfter, err := store.snapshotInfos(storeCtx)
-	if err != nil {
-		return err
+	if afterS != nil {
+		return afterS
 	}
 	var reclaimed int64
 	kept := map[string]bool{}
@@ -485,6 +554,7 @@ func (s *dockerEngine) pruneImages(w http.ResponseWriter, r *http.Request) error
 // does not take it for a tagged one.
 func (n node) awaitCRIUntagged(ctx context.Context, id string) {
 	deadline := time.Now().Add(3 * time.Second)
+	wait := 5 * time.Millisecond
 	for time.Now().Before(deadline) {
 		r, err := n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: id}})
 		if err != nil || len(r.GetImage().GetRepoTags()) == 0 {
@@ -493,7 +563,10 @@ func (n node) awaitCRIUntagged(ctx context.Context, id string) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(20 * time.Millisecond):
+		case <-time.After(wait):
+		}
+		if wait < 20*time.Millisecond {
+			wait = min(wait*2, 20*time.Millisecond)
 		}
 	}
 }

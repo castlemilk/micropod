@@ -159,16 +159,61 @@ func readCleanStop() map[string]bool {
 	return clean
 }
 
+type durableMarkIdentity struct {
+	dev  uint64
+	ino  uint64
+	boot string
+}
+
+type syncedMark struct {
+	path string
+	id   durableMarkIdentity
+}
+
 type cacheDirtyTracker struct {
 	mu      sync.Mutex
 	pending map[string]int // scope/unit released here and not yet cleared -> attempts left
 	kick    chan struct{}
+
+	durableMu sync.Mutex
+	durable   map[string]durableMarkIdentity // dirtyMarker path -> durably synced (dev, ino, boot)
 }
 
 var cacheDirty = newCacheDirtyTracker()
 
 func newCacheDirtyTracker() *cacheDirtyTracker {
-	return &cacheDirtyTracker{pending: map[string]int{}, kick: make(chan struct{}, 1)}
+	return &cacheDirtyTracker{
+		pending: map[string]int{},
+		kick:    make(chan struct{}, 1),
+		durable: map[string]durableMarkIdentity{},
+	}
+}
+
+func (t *cacheDirtyTracker) recordDurable(path string, id durableMarkIdentity) {
+	if path == "" || id.ino == 0 {
+		return
+	}
+	t.durableMu.Lock()
+	defer t.durableMu.Unlock()
+	var st unix.Stat_t
+	if unix.Lstat(path, &st) == nil && st.Dev == id.dev && st.Ino == id.ino {
+		if t.durable == nil {
+			t.durable = map[string]durableMarkIdentity{}
+		}
+		t.durable[path] = id
+	}
+}
+
+func (t *cacheDirtyTracker) forgetDurable(path string) {
+	t.durableMu.Lock()
+	delete(t.durable, path)
+	t.durableMu.Unlock()
+}
+
+func (t *cacheDirtyTracker) resetDurable() {
+	t.durableMu.Lock()
+	clear(t.durable)
+	t.durableMu.Unlock()
 }
 
 func dirtyMarker(scope, unit string) string {
@@ -179,8 +224,34 @@ func unitLockPath(scope, unit string) string {
 	return filepath.Join(cacheRoot, ".meta", scope, unit+".lock")
 }
 
+const defaultBootIDPath = "/proc/sys/kernel/random/boot_id"
+
+var (
+	cachedKernelBootIDMu sync.Mutex
+	cachedKernelBootID   string
+)
+
 // currentBootID is this kernel's boot id, "" if it cannot be read.
 func currentBootID() string {
+	if bootIDPath == defaultBootIDPath {
+		cachedKernelBootIDMu.Lock()
+		id := cachedKernelBootID
+		cachedKernelBootIDMu.Unlock()
+		if id != "" {
+			return id
+		}
+		b, err := os.ReadFile(defaultBootIDPath)
+		if err != nil {
+			return ""
+		}
+		id = strings.TrimSpace(string(b))
+		if id != "" {
+			cachedKernelBootIDMu.Lock()
+			cachedKernelBootID = id
+			cachedKernelBootIDMu.Unlock()
+		}
+		return id
+	}
 	b, err := os.ReadFile(bootIDPath)
 	if err != nil {
 		return ""
@@ -194,22 +265,59 @@ func currentBootID() string {
 // the caller adds its scope to a markBatch and lets no writer in before the
 // batch's sync has succeeded (claimUnit, openCacheMounts).
 func (t *cacheDirtyTracker) attach(scope, unit string) error {
+	_, _, _, err := t.attachMark(scope, unit)
+	return err
+}
+
+// attachMark replaces unit's dirty marker with a fresh inode naming this boot
+// (defeating any paused clearer holding an earlier inode). When the previous
+// marker at path was already durably synced to disk for this boot by an active
+// writer holding mark.lock, ext4's atomic in-place rename guarantees a dirty
+// marker remains on disk across any crash without requiring a redundant
+// F_BARRIERFSYNC, so needsSync returns false.
+func (t *cacheDirtyTracker) attachMark(scope, unit string) (path string, id durableMarkIdentity, needsSync bool, err error) {
 	dir := filepath.Join(cacheRoot, ".meta", scope)
+	boot := currentBootID()
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	tmp := filepath.Join(dir, "."+unit+".dirty."+hex.EncodeToString(b[:]))
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
-		return err
+		return "", durableMarkIdentity{}, true, err
 	}
-	_, err = f.WriteString(currentBootID() + "\n")
-	if err = errors.Join(err, f.Close()); err == nil {
-		err = os.Rename(tmp, dirtyMarker(scope, unit))
+	_, err = f.WriteString(boot + "\n")
+	var tmpSt unix.Stat_t
+	var statErr error
+	if err == nil {
+		statErr = unix.Fstat(int(f.Fd()), &tmpSt)
 	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		os.Remove(tmp)
+		return "", durableMarkIdentity{}, true, err
+	}
+	path = dirtyMarker(scope, unit)
+	if statErr == nil {
+		id = durableMarkIdentity{dev: tmpSt.Dev, ino: tmpSt.Ino, boot: boot}
+	}
+	t.durableMu.Lock()
+	prev, hadDurable := t.durable[path]
+	alreadyDurable := false
+	if hadDurable && prev.boot == boot && boot != "" && statErr == nil {
+		var cur unix.Stat_t
+		if unix.Lstat(path, &cur) == nil && cur.Dev == prev.dev && cur.Ino == prev.ino {
+			alreadyDurable = true
+		}
+	}
+	err = os.Rename(tmp, path)
+	if err == nil && alreadyDurable {
+		t.durable[path] = id
+	}
+	t.durableMu.Unlock()
 	if err != nil {
 		os.Remove(tmp)
+		return "", durableMarkIdentity{}, true, err
 	}
-	return err
+	return path, id, !alreadyDurable, nil
 }
 
 // markBatch is the scopes in which one start made new marks (attach). Its
@@ -240,9 +348,17 @@ func (t *cacheDirtyTracker) attach(scope, unit string) error {
 // written), and it is the mode of the stores' filesystem: ext4's default, and
 // the journal mode HVFMachineInstaller.provisionCacheDisk formats the cache
 // disk with.
-type markBatch map[string]bool
+type markBatch map[string][]syncedMark
 
-func (b markBatch) add(scope string) { b[scope] = true }
+func (b markBatch) add(scope string) {
+	if _, ok := b[scope]; !ok {
+		b[scope] = nil
+	}
+}
+
+func (b markBatch) addMark(scope, path string, id durableMarkIdentity) {
+	b[scope] = append(b[scope], syncedMark{path: path, id: id})
+}
 
 // sync fsyncs each scope's mark directory and returns the scopes whose sync
 // failed. A mark in place but not durable is still a mark: its unit stays
@@ -253,12 +369,23 @@ func (b markBatch) sync() map[string]error {
 	if len(b) == 0 {
 		return failed
 	}
+	commitDurable := func() {
+		for scope, items := range b {
+			if failed[scope] != nil {
+				continue
+			}
+			for _, m := range items {
+				cacheDirty.recordDurable(m.path, m.id)
+			}
+		}
+	}
 	if !usingDefaultSync(syncMarkDir, syncDir) {
 		for scope := range b {
 			if err := syncMarkDir(filepath.Join(cacheRoot, ".meta", scope)); err != nil {
 				failed[scope] = err
 			}
 		}
+		commitDurable()
 		return failed
 	}
 	// On the journaled ext4 cache disk all scopes under cacheRoot/.meta share
@@ -291,6 +418,7 @@ func (b markBatch) sync() map[string]error {
 			failed[scope] = err
 		}
 	}
+	commitDurable()
 	return failed
 }
 
@@ -438,6 +566,7 @@ func clearMarkIfRetired(scope, unit string, opened *os.File, wait time.Duration)
 	if was.Dev != now.Dev || was.Ino != now.Ino {
 		return false, nil // a newer writer marked it; that writer clears it
 	}
+	cacheDirty.forgetDurable(path)
 	if err := os.Remove(path); err != nil {
 		return false, err
 	}
@@ -644,6 +773,7 @@ func cacheRecoveryReport() (discarded, kept []string) {
 // its locks, with the used stamps of what it held (the inventory and the
 // janitor's LRU then no longer list a store that is gone).
 func discardDirtyCaches() {
+	cacheDirty.resetDurable()
 	if why := cacheDiskUnavailable(); why != "" {
 		return // nothing below the mount point is a store this boot
 	}

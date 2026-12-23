@@ -291,12 +291,66 @@ func (s *dockerEngine) directRetainedRootFSStatus() string {
 	}
 }
 
+// rootFSParentCache memoizes immutable committed parent snapshot chain IDs
+// verified present in containerd's overlayfs snapshotter, scoped to
+// imageLock.dropGeneration() so any image drop immediately invalidates it.
+// Avoids 2 BoltDB-contending snapshots.Stat RPCs on every warm container start.
+type rootFSParentCache struct {
+	mu    sync.RWMutex
+	gen   uint64
+	known map[string]struct{}
+}
+
+const maxRootFSParentCache = 2048
+
+func (c *rootFSParentCache) has(parent string, dropGen uint64) bool {
+	if c == nil || parent == "" {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.gen != dropGen {
+		return false
+	}
+	_, ok := c.known[parent]
+	return ok
+}
+
+func (c *rootFSParentCache) add(parent string, dropGen uint64) {
+	if c == nil || parent == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != dropGen || c.known == nil || len(c.known) >= maxRootFSParentCache {
+		c.gen = dropGen
+		c.known = map[string]struct{}{}
+	}
+	c.known[parent] = struct{}{}
+}
+
+func (c *rootFSParentCache) delete(parent string) {
+	if c == nil || parent == "" {
+		return
+	}
+	c.mu.Lock()
+	delete(c.known, parent)
+	c.mu.Unlock()
+}
+
 // canElideRootFSPrepareCommit reports whether prepareDirectDockerRootFS can
 // safely rely on cri.CreateContainer's immediately-following containerd
 // meta.db fdatasync to make RootFS.Ready=true and Phase="starting" durable on
 // the same full-journal ext4 device (overridable in tests).
 var canElideRootFSPrepareCommit = func(dir string) bool {
 	return usingDefaultWriteRecord() && sameJournaledExt4Device(dir, containerdMetaDir)
+}
+
+// canElideRootFSRetireCommit reports whether container retirement can piggyback
+// its OS-disk jbd2 directory commit onto reclaimDockerRootFS's immediately-
+// following snapshots.Remove meta.db fdatasync (overridable in tests).
+var canElideRootFSRetireCommit = func(dir string) bool {
+	return usingDefaultSync(syncRecordDir, syncDir) && sameJournaledExt4Device(dir, containerdMetaDir)
 }
 
 // prepareDirectDockerRootFS prepares (or attests) c's durable writable
@@ -324,7 +378,9 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 		initialStatRes *snapshots.StatSnapshotResponse
 		initialStatErr error
 		hasInitialStat bool
+		cachedParent   bool
 	)
+	dropGen := s.imageLock.dropGeneration()
 	if first {
 		var parent string
 		if cfg, ok := s.imageConfigFor(ctx, imageID); ok {
@@ -339,27 +395,32 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 			parent = p
 		}
 		if parent != "" {
-			// Overlap verifying the unpacked parent image snapshot and
-			// checking whether mp-rootfs-<id> already exists in one RTT.
-			type statRes struct {
-				res *snapshots.StatSnapshotResponse
-				err error
-			}
-			ownCh := make(chan statRes, 1)
-			go func() {
-				r, serr := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{
-					Snapshotter: dockerRootFSSnapshotter, Key: dockerRootFSKey(c.ID),
+			if s.verifiedRootFSParents.has(parent, dropGen) {
+				cachedParent = true
+			} else {
+				// Overlap verifying the unpacked parent image snapshot and
+				// checking whether mp-rootfs-<id> already exists in one RTT.
+				type statRes struct {
+					res *snapshots.StatSnapshotResponse
+					err error
+				}
+				ownCh := make(chan statRes, 1)
+				go func() {
+					r, serr := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{
+						Snapshotter: dockerRootFSSnapshotter, Key: dockerRootFSKey(c.ID),
+					})
+					ownCh <- statRes{res: r, err: serr}
+				}()
+				_, parentErr := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{
+					Snapshotter: dockerRootFSSnapshotter, Key: parent,
 				})
-				ownCh <- statRes{res: r, err: serr}
-			}()
-			_, parentErr := s.node.snapshots.Stat(ctx, &snapshots.StatSnapshotRequest{
-				Snapshotter: dockerRootFSSnapshotter, Key: parent,
-			})
-			own := <-ownCh
-			if parentErr != nil {
-				return "", false, nil
+				own := <-ownCh
+				if parentErr != nil {
+					return "", false, nil
+				}
+				s.verifiedRootFSParents.add(parent, dropGen)
+				initialStatRes, initialStatErr, hasInitialStat = own.res, own.err, true
 			}
-			initialStatRes, initialStatErr, hasInitialStat = own.res, own.err, true
 		}
 		root = dockerRootFS{Parent: parent}
 	}
@@ -399,8 +460,28 @@ func (s *dockerEngine) prepareDirectDockerRootFS(ctx context.Context, c *dockerC
 		}
 		return nil
 	}
-	if err := root.ensureWithStat(ctx, s.node.snapshots, c.ID, bootID, first, savePrepare, initialStatRes, initialStatErr, hasInitialStat); err != nil {
-		return "", false, err
+	if cachedParent {
+		parentMissing, err := root.ensureFreshDirect(ctx, s.node.snapshots, c.ID, bootID, savePrepare)
+		if parentMissing {
+			// Parent snapshot vanished despite dropGen check: evict cache entry,
+			// reset tentative RootFS record, and fall back to legacy CRI unpack.
+			s.verifiedRootFSParents.delete(root.Parent)
+			c.saveMu.Lock()
+			s.mu.Lock()
+			c.RootFS = nil
+			snap, dir := c.dockerRecord.cloneForSave(), c.dir()
+			s.mu.Unlock()
+			_, _ = writeRecord(snap, dir, !elideCommit)
+			c.saveMu.Unlock()
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+	} else {
+		if err := root.ensureWithStat(ctx, s.node.snapshots, c.ID, bootID, first, savePrepare, initialStatRes, initialStatErr, hasInitialStat); err != nil {
+			return "", false, err
+		}
 	}
 
 	// Persist RootFS.Ready=true and Phase="starting" before
@@ -659,9 +740,18 @@ func (n node) recoverDockerRootFSBindings(ctx context.Context) error {
 }
 
 func (s *dockerEngine) reclaimDockerRootFS(ctx context.Context, c *dockerContainer, retired string) error {
+	_, err := s.reclaimDockerRootFSWithCommit(ctx, c, retired, nil)
+	return err
+}
+
+func (s *dockerEngine) reclaimDockerRootFSWithCommit(ctx context.Context, c *dockerContainer, retired string, onCommit func(committed bool) error) (bool, error) {
 	if c.RootFSBinding != nil {
-		return errors.New("cannot reclaim an attached writable rootfs")
+		if onCommit != nil {
+			_ = onCommit(false)
+		}
+		return false, errors.New("cannot reclaim an attached writable rootfs")
 	}
+	committed := false
 	if root := c.RootFS; root != nil {
 		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
@@ -670,7 +760,10 @@ func (s *dockerEngine) reclaimDockerRootFS(ctx context.Context, c *dockerContain
 			var err error
 			bootID, err = readGuestBootID()
 			if err != nil {
-				return err
+				if onCommit != nil {
+					_ = onCommit(false)
+				}
+				return false, err
 			}
 		}
 		savePrepare := func(pending dockerRootFS) error {
@@ -678,9 +771,19 @@ func (s *dockerEngine) reclaimDockerRootFS(ctx context.Context, c *dockerContain
 			record.RootFS = &pending
 			return record.saveIn(retired)
 		}
-		if err := root.remove(dockerRootFSContext(ctx), s.node.snapshots, c.ID, bootID, savePrepare); err != nil {
-			return fmt.Errorf("remove writable rootfs: %w", err)
+		var err error
+		committed, err = root.removeWithCommit(dockerRootFSContext(ctx), s.node.snapshots, c.ID, bootID, savePrepare)
+		if err != nil {
+			if onCommit != nil {
+				_ = onCommit(false)
+			}
+			return false, fmt.Errorf("remove writable rootfs: %w", err)
 		}
 	}
-	return os.RemoveAll(retired)
+	if onCommit != nil {
+		if err := onCommit(committed); err != nil {
+			return committed, err
+		}
+	}
+	return committed, removeAllParallel(retired)
 }

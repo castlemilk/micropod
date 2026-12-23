@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -298,6 +299,9 @@ type dockerEngine struct {
 	// (e.g. Postgres, Redis, anonymous volumes) skip containerd lease/view
 	// BoltDB commits and overlayfs mounts.
 	copyUpCache copyUpMetaCache
+	// verifiedRootFSParents caches committed parent image snapshot chain IDs
+	// verified present in containerd's overlayfs snapshotter (dropGen-scoped).
+	verifiedRootFSParents rootFSParentCache
 	// directRetainedRootFS tracks whether containerd supports attaching an
 	// existing durable snapshot directly via io.micropod.cri.snapshot-key
 	// (0 = unprobed, 1 = supported, -1 = legacy swap/detach fallback).
@@ -1256,18 +1260,45 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		}
 		imagePlatformName = platforms.Format(p)
 	}
-	spec.ExposedPorts = mergeImageExposedPorts(spec.ExposedPorts, img.GetInfo()["info"])
-	// The image's VOLUMEs get their anonymous volumes once the cache plan
-	// and the project's volumes are known: they keep their paths.
+	// Parse containerd's verbose OCI image info JSON once per create instead of
+	// five separate unmarshals (ports, image config cache, volumes, entrypoint/cmd, env).
 	imgInfoJSON := img.GetInfo()["info"]
+	var (
+		imageVolumePaths []string
+		imgEntrypoint    []string
+		imgCmd           []string
+		imgEnv           []string
+	)
 	if imgInfoJSON != "" {
 		var details dockerImageConfigSpec
 		if json.Unmarshal([]byte(imgInfoJSON), &details) == nil && details.ImageSpec != nil {
 			s.imageConfigs.store(img.GetImage().GetId(), details.config())
+			if cfg := details.ImageSpec.Config; cfg != nil {
+				if len(cfg.ExposedPorts) > 0 {
+					ports := maps.Clone(spec.ExposedPorts)
+					if ports == nil {
+						ports = make(map[string]struct{}, len(cfg.ExposedPorts))
+					}
+					for key := range cfg.ExposedPorts {
+						if port, valid := parseDockerSummaryPort(key); valid {
+							ports[port.key()] = struct{}{}
+						}
+					}
+					spec.ExposedPorts = ports
+				}
+				if len(cfg.Volumes) > 0 {
+					imageVolumePaths = make([]string, 0, len(cfg.Volumes))
+					for p := range cfg.Volumes {
+						if path.IsAbs(p) {
+							imageVolumePaths = append(imageVolumePaths, path.Clean(p))
+						}
+					}
+					slices.Sort(imageVolumePaths)
+				}
+				imgEntrypoint, imgCmd, imgEnv = cfg.Entrypoint, cfg.Cmd, cfg.Env
+			}
 		}
 	}
-	imageVolumePaths := imageVolumes(imgInfoJSON)
-	imgEntrypoint, imgCmd := imageEntrypointAndCmd(imgInfoJSON)
 	if err := s.configureDockerHealth(ctx, &spec, img.GetImage().GetId()); err != nil {
 		return nil, err
 	}
@@ -1398,7 +1429,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		return nil, err
 	}
 	closeMounts(files)
-	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imageEnv(img.GetInfo()["info"]), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, ExtraBindRoots: extraBindRoots, GrantedVolumes: grantedVolumes, StandIn: spec.standIn}, changed: make(chan struct{})}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imgEnv, Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, ExtraBindRoots: extraBindRoots, GrantedVolumes: grantedVolumes, StandIn: spec.standIn}, changed: make(chan struct{})}
 	if s.creating == nil {
 		s.creating = make(map[string]*dockerContainer)
 	}
@@ -1407,6 +1438,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	// journaled ext4 fsyncs so concurrent API calls and creates scale across vCPUs.
 	unlock()
 
+	_, saveSpan := lifecycleStep(ctx, "container.save_create")
 	var diskErr error
 	if diskErr = os.Mkdir(c.dir(), 0700); diskErr == nil {
 		var f *os.File
@@ -1431,6 +1463,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 			os.RemoveAll(c.dir())
 		}
 	}
+	endStep(saveSpan, diskErr)
 
 	s.mu.Lock()
 	locked = true
@@ -2268,9 +2301,10 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			})
 		}
 		var finalizeRemove func() error
+		var finishRetireAfterReclaim func(bool) error
 		if c.removedAtExit() {
 			var err error
-			if finalizeRemove, err = s.retireContainerLocked(c); err != nil {
+			if finalizeRemove, finishRetireAfterReclaim, err = s.retireContainerForReclaimLocked(c, true); err != nil {
 				c.Phase = "dead"
 				if !res.ExitKnown || runErr != nil {
 					c.Exit = -1
@@ -2311,16 +2345,27 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			s.recordSysctlBaseline()
 			s.sysctls.restore()
 		}
-		if finalizeRemove != nil {
-			if err := finalizeRemove(); err != nil {
-				log.Printf("remove Docker container %s after exit %d: %v", c.ID, c.Exit, err)
+		if finalizeRemove != nil || finishRetireAfterReclaim != nil {
+			var ferr error
+			if finalizeRemove != nil {
+				ferr = finalizeRemove()
+			}
+			if ferr != nil {
+				if finishRetireAfterReclaim != nil {
+					_ = finishRetireAfterReclaim(false)
+				}
+				log.Printf("remove Docker container %s after exit %d: %v", c.ID, c.Exit, ferr)
 			} else if c.RootFS != nil {
-				if rerr := s.reclaimDockerRootFS(context.Background(), c, filepath.Join(dockerStateRoot, "retired", c.ID)); rerr != nil {
+				if _, rerr := s.reclaimDockerRootFSWithCommit(context.Background(), c, filepath.Join(dockerStateRoot, "retired", c.ID), finishRetireAfterReclaim); rerr != nil {
 					log.Printf("reclaim rootfs for Docker container %s after exit %d: %v", c.ID, c.Exit, rerr)
 				} else {
 					s.mu.Lock()
 					s.containerEvent(c, "destroy", nil)
 					s.mu.Unlock()
+				}
+			} else if finishRetireAfterReclaim != nil {
+				if cerr := finishRetireAfterReclaim(false); cerr != nil {
+					log.Printf("remove Docker container %s after exit %d: %v", c.ID, c.Exit, cerr)
 				}
 			}
 		}
@@ -2827,11 +2872,16 @@ func (s *dockerEngine) removeLocked(c *dockerContainer) error {
 // function runs directory fsyncs and recursive cleanup after s.mu is released
 // so disk syncs and directory unlinks never stall unrelated API requests.
 func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func() error, err error) {
+	finalize, _, err = s.retireContainerForReclaimLocked(c, false)
+	return finalize, err
+}
+
+func (s *dockerEngine) retireContainerForReclaimLocked(c *dockerContainer, allowDeferSync bool) (finalize func() error, finalizeAfterReclaim func(committed bool) error, err error) {
 	if c.RootFSBinding != nil {
-		return nil, fail(409, "previous writable rootfs attachment needs worker recovery")
+		return nil, nil, fail(409, "previous writable rootfs attachment needs worker recovery")
 	}
 	if c.BridgeGeneration != nil {
-		return nil, fail(409, "previous named network sandbox needs worker recovery")
+		return nil, nil, fail(409, "previous named network sandbox needs worker recovery")
 	}
 	defer func() {
 		if err == nil && c.RootFS == nil {
@@ -2843,7 +2893,7 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 	retired := filepath.Join(dockerStateRoot, "retired", c.ID)
 	containersDir := filepath.Dir(c.dir())
 	if err := os.Rename(c.dir(), retired); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	c.Phase = "removing"
 	delete(s.containers, c.ID)
@@ -2874,12 +2924,45 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 	c.signal()
 	autoRemove := c.Config.HostConfig.AutoRemove
 	hasRootFS := c.RootFS != nil
+	// When retiring a container with a durable rootfs on the same full-journal
+	// ext4 device as containerd's meta.db, snapshots.Remove's meta.db fdatasync
+	// forces a full jbd2 commit strictly after our os.Rename(containers/id ->
+	// retired/id) (and any removed anonymous volume renames on the same OS disk)
+	// and before containerd GC can remove the snapshot files. Piggybacking onto
+	// that commit eliminates a redundant ~38 ms pre-remove jbd2 flush; if
+	// snapshots.Remove did not commit (e.g. snapshot already NotFound), we fall
+	// back to syncDirs before discarding volume trash and closing finalized.
+	if allowDeferSync && hasRootFS && s.node.snapshots != nil && canElideRootFSRetireCommit(containersDir) &&
+		(!dropped.needsSync() || sameJournaledExt4Device(containersDir, filepath.Join(volumeStore, "volumes"))) {
+		var closeOnce sync.Once
+		return nil, func(committed bool) error {
+			defer closeOnce.Do(func() { close(finalized) })
+			var syncErr error
+			if !committed {
+				if dropped.needsSync() {
+					syncErr = syncHookedDirs(syncRecordDir, syncDir,
+						filepath.Join(volumeStore, "volume-meta"),
+						filepath.Join(volumeStore, "volumes"),
+						containersDir,
+						filepath.Dir(retired))
+				} else {
+					syncErr = syncDirs(containersDir, filepath.Dir(retired))
+				}
+			}
+			if dropped.needsSync() {
+				dropped.discardAsync()
+			} else if dErr := dropped.commit(false); dErr != nil {
+				syncErr = errors.Join(syncErr, dErr)
+			}
+			return syncErr
+		}, nil
+	}
 	return func() error {
 		// Every answer that c is removed waits for this (awaitFamily),
 		// whoever removed it: closed however finalize ends, a panic included.
 		defer close(finalized)
 		if autoRemove && !hasRootFS {
-			return errors.Join(os.RemoveAll(retired), dropped.commit(false))
+			return errors.Join(removeAllParallel(retired), dropped.commit(false))
 		}
 		if dropped.needsSync() {
 			// Coalesce container-retirement and anonymous-volume directory syncs
@@ -2898,7 +2981,7 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 						filepath.Join(volumeStore, "volume-meta"),
 						filepath.Join(volumeStore, "volumes"),
 						containersDir),
-					os.RemoveAll(retired))
+					removeAllParallel(retired))
 			}
 			dropped.discardAsync()
 			return err
@@ -2908,8 +2991,8 @@ func (s *dockerEngine) retireContainerLocked(c *dockerContainer) (finalize func(
 			// crash must leave a tombstone, never a live record with a lost layer.
 			return errors.Join(syncDirs(containersDir, filepath.Dir(retired)), dropped.commit(false))
 		}
-		return errors.Join(syncDir(containersDir), os.RemoveAll(retired), dropped.commit(false))
-	}, nil
+		return errors.Join(syncDir(containersDir), removeAllParallel(retired), dropped.commit(false))
+	}, nil, nil
 }
 func (s *dockerEngine) stop(ctx context.Context, c *dockerContainer, timeout int64, action string) error {
 	return s.stopWith(ctx, c, timeout, action, 0)
@@ -3090,7 +3173,7 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 				}
 				continue
 			}
-			finalize, err := s.retireContainerLocked(c)
+			finalize, finishAfterReclaim, err := s.retireContainerForReclaimLocked(c, true)
 			s.mu.Unlock()
 			c.saveMu.Unlock()
 			if err == nil && finalize != nil {
@@ -3098,9 +3181,12 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 				err = finalize()
 				endStep(syncSpan, err)
 			}
+			if err != nil && finishAfterReclaim != nil {
+				_ = finishAfterReclaim(false)
+			}
 			if err == nil && c.RootFS != nil {
 				reclaimCtx, reclaimSpan := lifecycleStep(context.WithoutCancel(ctx), "rootfs.reclaim")
-				reclaimErr := s.reclaimDockerRootFS(reclaimCtx, c, filepath.Join(dockerStateRoot, "retired", c.ID))
+				_, reclaimErr := s.reclaimDockerRootFSWithCommit(reclaimCtx, c, filepath.Join(dockerStateRoot, "retired", c.ID), finishAfterReclaim)
 				endStep(reclaimSpan, reclaimErr)
 				if reclaimErr != nil {
 					return reclaimErr
@@ -3110,6 +3196,8 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 				s.mu.Lock()
 				s.containerEvent(c, "destroy", nil)
 				s.mu.Unlock()
+			} else if err == nil && finishAfterReclaim != nil {
+				err = finishAfterReclaim(false)
 			}
 			if err == nil {
 				if c.RuntimeID != "" {
