@@ -96,16 +96,8 @@ final class UpliftShotsTests: XCTestCase {
                 width: 600, name: "sheet-run", seconds: 0.6)
             store.showCommandPalette = true
             try capture(
-                CommandPaletteView(store: store).frame(width: 900, height: 600).background(Tokens.Palette.canvas), scheme,
+                CommandPaletteView(store: store).frame(width: 900, height: 560).background(Tokens.Palette.canvas), scheme,
                 width: 900, name: "palette", seconds: 0.8)
-            for (part, view) in [
-                ("storage", AnyView(StorageView(store: store))), ("accelerate", AnyView(AccelerateView(store: store))),
-                ("cache", AnyView(CacheView(store: store))),
-            ] {
-                try capture(
-                    view.frame(width: 1080, height: 1500), scheme, width: 1080, name: "alone-\(part)", seconds: 1.0,
-                    refill: { try self.fill(store) })
-            }
             try capture(OnboardingTourView(store: store), scheme, width: nil, name: "sheet-start", seconds: 0.6)
             try capture(
                 ContainerLogsView(store: store, containerID: "shop-api", previewLines: logLines())
@@ -560,41 +552,27 @@ final class UpliftShotsTests: XCTestCase {
     private func save(_ window: NSWindow, _ name: String) throws {
         window.layoutIfNeeded()
         let view = try XCTUnwrap(window.contentView?.superview ?? window.contentView)
+        withoutGlass(view)
         let rep = try bitmap(view.bounds.size, scale: 2)
         view.cacheDisplay(in: view.bounds, to: rep)
         try write(rep, name)
-        if ["recommendations", "cache", "storage", "palette", "dashboard"].contains(where: { name.contains($0) }) {
-            print("tree \(name)")
-            if name == "main-storage-light" || name == "main-dashboard-light" {
-                var lines: [String] = []
-                if let layer = view.layer { dump(layer, 0, &lines) }
-                try lines.joined(separator: "\n").write(
-                    to: out.appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
-            }
-            try layered(view, "\(name)-layers")
-        }
     }
 
-    private func dump(_ layer: CALayer, _ depth: Int, _ lines: inout [String]) {
-        guard depth < 40, lines.count < 6000 else { return }
-        let owner = layer.delegate.map { String(describing: type(of: $0)).prefix(70) } ?? "-"
-        let contents = layer.contents.map { String(describing: CFCopyTypeIDDescription(CFGetTypeID($0 as CFTypeRef))) } ?? "-"
-        lines.append(
-            String(repeating: " ", count: depth)
-                + "\(type(of: layer)) \(owner) f=\(layer.frame.integral) o=\(layer.opacity) hid=\(layer.isHidden) opaque=\(layer.isOpaque) bg=\(layer.backgroundColor.map { "\($0.components ?? [])" } ?? "-") c=\(contents) comp=\(layer.compositingFilter.map { "\($0)" } ?? "-") fil=\(layer.filters?.count ?? 0) mask=\(layer.mask != nil)")
-        for sub in layer.sublayers ?? [] { dump(sub, depth + 1, &lines) }
+    /// What a picture drawn in process cannot show: the blur under the
+    /// toolbar (it comes out black over the page) and the glass of the
+    /// toolbar's items (it comes out white).
+    private func withoutGlass(_ view: NSView) {
+        for sub in view.subviews {
+            if String(describing: type(of: sub)).contains("ScrollPocket") { sub.isHidden = true } else { withoutGlass(sub) }
+        }
+        if String(describing: type(of: view)) == "NSToolbarView" || view.superview == nil, let layer = view.layer { clear(layer) }
     }
 
-    private func layered(_ view: NSView, _ name: String) throws {
-        let rep = try bitmap(view.bounds.size, scale: 2)
-        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep)).cgContext
-        let layer = try XCTUnwrap(view.layer)
-        if view.isFlipped {
-            context.translateBy(x: 0, y: view.bounds.height)
-            context.scaleBy(x: 1, y: -1)
+    private func clear(_ layer: CALayer) {
+        if layer.filters?.isEmpty == false, let color = layer.backgroundColor?.components, color.allSatisfy({ $0 == 1 }) {
+            layer.backgroundColor = nil
         }
-        layer.render(in: context)
-        try write(rep, name)
+        for sub in layer.sublayers ?? [] { clear(sub) }
     }
 
     private func capture<V: View>(_ view: V, _ scheme: ColorScheme, width: CGFloat?, name: String, seconds: Double, refill: () throws -> Void = {}) throws {
@@ -619,7 +597,6 @@ final class UpliftShotsTests: XCTestCase {
         let rep = try bitmap(hosting.bounds.size, scale: 2)
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
         try write(rep, "\(name)-\(self.name(scheme))")
-        if name == "sheet-start" { try layered(hosting, "\(name)-\(self.name(scheme))-layers") }
     }
 
     private func bitmap(_ size: NSSize, scale: CGFloat) throws -> NSBitmapImageRep {
