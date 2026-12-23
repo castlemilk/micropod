@@ -16,47 +16,52 @@
   <meta name="twitter:card" content="summary" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Mona+Sans:ital,wdth,wght@0,75..125,300..800;1,75..125,300..800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="../../site.css" />
   <style>
-    /* Blog long-form & figures built on Cobalt tokens */
-    .article {
-      max-width: 50rem;
+    /* Long-form reading: a dark head, then ink on ivory */
+    .article-head {
+      padding: clamp(56px, 7vw, 104px) 0 clamp(96px, 10vw, 152px);
+      background: var(--color-graphite);
+      color: var(--color-graphite-ink);
+    }
+    .article-head-inner,
+    .article-column {
+      width: 100%;
+      max-width: 54rem;
       margin: 0 auto;
-      padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+      padding-inline: var(--space-lg);
+    }
+    .article-column { padding-bottom: var(--space-3xl); }
+    .article-head h1 {
+      max-width: 24ch;
+      font-size: clamp(2.125rem, 3.4vw + 0.75rem, 3.5rem);
+      line-height: 1.06;
+    }
+    .standfirst {
+      max-width: 60ch;
+      margin-top: var(--space-lg);
+      font-size: var(--text-lead);
+      line-height: 1.55;
+      color: var(--color-graphite-muted);
     }
     .article-meta {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: var(--space-sm);
-      font-family: var(--font-outlier);
-      font-size: var(--text-xs);
-      color: var(--color-muted);
-      margin-bottom: var(--space-md);
+      gap: var(--space-2xs) var(--space-sm);
+      margin-top: var(--space-lg);
+      font-size: var(--text-sm);
+      color: var(--color-graphite-muted);
+      font-variant-numeric: tabular-nums;
     }
-    .article h1 {
-      font-size: var(--text-display-s);
-      line-height: 1.08;
-    }
-    .standfirst {
-      margin-top: var(--space-md);
-      font-size: var(--text-lead);
-      line-height: 1.55;
-      color: var(--color-ink-2);
-    }
-    .tag {
-      font-family: var(--font-outlier);
-      font-size: var(--text-xs);
-      color: var(--color-accent-deep);
-      border: var(--rule-hair) solid var(--color-rule-2);
-      background: var(--color-accent-wash);
-      border-radius: var(--radius-input);
-      padding: var(--space-2xs) var(--space-xs);
-    }
-    .article-body {
-      margin-top: var(--space-xl);
-    }
+    .article-meta:not(:has(.tag)) { display: none; }
+    .tag { font-size: var(--text-xs); color: var(--color-muted); }
+    .article-meta .tag { padding-left: var(--space-sm); border-left: 1px solid var(--color-graphite-glyph-3); color: inherit; }
+    .article-body { padding-top: var(--space-xl); }
+    .article-body > :is(p, ul, ol, h2, h3, blockquote) { max-width: 44rem; }
+    .article-column:has(.post-list),
+    .article:has(.post-list) .article-head-inner { max-width: 80rem; }
     .article-body h2 {
       font-size: var(--text-xl);
       margin-top: var(--space-2xl);
@@ -68,7 +73,7 @@
       margin-bottom: var(--space-xs);
     }
     .article-body p {
-      font-size: var(--text-md);
+      font-size: 1.0625rem;
       line-height: 1.7;
       color: var(--color-ink);
       margin-top: var(--space-md);
@@ -79,7 +84,7 @@
       padding-left: var(--space-lg);
     }
     .article-body li {
-      font-size: var(--text-md);
+      font-size: 1.0625rem;
       line-height: 1.7;
       margin-top: var(--space-2xs);
       color: var(--color-ink);
@@ -91,7 +96,7 @@
       background: var(--color-paper-2);
       border: var(--rule-hair) solid var(--color-rule);
       padding: 0 var(--space-2xs);
-      border-radius: 4px;
+      border-radius: 0;
       overflow-wrap: anywhere;
     }
     .article-body pre {
@@ -113,7 +118,6 @@
     .article-body blockquote {
       margin-top: var(--space-md);
       padding: var(--space-sm) var(--space-md);
-      border-left: 2px solid var(--color-accent);
       background: var(--color-paper-2);
       color: var(--color-ink-2);
     }
@@ -175,7 +179,7 @@
 
     .pc-legend { display: inline-flex; gap: var(--space-md); font-weight: 500; }
     .pc-key { display: inline-flex; align-items: center; gap: var(--space-xs); font-size: var(--text-xs); color: var(--color-ink-2); }
-    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .pc-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 0; }
     .pc-swatch.pc-s0 { background: var(--color-accent); }
     .pc-swatch.pc-s1 { background: var(--color-series-2); }
     .pc-rows { padding: var(--space-md); display: flex; flex-direction: column; gap: var(--space-sm); }
@@ -184,13 +188,13 @@
       grid-template-columns: 9rem minmax(0, 1fr) 5.5rem 3.5rem;
       align-items: center;
       gap: var(--space-sm);
-      border-radius: 4px;
+      border-radius: 0;
       padding: var(--space-2xs) var(--space-xs);
     }
     .pc-row:hover { background: var(--color-accent-wash); }
     .pc-label { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
     .pc-bars { display: flex; flex-direction: column; gap: var(--space-2xs); min-width: 0; }
-    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 2px; overflow: hidden; }
+    .pc-track { height: 10px; background: var(--color-paper-3); border-radius: 0; overflow: hidden; }
     .pc-bar { height: 100%; min-width: 3px; }
     .pc-bar.pc-s0 { background: var(--color-accent); }
     .pc-bar.pc-s1 { background: var(--color-series-2); }
@@ -285,7 +289,7 @@
     .bc-swatch {
       width: 8px;
       height: 8px;
-      border-radius: 2px;
+      border-radius: 0;
       flex-shrink: 0;
     }
     .bc-stage {
@@ -599,7 +603,7 @@
       display: inline-block;
       width: 7px;
       height: 7px;
-      border-radius: 2px;
+      border-radius: 0;
       flex-shrink: 0;
     }
     .bc-tip-val {
@@ -809,7 +813,7 @@
       display: inline-block;
       width: 8px;
       height: 8px;
-      border-radius: 2px;
+      border-radius: 0;
     }
     .fc-hint {
       font-family: var(--font-outlier);
@@ -873,7 +877,7 @@
       color: var(--color-ink-2);
       padding: var(--space-2xs) var(--space-xs);
       border: var(--rule-hair) solid var(--color-rule-2);
-      border-radius: 4px;
+      border-radius: 0;
       background: var(--color-paper-2);
       white-space: nowrap;
     }
@@ -908,40 +912,31 @@
     .callout-warn .callout-title { color: var(--color-warn); }
 
     .post-hero {
-      margin-top: var(--space-lg);
-      border-radius: var(--radius-card);
-      border: var(--rule-hair) solid var(--color-rule);
+      margin-top: calc(-1 * clamp(56px, 6vw, 96px));
+      background: var(--color-graphite);
       overflow: hidden;
       line-height: 0;
     }
     .post-hero img { width: 100%; height: auto; display: block; }
+    .article:not(:has(.post-hero)) .article-head { padding-bottom: clamp(48px, 6vw, 88px); }
 
-    .post-list { margin-top: var(--space-lg); border-top: var(--rule-hair) solid var(--color-rule); }
-    .post-card {
-      display: grid;
-      grid-template-columns: 11rem minmax(0, 1fr);
-      gap: var(--space-lg);
-      align-items: start;
-      padding: var(--space-lg) 0;
-      border-bottom: var(--rule-hair) solid var(--color-rule);
-      color: var(--color-ink);
-      text-decoration: none;
-    }
-    .post-card--no-thumb { grid-template-columns: minmax(0, 1fr); }
-    .post-card:hover h2 { color: var(--color-accent); }
-    .post-card-thumb {
-      border-radius: var(--radius-input);
-      overflow: hidden;
-      border: var(--rule-hair) solid var(--color-rule);
-      line-height: 0;
-    }
+    /* The post list: the newest leads, the rest in two columns */
+    .post-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2xl) var(--space-xl); }
+    .post-card { display: grid; align-content: start; gap: var(--space-md); color: var(--color-ink); text-decoration: none; }
+    .post-card:first-child { grid-column: 1 / -1; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--space-xl); align-items: center; }
+    .post-card--no-thumb { border-top: var(--rule-hair) solid var(--color-rule-2); padding-top: var(--space-md); }
+    .post-card:hover h2 { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.16em; }
+    .post-card-thumb { background: var(--color-graphite); overflow: hidden; line-height: 0; }
     .post-card-thumb img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
-    .post-card h2 { font-size: var(--text-title); margin-top: 0; }
-    .post-card p { margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-ink-2); line-height: 1.6; }
-    .post-date { font-family: var(--font-outlier); font-size: var(--text-xs); color: var(--color-muted); margin-bottom: var(--space-2xs); }
-    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-xs); }
-    @media (max-width: 40rem) {
-      .post-card { grid-template-columns: minmax(0, 1fr); }
+    .post-card h2 { margin-top: 0; font-size: 1.375rem; line-height: 1.2; }
+    .post-card:first-child h2 { font-size: clamp(1.5rem, 1.6vw + 1rem, 2.25rem); line-height: 1.12; }
+    .post-card p { margin-top: var(--space-xs); font-size: 1rem; color: var(--color-ink-2); line-height: 1.6; }
+    .post-card .post-date { margin: 0 0 var(--space-xs); font-size: var(--text-sm); color: var(--color-muted); font-variant-numeric: tabular-nums; }
+    .post-tags { margin-top: var(--space-sm); display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-md); }
+    @media (max-width: 48rem) {
+      .post-list, .post-card:first-child { grid-template-columns: minmax(0, 1fr); gap: var(--space-xl); }
+      .post-card:first-child { gap: var(--space-md); }
+      .article-head-inner, .article-column { padding-inline: var(--space-md); }
     }
   </style>
 </head>
@@ -951,8 +946,8 @@
   <header class="masthead">
     <div class="container masthead-inner">
       <a class="wordmark" href="../../">
-        <span class="wordmark-mark" aria-hidden="true">M</span>
-        <span>Micropod</span>
+        <svg class="wordmark-mark" viewBox="0 0 96 64" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="square" stroke-linejoin="round" d="M10 10H65L86 32L65 54H10ZM24 22V42M37 22V42M50 22V42M63 22L72 32L63 42"/></svg>
+        <span>micropod</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a class="nav-mobile-hide" href="../../#features">Features</a>
@@ -967,13 +962,18 @@
 
   <main id="main">
     <article class="article">
-      <div class="article-meta">
-        <span>2026-09-25</span>
-        <span>4 min read</span>
-        <span class="tag">kubernetes</span><span class="tag">images</span><span class="tag">performance</span><span class="tag">dx</span>
+      <div class="article-head">
+        <div class="article-head-inner">
+          <h1>Shipping images to a micro-VM cluster without the slow path</h1>
+          <p class="standfirst">The one genuinely bad number in the k8s engine wasn't Kubernetes at all — it was pulling images through the guest's vmnet NAT (13 minutes for MetalLB's 60MB). The fix is a small image pipeline: pull on the host, inject into the cluster's containerd, tag the qualified name. `micropod k8s load` — and the same op on Connect, REST, MCP, and the SDKs.</p>
+          <div class="article-meta">
+            <span>2026-09-25</span>
+            <span>4 min read</span>
+            <span class="tag">kubernetes</span><span class="tag">images</span><span class="tag">performance</span><span class="tag">dx</span>
+          </div>
+        </div>
       </div>
-      <h1>Shipping images to a micro-VM cluster without the slow path</h1>
-      <p class="standfirst">The one genuinely bad number in the k8s engine wasn't Kubernetes at all — it was pulling images through the guest's vmnet NAT (13 minutes for MetalLB's 60MB). The fix is a small image pipeline: pull on the host, inject into the cluster's containerd, tag the qualified name. `micropod k8s load` — and the same op on Connect, REST, MCP, and the SDKs.</p>
+      <div class="article-column">
       
       <div class="article-body">
 <p>A local Kubernetes cluster lives or dies on its image story. kind has <code>kind load docker-image</code> — it exists because the same problem exists there: a registry pull that crosses a VM boundary you don&#x27;t control is the slowest possible way to get bytes from your laptop into a node.</p>
@@ -1020,20 +1020,34 @@ pod/app created          # Running immediately — zero pull
 <aside class="callout callout-note"><span class="callout-title">[ Honest edge ]</span><div class="callout-body">Guest-side pulls still work — <code>imagePullPolicy: Always</code> or an unseeded ref pulls through the NAT as before (slowly). <code>k8s load</code> is the fast path, not a gate: nothing breaks if you skip it, you&#x27;re just paying the registry tax. Seeding at <code>up</code> time covers Micropod&#x27;s own add-ons; workload images are on you to <code>load</code> — or pull and wait.</div></aside>
 <p>API: <code>LoadK8sImage</code> / <code>ListK8sImages</code> on <code>micropod.v1.K8sService</code> — typed in the Go, TypeScript, and Swift SDKs. Reference: <code>docs/kubernetes.md</code>.</p>
       </div>
+      </div>
     </article>
   </main>
 
   <footer class="mast-footer">
     <div class="container">
-      <div class="mast-wordmark">Micropod</div>
-      <div class="mast-links">
-        <a href="../../">Home</a>
-        <a href="../../benchmarks/">Benchmarks</a>
-        <a href="../../docs/">Docs</a>
-        <a href="../../api/">API Reference</a>
-        <a href="../../blog/">Blog</a>
-        <a href="../../llms.txt">llms.txt</a>
-        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      <div class="mast-grid">
+        <div class="mast-brand">
+          <a class="wordmark" href="../../"><svg class="wordmark-mark" viewBox="0 0 96 64" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="square" stroke-linejoin="round" d="M10 10H65L86 32L65 54H10ZM24 22V42M37 22V42M50 22V42M63 22L72 32L63 42"/></svg><span>micropod</span></a>
+          <p>Linux on Apple silicon, from the hypervisor up.</p>
+        </div>
+        <nav class="mast-links" aria-label="Learn">
+          <h2>Learn</h2>
+          <a href="../../docs/">Docs</a>
+          <a href="../../benchmarks/">Benchmarks</a>
+          <a href="../../blog/">Blog</a>
+        </nav>
+        <nav class="mast-links" aria-label="Build with it">
+          <h2>Build with it</h2>
+          <a href="../../api/">API Reference</a>
+          <a href="../../llms.txt">llms.txt</a>
+        </nav>
+        <nav class="mast-links" aria-label="Project">
+          <h2>Project</h2>
+          <a href="../../">Home</a>
+          <a href="https://github.com/castlemilk/micropod/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+        </nav>
       </div>
       <div class="mast-meta">
         <span>MIT. Built by skunkworq.</span>

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="page-type" content="software" />
   <meta name="site-kind" content="software" />
-  <meta name="theme-color" content="#f8fbfe" />
+  <meta name="theme-color" content="#08090a" />
   <title>Micropod Apple Silicon Benchmarks: vs OrbStack and Apple VZ</title>
   <meta name="description" content="Measured Apple M5 Max and 16-vCPU scale benchmarks for Micropod’s HVF VMM, fast Linux VMs, ephemeral sandboxes, Virtio-FS, Testcontainers, kind and docker-in-docker, networking, 15-tool caches, and linux/amd64 emulation." />
   <link rel="canonical" href="https://castlemilk.github.io/micropod/benchmarks/" />
@@ -18,7 +18,7 @@
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Mona+Sans:ital,wdth,wght@0,75..125,300..800;1,75..125,300..800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="../site.css" />
 </head>
 <body>
@@ -27,8 +27,8 @@
   <header class="masthead">
     <div class="container masthead-inner">
       <a class="wordmark" href="../">
-        <span class="wordmark-mark" aria-hidden="true">M</span>
-        <span>Micropod</span>
+        <svg class="wordmark-mark" viewBox="0 0 96 64" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="square" stroke-linejoin="round" d="M10 10H65L86 32L65 54H10ZM24 22V42M37 22V42M50 22V42M63 22L72 32L63 42"/></svg>
+        <span>micropod</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a class="nav-mobile-hide" href="../#architecture">Architecture</a>
@@ -43,7 +43,7 @@
   </header>
 
   <main id="main">
-    <section class="page-intro field-band">
+    <section class="page-intro">
       <div class="container">
         <h1>Micropod Apple Silicon benchmarks</h1>
         <p class="lead">Paired A/B runs on an Apple M5 Max comparing Micropod’s Rust HVF VMM against OrbStack 2.2.5, Apple Virtualization.framework (VZ), Docker Desktop, Colima, and Micropod v0.20.0.</p>
@@ -1562,14 +1562,28 @@
 
   <footer class="mast-footer">
     <div class="container">
-      <div class="mast-wordmark">Micropod</div>
-      <div class="mast-links">
-        <a href="../">Home</a>
-        <a href="./">Benchmarks</a>
-        <a href="../docs/">Docs</a>
-        <a href="../api/">API Reference</a>
-        <a href="../blog/">Blog</a>
-        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      <div class="mast-grid">
+        <div class="mast-brand">
+          <a class="wordmark" href="../"><svg class="wordmark-mark" viewBox="0 0 96 64" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="square" stroke-linejoin="round" d="M10 10H65L86 32L65 54H10ZM24 22V42M37 22V42M50 22V42M63 22L72 32L63 42"/></svg><span>micropod</span></a>
+          <p>Linux on Apple silicon, from the hypervisor up.</p>
+        </div>
+        <nav class="mast-links" aria-label="Learn">
+          <h2>Learn</h2>
+          <a href="../docs/">Docs</a>
+          <a href="../benchmarks/">Benchmarks</a>
+          <a href="../blog/">Blog</a>
+        </nav>
+        <nav class="mast-links" aria-label="Build with it">
+          <h2>Build with it</h2>
+          <a href="../api/">API Reference</a>
+          <a href="../llms.txt">llms.txt</a>
+        </nav>
+        <nav class="mast-links" aria-label="Project">
+          <h2>Project</h2>
+          <a href="../">Home</a>
+          <a href="https://github.com/castlemilk/micropod/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+        </nav>
       </div>
       <div class="mast-meta">
         <span>MIT · Built by skunkworq.</span>
@@ -1680,8 +1694,8 @@
         window.MicropodCharts.renderCompareBars(document.getElementById("bench-docker-chart"), {
           ariaLabel: "Everyday alpine:3.20 Docker lifecycle latency comparing Micropod HVF v0.24.2 against Docker Desktop",
           legendEl: document.getElementById("bench-docker-legend"),
-          seriesA: { label: "Micropod HVF v0.24.2", color: "#1d5fe0" },
-          seriesB: { label: "Docker Desktop (Sep 2026 ref)", color: "#98a4b8" },
+          seriesA: { label: "Micropod HVF v0.24.2", color: "#0b0c0e" },
+          seriesB: { label: "Docker Desktop (Sep 2026 ref)", color: "#aeb2b6" },
           rows: [
             {
               label: "Container create",
@@ -1731,8 +1745,8 @@
         window.MicropodCharts.renderCompareBars(document.getElementById("bench-wave2-chart"), {
           ariaLabel: "Wave 1 and Wave 2 HVF engine latency reductions in Micropod v0.23.3",
           legendEl: document.getElementById("bench-wave2-legend"),
-          seriesA: { label: "Micropod v0.23.3", color: "#1d5fe0" },
-          seriesB: { label: "v0.23.2 / v0.23.0", color: "#98a4b8" },
+          seriesA: { label: "Micropod v0.23.3", color: "#0b0c0e" },
+          seriesB: { label: "v0.23.2 / v0.23.0", color: "#aeb2b6" },
           rows: [
             {
               label: "df?type=volume",
@@ -1782,8 +1796,8 @@
         window.MicropodCharts.renderCompareBars(document.getElementById("bench-thru-chart"), {
           ariaLabel: "VMM and networking throughput comparison",
           legendEl: document.getElementById("bench-thru-legend"),
-          seriesA: { label: "Micropod HVF", color: "#1d5fe0" },
-          seriesB: { label: "Baseline / OrbStack", color: "#98a4b8" },
+          seriesA: { label: "Micropod HVF", color: "#0b0c0e" },
+          seriesB: { label: "Baseline / OrbStack", color: "#aeb2b6" },
           rows: [
             {
               label: "VirtioBlk fsync storm",
@@ -1826,8 +1840,8 @@
         window.MicropodCharts.renderCompareBars(document.getElementById("bench-lat-chart"), {
           ariaLabel: "Latency comparison vs OrbStack and Apple VZ",
           legendEl: document.getElementById("bench-lat-legend"),
-          seriesA: { label: "Micropod HVF", color: "#1d5fe0" },
-          seriesB: { label: "OrbStack / Apple VZ", color: "#98a4b8" },
+          seriesA: { label: "Micropod HVF", color: "#0b0c0e" },
+          seriesB: { label: "OrbStack / Apple VZ", color: "#aeb2b6" },
           rows: [
             {
               label: "Virtio-FS readdir",
