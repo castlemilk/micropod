@@ -1,0 +1,59 @@
+# Temporary: publishes one release page with the source and licence texts of
+# v0.24.19 and v0.24.20, at the owner's request, then leaves this branch. It
+# touches no other release, and the page never becomes Latest.
+name: Source page (once)
+
+on:
+  push:
+    branches: [claude/source-archives]
+    paths: [.github/workflows/source-page-once.yml]
+
+permissions:
+  contents: write # creating a release and adding files to it needs it
+
+jobs:
+  page:
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-ci]
+    timeout-minutes: 40
+    env:
+      TAG: source-v0.24.19-v0.24.20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+      - name: Gather the ten files and check them
+        run: |
+          set -euo pipefail
+          from="$HOME/micropod-source-archives"
+          [ -f "$from/micropod-source-SHA256SUMS" ] || { echo "::error::$RUNNER_NAME doesn't have the archives"; exit 1; }
+          files="$RUNNER_TEMP/source-page"
+          mkdir "$files"
+          cp "$from"/micropod-source-* "$files/"
+          cp THIRD-PARTY-NOTICES.txt "$files/micropod-THIRD-PARTY-NOTICES.txt"
+          cp guest/NOTICE "$files/micropod-guest-NOTICE.txt"
+          cat .github/once/sources-head.md guest/SOURCES.md > "$files/micropod-guest-SOURCES.md"
+          want="$PWD/.github/once/ten.txt"
+          cd "$files"
+          shasum -a 256 -c "$want"
+          [ "$(ls | wc -l | tr -d ' ')" = 10 ]
+      - name: Publish the page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          notes="$PWD/.github/once/notes.md"; want="$PWD/.github/once/ten.txt"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)
+          master=$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)
+          if git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG" >/dev/null; then echo "::error::$TAG exists"; exit 1; fi
+          cd "$RUNNER_TEMP/source-page"
+          gh release create "$TAG" micropod-* --draft --latest=false --target "$master" \
+            --title "Source code and licences for Micropod v0.24.19 and v0.24.20" --notes-file "$notes"
+          # Publish only once GitHub holds exactly the ten files.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .assets[] | \"\(.digest | ltrimstr(\"sha256:\"))  \(.name)\"" | sort > "$RUNNER_TEMP/have.txt"
+          sort "$want" | diff - "$RUNNER_TEMP/have.txt"
+          gh release edit "$TAG" --draft=false --latest=false
+          [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)" = "$latest" ]
+          echo "published; Latest is still $latest"
