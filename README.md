@@ -1577,9 +1577,10 @@ on failed checks), `2` usage error. Install via `task install` (ships to
 Micropod is released under the [MIT licence](LICENSE).
 
 Parts that other people wrote keep their own licences, and the MIT licence does not
-replace them. The Apple and Lucide notices and licence texts are in
-[`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt), which ships inside the app. The main
-ones are:
+replace them. The notices and licence texts for the Swift packages, the
+Apple code and the Lucide icons are in
+[`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt), which ships inside the app. Update it
+when `Package.resolved` changes. The main parts are:
 
 - the Go modules in `micropod-docker`, listed with their full texts in
   [`dockercli/NOTICE`](dockercli/NOTICE)
@@ -1587,6 +1588,7 @@ ones are:
   `APIServerProtocol.swift`), ported from [apple/container](https://github.com/apple/container),
   and the vendored `sandbox_context.proto` from
   [apple/containerization](https://github.com/apple/containerization), both Apache-2.0
+- the Swift packages in `Package.resolved`, under Apache-2.0, MIT and BSD licences
 - the generated OpenAPI types in `sdk/ts/src/vendor/gnostic`, Apache-2.0
 - the [Lucide](https://lucide.dev) icons, ISC
 - the Linux guest kernel, and the benchmark eBPF programs in `scripts/relaybench/bpf`, GPL-2.0
