@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "7c0b3f5897e0657358d7f3b64931ca206d633a22",
+  "targetVersion": "0.24.20",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-23",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "100% Cuttlefish-built and published release (zero GitHub-hosted minutes): HVF runtime run 51279678928 on cuttlefish-Gamma-64GB (SHA-256 1be7299ad56aee2efd2f61e12007147690b500cd6e3492772d39214b1ba955bf); full CI run 51279622549 on Cuttlefish runners; signed/notarized qualification run 51282713444 on cuttlefish-Gamma-128GB-release and cf-vm-Gamma-128GB-1-* runners; qualification publication run 51292314788 (`scripts/release_verify.sh --channel qualification 0.24.20` verified Ed25519 signature valid, schema 1, 38 HVF files, digest c8d3974ab9b03904..., qualification-appcast.xml matches signed manifest, v0.24.20 and sdk/go/v0.24.20 tags present, all 7 GitHub Pages routes HTTP 200).",
+    "upgradePassed": "Rolling upgrade of both Cuttlefish rigs from 0.24.19 (e609f5f21a02) to 0.24.20 (7c0b3f5897e0) via `cuttle micropod upgrade --channel qualification --version 0.24.20 --yes`: Gamma-64GB upgraded in 4m46s (Micropod 0.24.20 installed 27.3s, Running and verified 1m04s, freed 1.2 GiB) and Gamma-128GB upgraded in 3m55s (Running and verified 3.4s, freed 1.2 GiB). Both rigs report `Current (boots): 0.24.20`, `Known-good: 0.24.20`, `Running VM: 0.24.20`, and `micropod telemetry health` `verdict: healthy` with `warnings: []` while Gamma-128GB actively ran 8/32 live CI slots (26 running containers).",
+    "smokePassed": "Verified Wave 4A/4B/4C features and live latency improvements on both Gamma-64GB and Gamma-128GB: (1) Container execution (`GAMMA128_02420_OK`, `RESTORE_02420_OK`) and built-in `depproxy` Go (`golang.org/x/sys/@v/list`) + npm (`is-odd`) HTTP 200 responses plus `/cache-only/sumdb/lookup/...` strict HTTP 404 on cache miss; (2) Guest `/micropod/stats/containers?since=1m&nan=string` returning `micropod.stats.v1` across 26 active containers; (3) Live host API latency drops on loaded Gamma-128GB (8/32 CI slots, 26 containers): `ListEngineContainerStats` 3.25 ms server avg (2.73–3.48 ms warm), `GetUsage` 4.66 ms server avg, `GetMachineStatus` 9.55 ms server avg, `Ping` 4.55–6.02 ms warm, `GetSystem` 4.96–7.58 ms warm, and `GET /metrics` 601 ms cold / 1.66 ms warm; (4) Live VMM telemetry under 42.1 GB written / 6.51 GB net RX showed `micropod_vmm_virtiofs_errors_total = 0`, `micropod_vmm_virtiofs_open_handles = 22`, and 3,123 flush syncs.",
+    "rollbackPassed": "On Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and verified previous payload 0.24.19 (e609f5f21a02, switchover 1,649 ms, `Running VM: 0.24.19`, `Known-good: 0.24.19`, container run `ROLLBACK_02419_OK`). A second `micropod update hvf rollback --previous --force` staged, booted, and restored 0.24.20 (7c0b3f5897e0, switchover 3,915 ms, `Running VM: 0.24.20`, `Known-good: 0.24.20`, container run `RESTORE_02420_OK`, `verdict: healthy`, `warnings: []`)."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
