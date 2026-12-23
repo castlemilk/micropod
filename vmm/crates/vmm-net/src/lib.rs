@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use vmm_virtio::vsock::HostServiceHandler;
 use vmm_virtio::{
-    DescBuf, GuestMemory, IrqLine, VIRTIO_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC, VirtQueue,
-    VirtioBackend, collect_readable, scatter_writable,
+    DescBuf, FastQueueKick, GuestMemory, IrqLine, VIRTIO_F_EVENT_IDX, VIRTIO_RING_F_INDIRECT_DESC,
+    VirtQueue, VirtioBackend, collect_readable, scatter_writable,
 };
 
 pub(crate) const VIRTIO_NET_F_CSUM: u64 = 1 << 0;
@@ -1079,6 +1079,24 @@ pub(crate) struct OverflowFrame {
     data: Vec<u8>,
 }
 
+/// Reusable scratch buffers for zero-alloc single- and multi-buffer
+/// (`VIRTIO_NET_F_MRG_RXBUF` / `GUEST_TSO4`) RX ring pushes.
+struct RxPushScratch {
+    descs: Vec<DescBuf>,
+    chains: Vec<(u16, usize, usize)>,
+    used: Vec<(u16, u32)>,
+}
+
+impl RxPushScratch {
+    fn new() -> Self {
+        Self {
+            descs: Vec::with_capacity(32),
+            chains: Vec::with_capacity(16),
+            used: Vec::with_capacity(16),
+        }
+    }
+}
+
 pub(crate) struct RxRingState {
     pub(crate) rx_queue: Option<VirtQueue>,
     pub(crate) mem: Option<Arc<GuestMemory>>,
@@ -1086,6 +1104,7 @@ pub(crate) struct RxRingState {
     pub(crate) mrg_rxbuf: bool,
     pub(crate) overflow_prio: VecDeque<OverflowFrame>,
     pub(crate) overflow_norm: VecDeque<OverflowFrame>,
+    scratch: RxPushScratch,
     ip_id: AtomicU32,
 }
 
@@ -1098,6 +1117,7 @@ impl RxRingState {
             mrg_rxbuf: false,
             overflow_prio: VecDeque::with_capacity(256),
             overflow_norm: VecDeque::with_capacity(512),
+            scratch: RxPushScratch::new(),
             ip_id: AtomicU32::new(1),
         }
     }
@@ -1111,6 +1131,7 @@ impl RxRingState {
     fn try_push_direct(
         rxq: &mut VirtQueue,
         mem: &GuestMemory,
+        scratch: &mut RxPushScratch,
         mut vhdr: [u8; VIRTIO_NET_HDR_LEN],
         hdr: &[u8],
         payload_a: &[u8],
@@ -1121,11 +1142,11 @@ impl RxRingState {
         let frame_bytes = hdr.len() + payload_a.len() + payload_b.len();
         let total = VIRTIO_NET_HDR_LEN + frame_bytes;
         if !mrg_rxbuf {
-            let Some((head, bufs)) = rxq.pop(mem) else {
+            let Some(head) = rxq.pop_into(mem, &mut scratch.descs) else {
                 return false;
             };
             let mut parts = [&vhdr[..], hdr, payload_a, payload_b];
-            let written = scatter_slices_into_bufs(&bufs, mem, &mut parts);
+            let written = scatter_slices_into_bufs(&scratch.descs, mem, &mut parts);
             rxq.push_used(mem, head, written);
             metrics.rx_packets.fetch_add(1, Ordering::Relaxed);
             metrics
@@ -1135,15 +1156,16 @@ impl RxRingState {
         }
 
         let saved_avail = rxq.next_avail;
-        let Some((h0, b0)) = rxq.pop(mem) else {
+        let Some(h0) = rxq.pop_into(mem, &mut scratch.descs) else {
             return false;
         };
-        let cap0 = writable_desc_cap(&b0);
+        let end0 = scratch.descs.len();
+        let cap0 = writable_desc_cap(&scratch.descs[..end0]);
         if cap0 >= total {
             // Fast path (0 heap allocs): fits inside a single mergeable RX buffer!
             vhdr[10..12].copy_from_slice(&1u16.to_le_bytes());
             let mut parts = [&vhdr[..], hdr, payload_a, payload_b];
-            let written = scatter_slices_into_bufs(&b0, mem, &mut parts);
+            let written = scatter_slices_into_bufs(&scratch.descs[..end0], mem, &mut parts);
             rxq.push_used(mem, h0, written);
             metrics.rx_packets.fetch_add(1, Ordering::Relaxed);
             metrics
@@ -1152,29 +1174,32 @@ impl RxRingState {
             return true;
         }
 
-        // Multi-buffer mergeable RX chain (e.g. 60 KiB GUEST_TSO4 super-frame across page_frags)
-        let mut chains: Vec<(u16, Vec<DescBuf>)> = Vec::with_capacity(8);
-        chains.push((h0, b0));
+        // Multi-buffer mergeable RX chain (e.g. 60 KiB GUEST_TSO4 super-frame across page_frags),
+        // reusing RxPushScratch for 0 heap allocs under the RX ring mutex.
+        scratch.chains.clear();
+        scratch.chains.push((h0, 0, end0));
         let mut acc = cap0;
         while acc < total {
-            let Some((hi, bi)) = rxq.pop(mem) else {
+            let start = scratch.descs.len();
+            let Some(hi) = rxq.pop_append_into(mem, &mut scratch.descs) else {
                 // Atomic rollback so zero RX descriptors are ever leaked!
                 rxq.next_avail = saved_avail;
                 return false;
             };
-            acc += writable_desc_cap(&bi);
-            chains.push((hi, bi));
+            let end = scratch.descs.len();
+            acc += writable_desc_cap(&scratch.descs[start..end]);
+            scratch.chains.push((hi, start, end));
         }
 
-        vhdr[10..12].copy_from_slice(&(chains.len() as u16).to_le_bytes());
+        vhdr[10..12].copy_from_slice(&(scratch.chains.len() as u16).to_le_bytes());
         let mut parts = [&vhdr[..], hdr, payload_a, payload_b];
-        let mut used_items: Vec<(u16, u32)> = Vec::with_capacity(chains.len());
-        for (hi, bi) in &chains {
-            let written = scatter_slices_into_bufs(bi, mem, &mut parts);
-            used_items.push((*hi, written));
+        scratch.used.clear();
+        for &(hi, start, end) in &scratch.chains {
+            let written = scatter_slices_into_bufs(&scratch.descs[start..end], mem, &mut parts);
+            scratch.used.push((hi, written));
         }
         // Single atomic Release store makes all `num_buffers` descriptors visible together on ARM64!
-        rxq.push_used_batch(mem, &used_items);
+        rxq.push_used_batch(mem, &scratch.used);
         metrics.rx_packets.fetch_add(1, Ordering::Relaxed);
         metrics
             .rx_bytes
@@ -1200,6 +1225,7 @@ impl RxRingState {
             if !Self::try_push_direct(
                 rxq,
                 mem,
+                &mut self.scratch,
                 front.vhdr,
                 &front.data,
                 &[],
@@ -1240,6 +1266,7 @@ impl RxRingState {
             if Self::try_push_direct(
                 rxq,
                 mem,
+                &mut self.scratch,
                 vhdr,
                 hdr,
                 payload_a,
@@ -1281,6 +1308,7 @@ impl RxRingState {
             if Self::try_push_direct(
                 rxq,
                 mem,
+                &mut self.scratch,
                 vhdr,
                 hdr,
                 payload_a,
@@ -1544,6 +1572,12 @@ fn published_sndbuf_bytes() -> libc::c_int {
     })
 }
 
+struct TxQueueFast {
+    worker_ready: AtomicBool,
+    worker_parked: AtomicBool,
+    kicked: AtomicBool,
+}
+
 struct NetShared {
     cfg: NetConfig,
     kq_fd: Arc<OwnedFd>,
@@ -1557,7 +1591,9 @@ struct NetShared {
     mem: Mutex<Option<Arc<GuestMemory>>>,
     irq: Mutex<Option<IrqLine>>,
     rx_rings: Vec<Mutex<RxRingState>>,
+    rx_has_overflow: Vec<AtomicBool>,
     tx_states: Vec<(Mutex<TxQueueShared>, Condvar)>,
+    tx_fast: Vec<TxQueueFast>,
     flows: Vec<Mutex<Option<Box<TcpFlow>>>>,
     active_slots: Mutex<HashSet<usize>>,
     slots: Mutex<FlowSlots>,
@@ -1954,6 +1990,7 @@ impl NetShared {
             priority,
             &self.metrics,
         );
+        self.rx_has_overflow[ring_idx].store(rx.has_overflow(), Ordering::Release);
         if pushed && raise_now {
             let _ = rx.raise_irq_if_wanted();
         }
@@ -2280,7 +2317,9 @@ impl NetShared {
         if ethertype == 0x0806 {
             if let Some(rep) = build_arp_reply_for_request(&self.cfg, eth) {
                 let mut rx = self.rx_rings[0].lock().unwrap();
-                if rx.send_parts(&rep, &[], true, &self.metrics) {
+                let pushed = rx.send_parts(&rep, &[], true, &self.metrics);
+                self.rx_has_overflow[0].store(rx.has_overflow(), Ordering::Release);
+                if pushed {
                     return 1;
                 }
             }
@@ -2839,10 +2878,14 @@ fn run_net_io_loop(shared: Arc<NetShared>, cmd_rx: mpsc::Receiver<BrokerCmd>) {
                 (shared.active_pairs.load(Ordering::Relaxed) as usize).clamp(1, shared.max_pairs);
             let mut overflow_mask = 0u32;
             for idx in 0..pairs {
+                if !shared.rx_has_overflow[idx].load(Ordering::Acquire) {
+                    continue;
+                }
                 let mut rx = shared.rx_rings[idx].lock().unwrap();
                 if rx.drain_overflow(&shared.metrics) {
                     overflow_mask |= 1u32 << idx;
                 }
+                shared.rx_has_overflow[idx].store(rx.has_overflow(), Ordering::Release);
             }
             if overflow_mask != 0 {
                 shared.raise_rx_irqs(overflow_mask);
@@ -3350,14 +3393,17 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
         }
         // Wait for kick or TX queue setup on this queue pair (infinite wait: 0 idle wakeups/s).
         {
+            let fast = &shared.tx_fast[pair_idx];
             let mut st = shared.tx_states[pair_idx].0.lock().unwrap();
             if let (Some(lq), Some(sq)) = (txq_local.as_ref(), st.tx_queue.as_mut()) {
                 sq.next_avail = lq.next_avail;
                 sq.next_used = lq.next_used;
             }
             st.worker_parked = true;
+            fast.worker_parked.store(true, Ordering::SeqCst);
             shared.tx_states[pair_idx].1.notify_all();
-            while (shared.paused.load(Ordering::Acquire) || !st.kicked)
+            while (shared.paused.load(Ordering::Acquire)
+                || (!st.kicked && !fast.kicked.swap(false, Ordering::SeqCst)))
                 && !shared.shutdown.load(Ordering::Relaxed)
             {
                 st = shared.tx_states[pair_idx].1.wait(st).unwrap();
@@ -3366,7 +3412,9 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
                 return;
             }
             st.kicked = false;
+            fast.kicked.store(false, Ordering::Relaxed);
             st.worker_parked = false;
+            fast.worker_parked.store(false, Ordering::Release);
             if let Some(ref updated) = st.tx_queue {
                 match txq_local {
                     Some(ref mut lq) => {
@@ -3530,11 +3578,12 @@ fn run_tx_drain_loop(shared: Arc<NetShared>, pair_idx: usize) {
             if drained_tx {
                 wake_pkts = wake_pkts.saturating_add(batch_tx_pkts.max(1));
                 // Drain any overflow on our corresponding RX ring before checking IRQ
-                {
+                if shared.rx_has_overflow[pair_idx].load(Ordering::Acquire) {
                     let mut rx = shared.rx_rings[pair_idx].lock().unwrap();
                     if rx.drain_overflow(&shared.metrics) {
                         rx_irq_mask |= 1u32 << pair_idx;
                     }
+                    shared.rx_has_overflow[pair_idx].store(rx.has_overflow(), Ordering::Release);
                 }
                 let raised = shared.raise_rx_irqs(rx_irq_mask);
                 if !raised && txq.guest_wants_irq_since(&mem, old_tx_used) {
@@ -3636,9 +3685,12 @@ impl VirtioNetBridge {
         }
 
         let mut rx_rings = Vec::with_capacity(max_pairs);
+        let mut rx_has_overflow = Vec::with_capacity(max_pairs);
         let mut tx_states = Vec::with_capacity(max_pairs);
+        let mut tx_fast = Vec::with_capacity(max_pairs);
         for _ in 0..max_pairs {
             rx_rings.push(Mutex::new(RxRingState::new()));
+            rx_has_overflow.push(AtomicBool::new(false));
             tx_states.push((
                 Mutex::new(TxQueueShared {
                     tx_queue: None,
@@ -3647,6 +3699,11 @@ impl VirtioNetBridge {
                 }),
                 Condvar::new(),
             ));
+            tx_fast.push(TxQueueFast {
+                worker_ready: AtomicBool::new(false),
+                worker_parked: AtomicBool::new(true),
+                kicked: AtomicBool::new(false),
+            });
         }
 
         let accepted_targets = Mutex::new((HashMap::new(), cfg.guest_ip));
@@ -3663,7 +3720,9 @@ impl VirtioNetBridge {
             mem: Mutex::new(None),
             irq: Mutex::new(None),
             rx_rings,
+            rx_has_overflow,
             tx_states,
+            tx_fast,
             flows,
             active_slots: Mutex::new(HashSet::with_capacity(64)),
             slots: Mutex::new(FlowSlots::new(MAX_SLOTS, PORT_SHARE)),
@@ -3765,6 +3824,30 @@ impl VirtioNetBridge {
     }
 }
 
+impl FastQueueKick for NetShared {
+    fn try_kick(&self, q_idx: usize) -> bool {
+        let ctrl_idx = self.max_pairs * 2;
+        if q_idx >= ctrl_idx || q_idx.is_multiple_of(2) {
+            return false;
+        }
+        let pair = q_idx / 2;
+        let fast = &self.tx_fast[pair];
+        if !fast.worker_ready.load(Ordering::Acquire) {
+            return false;
+        }
+        fast.kicked.store(true, Ordering::SeqCst);
+        if !fast.worker_parked.load(Ordering::SeqCst) {
+            return true;
+        }
+        {
+            let mut st = self.tx_states[pair].0.lock().unwrap();
+            st.kicked = true;
+        }
+        self.tx_states[pair].1.notify_one();
+        true
+    }
+}
+
 impl VirtioBackend for VirtioNetBridge {
     fn device_id(&self) -> u32 {
         1
@@ -3853,24 +3936,33 @@ impl VirtioBackend for VirtioNetBridge {
             self.ensure_io_started();
             trigger_kq_wake(self.shared.kq_fd.as_raw_fd());
         } else {
-            let mut st = self.shared.tx_states[pair].0.lock().unwrap();
-            st.tx_queue = Some(q.clone());
-            st.kicked = true;
+            {
+                let mut st = self.shared.tx_states[pair].0.lock().unwrap();
+                st.tx_queue = Some(q.clone());
+                st.kicked = true;
+            }
             self.shared.tx_states[pair].1.notify_one();
-            drop(st);
             self.ensure_io_started();
+            self.shared.tx_fast[pair]
+                .worker_ready
+                .store(true, Ordering::Release);
         }
     }
     fn reset(&mut self) {
+        for fast in &self.shared.tx_fast {
+            fast.worker_ready.store(false, Ordering::Release);
+            fast.kicked.store(false, Ordering::Release);
+        }
         self.shared.active_pairs.store(1, Ordering::Release);
         self.shared.mrg_rxbuf.store(false, Ordering::Release);
         self.shared.guest_tso4.store(false, Ordering::Release);
-        for rx_m in &self.shared.rx_rings {
+        for (idx, rx_m) in self.shared.rx_rings.iter().enumerate() {
             let mut rx = rx_m.lock().unwrap();
             rx.rx_queue = None;
             rx.mrg_rxbuf = false;
             rx.overflow_prio.clear();
             rx.overflow_norm.clear();
+            self.shared.rx_has_overflow[idx].store(false, Ordering::Release);
         }
         for (mu, _) in &self.shared.tx_states {
             let mut st = mu.lock().unwrap();
@@ -3932,6 +4024,9 @@ impl VirtioBackend for VirtioNetBridge {
             }
         }
     }
+    fn fast_kick(&self) -> Option<Arc<dyn FastQueueKick>> {
+        Some(self.shared.clone())
+    }
     fn handle_queue(&mut self, q_idx: usize, queues: &mut [VirtQueue], mem: &GuestMemory) -> bool {
         let ctrl_idx = self.ctrl_vq_idx();
         if q_idx == ctrl_idx {
@@ -3969,17 +4064,23 @@ impl VirtioBackend for VirtioNetBridge {
                 rx.rx_queue = Some(queues[q_idx].clone());
             }
             let pushed = rx.drain_overflow(&self.shared.metrics);
+            self.shared.rx_has_overflow[pair].store(rx.has_overflow(), Ordering::Release);
             let want_irq = pushed && rx.guest_wants_irq();
             drop(rx);
             return want_irq;
         }
         // Non-blocking <150ns wakeup of dedicated M5 Max P-core TX drainer thread `pair`!
-        let mut st = self.shared.tx_states[pair].0.lock().unwrap();
-        if st.tx_queue.is_none() {
-            st.tx_queue = Some(queues[q_idx].clone());
+        let should_notify = {
+            let mut st = self.shared.tx_states[pair].0.lock().unwrap();
+            if st.tx_queue.is_none() {
+                st.tx_queue = Some(queues[q_idx].clone());
+            }
+            st.kicked = true;
+            st.worker_parked
+        };
+        if should_notify {
+            self.shared.tx_states[pair].1.notify_one();
         }
-        st.kicked = true;
-        self.shared.tx_states[pair].1.notify_one();
         false
     }
 }

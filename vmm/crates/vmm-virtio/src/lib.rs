@@ -461,6 +461,14 @@ impl VirtQueue {
 
     pub fn pop_into(&mut self, mem: &GuestMemory, bufs: &mut Vec<DescBuf>) -> Option<u16> {
         bufs.clear();
+        self.pop_append_into(mem, bufs)
+    }
+
+    /// Pop the next available descriptor chain and append its buffers onto `bufs`
+    /// without clearing existing entries. Lets multi-buffer `MRG_RXBUF` consumers
+    /// collect an entire chain into one reusable scratch `Vec<DescBuf>` with zero
+    /// heap allocations.
+    pub fn pop_append_into(&mut self, mem: &GuestMemory, bufs: &mut Vec<DescBuf>) -> Option<u16> {
         if !self.ready || self.size == 0 {
             return None;
         }
@@ -478,31 +486,35 @@ impl VirtQueue {
         let mut steps = 0u32;
         while steps < 256 {
             steps += 1;
-            let base = self.desc_addr + (idx as u64) * 16;
-            let addr = mem.read_u64(base)?;
-            let len = mem.read_u32(base + 8)?;
-            let flags = mem.read_u16(base + 12)?;
-            let next = mem.read_u16(base + 14)?;
+            let raw = mem.read_slice(self.desc_addr + (idx as u64) * 16, 16)?;
+            let addr = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+            let len = u32::from_le_bytes(raw[8..12].try_into().unwrap());
+            let flags = u16::from_le_bytes(raw[12..14].try_into().unwrap());
+            let next = u16::from_le_bytes(raw[14..16].try_into().unwrap());
             if (flags & VIRTQ_DESC_F_INDIRECT) != 0 {
                 let count = (len / 16) as u16;
-                let mut i_idx = 0u16;
-                let mut i_steps = 0u32;
-                while i_idx < count && i_steps < 256 {
-                    i_steps += 1;
-                    let ibase = addr + (i_idx as u64) * 16;
-                    let iaddr = mem.read_u64(ibase)?;
-                    let ilen = mem.read_u32(ibase + 8)?;
-                    let iflags = mem.read_u16(ibase + 12)?;
-                    let inext = mem.read_u16(ibase + 14)?;
-                    bufs.push(DescBuf {
-                        addr: iaddr,
-                        len: ilen,
-                        is_write: (iflags & VIRTQ_DESC_F_WRITE) != 0,
-                    });
-                    if (iflags & VIRTQ_DESC_F_NEXT) != 0 {
-                        i_idx = inext;
-                    } else {
-                        break;
+                if count > 0 {
+                    let table = mem.read_slice(addr, (count as usize) * 16)?;
+                    let mut i_idx = 0u16;
+                    let mut i_steps = 0u32;
+                    while i_idx < count && i_steps < 256 {
+                        i_steps += 1;
+                        let off = (i_idx as usize) * 16;
+                        let iraw = &table[off..off + 16];
+                        let iaddr = u64::from_le_bytes(iraw[0..8].try_into().unwrap());
+                        let ilen = u32::from_le_bytes(iraw[8..12].try_into().unwrap());
+                        let iflags = u16::from_le_bytes(iraw[12..14].try_into().unwrap());
+                        let inext = u16::from_le_bytes(iraw[14..16].try_into().unwrap());
+                        bufs.push(DescBuf {
+                            addr: iaddr,
+                            len: ilen,
+                            is_write: (iflags & VIRTQ_DESC_F_WRITE) != 0,
+                        });
+                        if (iflags & VIRTQ_DESC_F_NEXT) != 0 {
+                            i_idx = inext;
+                        } else {
+                            break;
+                        }
                     }
                 }
             } else {
@@ -533,8 +545,10 @@ impl VirtQueue {
         }
         let ring_slot = (self.next_used % self.size) as u64;
         let elem = self.used_addr + 4 + ring_slot * 8;
-        let _ = mem.write_u32(elem, head as u32);
-        let _ = mem.write_u32(elem + 4, written);
+        if let Some(dst) = mem.write_slice(elem, 8) {
+            dst[0..4].copy_from_slice(&(head as u32).to_le_bytes());
+            dst[4..8].copy_from_slice(&written.to_le_bytes());
+        }
         self.next_used = self.next_used.wrapping_add(1);
         let _ = mem.write_u16_release(self.used_addr + 2, self.next_used);
     }
@@ -548,8 +562,10 @@ impl VirtQueue {
         for &(head, written) in items {
             let ring_slot = (self.next_used % self.size) as u64;
             let elem = self.used_addr + 4 + ring_slot * 8;
-            let _ = mem.write_u32(elem, head as u32);
-            let _ = mem.write_u32(elem + 4, written);
+            if let Some(dst) = mem.write_slice(elem, 8) {
+                dst[0..4].copy_from_slice(&(head as u32).to_le_bytes());
+                dst[4..8].copy_from_slice(&written.to_le_bytes());
+            }
             self.next_used = self.next_used.wrapping_add(1);
         }
         let _ = mem.write_u16_release(self.used_addr + 2, self.next_used);
@@ -710,6 +726,16 @@ pub struct VirtioDeviceSnapshot {
     pub backend_blob: Vec<u8>,
 }
 
+/// Fast-path `QueueNotify` (`0x050`) dispatcher invoked directly from a vCPU
+/// MMIO exit without taking the coarse `Mutex<VirtioMmioDevice>`.
+///
+/// Implementations return `true` when the kick was handled lock-free (or via
+/// per-queue wake) and `false` to fall back to `VirtioMmioDevice::mmio_write`
+/// (e.g. before a worker thread has started, for control queues, or during reset).
+pub trait FastQueueKick: Send + Sync {
+    fn try_kick(&self, q_idx: usize) -> bool;
+}
+
 pub trait VirtioBackend: Send {
     fn device_id(&self) -> u32;
     fn features(&self) -> u64;
@@ -745,6 +771,10 @@ pub trait VirtioBackend: Send {
     fn snapshot_resume(&mut self) {}
     /// Restore backend-specific state and restart background workers for ready queues.
     fn snapshot_restore(&mut self, _blob: &[u8], _queues: &[VirtQueue]) {}
+    /// Optional lock-free `QueueNotify` fast path bypassing `Mutex<VirtioMmioDevice>`.
+    fn fast_kick(&self) -> Option<Arc<dyn FastQueueKick>> {
+        None
+    }
     /// Handle guest kick on queue `q_idx`. Returns true if an interrupt should be raised.
     fn handle_queue(&mut self, q_idx: usize, queues: &mut [VirtQueue], mem: &GuestMemory) -> bool;
 }
@@ -789,6 +819,10 @@ impl VirtioMmioDevice {
 
     pub fn irq_line(&self) -> IrqLine {
         self.irq.clone()
+    }
+
+    pub fn fast_kick(&self) -> Option<Arc<dyn FastQueueKick>> {
+        self.backend.fast_kick()
     }
 
     pub fn mmio_read(&self, offset: u64, size: usize) -> u64 {
@@ -1144,6 +1178,13 @@ struct BlkQueueSlot {
     cv: Condvar,
     /// Lock-free hint checked by `vmm-blk-io-{q}` so read/write batches pay zero mutex locks.
     has_completed_flushes: AtomicBool,
+    /// True once `queue_ready` / `handle_queue` has attached the ring and spawned the worker;
+    /// cleared on `reset`. Gates `FastQueueKick` so kicks never bypass initial setup.
+    worker_ready: AtomicBool,
+    /// Dekker-ordered handshake with `kicked_fast` so kicking an awake/spinning
+    /// worker is a single atomic store without taking `slot.state` or calling `cv.notify_one()`.
+    worker_parked_fast: AtomicBool,
+    kicked_fast: AtomicBool,
 }
 
 struct BlkShared {
@@ -1196,10 +1237,12 @@ pub struct VirtioBlk {
     flush_handle: Option<thread::JoinHandle<()>>,
 }
 
-/// Default multi-queue count offered via `VIRTIO_BLK_F_MQ` so Linux `blk-mq` maps
-/// vCPUs across concurrent virtqueues (clamped by `num_vcpus`) and saturates Apple
-/// Silicon NVMe queue depth without cross-vCPU tag contention on 16-vCPU rigs.
-pub const BLK_DEFAULT_QUEUES: usize = 16;
+/// Default multi-queue count offered via `VIRTIO_BLK_F_MQ`. Eight queues per
+/// Virtio-MMIO block device saturate Apple Silicon NVMe queue depth while
+/// halving thread count, doubling per-queue batching, and halving Linux's
+/// `virtio_mmio` `vm_interrupt` per-IRQ queue scan compared to 16 queues on a
+/// single shared SPI.
+pub const BLK_DEFAULT_QUEUES: usize = 8;
 
 /// Trigger a background UBC `fsync(2)` drain on `vmm-blk-flush` once this many
 /// bytes of guest writes accumulate since the last host sync (subject to
@@ -1404,6 +1447,119 @@ fn coalesce_discard_ranges(ranges: &mut Vec<(u64, u64)>) {
     ranges.truncate(write + 1);
 }
 
+impl FastQueueKick for BlkShared {
+    fn try_kick(&self, q_idx: usize) -> bool {
+        let Some(slot) = self.queues.get(q_idx) else {
+            return false;
+        };
+        if !slot.worker_ready.load(Ordering::Acquire) {
+            return false;
+        }
+        slot.kicked_fast.store(true, Ordering::SeqCst);
+        if !slot.worker_parked_fast.load(Ordering::SeqCst) {
+            return true;
+        }
+        {
+            let mut st = slot.state.lock().unwrap();
+            st.kicked = true;
+        }
+        slot.cv.notify_one();
+        true
+    }
+}
+
+/// Complete a vectored `preadv(2)` retry-safely across `EINTR` and short reads.
+fn preadv_exact(
+    fd: std::os::fd::RawFd,
+    iovecs: &mut [libc::iovec],
+    expected: usize,
+    mut offset: u64,
+) -> bool {
+    let mut cur = 0usize;
+    let mut remaining = expected;
+    while cur < iovecs.len() {
+        let rc = unsafe {
+            libc::preadv(
+                fd,
+                iovecs[cur..].as_ptr(),
+                (iovecs.len() - cur) as libc::c_int,
+                offset as libc::off_t,
+            )
+        };
+        if rc < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        let n = rc as usize;
+        if n == remaining {
+            return true;
+        }
+        if n == 0 {
+            return false;
+        }
+        remaining = remaining.saturating_sub(n);
+        offset += n as u64;
+        let mut adv = n;
+        while cur < iovecs.len() && adv >= iovecs[cur].iov_len {
+            adv -= iovecs[cur].iov_len;
+            cur += 1;
+        }
+        if adv > 0 && cur < iovecs.len() {
+            iovecs[cur].iov_base = unsafe { (iovecs[cur].iov_base as *mut u8).add(adv).cast() };
+            iovecs[cur].iov_len -= adv;
+        }
+    }
+    remaining == 0
+}
+
+/// Complete a vectored `pwritev(2)` retry-safely across `EINTR` and short writes.
+fn pwritev_exact(
+    fd: std::os::fd::RawFd,
+    iovecs: &mut [libc::iovec],
+    expected: usize,
+    mut offset: u64,
+) -> bool {
+    let mut cur = 0usize;
+    let mut remaining = expected;
+    while cur < iovecs.len() {
+        let rc = unsafe {
+            libc::pwritev(
+                fd,
+                iovecs[cur..].as_ptr(),
+                (iovecs.len() - cur) as libc::c_int,
+                offset as libc::off_t,
+            )
+        };
+        if rc < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        let n = rc as usize;
+        if n == remaining {
+            return true;
+        }
+        if n == 0 {
+            return false;
+        }
+        remaining = remaining.saturating_sub(n);
+        offset += n as u64;
+        let mut adv = n;
+        while cur < iovecs.len() && adv >= iovecs[cur].iov_len {
+            adv -= iovecs[cur].iov_len;
+            cur += 1;
+        }
+        if adv > 0 && cur < iovecs.len() {
+            iovecs[cur].iov_base = unsafe { (iovecs[cur].iov_base as *mut u8).add(adv).cast() };
+            iovecs[cur].iov_len -= adv;
+        }
+    }
+    remaining == 0
+}
+
 fn run_blk_flush_loop(shared: Arc<BlkShared>) {
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
@@ -1507,19 +1663,24 @@ fn run_blk_flush_loop(shared: Arc<BlkShared>) {
             if !batch.iter().any(|p| p.q_idx == q_idx) {
                 continue;
             }
-            let mut st = slot.state.lock().unwrap();
-            for p in &batch {
-                if p.q_idx == q_idx {
-                    st.completed_flushes.push(CompletedFlush {
-                        head: p.head,
-                        status_addr: p.status_addr,
-                        status,
-                    });
+            let should_notify = {
+                let mut st = slot.state.lock().unwrap();
+                for p in &batch {
+                    if p.q_idx == q_idx {
+                        st.completed_flushes.push(CompletedFlush {
+                            head: p.head,
+                            status_addr: p.status_addr,
+                            status,
+                        });
+                    }
                 }
+                slot.has_completed_flushes.store(true, Ordering::Release);
+                st.kicked = true;
+                st.worker_parked
+            };
+            if should_notify {
+                slot.cv.notify_one();
             }
-            slot.has_completed_flushes.store(true, Ordering::Release);
-            st.kicked = true;
-            slot.cv.notify_one();
         }
 
         {
@@ -1553,9 +1714,12 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                 sq.next_used = lq.next_used;
             }
             st.worker_parked = true;
+            slot.worker_parked_fast.store(true, Ordering::SeqCst);
             slot.cv.notify_all();
             while (shared.paused.load(Ordering::Acquire)
-                || (!st.kicked && st.completed_flushes.is_empty()))
+                || (!st.kicked
+                    && !slot.kicked_fast.swap(false, Ordering::SeqCst)
+                    && st.completed_flushes.is_empty()))
                 && !shared.shutdown.load(Ordering::Relaxed)
             {
                 if !shared.paused.load(Ordering::Relaxed)
@@ -1573,7 +1737,9 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                 return;
             }
             st.kicked = false;
+            slot.kicked_fast.store(false, Ordering::Relaxed);
             st.worker_parked = false;
+            slot.worker_parked_fast.store(false, Ordering::Release);
             if let Some(ref updated) = st.queue {
                 match q_local {
                     Some(ref mut lq) => {
@@ -1623,6 +1789,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
             let mut batch_read_bytes = 0u64;
             let mut batch_write_ops = 0u64;
             let mut batch_write_bytes = 0u64;
+            let mut batch_flush_completions = 0u64;
             let mut local_read_sizes = [0u64; BLK_REQUEST_BYTES_BOUNDS.len() + 1];
             let mut local_write_sizes = [0u64; BLK_REQUEST_BYTES_BOUNDS.len() + 1];
             pending_flushes.clear();
@@ -1638,6 +1805,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                 used_batch[n_used] = (cf.head, 1);
                 n_used += 1;
                 used_any = true;
+                batch_flush_completions += 1;
                 if n_used == used_batch.len() {
                     q.push_used_batch(&mem, &used_batch[..n_used]);
                     n_used = 0;
@@ -1696,15 +1864,12 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                     }
                                 }
                                 if ok {
-                                    let n = unsafe {
-                                        libc::preadv(
-                                            fd,
-                                            iovecs.as_ptr(),
-                                            data_descs.len() as i32,
-                                            byte_off as libc::off_t,
-                                        )
-                                    };
-                                    if n as usize == expected {
+                                    if preadv_exact(
+                                        fd,
+                                        &mut iovecs[..data_descs.len()],
+                                        expected,
+                                        byte_off,
+                                    ) {
                                         total = expected as u64;
                                         written += expected as u32;
                                     } else {
@@ -1756,15 +1921,12 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                         }
                                     }
                                     if ok {
-                                        let n = unsafe {
-                                            libc::pwritev(
-                                                fd,
-                                                iovecs.as_ptr(),
-                                                data_descs.len() as i32,
-                                                byte_off as libc::off_t,
-                                            )
-                                        };
-                                        if n as usize == expected {
+                                        if pwritev_exact(
+                                            fd,
+                                            &mut iovecs[..data_descs.len()],
+                                            expected,
+                                            byte_off,
+                                        ) {
                                             total = expected as u64;
                                         } else {
                                             status = 1;
@@ -1968,6 +2130,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                         used_batch[n_used] = (fhead, 1);
                         n_used += 1;
                         used_any = true;
+                        batch_flush_completions += 1;
                         if n_used == used_batch.len() {
                             q.push_used_batch(&mem, &used_batch[..n_used]);
                             n_used = 0;
@@ -2052,7 +2215,8 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
             }
 
             if used_any {
-                wake_ops = wake_ops.saturating_add(batch_read_ops + batch_write_ops + 1);
+                let batch_ops = batch_read_ops + batch_write_ops + batch_flush_completions;
+                wake_ops = wake_ops.saturating_add(batch_ops.max(1));
                 if q.guest_wants_irq_since(&mem, old_used) {
                     irq.raise_used_buffer();
                 }
@@ -2062,9 +2226,10 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
             // Brief bounded pure spin before parking: avoid thread::yield_now()
             // (swtch_pri Mach traps accounted for ~86% of active vmm-blk-io CPU
             // time on macOS under CI load), check Instant::now() only every 32
-            // polls, and spin shorter after isolated single-op wakes.
+            // polls, and spin shorter after isolated single-op wakes while
+            // absorbing active multi-op bursts without MMIO QueueNotify traps.
             let spin_limit = if wake_ops >= 2 {
-                Duration::from_micros(10)
+                Duration::from_micros(30)
             } else {
                 Duration::from_micros(4)
             };
@@ -2231,6 +2396,9 @@ impl VirtioBlk {
                 }),
                 cv: Condvar::new(),
                 has_completed_flushes: AtomicBool::new(false),
+                worker_ready: AtomicBool::new(false),
+                worker_parked_fast: AtomicBool::new(true),
+                kicked_fast: AtomicBool::new(false),
             })
             .collect();
         let worker_handles = (0..num_queues).map(|_| None).collect();
@@ -2409,17 +2577,25 @@ impl VirtioBackend for VirtioBlk {
     }
     fn queue_ready(&mut self, q_idx: usize, q: &VirtQueue) {
         if q_idx < self.num_queues {
-            let slot = &self.shared.queues[q_idx];
             {
-                let mut st = slot.state.lock().unwrap();
-                st.queue = Some(q.clone());
-                st.kicked = true;
+                let slot = &self.shared.queues[q_idx];
+                {
+                    let mut st = slot.state.lock().unwrap();
+                    st.queue = Some(q.clone());
+                    st.kicked = true;
+                }
                 slot.cv.notify_one();
             }
             self.ensure_worker_started(q_idx);
+            self.shared.queues[q_idx]
+                .worker_ready
+                .store(true, Ordering::Release);
         }
     }
     fn reset(&mut self) {
+        for slot in &self.shared.queues {
+            slot.worker_ready.store(false, Ordering::Release);
+        }
         self.park_all_workers();
         self.shared.write_epoch.fetch_add(1, Ordering::AcqRel);
         for slot in &self.shared.queues {
@@ -2428,6 +2604,7 @@ impl VirtioBackend for VirtioBlk {
             st.kicked = false;
             st.completed_flushes.clear();
             slot.has_completed_flushes.store(false, Ordering::Release);
+            slot.kicked_fast.store(false, Ordering::Release);
         }
         self.shared.paused.store(false, Ordering::Release);
     }
@@ -2467,18 +2644,29 @@ impl VirtioBackend for VirtioBlk {
             }
         }
     }
+    fn fast_kick(&self) -> Option<Arc<dyn FastQueueKick>> {
+        Some(self.shared.clone())
+    }
     fn handle_queue(&mut self, q_idx: usize, queues: &mut [VirtQueue], _mem: &GuestMemory) -> bool {
         if q_idx < self.num_queues {
-            let slot = &self.shared.queues[q_idx];
             {
-                let mut st = slot.state.lock().unwrap();
-                if st.queue.is_none() {
-                    st.queue = Some(queues[q_idx].clone());
+                let slot = &self.shared.queues[q_idx];
+                let should_notify = {
+                    let mut st = slot.state.lock().unwrap();
+                    if st.queue.is_none() {
+                        st.queue = Some(queues[q_idx].clone());
+                    }
+                    st.kicked = true;
+                    st.worker_parked
+                };
+                if should_notify {
+                    slot.cv.notify_one();
                 }
-                st.kicked = true;
-                slot.cv.notify_one();
             }
             self.ensure_worker_started(q_idx);
+            self.shared.queues[q_idx]
+                .worker_ready
+                .store(true, Ordering::Release);
         }
         false
     }
@@ -4706,5 +4894,143 @@ mod tests {
             *CALLS.lock().unwrap(),
             vec![DiskFlush::Barrier, DiskFlush::Fsync]
         );
+    }
+
+    #[test]
+    fn preadv_and_pwritev_exact_roundtrip_multi_iovec() {
+        let path = std::env::temp_dir().join(format!("mp-iov-exact-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        file.set_len(8192).unwrap();
+        let fd = file.as_raw_fd();
+
+        let a = [0x11u8; 1024];
+        let b = [0x22u8; 2048];
+        let c = [0x33u8; 512];
+        let mut wiov = [
+            libc::iovec {
+                iov_base: a.as_ptr() as *mut libc::c_void,
+                iov_len: a.len(),
+            },
+            libc::iovec {
+                iov_base: b.as_ptr() as *mut libc::c_void,
+                iov_len: b.len(),
+            },
+            libc::iovec {
+                iov_base: c.as_ptr() as *mut libc::c_void,
+                iov_len: c.len(),
+            },
+        ];
+        assert!(pwritev_exact(fd, &mut wiov, 3584, 512));
+
+        let mut ra = [0u8; 1024];
+        let mut rb = [0u8; 2048];
+        let mut rc = [0u8; 512];
+        let mut riov = [
+            libc::iovec {
+                iov_base: ra.as_mut_ptr().cast(),
+                iov_len: ra.len(),
+            },
+            libc::iovec {
+                iov_base: rb.as_mut_ptr().cast(),
+                iov_len: rb.len(),
+            },
+            libc::iovec {
+                iov_base: rc.as_mut_ptr().cast(),
+                iov_len: rc.len(),
+            },
+        ];
+        assert!(preadv_exact(fd, &mut riov, 3584, 512));
+        assert_eq!(ra, a);
+        assert_eq!(rb, b);
+        assert_eq!(rc, c);
+    }
+
+    #[test]
+    fn virtio_blk_fast_kick_gates_until_ready_and_completes_io() {
+        let path = std::env::temp_dir().join(format!("mp-blk-fk-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        file.set_len(64 * 1024).unwrap();
+
+        let metrics = Arc::new(BlkMetrics::default());
+        let blk = VirtioBlk::with_queues_and_id(
+            file,
+            false,
+            metrics.clone(),
+            DiskFlush::Fsync,
+            2,
+            "fast-kick-test",
+        )
+        .unwrap();
+        let mut backing = vec![0u8; 64 * 1024];
+        let mem =
+            Arc::new(unsafe { GuestMemory::new(backing.as_mut_ptr(), 0x1000, backing.len()) });
+        let mut dev = VirtioMmioDevice::new(48, mem.clone(), Box::new(blk));
+        let fk = dev.fast_kick().expect("VirtioBlk provides FastQueueKick");
+
+        // Before queue_ready, fast_kick returns false so setup falls back to mmio_write.
+        assert!(!fk.try_kick(0));
+        assert!(!fk.try_kick(99));
+
+        const DESC: u64 = 0x1000;
+        const AVAIL: u64 = 0x2000;
+        const USED: u64 = 0x3000;
+        const HDR: u64 = 0x4000;
+        const DATA: u64 = 0x5000;
+        const ST: u64 = 0x6000;
+
+        let write_desc = |i: u64, addr: u64, len: u32, flags: u16, next: u16| {
+            let d = DESC + i * 16;
+            mem.write_u32(d, addr as u32).unwrap();
+            mem.write_u32(d + 4, (addr >> 32) as u32).unwrap();
+            mem.write_u32(d + 8, len).unwrap();
+            mem.write_u16(d + 12, flags).unwrap();
+            mem.write_u16(d + 14, next).unwrap();
+        };
+        mem.write_u32(HDR, VIRTIO_BLK_T_OUT).unwrap();
+        mem.write_slice(DATA, 512).unwrap().fill(0xAB);
+        write_desc(0, HDR, 16, VIRTQ_DESC_F_NEXT, 1);
+        write_desc(1, DATA, 512, VIRTQ_DESC_F_NEXT, 2);
+        write_desc(2, ST, 1, VIRTQ_DESC_F_WRITE, 0);
+
+        for (reg, value) in [
+            (0x030, 0),
+            (0x038, 8),
+            (0x080, DESC),
+            (0x090, AVAIL),
+            (0x0a0, USED),
+            (0x044, 1),
+        ] {
+            dev.mmio_write(reg, 4, value);
+        }
+
+        // Now queue 0 is ready: kick via FastQueueKick without locking VirtioMmioDevice.
+        mem.write_u16(AVAIL + 4, 0).unwrap();
+        mem.write_u16_release(AVAIL + 2, 1).unwrap();
+        assert!(fk.try_kick(0));
+        let limit = Instant::now() + COMPLETION_BOUND;
+        while mem.read_u16_acquire(USED + 2) != Some(1) {
+            assert!(Instant::now() < limit, "fast_kick block write stalled");
+            thread::yield_now();
+        }
+        assert_eq!(mem.read_slice(ST, 1).unwrap()[0], 0);
+        assert_eq!(metrics.write_ops.load(Ordering::Relaxed), 1);
+
+        // Reset disables fast_kick again until re-armed.
+        dev.mmio_write(0x070, 4, 0);
+        assert!(!fk.try_kick(0));
     }
 }
