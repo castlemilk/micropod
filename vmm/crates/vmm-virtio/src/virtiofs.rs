@@ -46,7 +46,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::fs_watch::{FseEventsWatcher, KqueueVnodeWatcher, VnodeEvent};
-use crate::{DescBuf, GuestMemory, IrqLine, VirtQueue, VirtioBackend, scatter_writable};
+use crate::{
+    DescBuf, FastQueueKick, GuestMemory, IrqLine, VirtQueue, VirtioBackend, scatter_writable,
+};
 
 const VIRTIO_FS_F_NOTIFICATION: u64 = 1 << 0;
 const NOTIFY_VQ_IDX: usize = 1;
@@ -187,8 +189,9 @@ fn check_rc(rc: libc::c_int) -> Result<(), i32> {
 const MAX_CACHED_DIR_FDS: usize = 1024;
 /// Most recently-opened read-only regular file handles pooled on a writable
 /// share to avoid repeat `openat`/`fstat`/`close` syscalls during hot scans
-/// (reclaimed automatically when the worker goes idle).
-const MAX_MUTABLE_RO_CACHE: usize = 8192;
+/// (reclaimed automatically when the worker goes idle). Capped at 1024 to keep
+/// `micropod-vmm` open FDs and Darwin `kqueue` vnode knotes bounded on busy CI rigs.
+const MAX_MUTABLE_RO_CACHE: usize = 1024;
 /// Idle time before `mutable_ro_cache` releases its pooled host descriptors.
 /// Kept long enough to span compile/link/test pauses between consecutive file
 /// scans without thrashing the open-FD pool, while still releasing descriptors
@@ -578,17 +581,31 @@ fn io_err_to_linux(e: &std::io::Error) -> i32 {
 fn sync_host_fd(fd: RawFd, data_only: bool) -> Result<(), i32> {
     #[cfg(target_vendor = "apple")]
     let result = {
-        // Darwin uses the same full sync for both kinds of explicit request.
-        // File providers without a device-barrier operation can still support fsync.
+        // Use Darwin's barrier-ordered sync (`F_BARRIERFSYNC`, matching virtio-blk)
+        // instead of `F_FULLFSYNC` so guest workspace fsyncs enforce drive ordering
+        // without globally draining macOS's entire NVMe write cache across all
+        // concurrent containers. Fall back to `fsync` on filesystems without it.
         let _ = data_only;
-        if unsafe { libc::fcntl(fd, libc::F_FULLFSYNC) } == 0 {
-            return Ok(());
-        }
-        match last_os_errno_linux() {
-            LINUX_EINVAL | LINUX_ENOTTY | LINUX_EOPNOTSUPP | LINUX_ENOSYS => unsafe {
-                libc::fsync(fd)
-            },
-            errno => return Err(errno),
+        loop {
+            let rc = unsafe { libc::fcntl(fd, libc::F_BARRIERFSYNC) };
+            if rc == 0 {
+                return Ok(());
+            }
+            let errno = last_os_errno_linux();
+            if errno == LINUX_EINTR {
+                continue;
+            }
+            match errno {
+                LINUX_EINVAL | LINUX_ENOTTY | LINUX_EOPNOTSUPP | LINUX_ENOSYS => {
+                    break loop {
+                        let fs = unsafe { libc::fsync(fd) };
+                        if fs == 0 || last_os_errno_linux() != LINUX_EINTR {
+                            break fs;
+                        }
+                    };
+                }
+                errno => return Err(errno),
+            }
         }
     };
     #[cfg(not(target_vendor = "apple"))]
@@ -1480,6 +1497,58 @@ fn host_rename(
 /// `clock_ms` the host gave it at.
 type RoLookup = (Result<u64, i32>, u64);
 
+/// Zero-alloc lookup key for read-only `(parent_nodeid, entry_name)` caching.
+#[derive(PartialEq, Eq)]
+struct RoLookupKey(u64, Box<[u8]>);
+
+trait RoLookupKeyRef {
+    fn key_parts(&self) -> (u64, &[u8]);
+}
+
+impl RoLookupKeyRef for RoLookupKey {
+    #[inline]
+    fn key_parts(&self) -> (u64, &[u8]) {
+        (self.0, &self.1)
+    }
+}
+
+impl RoLookupKeyRef for (u64, &[u8]) {
+    #[inline]
+    fn key_parts(&self) -> (u64, &[u8]) {
+        (self.0, self.1)
+    }
+}
+
+impl std::hash::Hash for RoLookupKey {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key_parts().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn RoLookupKeyRef + 'a> for RoLookupKey {
+    #[inline]
+    fn borrow(&self) -> &(dyn RoLookupKeyRef + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn RoLookupKeyRef + '_ {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+impl Eq for dyn RoLookupKeyRef + '_ {}
+
+impl std::hash::Hash for dyn RoLookupKeyRef + '_ {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key_parts().hash(state);
+    }
+}
+
 struct FsCore {
     read_only: bool,
     writable_workspace: bool,
@@ -1538,13 +1607,16 @@ struct FsCore {
     mutable_ro_cache: HashMap<u64, CachedRoFile>,
     /// Monotonic access counter for LRU eviction in `mutable_ro_cache`.
     mutable_ro_clock: u64,
+    /// Evicted/cleared `mutable_ro_cache` file descriptors queued for `close(2)`
+    /// immediately after releasing `Mutex<FsCore>`.
+    deferred_ro_drops: Vec<Arc<File>>,
     limits: Limits,
     /// Guest owner pinned by a guest `chown`, by host (dev, ino) (see [`GuestAttr`]).
     owners: HashMap<(u64, u64), (u32, u32)>,
     // Read-only hot caches (eliminates repeat host lstat/open syscalls on oci-tools!).
     // Lookups and attributes carry the `clock_ms` the host reported them at
     // and are served only for `ro_validity_ms` after it.
-    ro_lookup_cache: HashMap<(u64, Vec<u8>), RoLookup>,
+    ro_lookup_cache: HashMap<RoLookupKey, RoLookup>,
     ro_attr_cache: HashMap<u64, (FuseStat, u64)>,
     /// A descriptor of the file each node is bound to, for reads without an
     /// open handle (FUSE_NO_OPEN_SUPPORT). It outlives a node the host
@@ -1650,6 +1722,12 @@ struct FsWatchers {
     _fsevents: FseEventsWatcher,
 }
 
+struct FsQueueFast {
+    worker_ready: AtomicBool,
+    worker_parked: AtomicBool,
+    kicked: AtomicBool,
+}
+
 struct FsShared {
     core: Mutex<FsCore>,
     /// Canonical host root path (immutable after init), cached outside `core`
@@ -1660,7 +1738,9 @@ struct FsShared {
     excluded_prefixes: Vec<Vec<u8>>,
     metrics: Arc<FsMetrics>,
     workspace_metrics: Option<Arc<FsMetrics>>,
+    request_queues: u16,
     queues: Vec<(Mutex<FsSingleQueueState>, Condvar)>,
+    queue_fast: Vec<FsQueueFast>,
     notify_vq_idx: AtomicUsize,
     notify: Mutex<FsNotifyState>,
     watchers: Mutex<Option<FsWatchers>>,
@@ -1886,6 +1966,13 @@ impl VirtioFs {
                 )
             })
             .collect();
+        let queue_fast = (0..total_queues)
+            .map(|_| FsQueueFast {
+                worker_ready: AtomicBool::new(false),
+                worker_parked: AtomicBool::new(true),
+                kicked: AtomicBool::new(false),
+            })
+            .collect();
         let worker_handles = (0..total_queues).map(|_| None).collect();
 
         Ok(Self {
@@ -1900,7 +1987,9 @@ impl VirtioFs {
                 excluded_prefixes,
                 metrics,
                 workspace_metrics,
+                request_queues,
                 queues,
+                queue_fast,
                 notify_vq_idx: AtomicUsize::new(NO_NOTIFY_VQ),
                 notify: Mutex::new(FsNotifyState::new()),
                 watchers: Mutex::new(None),
@@ -1951,12 +2040,17 @@ impl VirtioFs {
 
     #[cfg(test)]
     fn handle_fuse(&mut self, req: &[u8]) -> Option<Vec<u8>> {
-        let mut core = self.shared.core.lock().unwrap();
-        if core.handle_fuse_into(req) {
-            Some(core.resp_buf.clone())
-        } else {
-            None
-        }
+        let (out, drops) = {
+            let mut core = self.shared.core.lock().unwrap();
+            let res = if core.handle_fuse_into(req) {
+                Some(core.resp_buf.clone())
+            } else {
+                None
+            };
+            (res, core.take_deferred_ro_drops())
+        };
+        drop(drops);
+        out
     }
 
     #[cfg(test)]
@@ -2033,6 +2127,7 @@ impl FsCore {
             no_opendir_listings: HashMap::new(),
             mutable_ro_cache: HashMap::new(),
             mutable_ro_clock: 0,
+            deferred_ro_drops: Vec::new(),
             limits: Limits::new(),
             owners: HashMap::new(),
             ro_lookup_cache: HashMap::new(),
@@ -2126,13 +2221,14 @@ impl FsCore {
         if !self.read_only {
             return;
         }
-        let key = (parent, name.to_bytes().to_vec());
+        let lookup_key = (parent, name.to_bytes());
+        let key_ref: &dyn RoLookupKeyRef = &lookup_key;
         if self
             .ro_lookup_cache
-            .get(&key)
+            .get(key_ref)
             .is_some_and(|(found, _)| *found == Ok(id))
         {
-            self.ro_lookup_cache.remove(&key);
+            self.ro_lookup_cache.remove(key_ref);
         }
     }
 
@@ -2217,13 +2313,14 @@ impl FsCore {
                 }
             }
             if self.read_only {
-                let key = (parent, name.to_bytes().to_vec());
+                let lookup_key = (parent, name.to_bytes());
+                let key_ref: &dyn RoLookupKeyRef = &lookup_key;
                 if self
                     .ro_lookup_cache
-                    .get(&key)
+                    .get(key_ref)
                     .is_some_and(|(found, _)| *found == Ok(id))
                 {
-                    self.ro_lookup_cache.remove(&key);
+                    self.ro_lookup_cache.remove(key_ref);
                 }
             }
         }
@@ -3434,8 +3531,10 @@ impl FsCore {
         if self.ro_lookup_cache.len() >= MAX_RO_CACHE {
             self.ro_lookup_cache.clear();
         }
-        self.ro_lookup_cache
-            .insert((parent, name.to_vec()), (found.map(|(id, _)| id), now));
+        self.ro_lookup_cache.insert(
+            RoLookupKey(parent, name.into()),
+            (found.map(|(id, _)| id), now),
+        );
         if let Ok((id, st)) = found {
             self.ro_remember_attr(id, st, now);
         }
@@ -3462,11 +3561,12 @@ impl FsCore {
     /// Reply to a LOOKUP of `name` in read-only directory node `parent` from
     /// what the host answered recently enough, if it did.
     fn ro_cached_lookup(&mut self, unique: u64, parent: u64, name: &[u8]) -> Option<bool> {
-        let key = (parent, name.to_vec());
-        let &(found, seen) = self.ro_lookup_cache.get(&key)?;
+        let lookup_key = (parent, name);
+        let key_ref: &dyn RoLookupKeyRef = &lookup_key;
+        let &(found, seen) = self.ro_lookup_cache.get(key_ref)?;
         let Some(left) = validity_left(self.ro_validity_ms, self.clock_ms().saturating_sub(seen))
         else {
-            self.ro_lookup_cache.remove(&key);
+            self.ro_lookup_cache.remove(key_ref);
             return None;
         };
         match found {
@@ -3653,24 +3753,35 @@ impl FsCore {
         (self.limits.handles / 2).min(MAX_MUTABLE_RO_CACHE)
     }
 
+    fn take_deferred_ro_drops(&mut self) -> Vec<Arc<File>> {
+        if self.deferred_ro_drops.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.deferred_ro_drops)
+        }
+    }
+
     fn remove_mutable_ro_file(&mut self, nodeid: u64) {
-        if let Some(cached) = self.mutable_ro_cache.remove(&nodeid)
-            && Arc::strong_count(&cached.file) == 1
-            && let Some(ref kq) = self.kq_watcher
-        {
-            kq.unwatch_fd(cached.file.as_raw_fd());
+        if let Some(cached) = self.mutable_ro_cache.remove(&nodeid) {
+            if Arc::strong_count(&cached.file) == 1
+                && let Some(ref kq) = self.kq_watcher
+            {
+                kq.unwatch_fd(cached.file.as_raw_fd());
+            }
+            self.deferred_ro_drops.push(cached.file);
         }
     }
 
     fn clear_mutable_ro_cache(&mut self) {
-        if let Some(ref kq) = self.kq_watcher {
-            for cached in self.mutable_ro_cache.values() {
-                if Arc::strong_count(&cached.file) == 1 {
-                    kq.unwatch_fd(cached.file.as_raw_fd());
-                }
+        self.deferred_ro_drops.reserve(self.mutable_ro_cache.len());
+        for (_, cached) in self.mutable_ro_cache.drain() {
+            if Arc::strong_count(&cached.file) == 1
+                && let Some(ref kq) = self.kq_watcher
+            {
+                kq.unwatch_fd(cached.file.as_raw_fd());
             }
+            self.deferred_ro_drops.push(cached.file);
         }
-        self.mutable_ro_cache.clear();
     }
 
     fn evict_lru_mutable_ro_files(&mut self, cap: usize) {
@@ -3687,8 +3798,11 @@ impl FsCore {
             .iter()
             .map(|(&nodeid, cached)| (cached.last_used, nodeid))
             .collect();
-        entries.sort_unstable();
-        for (_, nodeid) in entries.into_iter().take(evict_count) {
+        if evict_count < entries.len() {
+            entries.select_nth_unstable(evict_count);
+            entries.truncate(evict_count);
+        }
+        for (_, nodeid) in entries {
             self.remove_mutable_ro_file(nodeid);
         }
     }
@@ -4199,6 +4313,8 @@ impl FsCore {
                         && !self.mutable_ro_cache.is_empty()
                     {
                         self.clear_mutable_ro_cache();
+                        // Release FDs immediately on EMFILE/ENFILE before retrying open_node.
+                        self.deferred_ro_drops.clear();
                         opened = self.open_node(nodeid, base_darwin);
                     }
                     match opened {
@@ -5485,7 +5601,7 @@ impl FsShared {
                 }
             }
             if can_zero_copy && collected == size {
-                let single_queue = self.queues.len() <= 2;
+                let single_queue = self.request_queues <= 1;
                 let target = {
                     let mut core = self.core.lock().unwrap();
                     if core.read_only {
@@ -5606,11 +5722,17 @@ impl FsShared {
 
         // Fallback: hold FsCore for metadata/other opcodes.
         if hdr_copied == total_readable {
-            let mut core = self.core.lock().unwrap();
-            if core.handle_fuse_into(&hdr[..hdr_copied]) {
-                return scatter_writable(bufs, mem, &core.resp_buf);
-            }
-            return 0;
+            let (written, drops) = {
+                let mut core = self.core.lock().unwrap();
+                let w = if core.handle_fuse_into(&hdr[..hdr_copied]) {
+                    scatter_writable(bufs, mem, &core.resp_buf)
+                } else {
+                    0
+                };
+                (w, core.take_deferred_ro_drops())
+            };
+            drop(drops);
+            return written;
         }
         req_scratch.clear();
         if req_scratch.capacity() < total_readable {
@@ -5623,12 +5745,17 @@ impl FsShared {
                 req_scratch.extend_from_slice(s);
             }
         }
-        let mut core = self.core.lock().unwrap();
-        if core.handle_fuse_into(req_scratch) {
-            scatter_writable(bufs, mem, &core.resp_buf)
-        } else {
-            0
-        }
+        let (written, drops) = {
+            let mut core = self.core.lock().unwrap();
+            let w = if core.handle_fuse_into(req_scratch) {
+                scatter_writable(bufs, mem, &core.resp_buf)
+            } else {
+                0
+            };
+            (w, core.take_deferred_ro_drops())
+        };
+        drop(drops);
+        written
     }
 
     fn push_notifications(&self, msgs: Vec<Vec<u8>>) {
@@ -5709,7 +5836,7 @@ impl FsShared {
     }
 
     fn stop_watchers(&self) -> bool {
-        let (prev, was_enabled) = {
+        let (prev, was_enabled, drops) = {
             let mut watchers = self.watchers.lock().unwrap();
             let mut core = self.core.lock().unwrap();
             let was_enabled = std::mem::take(&mut core.notify_enabled);
@@ -5722,8 +5849,9 @@ impl FsShared {
                 core.clear_mutable_ro_cache();
                 core.no_opendir_listings.clear();
             }
-            (watchers.take(), was_enabled)
+            (watchers.take(), was_enabled, core.take_deferred_ro_drops())
         };
+        drop(drops);
         // Both watcher destructors wait for callbacks that may acquire core.
         drop(prev);
         was_enabled
@@ -5733,7 +5861,7 @@ impl FsShared {
         if self.shutdown.load(Ordering::Acquire) {
             return;
         }
-        let msgs = {
+        let (msgs, drops) = {
             let mut core = self.core.lock().unwrap();
             if !core.notify_enabled {
                 return;
@@ -5774,20 +5902,21 @@ impl FsShared {
                     // Update nlink/attrs on the held fd / surviving hard links without
                     // discarding its original inode bytes.
                     out.push(encode_notify_inval_inode(ev.nodeid, -1, 0));
-                    return_msgs_drop_core(out)
+                    (return_msgs_drop_core(out), core.take_deferred_ro_drops())
                 } else {
-                    out
+                    (out, core.take_deferred_ro_drops())
                 }
             } else {
-                out
+                (out, core.take_deferred_ro_drops())
             }
         };
+        drop(drops);
         if !msgs.is_empty() {
             self.push_notifications(msgs);
             return;
         }
 
-        let msgs = {
+        let (msgs, drops) = {
             let mut core = self.core.lock().unwrap();
             if !core.notify_enabled {
                 return;
@@ -5817,8 +5946,9 @@ impl FsShared {
                 core.remove_mutable_ro_file(ev.nodeid);
                 out.push(encode_notify_inval_inode(ev.nodeid, 0, 0));
             }
-            out
+            (out, core.take_deferred_ro_drops())
         };
+        drop(drops);
         self.push_notifications(msgs);
     }
 
@@ -5858,7 +5988,7 @@ impl FsShared {
         if !need_epoch && relevant.is_empty() {
             return;
         }
-        let msgs = {
+        let (msgs, drops) = {
             let mut core = self.core.lock().unwrap();
             if !core.notify_enabled {
                 return;
@@ -5983,8 +6113,9 @@ impl FsShared {
                 out.clear();
                 out.push(encode_notify_inc_epoch());
             }
-            out
+            (out, core.take_deferred_ro_drops())
         };
+        drop(drops);
         self.push_notifications(msgs);
     }
 }
@@ -6003,14 +6134,46 @@ impl FsShared {
         if self.metrics.requests.load(Ordering::Relaxed) != reqs_before {
             return false;
         }
-        let mut core = self.core.lock().unwrap();
-        if self.metrics.requests.load(Ordering::Relaxed) != reqs_before {
+        let (flushed, drops) = {
+            let mut core = self.core.lock().unwrap();
+            if self.metrics.requests.load(Ordering::Relaxed) != reqs_before
+                || core.mutable_ro_cache.is_empty()
+            {
+                (false, Vec::new())
+            } else {
+                core.clear_mutable_ro_cache();
+                (true, core.take_deferred_ro_drops())
+            }
+        };
+        drop(drops);
+        flushed
+    }
+}
+
+impl FastQueueKick for FsShared {
+    fn try_kick(&self, q_idx: usize) -> bool {
+        if self.notify_vq_idx.load(Ordering::Acquire) == q_idx {
             return false;
         }
-        if core.mutable_ro_cache.is_empty() {
+        let Some(fast) = self.queue_fast.get(q_idx) else {
+            return false;
+        };
+        if !fast.worker_ready.load(Ordering::Acquire) {
             return false;
         }
-        core.clear_mutable_ro_cache();
+        if let Some(metrics) = &self.workspace_metrics {
+            metrics.workspace_kicks.fetch_add(1, Ordering::Relaxed);
+        }
+        fast.kicked.store(true, Ordering::SeqCst);
+        if !fast.worker_parked.load(Ordering::SeqCst) {
+            return true;
+        }
+        let (q_lock, q_cv) = &self.queues[q_idx];
+        {
+            let mut st = q_lock.lock().unwrap();
+            st.kicked = true;
+        }
+        q_cv.notify_one();
         true
     }
 }
@@ -6026,6 +6189,7 @@ fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
     let mut desc_buf = Vec::with_capacity(64);
     let mut req_scratch = Vec::with_capacity(4096);
     let (q_lock, q_cv) = &shared.queues[q_idx];
+    let q_fast = &shared.queue_fast[q_idx];
 
     loop {
         if shared.shutdown.load(Ordering::Relaxed) {
@@ -6039,8 +6203,11 @@ fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
                 sq.next_used = lq.next_used;
             }
             st.worker_parked = true;
+            q_fast.worker_parked.store(true, Ordering::SeqCst);
             q_cv.notify_all();
-            while (shared.paused.load(Ordering::Acquire) || st.reconfig || !st.kicked)
+            while (shared.paused.load(Ordering::Acquire)
+                || st.reconfig
+                || (!st.kicked && !q_fast.kicked.swap(false, Ordering::SeqCst)))
                 && !shared.shutdown.load(Ordering::Relaxed)
             {
                 if !shared.paused.load(Ordering::Relaxed)
@@ -6087,7 +6254,9 @@ fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
                 return;
             }
             st.kicked = false;
+            q_fast.kicked.store(false, Ordering::Relaxed);
             st.worker_parked = false;
+            q_fast.worker_parked.store(false, Ordering::Release);
             q_local = st.queue.clone();
             (st.mem.clone(), st.irq.clone())
         };
@@ -6265,6 +6434,9 @@ impl VirtioBackend for VirtioFs {
                 q_cv.notify_all();
             }
             self.ensure_worker_started(q_idx);
+            self.shared.queue_fast[q_idx]
+                .worker_ready
+                .store(true, Ordering::Release);
         }
     }
     fn queue_disabled(&mut self, q_idx: usize) {
@@ -6274,6 +6446,10 @@ impl VirtioBackend for VirtioFs {
                 self.shared.notify.lock().unwrap().epoch_needed = true;
             }
             return;
+        }
+        if let Some(fast) = self.shared.queue_fast.get(q_idx) {
+            fast.worker_ready.store(false, Ordering::Release);
+            fast.kicked.store(false, Ordering::Release);
         }
         if let Some((q_lock, q_cv)) = self.shared.queues.get(q_idx) {
             let mut st = q_lock.lock().unwrap();
@@ -6297,6 +6473,10 @@ impl VirtioBackend for VirtioFs {
             notify.epoch_needed = false;
         }
         self.park_all_workers();
+        for fast in &self.shared.queue_fast {
+            fast.worker_ready.store(false, Ordering::Release);
+            fast.kicked.store(false, Ordering::Release);
+        }
         self.shared
             .notify_vq_idx
             .store(NO_NOTIFY_VQ, Ordering::Release);
@@ -6339,10 +6519,14 @@ impl VirtioBackend for VirtioFs {
                 q.set_no_notify(mem, false);
             }
         }
-        let mut core = self.shared.core.lock().unwrap();
-        core.clear_mutable_ro_cache();
-        core.no_opendir_listings.clear();
-        core.snapshot_blob()
+        let (blob, drops) = {
+            let mut core = self.shared.core.lock().unwrap();
+            core.clear_mutable_ro_cache();
+            core.no_opendir_listings.clear();
+            (core.snapshot_blob(), core.take_deferred_ro_drops())
+        };
+        drop(drops);
+        blob
     }
     fn snapshot_resume(&mut self) {
         self.resume_notifications();
@@ -6384,7 +6568,13 @@ impl VirtioBackend for VirtioFs {
         self.resume_all_workers();
         for idx in to_start {
             self.ensure_worker_started(idx);
+            self.shared.queue_fast[idx]
+                .worker_ready
+                .store(true, Ordering::Release);
         }
+    }
+    fn fast_kick(&self) -> Option<Arc<dyn FastQueueKick>> {
+        Some(self.shared.clone())
     }
     fn handle_queue(
         &mut self,
@@ -6397,12 +6587,19 @@ impl VirtioBackend for VirtioFs {
             return false;
         }
         if let Some((q_lock, q_cv)) = self.shared.queues.get(q_idx) {
-            let mut st = q_lock.lock().unwrap();
-            if st.queue.is_some() {
-                if let Some(metrics) = &self.shared.workspace_metrics {
-                    metrics.workspace_kicks.fetch_add(1, Ordering::Relaxed);
+            let should_notify = {
+                let mut st = q_lock.lock().unwrap();
+                if st.queue.is_some() {
+                    if let Some(metrics) = &self.shared.workspace_metrics {
+                        metrics.workspace_kicks.fetch_add(1, Ordering::Relaxed);
+                    }
+                    st.kicked = true;
+                    st.worker_parked
+                } else {
+                    false
                 }
-                st.kicked = true;
+            };
+            if should_notify {
                 q_cv.notify_one();
             }
         }
@@ -10144,6 +10341,29 @@ mod tests {
         assert!(c.dir_fds.len() >= (MAX_CACHED_DIR_FDS * 3) / 4);
         assert!(c.dir_fds.contains_key(&hot), "hot dir evicted");
         assert!(!c.dir_fds.contains_key(&cold), "cold dir not evicted");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn ro_lookup_cache_zero_alloc_key_lookup_and_fast_kick_gate() {
+        let (base, share, _) = scratch("ro-key-fk");
+        fs::write(share.join("alpha.txt"), "hello").unwrap();
+        let mut ro = VirtioFs::new("tools", share.clone(), true, Arc::default()).unwrap();
+
+        // Populate RO lookup cache, then verify borrowed zero-alloc lookup & hit.
+        let id = lookup_in(&mut ro, ROOT, b"alpha.txt").unwrap();
+        assert_eq!(lookup_in(&mut ro, ROOT, b"alpha.txt").unwrap(), id);
+        {
+            let c = core(&ro);
+            let k = (ROOT, &b"alpha.txt"[..]);
+            let kref: &dyn RoLookupKeyRef = &k;
+            assert!(c.ro_lookup_cache.contains_key(kref));
+        }
+        assert_eq!(MAX_MUTABLE_RO_CACHE, 1024);
+
+        let fk = ro.fast_kick().expect("VirtioFs provides FastQueueKick");
+        assert!(!fk.try_kick(0));
+        assert!(!fk.try_kick(1));
         let _ = fs::remove_dir_all(base);
     }
 }

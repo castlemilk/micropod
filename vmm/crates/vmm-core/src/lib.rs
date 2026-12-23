@@ -790,6 +790,9 @@ struct SharedState {
     /// `InterruptStatus` (0x060) and `InterruptACK` (0x064) never contend with
     /// synchronous `QueueNotify` handling on another vCPU.
     virtio_irqs: Vec<IrqLine>,
+    /// Lock-free `QueueNotify` (0x050) fast paths so multi-vCPU queue kicks
+    /// never serialize on `Mutex<VirtioMmioDevice>`.
+    virtio_fast_kicks: Vec<Option<Arc<dyn vmm_virtio::FastQueueKick>>>,
     shutdown: AtomicBool,
     shutting_down: Arc<AtomicBool>,
     watchdog_wake_fd: AtomicI32,
@@ -1359,6 +1362,7 @@ pub fn run_vm_with_parent(
 
         let mut virtio_devs: Vec<Mutex<VirtioMmioDevice>> = Vec::new();
         let mut virtio_irqs: Vec<IrqLine> = Vec::new();
+        let mut virtio_fast_kicks: Vec<Option<Arc<dyn vmm_virtio::FastQueueKick>>> = Vec::new();
         let mut virtio_descs: Vec<VirtioMmioDesc> = Vec::new();
         let next_slot = std::cell::Cell::new(0usize);
         let mut push_dev = |backend: Box<dyn vmm_virtio::VirtioBackend>| {
@@ -1368,6 +1372,7 @@ pub fn run_vm_with_parent(
             let intid = VIRTIO_SPI_BASE_INTID + slot as u32;
             let dev = VirtioMmioDevice::new(intid, mem.clone(), backend);
             virtio_irqs.push(dev.irq_line());
+            virtio_fast_kicks.push(dev.fast_kick());
             virtio_devs.push(Mutex::new(dev));
             virtio_descs.push(VirtioMmioDesc {
                 base,
@@ -1610,6 +1615,7 @@ pub fn run_vm_with_parent(
             console_sink,
             virtio: virtio_devs,
             virtio_irqs,
+            virtio_fast_kicks,
             shutdown: AtomicBool::new(false),
             shutting_down: Arc::new(AtomicBool::new(false)),
             watchdog_wake_fd: AtomicI32::new(-1),
@@ -2796,6 +2802,16 @@ fn handle_mmio(vcpu: hv_vcpu_t, esr: u64, ipa: u64, shared: &SharedState) -> Res
                 // Fast-path InterruptACK without locking the VirtioMmioDevice.
                 if let Some(irq) = shared.virtio_irqs.get(slot) {
                     irq.ack(val as u32);
+                }
+            } else if off == 0x050 {
+                // Fast-path QueueNotify without locking the VirtioMmioDevice.
+                let handled = shared
+                    .virtio_fast_kicks
+                    .get(slot)
+                    .and_then(|fk| fk.as_ref())
+                    .is_some_and(|fk| fk.try_kick(val as usize));
+                if !handled && let Some(dev) = shared.virtio.get(slot) {
+                    dev.lock().unwrap().mmio_write(off, size, val);
                 }
             } else if let Some(dev) = shared.virtio.get(slot) {
                 dev.lock().unwrap().mmio_write(off, size, val);
