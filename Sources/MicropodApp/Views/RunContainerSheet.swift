@@ -357,7 +357,7 @@ struct RunContainerSheet: View {
             } label: {
                 IconLabel(title: "Run", icon: "start", fallback: "play.fill")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.pod)
             .keyboardShortcut(.defaultAction)
             .disabled(!evaluation.canRun)
             .accessibilityIdentifier("runContainer.run")

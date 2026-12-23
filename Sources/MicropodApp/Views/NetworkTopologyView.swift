@@ -124,10 +124,10 @@ struct NetworkTopologyView: View {
         .padding(.vertical, 5)
         .background(
             Color.accentColor.opacity(0.12),
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            in: RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
                 .stroke(Color.accentColor.opacity(0.35), lineWidth: 1))
     }
 
@@ -155,8 +155,8 @@ struct NetworkTopologyView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.sm).stroke(Color.secondary.opacity(0.25), lineWidth: 1))
     }
 
 }

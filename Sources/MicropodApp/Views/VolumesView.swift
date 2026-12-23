@@ -28,9 +28,8 @@ struct VolumesView: View {
                     } label: {
                         IconLabel(title: "Create", icon: "create", fallback: "plus")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .controlSize(.small)
-                    .tint(Tokens.Palette.action)
                 }
             }
             .padding(.horizontal, Tokens.Spacing.contentInset)
@@ -167,7 +166,7 @@ struct CreateVolumeSheet: View {
                 } label: {
                     IconLabel(title: "Create", icon: "create", fallback: "plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.isEmpty)
             }

@@ -1,7 +1,8 @@
 import MicropodCore
 import SwiftUI
 
-/// The brand mark with the state in its three bars (`MenuBarBars`) and the
+/// The brand mark as a gauge: processor, memory and disk use in its three
+/// bars (`MenuBarLevels`), the state in its chevron (`MenuBarState`) and the
 /// observed running-workload count as a small superscript (`MenuBarBadge`),
 /// in one image (`MenuBarImages`). The state in words, guest CPU and the
 /// full count are in the tooltip, the VoiceOver label and the panel.
@@ -28,13 +29,15 @@ struct MenuBarLabel: View {
         }
     }
 
-    /// The rig: its state in the mark's bars and the containers running on
-    /// the machine as the mark's superscript; an unknown count draws none.
+    /// The rig: its use in the mark's bars, its state in the chevron and the
+    /// containers running on the machine as the mark's superscript; an
+    /// unknown count draws none.
     private var rigLabel: some View {
         let health = store.rig.health(machine: store.hvfMachine)
         let count = store.rig.runningCount(machine: store.hvfMachine)
         return MenuBarMark(
-            indicator: health.indicator, badge: showMenuBarCount ? Self.badgeText(count, showsZero: true) : nil
+            indicator: health.indicator, levels: MenuBarLevels(capacity: store.rig.capacity.value),
+            badge: showMenuBarCount ? Self.badgeText(count, showsZero: true) : nil
         )
         .help(Self.rigAccessibilityLabel(health: health, running: count))
         .accessibilityElement(children: .ignore)
@@ -57,12 +60,14 @@ struct MenuBarLabel: View {
         return count > 99 ? "99+" : String(count)
     }
 
-    /// The desktop: its health in the mark's bars and the running count as
-    /// the mark's superscript. Guest CPU is in the tooltip, the VoiceOver
+    /// The desktop: the engine's use in the mark's bars, its health in the
+    /// chevron and the running count as the mark's superscript. Guest CPU is in the tooltip, the VoiceOver
     /// label and the panel, not the bar.
     private var desktopLabel: some View {
         MenuBarMark(
-            indicator: healthIndicator, badge: showMenuBarCount ? Self.badgeText(runningCount, showsZero: false) : nil
+            indicator: healthIndicator,
+            levels: MenuBarLevels(capacity: store.hvfMachine.drivesHeader ? store.hvfMachine.capacity : nil),
+            badge: showMenuBarCount ? Self.badgeText(runningCount, showsZero: false) : nil
         )
         .help(accessibilityLabel)
         .accessibilityElement(children: .ignore)
@@ -116,7 +121,7 @@ struct MenuBarLabel: View {
         store.agentStatuses.contains { $0.state == .retryPending || $0.state == .missing }
     }
 
-    /// The desktop's health in the rig's terms, for the mark's bars: running
+    /// The desktop's health in the rig's terms, for the mark's chevron: running
     /// and healthy, busy (pressure, a transition or a degraded helper),
     /// unhealthy, or stopped and not yet known. The phases map as
     /// `MachineModel.color` colours them.
@@ -146,17 +151,19 @@ struct MenuBarLabel: View {
     }
 }
 
-/// The status item's image: the brand mark with the state in its bars and
-/// the running count as its superscript (`MenuBarImages`). Its identity
+/// The status item's image: the brand mark with the machine's use in its
+/// bars, the state in its chevron and the running count as its superscript
+/// (`MenuBarImages`). Its identity
 /// changes with the image, so the status item takes each new one. The count
 /// is part of a static image, so it does not animate. Plain values, so it
 /// renders without a store.
 struct MenuBarMark: View {
     var indicator: RigIndicator
+    var levels = MenuBarLevels.unknown
     var badge: String?
 
     var body: some View {
-        Image(nsImage: MenuBarImages.mark(indicator, badge: badge))
-            .id(MenuBarImages.key(indicator, badge: badge))
+        Image(nsImage: MenuBarImages.mark(indicator, levels: levels, badge: badge))
+            .id(MenuBarImages.key(indicator, levels: levels, badge: badge))
     }
 }

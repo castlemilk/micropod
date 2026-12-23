@@ -165,8 +165,7 @@ struct MachineStatusCard: View {
                 Button("Apply update") {
                     Task { await model.applyUpdate() }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Tokens.Palette.action)
+                .buttonStyle(.pod)
                 .controlSize(.mini)
                 .disabled(!model.canApplyUpdate)
                 .accessibilityLabel("Apply machine runtime update")

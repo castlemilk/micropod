@@ -62,8 +62,8 @@ struct CommandPaletteView: View {
                     width: min(560, max(0, geometry.size.width - 32)),
                     height: min(380, max(0, geometry.size.height - 32))
                 )
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+                .background(.regularMaterial, in: PodPanel(cut: 18))
+                .overlay(PodPanel(cut: 18).strokeBorder(.quaternary))
                 .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
                 .onExitCommand { store.showCommandPalette = false }
             }
@@ -186,7 +186,7 @@ struct CommandPaletteView: View {
             .padding(.vertical, 6)
             .background(
                 isSelected ? Color.accentColor.opacity(0.12) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6)
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
             )
             .contentShape(Rectangle())
         }

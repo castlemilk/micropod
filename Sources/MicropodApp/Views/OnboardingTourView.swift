@@ -51,7 +51,7 @@ struct OnboardingTourView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button(String(localized: "Finish")) { finish() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .fixedSize()
                     .accessibilityIdentifier("onboarding.finish")
                     .formActionBounds("onboarding.finish")
@@ -115,7 +115,7 @@ struct OnboardingTourView: View {
                         IconLabel(
                             title: String(localized: "Start Runtime"), icon: "start", fallback: "play.fill")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .disabled(store.runtimeOperationInProgress)
                 }
             })
@@ -144,7 +144,7 @@ struct OnboardingTourView: View {
                             title: String(localized: "Install Recommended Kernel"), icon: "pull",
                             fallback: "arrow.down.circle")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .disabled(!store.clientAvailable || store.runtimeOperationInProgress)
                 }
             })
@@ -166,7 +166,7 @@ struct OnboardingTourView: View {
                             title: String(localized: "Pull alpine:latest"),
                             icon: "pull", fallback: "arrow.down.circle")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                 }
             })
         stepCard(
@@ -187,7 +187,7 @@ struct OnboardingTourView: View {
                             title: String(localized: "Run a Container…"), icon: "start",
                             fallback: "play.circle")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .disabled(store.images.isEmpty)
                 }
             })

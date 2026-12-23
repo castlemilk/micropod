@@ -38,7 +38,7 @@ struct ManagedRuntimeView: View {
                     Button("Install Apple Container…") {
                         confirmsInstall = true
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .accessibilityIdentifier("runtime.managedInstall")
                     .disabled(!RuntimeDependencyStatus.hostSupported)
                     if FileManager.default.fileExists(atPath: IsolatedRuntimePolicy.identityURL.path) {

@@ -133,8 +133,7 @@ struct WorkloadsView: View {
                     Label("Run", systemImage: "plus")
                 }
                 .menuStyle(.button)
-                .buttonStyle(.borderedProminent)
-                .tint(Tokens.Palette.action)
+                .buttonStyle(.pod)
                 .fixedSize()
                 .help("Run a container or create a persistent MicroVM")
             }

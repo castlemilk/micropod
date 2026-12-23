@@ -102,7 +102,7 @@ struct ContainerTerminalView: View {
                     } label: {
                         IconLabel(title: "Send", icon: "send", fallback: "paperplane")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .controlSize(.small)
                     .disabled(!attached)
                 }

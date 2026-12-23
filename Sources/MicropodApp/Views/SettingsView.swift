@@ -154,8 +154,7 @@ struct SettingsView: View {
                             Button("Update to \(version)") {
                                 Task { await UpdateController.shared.applyStagedUpdate() }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Tokens.Palette.action)
+                            .buttonStyle(.pod)
                             .controlSize(.small)
                             .disabled(!UpdateController.shared.restartGuard.isAvailable)
                         }
@@ -197,8 +196,7 @@ struct SettingsView: View {
                         HStack(spacing: Tokens.Spacing.sm) {
                             if store.hvfMachine.canStart {
                                 Button("Start Machine") { Task { await store.hvfMachine.perform(.start) } }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(Tokens.Palette.action)
+                                    .buttonStyle(.pod)
                             }
                             if store.hvfMachine.canRestart {
                                 Button("Restart Machine") { Task { await store.hvfMachine.perform(.restart) } }
@@ -214,8 +212,7 @@ struct SettingsView: View {
                                 ) {
                                     Task { await store.hvfMachine.applyUpdate() }
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .tint(Tokens.Palette.action)
+                                .buttonStyle(.pod)
                             }
                             if store.hvfMachine.canRollbackUpdate {
                                 Button(store.hvfMachine.updateAction == .rollback ? "Rolling back…" : "Rollback") {

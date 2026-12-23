@@ -52,8 +52,7 @@ struct ImageDetailSheet: View {
                 Button(String(localized: "Tag…")) { showTag = true }
                 Spacer(minLength: 8)
                 Button(String(localized: "Run…")) { showRun = true }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Tokens.Palette.action)
+                    .buttonStyle(.pod)
                 Button(String(localized: "Done")) { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .controlSize(.small)

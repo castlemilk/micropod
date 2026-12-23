@@ -52,7 +52,7 @@ struct ComposeView: View {
                             title: String(localized: "Import compose file…"), icon: "import", fallback: "arrow.down.doc"
                         )
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .controlSize(.small)
                 }
             }
@@ -118,7 +118,7 @@ struct ComposeView: View {
                     } label: {
                         IconLabel(title: String(localized: "Up"), icon: "composeup", fallback: "arrow.up.circle")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .controlSize(.small)
                     .disabled(running)
                     .accessibilityIdentifier("compose.up")
@@ -240,7 +240,7 @@ struct ComposeView: View {
                     if let container {
                         ContainerLogsView(store: store, containerID: container.id)
                             .frame(height: 160)
-                            .background(.background.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                            .background(.background.opacity(0.5), in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
                     } else {
                         Text(
                             run.status == .failed
@@ -411,7 +411,7 @@ struct ComposeView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
-                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
+                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
                 .opacity(isActive ? 1 : 0.45)
             }
             if let plan {

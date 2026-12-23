@@ -1,10 +1,11 @@
 import AppKit
+import MicropodCore
 import XCTest
 
 @testable import MicropodApp
 
-/// The menu-bar item is one image: the brand mark with the state in its
-/// three bars (colour, and how many are solid) and the running count as a
+/// The menu-bar item is one image: the brand mark with the machine's use in
+/// its three bars, the state in its chevron and the running count as a
 /// superscript, a few points wider than the bare mark and capped so the
 /// width stays bounded. It is not a template, so it draws its own ink for
 /// the bar it is drawn on.
@@ -25,24 +26,24 @@ final class MenuBarBadgeTests: XCTestCase {
         }
     }
 
-    // MARK: The bars
+    // MARK: The state
 
-    /// Each state's colour is the palette's (`RigIndicator.color`), and the
-    /// number of solid bars says the same without colour: the more solid,
-    /// the healthier.
-    func testBarsTakeEachStatesColourAndSolidCount() {
-        XCTAssertEqual(MenuBarBars.of(.running), MenuBarBars(tone: .success, solid: 3))
-        XCTAssertEqual(MenuBarBars.of(.idle), MenuBarBars(tone: .neutral, solid: 3))
-        XCTAssertEqual(MenuBarBars.of(.busy), MenuBarBars(tone: .warning, solid: 2))
-        XCTAssertEqual(MenuBarBars.of(.unhealthy), MenuBarBars(tone: .danger, solid: 1))
-        XCTAssertEqual(MenuBarBars.of(.stopped), MenuBarBars(tone: .neutral, solid: 0))
+    /// Each state's colour is the palette's (`RigIndicator.color`), and its
+    /// sign says the same without colour.
+    func testEachStateHasItsOwnColourAndSign() {
+        XCTAssertEqual(MenuBarState.of(.running), MenuBarState(tone: .success, sign: .chevron))
+        XCTAssertEqual(MenuBarState.of(.idle), MenuBarState(tone: .neutral, sign: .chevron))
+        XCTAssertEqual(MenuBarState.of(.busy), MenuBarState(tone: .warning, sign: .upright))
+        XCTAssertEqual(MenuBarState.of(.unhealthy), MenuBarState(tone: .danger, sign: .cross))
+        XCTAssertEqual(MenuBarState.of(.stopped), MenuBarState(tone: .neutral, sign: .chevron, faint: true))
         // Without colour, only running and idle look alike (both healthy;
         // the count, 0 when idle, tells them apart); with it, none do.
         for (i, a) in Self.indicators.enumerated() {
             for b in Self.indicators[(i + 1)...] {
-                XCTAssertNotEqual(MenuBarBars.of(a), MenuBarBars.of(b), "\(a) and \(b)")
+                let (x, y) = (MenuBarState.of(a), MenuBarState.of(b))
+                XCTAssertNotEqual(x, y, "\(a) and \(b)")
                 if Set([a, b]) != [.running, .idle] {
-                    XCTAssertNotEqual(MenuBarBars.of(a).solid, MenuBarBars.of(b).solid, "\(a) and \(b) without colour")
+                    XCTAssertTrue(x.sign != y.sign || x.faint != y.faint, "\(a) and \(b) without colour")
                 }
             }
         }
@@ -50,13 +51,13 @@ final class MenuBarBadgeTests: XCTestCase {
 
     /// The colours stand off the bar they are drawn on (WCAG's 3:1 for
     /// graphics on a dark and a light bar), and each is its own colour.
-    func testBarColoursContrastWithTheirBarAndDifferFromEachOther() throws {
-        let tones: [MenuBarBars.Tone] = [.success, .warning, .danger, .neutral]
+    func testStateColoursContrastWithTheirBarAndDifferFromEachOther() throws {
+        let tones: [MenuBarState.Tone] = [.success, .warning, .danger, .neutral]
         for dark in [true, false] {
             let bar = NSColor(white: dark ? 0.12 : 0.93, alpha: 1)
             var seen: [NSColor] = []
             for tone in tones {
-                let color = MenuBarBars.color(tone, dark: dark)
+                let color = MenuBarState.color(tone, dark: dark)
                 XCTAssertGreaterThanOrEqual(Self.contrast(color, bar), 3, "\(tone) on a \(dark ? "dark" : "light") bar")
                 for other in seen { XCTAssertGreaterThan(Self.distance(color, other), 0.15, "\(tone)") }
                 seen.append(color)
@@ -64,12 +65,45 @@ final class MenuBarBadgeTests: XCTestCase {
         }
     }
 
+    // MARK: The levels
+
+    /// Levels move in sixths, so the image changes rarely: any use shows,
+    /// only a full reading fills the bar, and an unknown one draws none.
+    func testLevelsMoveInSixths() {
+        XCTAssertNil(MenuBarLevels.Level(nil))
+        XCTAssertNil(MenuBarLevels.Level(.nan))
+        for (share, step) in [(-1.0, 0), (0, 0), (0.01, 1), (0.34, 2), (0.5, 3), (0.99, 5), (1, 6), (4, 6)] {
+            XCTAssertEqual(MenuBarLevels.Level(share)?.step, step, "\(share)")
+        }
+        XCTAssertEqual(MenuBarLevels.Level(0.40), MenuBarLevels.Level(0.45), "a small change keeps the image")
+        XCTAssertEqual(MenuBarLevels.Level(0.89)?.nearlyFull, false)
+        XCTAssertEqual(MenuBarLevels.Level(0.90)?.nearlyFull, true)
+    }
+
+    /// Processors busy, memory used and the fuller disk of the machine.
+    func testLevelsReadTheMachinesCapacity() {
+        XCTAssertEqual(MenuBarLevels(capacity: nil), .unknown)
+        var capacity = Micropod_V1_MachineCapacity()
+        capacity.memoryBytes = 64
+        capacity.usage.cpuBusyFraction = 0.5
+        capacity.usage.memoryUsedBytes = 16
+        capacity.osDisk.totalBytes = 100
+        capacity.osDisk.freeBytes = 80
+        capacity.cacheDisk.totalBytes = 100
+        capacity.cacheDisk.freeBytes = 5
+        let levels = MenuBarLevels(capacity: capacity)
+        XCTAssertEqual(levels.cpu?.step, 3)
+        XCTAssertEqual(levels.memory?.step, 1)
+        XCTAssertEqual(levels.disk?.step, 5)
+        XCTAssertEqual(levels.disk?.nearlyFull, true)
+    }
+
     // MARK: The image
 
     func testMarkIsTheBareMarkPlusTheCountAndCached() {
         for indicator in Self.indicators {
             let bare = MenuBarImages.mark(indicator, badge: nil)
-            XCTAssertFalse(bare.isTemplate, "the bars keep their colour")
+            XCTAssertFalse(bare.isTemplate, "the chevron keeps its colour")
             XCTAssertEqual(bare.size, CGSize(width: 24, height: 16), "\(indicator): no state shape beside the mark")
             XCTAssertTrue(bare === MenuBarImages.mark(indicator, badge: nil), "cached")
             for text in (0...99).map(String.init) {
@@ -90,7 +124,7 @@ final class MenuBarBadgeTests: XCTestCase {
     /// The count, with its knockout, is a superscript in the upper half of
     /// the mark, clear of the bars and their halo.
     func testBadgeIsASuperscriptClearOfTheBars() {
-        let bars = MenuBarImages.barsRect(badge: "0").insetBy(dx: -MenuBarBars.haloBlur, dy: -MenuBarBars.haloBlur)
+        let bars = MenuBarImages.barsRect(badge: "0").insetBy(dx: -MenuBarState.haloBlur, dy: -MenuBarState.haloBlur)
         for text in (0...99).map(String.init) + ["99+"] {
             let frame = MenuBarBadge.frame(text)
             let knockout = frame.insetBy(dx: -MenuBarBadge.halo, dy: -MenuBarBadge.halo)
@@ -110,52 +144,69 @@ final class MenuBarBadgeTests: XCTestCase {
         XCTAssertFalse(MenuBarImages.isDark(try XCTUnwrap(NSAppearance(named: .aqua))))
     }
 
-    /// Drawn as the status item draws it, in the bar's appearance: the solid
-    /// bars' pixels are the state's colour for that bar, the dimmed ones
-    /// clearly fainter, and the outline and the count are the bar's ink:
-    /// white on a dark bar, near-black on a light one. The same cached image
-    /// draws both, so it follows the bar when the appearance changes.
-    func testBarsCarryTheStateColourAndTheOutlineTheInk() throws {
+    /// Drawn as the status item draws it, in the bar's appearance: the used
+    /// part of each bar, the outline and the count are the bar's ink (white
+    /// on a dark bar, near-black on a light one), the empty part is clearly
+    /// fainter, and a nearly full bar takes the warning colour. The same
+    /// cached image draws both, so it follows the bar when the appearance
+    /// changes.
+    func testBarsFillWithUseInTheBarsInk() throws {
+        typealias Level = MenuBarLevels.Level
+        let levels = MenuBarLevels(cpu: Level(0.5), memory: Level(0), disk: Level(1))
         for appearance in Self.appearances {
             let dark = appearance == .vibrantDark
-            let ink = MenuBarBars.ink(dark: dark)
+            let ink = MenuBarState.ink(dark: dark)
             let bar = NSColor(white: dark ? 0.12 : 0.93, alpha: 1)
-            for indicator in Self.indicators {
-                let bars = MenuBarBars.of(indicator)
-                let color = MenuBarBars.color(bars.tone, dark: dark)
-                let text = "12"
-                let pixels = try render(MenuBarImages.mark(indicator, badge: text), appearance)
-                let top = MenuBarBadge.inset
-                let label = "\(indicator) on \(appearance.rawValue)"
-                // Each bar's middle, at 2x: x 6, 9.25 and 12.5 pt, y 8 pt
-                // down the pod.
-                var solid: [NSColor] = []
-                var dimmed: [NSColor] = []
-                for (index, x) in [6.0, 9.25, 12.5].enumerated() {
-                    let pixel = try XCTUnwrap(pixels.colorAt(x: Int(x * 2), y: Int((top + 8) * 2)))
-                    if index < bars.solid {
-                        XCTAssertEqual(pixel.alphaComponent, 1, accuracy: 0.01, "\(label) bar \(index)")
-                        XCTAssertLessThan(Self.distance(pixel, color), 0.02, "\(label) bar \(index) is \(pixel)")
-                        solid.append(pixel)
-                    } else {
-                        dimmed.append(Self.over(pixel, bar))
-                    }
-                }
-                XCTAssertEqual(solid.count, bars.solid, label)
-                for faint in dimmed {
-                    XCTAssertGreaterThan(Self.contrast(faint, color), 2, "\(label): a dimmed bar is clearly fainter")
-                }
-                // The outline's left edge (x 2.5 pt) and the count.
-                let edge = try XCTUnwrap(pixels.colorAt(x: 5, y: Int((top + 8) * 2)))
-                XCTAssertLessThan(Self.distance(edge, ink), 0.02, "\(label): outline is \(edge)")
-                XCTAssertEqual(edge.alphaComponent, ink.alphaComponent, accuracy: 0.02, label)
-                let count = MenuBarBadge.frame(text)
-                let inked = (Int(count.minX * 2)..<Int(count.maxX * 2)).flatMap { x in
-                    (Int(count.minY * 2)..<Int(count.maxY * 2)).compactMap { pixels.colorAt(x: x, y: $0) }
-                }
-                .filter { $0.alphaComponent > 0.8 && Self.distance($0, ink) < 0.05 }
-                XCTAssertGreaterThan(inked.count, 12, "\(label): the count is in the ink")
+            let text = "12"
+            let pixels = try render(MenuBarImages.mark(.running, levels: levels, badge: text), appearance)
+            let top = MenuBarBadge.inset
+            // At 2x: the bars' middles are x 6, 9.25 and 12.5 pt; they run
+            // from 4.6 to 11.4 pt down the pod.
+            func pixel(_ x: Double, _ y: Double) throws -> NSColor {
+                try XCTUnwrap(pixels.colorAt(x: Int(x * 2), y: Int((top + y) * 2)))
             }
+            let label = appearance.rawValue
+            let (used, empty) = (try pixel(6, 10), try pixel(6, 6))
+            XCTAssertLessThan(Self.distance(used, ink), 0.02, "\(label): used is \(used)")
+            XCTAssertGreaterThan(
+                Self.contrast(Self.over(empty, bar), Self.over(used, bar)), 2, "\(label): empty is clearly fainter")
+            XCTAssertLessThan(try pixel(9.25, 10).alphaComponent, 0.5, "\(label): an unused bar is empty")
+            let full = try pixel(12.5, 8)
+            XCTAssertLessThan(
+                Self.distance(full, MenuBarState.color(.warning, dark: dark)), 0.02, "\(label): full is \(full)")
+            // The outline's left edge (x 2.5 pt) and the count.
+            let edge = try pixel(2.5, 8)
+            XCTAssertLessThan(Self.distance(edge, ink), 0.02, "\(label): outline is \(edge)")
+            XCTAssertEqual(edge.alphaComponent, ink.alphaComponent, accuracy: 0.02, label)
+            let count = MenuBarBadge.frame(text)
+            let inked = (Int(count.minX * 2)..<Int(count.maxX * 2)).flatMap { x in
+                (Int(count.minY * 2)..<Int(count.maxY * 2)).compactMap { pixels.colorAt(x: x, y: $0) }
+            }
+            .filter { $0.alphaComponent > 0.8 && Self.distance($0, ink) < 0.05 }
+            XCTAssertGreaterThan(inked.count, 12, "\(label): the count is in the ink")
+        }
+    }
+
+    /// The sign's pixels are the state's colour, and a stopped machine's
+    /// bars are empty whatever was last read.
+    func testTheSignCarriesTheStatesColour() throws {
+        let full = MenuBarLevels.Level(1)
+        let levels = MenuBarLevels(cpu: full, memory: full, disk: full)
+        for appearance in Self.appearances {
+            let dark = appearance == .vibrantDark
+            for indicator in Self.indicators where indicator != .stopped {
+                let pixels = try render(MenuBarImages.mark(indicator, badge: nil), appearance)
+                let color = MenuBarState.color(MenuBarState.of(indicator).tone, dark: dark)
+                let sign = MenuBarImages.signRect(badge: nil)
+                let matching = (Int(sign.minX * 2)..<Int(sign.maxX * 2)).flatMap { x in
+                    (Int(sign.minY * 2)..<Int(sign.maxY * 2)).compactMap { pixels.colorAt(x: x, y: $0) }
+                }
+                .filter { $0.alphaComponent > 0.9 && Self.distance($0, color) < 0.05 }
+                XCTAssertGreaterThan(matching.count, 6, "\(indicator) on \(appearance.rawValue)")
+            }
+            let stopped = try render(MenuBarImages.mark(.stopped, levels: levels, badge: nil), appearance)
+            let bar = try XCTUnwrap(stopped.colorAt(x: 12, y: 16))
+            XCTAssertLessThan(bar.alphaComponent, 0.5, "a stopped machine's bars are empty")
         }
     }
 

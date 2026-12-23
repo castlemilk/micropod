@@ -385,8 +385,7 @@ struct MenuBarPanelView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Tokens.Palette.action)
+            .buttonStyle(.pod)
             .accessibilityLabel("Run a container")
             Button {
                 openAndSet {}

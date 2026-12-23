@@ -326,7 +326,7 @@ private struct RigPanelFooter: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent).tint(Tokens.Palette.action)
+            .buttonStyle(.pod)
             Button {
                 Task { await controls.copyMachineStatus() }
             } label: {

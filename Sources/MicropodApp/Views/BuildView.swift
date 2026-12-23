@@ -107,9 +107,9 @@ struct BuildView: View {
                                 .font(.subheadline.monospaced())
                                 .frame(minHeight: 140)
                                 .scrollContentBackground(.hidden)
-                                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
+                                .background(.quaternary.opacity(0.3), in: Rectangle())
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                                    Rectangle().stroke(Color.secondary.opacity(0.2), lineWidth: 1)
                                 )
                         }
                         .padding(.vertical, 4)
@@ -194,7 +194,7 @@ struct BuildView: View {
                         title: building ? String(localized: "Building…") : String(localized: "Build"),
                         icon: "build", fallback: "hammer")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .controlSize(.small)
                 .disabled(building || tagsText.trimmingCharacters(in: .whitespaces).isEmpty)
                 .accessibilityIdentifier("build.start")

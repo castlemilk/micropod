@@ -21,9 +21,8 @@ struct RegistriesView: View {
                 } label: {
                     IconLabel(title: "Log In", icon: "login", fallback: "key")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .controlSize(.small)
-                .tint(Tokens.Palette.action)
             }
             .padding(.horizontal, Tokens.Spacing.contentInset)
             .padding(.vertical, Tokens.Spacing.lg)
@@ -138,7 +137,7 @@ struct RegistryLoginSheet: View {
                 } label: {
                     IconLabel(title: "Log In", icon: "login", fallback: "key")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.pod)
                 .keyboardShortcut(.defaultAction)
                 .disabled(server.isEmpty || username.isEmpty || password.isEmpty)
             }

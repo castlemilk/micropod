@@ -276,12 +276,12 @@ struct CacheView: View {
                 GeometryReader { geo in
                     HStack(spacing: 2) {
                         if hvfCache.l0Bytes > 0 {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
                                 .fill(Tokens.Chart.cpu)
                                 .frame(width: max(4, geo.size.width * l0Frac))
                         }
                         if hvfCache.l1Bytes > 0 {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
                                 .fill(Tokens.Chart.memory)
                                 .frame(maxWidth: .infinity)
                         }
@@ -628,7 +628,7 @@ struct CacheView: View {
                         .padding(.horizontal, Tokens.Spacing.xs)
                         .padding(.vertical, 1)
                         .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            RoundedRectangle(cornerRadius: Tokens.Radius.sm, style: .continuous)
                                 .fill(
                                     (unit.layer == "L0" ? Tokens.Chart.cpu : Tokens.Chart.memory).opacity(0.10))
                         )

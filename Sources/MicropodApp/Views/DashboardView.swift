@@ -26,8 +26,7 @@ struct DashboardView: View {
                                     Text(String(localized: "Run Container…"))
                                 }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Tokens.Palette.action)
+                            .buttonStyle(.pod)
                             Button {
                                 store.activeTab = .images
                                 store.pendingPullSheet = true
@@ -356,8 +355,7 @@ struct DashboardView: View {
                                     ? String(localized: "Starting…") : String(localized: "Start Runtime"))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Tokens.Palette.action)
+                    .buttonStyle(.pod)
                     .disabled(store.isStartingRuntime)
                 } else if store.isRuntimeRunning {
                     HStack(spacing: Tokens.Spacing.sm) {
@@ -397,8 +395,7 @@ struct DashboardView: View {
                         Text(String(localized: "Run Container…"))
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Tokens.Palette.action)
+                .buttonStyle(.pod)
                 Button {
                     store.activeTab = .images
                     store.pendingPullSheet = true
@@ -446,8 +443,7 @@ struct DashboardView: View {
                                 title: String(localized: "Install Recommended Kernel"), icon: "pull",
                                 fallback: "arrow.down.circle")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Tokens.Palette.action)
+                        .buttonStyle(.pod)
                         .disabled(store.isInstallingKernel)
                     }
                     if let error = store.kernelInstallError {

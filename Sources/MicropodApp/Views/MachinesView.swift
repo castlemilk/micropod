@@ -38,9 +38,8 @@ struct MachinesView: View {
                         } label: {
                             IconLabel(title: "Create", icon: "create", fallback: "plus")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.pod)
                         .controlSize(.small)
-                        .tint(Tokens.Palette.action)
                     }
                 }
                 .padding(.horizontal, Tokens.Spacing.contentInset)
@@ -156,8 +155,7 @@ struct MachinesView: View {
                 HStack(spacing: Tokens.Spacing.sm) {
                     if hvf.canStart {
                         Button("Start") { Task { await hvf.perform(.start) } }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Tokens.Palette.action)
+                            .buttonStyle(.pod)
                     }
                     if hvf.canRestart {
                         Button("Restart") { Task { await hvf.perform(.restart) } }
@@ -171,8 +169,7 @@ struct MachinesView: View {
                         Button(hvf.updateAction == .apply ? "Applying…" : "Apply update") {
                             Task { await hvf.applyUpdate() }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Tokens.Palette.action)
+                        .buttonStyle(.pod)
                     }
                     if hvf.canRollbackUpdate {
                         Button(

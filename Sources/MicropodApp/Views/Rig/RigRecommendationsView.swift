@@ -87,7 +87,7 @@ struct AccelerateView: View {
                     Button("Start HVF machine") {
                         Task { await store.hvfMachine.perform(.start) }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                 } else {
                     ProgressView().controlSize(.small)
                     Text("Polling engine metrics and image inventory…")

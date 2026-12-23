@@ -36,7 +36,7 @@ struct EmptyStateView: View {
                 .frame(maxWidth: 340)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.pod)
                     .controlSize(.regular)
                     .padding(.top, Tokens.Spacing.xs)
             }

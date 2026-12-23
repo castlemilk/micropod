@@ -225,8 +225,8 @@ struct RigDetailChart: View {
                 }
                 .font(.system(size: 9).monospacedDigit())
                 .padding(4)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Tokens.Palette.elevated))
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Tokens.Palette.separator, lineWidth: 0.5))
+                .background(Rectangle().fill(Tokens.Palette.elevated))
+                .overlay(Rectangle().strokeBorder(Tokens.Palette.separator, lineWidth: 0.5))
             }
     }
 }
