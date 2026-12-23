@@ -1,6 +1,7 @@
 /* Micropod's pods, drawn live. Every pod is the logo in three dimensions: a pointed body, three bars and a chevron that light as it boots.
    field(): the wall of pods behind the opening. yard(): pods leaving down lit lanes, behind the footer.
-   Plain WebGL with instancing, no library. Runs only while on screen; holds still for reduced motion. */
+   Plain WebGL with instancing, no library. Runs only while on screen; holds still for reduced motion.
+   Where WebGL is missing, fails or is taken away, flat() draws the same pods on an ordinary canvas, so the page still moves. */
 const HALF = 32, UNIT = 1 / 44;                       // the logo is drawn on a 96 by 64 grid
 const LIGHT = `
 float sat(float x){return clamp(x,0.,1.);}
@@ -27,7 +28,7 @@ void main(){
   L=max(L,max(l0,max(l1,l2)));L=max(L,M.z*smoothstep(2.1,.9,dm));
   float hd=length(o-HERO.xy);if(hd<.1){L=HERO.z;lift=.95+.05*sin(T*.8);}else lift-=.5*exp(-hd*hd*.5)*step(.01,HERO.z);
  }else{
-  float z=mod(a.y-T*b.x,LEN);o=vec2(a.x,-z);rot=1.;lift=.10+.05*sin(T*1.3+seed*40.);L=step(b.z,.58)*clamp(1.4-.9*fract(seed*7.+T*.05),.0,1.);
+  float z=mod(a.y+T*b.x,LEN)-4.;o=vec2(a.x,-z);rot=1.;lift=.10+.05*sin(T*1.3+seed*40.);L=step(b.z,.58)*clamp(1.4-.9*fract(seed*7.+T*.05),.0,1.);
  }
  vec3 q=p*vec3(1.,b.w,1.),m=n;vm=p.xz*44.+vec2(48.,32.);vtop=n.y;
  if(rot>.5){q=vec3(q.z,q.y,-q.x);m=vec3(n.z,n.y,-n.x);}
@@ -81,7 +82,7 @@ void main(){vec3 c=vec3(.0314,.0353,.0392);
   if(hz<-.004){float t=-EYE.y/dir.y;vec3 w=EYE+dir*t;float fog=exp(-pow(t*FOG.x,FOG.y));
    float lx=abs(fract(w.x/LANE)-.5)*LANE;float px=t*.0016;       // hairlines between lanes, wider than a pixel at any distance
    float line=smoothstep(.016+px,.0,abs(lx-LANE*.5+.0));float id=floor(w.x/LANE+.5);
-   float run=fract(w.z*.045+T*(.16+.10*h1(id))+h1(id+7.));float pulse=exp(-run*9.);
+   float run=fract(w.z*.045+T*(.30+.16*h1(id))+h1(id+7.));float pulse=exp(-run*9.);
    c+=(vec3(.16)+mix(SIG,vec3(1.),.6)*pulse*1.5)*line*fog;
    c+=mix(SIG,vec3(1.),.5)*exp(-w.x*w.x*.035)*exp(-t*.02)*.035;}
  }
@@ -144,15 +145,49 @@ export function fieldView(t, W, H, s, m = { x: 0, y: 0, k: 0 }, waves = [], hero
 export function ground(cam, nx, ny) { const { x, y, z, f, eye, asp } = cam, d = [0, 1, 2].map(i => x[i] * nx * asp / f + y[i] * ny / f - z[i]), k = (.5 - eye[1]) / d[1]; return k > 0 ? [eye[0] + d[0] * k, eye[2] + d[2] * k] : null; }
 
 /* ---- the footer: lanes of pods running to the light ---- */
-export const YARD = (() => { const r = random(97), I = [], LANE = 1.5, LEN = 84, N = 13; for (let l = -N; l <= N; l++) { const v = 1.4 + r() * 2.6, q = 10 + Math.floor(r() * 6); const z0 = r() * 6; for (let k = 0; k < q; k++) I.push((l + .5) * LANE, z0 + (k + r() * .55) * LEN / q, r(), 0, v, r(), r(), .34); } return { data: new Float32Array(I), n: I.length / 8, LANE, LEN }; })();
+export const YARD = (() => { const r = random(97), I = [], LANE = 1.5, LEN = 84, N = 13; for (let l = -N; l <= N; l++) { const v = 2.4 + r() * 3.6, q = 10 + Math.floor(r() * 6); const z0 = r() * 6; for (let k = 0; k < q; k++) I.push((l + .5) * LANE, z0 + (k + r() * .55) * LEN / q, r(), 0, v, r(), r(), .34); } return { data: new Float32Array(I), n: I.length / 8, LANE, LEN }; })();
 export function yardView(t, W, H, px = 0) {
   const tall = W < H * 1.1, eye = [px * .6, tall ? 5.4 : 4.3, 3.4], at = [px * .1, 0, tall ? -7 : -8.2], cam = camera(eye, at, tall ? .98 : .70, W, H, [0, .16]);
   return { cam, u: { VP: cam.VP, INV: invert(cam.VP), EYE: eye, T: t, YARD: 1, LANE: YARD.LANE, LEN: YARD.LEN, M: [0, 0, 0], W0: [0, 0, 99, 0], W1: [0, 0, 99, 0], W2: [0, 0, 99, 0], HERO: [0, 0, 0], FOG: [.030, 2.2, 0], SIG, GAIN: 1.1, S: [W, H] } };
 }
 
+/* ---- the same scenes without WebGL: each pod as a few flat shapes, far ones first ---- */
+const RING = (g => { const k = g / .7234, y = 22 + g, tip = 86 + k, sx = tip - y * .6904 / .7234; return [[10 - g, -y], [sx, -y], [tip, 0], [sx, y], [10 - g, y]]; }), OUTER = RING(5), INNER = RING(-3.4), BAR = x => [[x - 3.3, -13.3], [x + 3.3, -13.3], [x + 3.3, 13.3], [x - 3.3, 13.3]], MARKS = [BAR(24), BAR(37), BAR(50), [[60.6, -12.3], [65.4, -12.3], [76.4, 0], [65.4, 12.3], [60.6, 12.3], [60.6, 7.7], [67.2, 0], [60.6, -7.7]]];
+const clip01 = x => Math.min(1, Math.max(0, x)), soft = (a, b, x) => { const k = clip01((x - a) / (b - a)); return k * k * (3 - 2 * k); }, frac = x => x - Math.floor(x), wrap = (a, b) => a - b * Math.floor(a / b), noise = n => frac(Math.sin(n * 127.1) * 43758.5453);
+export function flat(g, set, { cam, u }, W, H) {
+  const yard = !!u.YARD, T = u.T, m = u.VP, D = set.data, list = [], far = [FOGK(u, 0), 1], put = (x, y, z) => { const w = m[3] * x + m[7] * y + m[11] * z + m[15]; return [(1 + (m[0] * x + m[4] * y + m[8] * z + m[12]) / w) * W / 2, (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w) * H / 2, w]; };
+  const shape = (P, fill) => { g.fillStyle = fill; g.beginPath(); P.forEach((q, i) => i ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1])); g.closePath(); g.fill(); }, grey = (v, a = 0) => `rgb(${8 + v * far[1] | 0} ${9 + v * far[1] | 0} ${10 + (v + a) * far[1] | 0})`;
+  g.fillStyle = '#08090a'; g.fillRect(0, 0, W, H);
+  if (yard) {
+    const hz = put(0, 0, -900)[1], glow = g.createRadialGradient(W / 2, 0, 0, W / 2, 0, W * .42); glow.addColorStop(0, 'rgb(214 233 255 / .85)'); glow.addColorStop(.3, 'rgb(90 160 255 / .34)'); glow.addColorStop(1, 'rgb(26 117 255 / 0)');
+    for (const [k, a] of [[.014, 1], [.16, .3]]) { g.save(); g.globalAlpha = a; g.translate(0, hz); g.scale(1, k); g.fillStyle = glow; g.fillRect(0, -W / 2, W, W); g.restore(); }
+    for (let l = -13; l <= 13; l++) { const x = l * u.LANE, a = put(x, 0, -.4), b = put(x, 0, -70), run = frac(T * (.30 + .16 * noise(l)) + noise(l + 7)), z = -70 * run; g.lineWidth = Math.max(1, W / 1100); g.strokeStyle = 'rgb(255 255 255 / .13)'; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); const c = put(x, 0, z), d = put(x, 0, Math.min(-.4, z + 5)); g.lineWidth *= 1.6; g.strokeStyle = `rgb(190 220 255 / ${(.8 * (1 - run)).toFixed(2)})`; g.beginPath(); g.moveTo(c[0], c[1]); g.lineTo(d[0], d[1]); g.stroke(); }
+  }
+  for (let i = 0; i < D.length; i += 8) {
+    let x = D[i], z = D[i + 1], y = 0, L = 0; const seed = D[i + 2], v = D[i + 4], b1 = D[i + 5], b2 = D[i + 6];
+    if (yard) { z = 4 - wrap(z + T * v, u.LEN); y = .10 + .05 * Math.sin(T * 1.3 + seed * 40); L = b2 <= .58 ? clip01(1.4 - .9 * frac(seed * 7 + T * .05)) : 0; }
+    else {
+      y = .16 * Math.sin(x * .34 + T * .42) * Math.sin(z * .29 - T * .31 + seed * .5) + .1 * (seed - .5); const per = 9 + 8 * v, c = wrap(T + b1 * per, per) / per; L = b2 >= .09 + .2 * soft(-2, 7, x - z * .35) ? soft(0, .1, c) * (1 - soft(.86, .9, c)) : 0;
+      const dm = Math.hypot(x - u.M[0], z - u.M[1]); y += u.M[2] * 1.05 * Math.exp(-dm * dm * .16); L = Math.max(L, u.M[2] * soft(2.1, .9, dm));
+      for (const w of [u.W0, u.W1, u.W2]) if (w[3]) { const d = Math.hypot(x - w[0], z - w[1]), r = w[2] * 9; y += .75 * Math.exp(-(((d - r) * .62) ** 2)) * Math.exp(-w[2] * .55); if (d <= r) L = Math.max(L, soft(7.5, 5, w[2] - d / 9)); }
+      const hd = Math.hypot(x, z); if (hd < .1 && u.HERO[2]) { L = u.HERO[2]; y = .95 + .05 * Math.sin(T * .8); }
+    }
+    const q = put(x, y + .3, z); if (q[2] < 1.2 || q[0] < -W * .25 || q[0] > W * 1.25 || q[1] < -H * .3 || q[1] > H * 1.5) continue; list.push([q[2], x, y, z, L]);
+  }
+  list.sort((a, b) => b[0] - a[0]);
+  for (const [w, x, y, z, L] of list) {
+    far[1] = FOGK(u, w); if (far[1] < .02) continue;
+    const s = yard ? .34 : 1, at = h => ([px, pz]) => { const a = (px - 48) * UNIT, b = pz * UNIT; return yard ? put(x + b, y + h * s, z - a) : put(x + a, y + h, z + b); }, top = OUTER.map(at(.5)), low = OUTER.map(at(-.9));
+    top.forEach((p, i) => { const j = (i + 1) % 5, n = top[j], area = (n[0] - p[0]) * (low[i][1] - p[1]) - (n[1] - p[1]) * (low[i][0] - p[0]); if (area < 0) shape([p, n, low[j], low[i]], grey(7 + i * 2, L * 14)); });
+    shape(top, grey(yard ? 92 : 84)); shape(INNER.map(at(.5)), grey(13, L * 34)); if (w > 60) continue;
+    MARKS.forEach((M, i) => { const on = soft(.02 + i * .25, .20 + i * .25, L), P = M.map(at(.5)); if (on > .02 && w < 26) { g.lineJoin = 'round'; g.lineWidth = W * .012 * 10 / w; shape(P, '#000'); g.strokeStyle = `rgb(40 126 255 / ${(.34 * on * far[1]).toFixed(3)})`; g.stroke(); } shape(P, on > .02 ? `rgb(${8 + 218 * on * far[1] | 0} ${9 + 232 * on * far[1] | 0} ${10 + 245 * on * far[1] | 0})` : grey(5)); });
+  }
+}
+function FOGK(u, d) { const f = Math.exp(-((d * u.FOG[0]) ** u.FOG[1])); return u.YARD ? (f * .45 + .55) * Math.exp(-d * .012) * f ** .35 : f; }
+
 /* ---- putting a scene on the page ---- */
 export function stage(box, kind, { calm, fine, progress = () => 0 }) {
-  const cv = box.querySelector('canvas'), set = kind === 'yard' ? YARD : FIELD, me = { on: false, kick() {}, draw() {} }; let gl, paint, W = 0, H = 0, dpr = 1, lean = 1, slow = 0, t = kind === 'yard' ? 20 : 3.2, last = 0, raf = 0, cam = null, hold = 0;
+  let cv = box.querySelector('canvas'), seen = false; const set = kind === 'yard' ? YARD : FIELD, me = { on: false, kick() {}, draw() {} }; let gl, paint, W = 0, H = 0, dpr = 1, lean = 1, slow = 0, t = kind === 'yard' ? 20 : 3.2, last = 0, raf = 0, cam = null, hold = 0;
   const m = { x: 0, y: 0, k: 0, want: 0, tx: 0, ty: 0, px: 0, py: 0, qx: 0, qy: 0 }, waves = [];
   const size = () => { const r = box.getBoundingClientRect(); if (!r.width || !r.height) return; dpr = Math.min(devicePixelRatio || 1, r.width < 800 ? 1.75 : 1.6) * lean; W = Math.round(r.width * dpr); H = Math.round(r.height * dpr); cv.width = W; cv.height = H; };
   me.draw = () => { if (!paint || !W) return; const v = kind === 'yard' ? yardView(t, W, H, m.px) : fieldView(t, W, H, progress(), m, waves, me.hero ?? 1); cam = v.cam; paint(v.u, W, H, kind === 'yard'); };
@@ -161,9 +196,17 @@ export function stage(box, kind, { calm, fine, progress = () => 0 }) {
   const run = () => { if (!raf && me.on && !calm.matches) { last = performance.now(); raf = requestAnimationFrame(loop); } };
   me.kick = (x = 0, z = 0) => { waves.push({ x, z, t: 0 }); if (waves.length > 3) waves.shift(); if (calm.matches) { waves[waves.length - 1].t = 2; me.draw(); } };
   me.point = e => { const r = box.getBoundingClientRect(), nx = (e.clientX - r.left) / r.width * 2 - 1, ny = 1 - (e.clientY - r.top) / r.height * 2; return cam && ground(cam, nx, ny); };
-  let begun = false; const begin = () => { begun = true; try { gl = cv.getContext('webgl', { alpha: false, antialias: true, powerPreference: 'low-power' }); if (!gl) return; paint = engine(gl, set.data, set.n); size(); me.draw(); box.classList.add('live'); new ResizeObserver(() => { size(); me.draw(); }).observe(box); cv.addEventListener('webglcontextlost', () => { paint = null; me.on = false; box.classList.remove('live'); }); } catch (e) { paint = null; console.warn('This scene stays a still picture.', e); } };
-  new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting && !begun) begin(); }), { rootMargin: '700px' }).observe(box);
-  new IntersectionObserver(es => es.forEach(e => { me.on = e.isIntersecting && !!paint; run(); })).observe(box);
+  // Starting takes two things, in either order: the scene is ready, and it is on screen.
+  const sync = () => { me.on = seen && !!paint; run(); }, ready = p => { paint = p; size(); me.draw(); box.classList.add('live'); sync(); };
+  const plain = () => { if (gl) { const n = cv.cloneNode(false); cv.replaceWith(n); cv = n; gl = null; } const g = cv.getContext('2d'); if (g) { lean = .8; ready((u, w, h) => flat(g, set, { cam, u }, w, h)); } };
+  let begun = false; const begin = () => {
+    if (begun) return; begun = true; new ResizeObserver(() => { size(); me.draw(); }).observe(box);
+    try { gl = cv.getContext('webgl', { alpha: false, antialias: true, powerPreference: 'low-power' }); if (!gl) return plain(); ready(engine(gl, set.data, set.n)); } catch (e) { console.warn('Drawing this scene without WebGL.', e); return plain(); }
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); paint = null; box.classList.remove('live'); sync(); setTimeout(() => { if (!paint) plain(); }, 1500); });
+    cv.addEventListener('webglcontextrestored', () => { if (!gl) return; try { ready(engine(gl, set.data, set.n)); } catch (e) { plain(); } });
+  };
+  new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) begin(); }), { rootMargin: '700px' }).observe(box);
+  new IntersectionObserver(es => es.forEach(e => { seen = e.isIntersecting; if (seen) begin(); sync(); })).observe(box);
   if (fine.matches) box.parentElement.addEventListener('pointermove', e => { const p = me.point(e); m.qx = e.clientX / innerWidth * 2 - 1; m.qy = e.clientY / innerHeight * 2 - 1; if (p && kind !== 'yard') { m.tx = p[0]; m.ty = p[1]; if (m.k < .02) { m.x = p[0]; m.y = p[1]; } m.want = 1; } }, { passive: true }), box.parentElement.addEventListener('pointerleave', () => { m.want = 0; });
   calm.addEventListener?.('change', () => { run(); me.draw(); }); return me;
 }
