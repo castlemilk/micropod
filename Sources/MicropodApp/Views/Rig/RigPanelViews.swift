@@ -198,7 +198,7 @@ private struct RigPanelContainers: View {
                 let near = row.guardState.map { $0.state == .hot || $0.state == .wouldKill } ?? false
                 return PanelWorkload(
                     id: row.id, name: row.sourceLink?.title ?? row.name, cores: row.cpu, memoryBytes: row.memory,
-                    warning: near ? row.guardState?.state.title : nil, link: row.sourceLink?.url,
+                    warning: near ? row.guardState?.title : nil, link: row.sourceLink?.url,
                     help: "\(row.name)\n\(row.image)")
             }
         }
