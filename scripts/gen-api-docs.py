@@ -315,7 +315,7 @@ def build_combined_rest_openapi(routes, version):
                 "url": "https://github.com/castlemilk/micropod",
             },
             "license": {
-                "name": "Apache-2.0",
+                "name": "MIT",
                 "url": "https://github.com/castlemilk/micropod/blob/master/LICENSE",
             },
         },
@@ -369,7 +369,7 @@ def enrich_openapi(version):
             info["version"] = version
         info["contact"] = {"name": "Micropod",
                            "url": "https://github.com/castlemilk/micropod"}
-        info["license"] = {"name": "Apache-2.0",
+        info["license"] = {"name": "MIT",
                            "url": "https://github.com/castlemilk/micropod/blob/master/LICENSE"}
         doc["servers"] = [{"url": "http://localhost:45454",
                            "description": "Local Micropod daemon"}]

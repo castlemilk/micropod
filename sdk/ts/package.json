@@ -2,7 +2,7 @@
   "name": "@micropod/sdk",
   "version": "0.9.1",
   "description": "TypeScript SDK for the Micropod container API — Connect-RPC client with retry, timeouts, and OpenTelemetry instrumentation.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./dist/index.js",
