@@ -35,7 +35,8 @@ final class MenuBarPanelPiecesTests: XCTestCase {
             PanelWorkload(id: "c", name: "build", cores: 3), PanelWorkload(id: "d", name: "api", cores: 0.2),
         ]
         XCTAssertEqual(items.sorted(by: PanelWorkload.busier).map(\.name), ["build", "api", "web", "idle"])
-        XCTAssertEqual(PanelWorkload(id: "e", name: "x", cores: 0.5, memoryBytes: 2_000_000_000).fullText, "0.50 cores · 2 GB")
+        XCTAssertEqual(
+            PanelWorkload(id: "e", name: "x", cores: 0.5, memoryBytes: 2_000_000_000).fullText, "0.50 cores · 2 GB")
         XCTAssertEqual(PanelNotice.sentence("memory pressure is high"), "Memory pressure is high")
     }
 }

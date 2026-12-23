@@ -162,7 +162,8 @@ extension AppStore {
         }
         if !clientAvailable { return .unhealthy }
         if runtimeHealth == .wedged || isHealingRuntime || isStartingRuntime
-            || isRestartingRuntime || isInstallingKernel || agentStatuses.contains(where: { $0.state == .retryPending || $0.state == .missing })
+            || isRestartingRuntime || isInstallingKernel
+            || agentStatuses.contains(where: { $0.state == .retryPending || $0.state == .missing })
         {
             return .busy
         }
