@@ -5,8 +5,10 @@ licences give anyone who gets the programs a right to their source. This file na
 source of each one, as found inside Micropod v0.24.19. The licence texts are in
 [`NOTICE`](NOTICE).
 
-This is a list of sources. It isn't a written offer to supply them, and the archives it names
-are on other people's servers.
+Releases built with [`sources.lock.json`](sources.lock.json) carry the source itself, in the
+`micropod-source-*.tar` files beside the app on the
+[release page](https://github.com/castlemilk/micropod/releases). v0.24.19 and older releases don't.
+This file is a list of sources. It isn't a written offer to supply them.
 
 ## Linux kernel 7.3.5 (GPL-2.0)
 
@@ -19,11 +21,19 @@ are on other people's servers.
   read out of the shipped kernel itself, which embeds it
 - **Compiler:** gcc 15.2.0 and binutils 2.45.1, from Alpine Linux
 - **Build:** copy the configuration to `.config`, then `make olddefconfig` and `make Image`
+- **Patches:** none found, as below
 
-[`ci/build-worker-kernel.sh`](../ci/build-worker-kernel.sh) builds this kind of kernel, but not
-this exact one: it now turns `CONFIG_IPVLAN` on, and the shipped kernel has it off. The build
-record of the shipped kernel isn't in this repository. If any patch from `ci/patches` or
-elsewhere went into it, that patch is part of its source and has to be named here.
+The kernel was built on 21 November 2026 with the `full-cubic` profile of
+[`ci/build-worker-kernel.sh`](../ci/build-worker-kernel.sh), as
+[the notes of that day](../docs/benchmarks/2026-11-21/gamma-vm-scheduling.md) say. The script takes the
+kernel.org archive and applies no patches. It has changed since: it now turns `CONFIG_IPVLAN` on,
+and the shipped kernel has it off.
+
+The shipped kernel was also compared with each patch in `ci/patches`. Its symbol table has none of
+the functions they add, and the image has none of the settings. Its scheduler has no `BOUNDED_BUDDY` or
+`SYNC_COLOCATE`, and its FUSE splice code calls only `filemap_splice_read`, as before
+`upstream-splice.patch`. The build's own `PROVENANCE.json` isn't in this repository, so a patch that
+nobody wrote down can't be ruled out this way.
 
 ## crun 1.31 (GPL-2.0-or-later, LGPL-2.1-or-later)
 
@@ -52,8 +62,13 @@ It has these libraries inside. nixpkgs at that commit has the build recipe and p
 - **Source:** Debian source package `qemu 10.0.13+ds-0+deb13u1`,
   https://snapshot.debian.org/package/qemu/1:10.0.13+ds-0+deb13u1/
 
-It is a static build, so it also has glibc and GLib inside, and perhaps other libraries. Their
-exact Debian versions aren't recorded in this repository yet.
+It is a static build. Debian's package names the source of each library inside it, at
+`https://snapshot.debian.org/package/<name>/<version>/`:
+
+- **glibc 2.41-12+deb13u3** and **glib2.0 2.84.4-3~deb13u5** (LGPL-2.1-or-later)
+- **gcc-14 14.2.0-19**, for libgcc (GPL-3.0-or-later with the GCC Runtime Library Exception)
+- **capstone 5.0.7-1~deb13u1** (BSD-3-Clause), **sysprof 48.0-2** (BSD-2-Clause-Patent) and
+  **zlib 1:1.3.dfsg+really1.3.1-1** (Zlib), which don't ask for source
 
 ## e2fsprogs 1.47.4 (GPL-2.0, LGPL-2.0) and libblkid 2.42.3 (LGPL-2.1-or-later)
 

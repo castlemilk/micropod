@@ -1,0 +1,885 @@
+{
+ "schema": 1,
+ "components": [
+  {
+   "id": "linux",
+   "title": "Linux kernel 7.3.5",
+   "licences": "GPL-2.0-only",
+   "covers": {
+    "vmlinux-hvf": "5a3cb6b86c7bdf12edf034a6fcacf54e02fca88d21d0eff42b1870413a757735"
+   },
+   "note": "Built from the plain kernel.org archive: none of the patches in ci/patches is in the shipped kernel. guest/SOURCES.md says how that was checked.",
+   "files": [
+    {
+     "name": "linux-7.3.5.tar.xz",
+     "url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.5.tar.xz",
+     "sha256": "8f293f83d54f0b7b9be56863ebc5e4ea79d73e530b4ae55c572be97ef39f0990"
+    }
+   ],
+   "repo_files": [
+    "ci/kernel/7.3.5-micropod-cc.config",
+    "ci/build-worker-kernel.sh"
+   ]
+  },
+  {
+   "id": "crun",
+   "title": "crun 1.31",
+   "licences": "GPL-2.0-or-later, LGPL-2.1-or-later; glibc, libseccomp and libsystemd inside it LGPL-2.1",
+   "covers": {
+    "micropod-oci-tools/crun-1.31-arm64": "f54fd58603ae031aa7a255af550bcffb035f28058aa1a971e6691b53f7f5a32e"
+   },
+   "note": "crun's own static build. The nixpkgs archive has the build recipe and patches of every library inside it.",
+   "files": [
+    {
+     "name": "crun-1.31.tar.gz",
+     "url": "https://github.com/containers/crun/releases/download/1.31/crun-1.31.tar.gz",
+     "sha256": "17d04ba159fada1f1300a36b8afe869afb38bf1bbda28da052e83bb4bee20108",
+     "size": 1793577
+    },
+    {
+     "name": "glibc-2.44.tar.xz",
+     "url": "https://ftp.gnu.org/gnu/glibc/glibc-2.44.tar.xz",
+     "sha256": "37f600f2bef3c5e8300147059568b2a2e40a7ad6ccc65ce942556d49429cc667"
+    },
+    {
+     "name": "libseccomp-2.6.1.tar.gz",
+     "url": "https://github.com/seccomp/libseccomp/releases/download/v2.6.1/libseccomp-2.6.1.tar.gz",
+     "sha256": "501f66c667225d53791b97e1d7cf85ab764c297d04881f60f38f451c4b0ee1be",
+     "size": 656231
+    },
+    {
+     "name": "systemd-262.tar.gz",
+     "url": "https://github.com/systemd/systemd/archive/refs/tags/v262.tar.gz",
+     "sha256": "6aa77506c0644aa67f940a48e3d3a7368601f787e4f249139516d353f107bcab",
+     "size": 19038647
+    },
+    {
+     "name": "nixpkgs-1d060086d60c.tar.gz",
+     "url": "https://github.com/NixOS/nixpkgs/archive/1d060086d60cb76a40cf37109f979d88a5bd6396.tar.gz",
+     "sha256": "b868359b8c5f52ff492611674bf1ac0e925529744bb7db805816a3b53a140d1a",
+     "size": 54415076
+    }
+   ],
+   "git": [
+    {
+     "name": "crun-1.31-build-recipe",
+     "repo": "https://github.com/containers/crun",
+     "commit": "a84965e1278d08d6c75d5b8a41a3e72a7a11fa5b",
+     "paths": [
+      "flake.nix",
+      "flake.lock",
+      "nix"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "qemu",
+   "title": "QEMU 10.0.13, static, from Debian",
+   "licences": "GPL-2.0-only with LGPL-2.1 and BSD parts; glibc and GLib inside it LGPL-2.1-or-later",
+   "covers": {
+    "micropod-oci-tools/runner/emulators/qemu-x86_64": "9af86352fd463ad9ec25bdd6a4b891ac6b6a7f3d46a7db3da6f23e2c09094a59"
+   },
+   "note": "Debian's source packages of QEMU and of each library linked into it.",
+   "debian": {
+    "binary": {
+     "name": "qemu-user_10.0.13+ds-0+deb13u1_arm64.deb",
+     "url": "https://snapshot.debian.org/archive/debian/20260905T205002Z/pool/main/q/qemu/qemu-user_10.0.13%2Bds-0%2Bdeb13u1_arm64.deb",
+     "sha256": "c73711af02b97cd5e2667e735d9c06890c57165517110ca4e646c95a7083158d"
+    },
+    "source": [
+     "qemu",
+     "1:10.0.13+ds-0+deb13u1"
+    ],
+    "packages": [
+     {
+      "source": "qemu",
+      "version": "1:10.0.13+ds-0+deb13u1",
+      "files": [
+       {
+        "name": "qemu_10.0.13+ds-0+deb13u1.dsc",
+        "url": "https://snapshot.debian.org/file/ee492e23d8ae66376de7a301c7cb535df8228811",
+        "sha1": "ee492e23d8ae66376de7a301c7cb535df8228811",
+        "size": 12462,
+        "sha256": "a426c892e5369058c3423816c8625bc8010bb5a58ece57261f62b64ee4d765ad"
+       },
+       {
+        "name": "qemu_10.0.13+ds-0+deb13u1.debian.tar.xz",
+        "url": "https://snapshot.debian.org/file/8fd7672ce97e1b93405e6cb71e183158f87b6ff3",
+        "sha1": "8fd7672ce97e1b93405e6cb71e183158f87b6ff3",
+        "size": 156096,
+        "sha256": "da73c092f5684c551b0334d675eb16a3dec91e1edea94759cfb1102fa4a0364e"
+       },
+       {
+        "name": "qemu_10.0.13+ds.orig.tar.xz",
+        "url": "https://snapshot.debian.org/file/7617726069d7b00c2b7bd10aea8077b005913e5f",
+        "sha1": "7617726069d7b00c2b7bd10aea8077b005913e5f",
+        "size": 40010016,
+        "sha256": "6a0888e806c2ffc0c5f0733e974f9aea55491950d3c47c98669c8b236dde59ae"
+       }
+      ]
+     },
+     {
+      "source": "capstone",
+      "version": "5.0.7-1~deb13u1",
+      "files": [
+       {
+        "name": "capstone_5.0.7-1~deb13u1.dsc",
+        "url": "https://snapshot.debian.org/file/ff9e60d5a235a6144c5f6355a60fe546aa3f5c8a",
+        "sha1": "ff9e60d5a235a6144c5f6355a60fe546aa3f5c8a",
+        "size": 2205,
+        "sha256": "22844f8817501adb232ebe3f28e09758b34e5a94214b8f8f3a92127f89e0084c"
+       },
+       {
+        "name": "capstone_5.0.7-1~deb13u1.debian.tar.xz",
+        "url": "https://snapshot.debian.org/file/10fbc709387cc27f5bc5319d43a095a1e66c8ae9",
+        "sha1": "10fbc709387cc27f5bc5319d43a095a1e66c8ae9",
+        "size": 9980,
+        "sha256": "efe249701a9041028cc73d79bc5485f154f50082153eb59914d9c810d153faef"
+       },
+       {
+        "name": "capstone_5.0.7.orig.tar.gz",
+        "url": "https://snapshot.debian.org/file/5513880163c1f0145fc816e5251a75cb8b8ab0d2",
+        "sha1": "5513880163c1f0145fc816e5251a75cb8b8ab0d2",
+        "size": 7653624,
+        "sha256": "6427a724726d161d1e05fb49fff8cd0064f67836c04ffca3c11d6d859e719caa"
+       }
+      ]
+     },
+     {
+      "source": "gcc-14",
+      "version": "14.2.0-19",
+      "files": [
+       {
+        "name": "gcc-14_14.2.0-19.dsc",
+        "url": "https://snapshot.debian.org/file/065b6e84c53e405389c312739057e1a42e41b44c",
+        "sha1": "065b6e84c53e405389c312739057e1a42e41b44c",
+        "size": 47347,
+        "sha256": "7db1e202cce66617e9134a662c877a3a773de5b612fd52179815877e0ecfb847"
+       },
+       {
+        "name": "gcc-14_14.2.0-19.debian.tar.xz",
+        "url": "https://snapshot.debian.org/file/47c1fc8b2b6a5643058a6d903ba5734cae7c03b7",
+        "sha1": "47c1fc8b2b6a5643058a6d903ba5734cae7c03b7",
+        "size": 2577016,
+        "sha256": "31cbab4bafa48aa1c540497bd8098cbcf98e673778f927651ed944709f687781"
+       },
+       {
+        "name": "gcc-14_14.2.0.orig.tar.gz",
+        "url": "https://snapshot.debian.org/file/40f4fae7a993865facd67321c28b95ef19aa7ab1",
+        "sha1": "40f4fae7a993865facd67321c28b95ef19aa7ab1",
+        "size": 94299633,
+        "sha256": "e162a5ef3f0077ecae598c6556908d2ab80841532df3398072a96a6df6e6aa29"
+       }
+      ]
+     },
+     {
+      "source": "glib2.0",
+      "version": "2.84.4-3~deb13u5",
+      "files": [
+       {
+        "name": "glib2.0_2.84.4-3~deb13u5.dsc",
+        "url": "https://snapshot.debian.org/file/02513a8ebbd960c5029e900fafccfe8ea93c8c4f",
+        "sha1": "02513a8ebbd960c5029e900fafccfe8ea93c8c4f",
+        "size": 5294,
+        "sha256": "2587beb2f5b90511d0c88a7595c1d3b3ea7a5b7e6582713ecae3713864012858"
+       },
+       {
+        "name": "glib2.0_2.84.4-3~deb13u5.debian.tar.xz",
+        "url": "https://snapshot.debian.org/file/6d92bf8dffbeee2369394a9f40a67f8fb71b478c",
+        "sha1": "6d92bf8dffbeee2369394a9f40a67f8fb71b478c",
+        "size": 172260,
+        "sha256": "d8e3603c3780d2cc883d762cf81db9199d8c4c492a82a1a791c117a6d402dbeb"
+       },
+       {
+        "name": "glib2.0_2.84.4.orig-unicode-data.tar.xz",
+        "url": "https://snapshot.debian.org/file/ade0b6ba8926c1cc81e28c86ae2652f47ceff885",
+        "sha1": "ade0b6ba8926c1cc81e28c86ae2652f47ceff885",
+        "size": 660708,
+        "sha256": "c1742461e8c0e9673a3453a3127671169de9cb0138493e5c916f1b989530efcd"
+       },
+       {
+        "name": "glib2.0_2.84.4.orig.tar.xz",
+        "url": "https://snapshot.debian.org/file/7d021a627322082de873c483b540443c524712e1",
+        "sha1": "7d021a627322082de873c483b540443c524712e1",
+        "size": 5618200,
+        "sha256": "8a9ea10943c36fc117e253f80c91e477b673525ae45762942858aef57631bb90"
+       }
+      ]
+     },
+     {
+      "source": "glibc",
+      "version": "2.41-12+deb13u3",
+      "files": [
+       {
+        "name": "glibc_2.41-12+deb13u3.dsc",
+        "url": "https://snapshot.debian.org/file/ea65510b2f94dade85157f9935070bdea2a46b1c",
+        "sha1": "ea65510b2f94dade85157f9935070bdea2a46b1c",
+        "size": 7576,
+        "sha256": "aa1ab10010fcf169454a5c6a123094a3997392922593d86a3a5adc180a07ca40"
+       },
+       {
+        "name": "glibc_2.41-12+deb13u3.debian.tar.xz",
+        "url": "https://snapshot.debian.org/file/b7de3bbb5e0b8e99dfd9dabd2c9ddfead6c99b64",
+        "sha1": "b7de3bbb5e0b8e99dfd9dabd2c9ddfead6c99b64",
+        "size": 494644,
+        "sha256": "de7d715bf7e559b78baebac4115122641842f65faf0a5080a55954877a55cebe"
+       },
+       {
+        "name": "glibc_2.41.orig.tar.xz",
+        "url": "https://snapshot.debian.org/file/ecf54de179ba3fb468949af843c8270979e53cc8",
+        "sha1": "ecf54de179ba3fb468949af843c8270979e53cc8",
+        "size": 20323540,
+        "sha256": "f24aa441021121a79266f0d75242706cab8843a47901fefe74527491807f1998"
+       }
+      ]
+     },
+     {
+      "source": "sysprof",
+      "version": "48.0-2",
+      "files": [
+       {
+        "name": "sysprof_48.0-2.dsc",
+        "url": "https://snapshot.debian.org/file/f765921a21f568f3403149105196a9b87e0fcc50",
+        "sha1": "f765921a21f568f3403149105196a9b87e0fcc50",
+        "size": 3085,
+        "sha256": "8e67bfd77ba5d6405dd373625553fedb2d2147aa29268c5639e459727a787e8e"
+       },
+       {
+        "name": "sysprof_48.0-2.debian.tar.xz",
+        "url": "https://snapshot.debian.org/file/877e078ca9ef8ef1b431f9b5671ef47e7cd3a2ef",
+        "sha1": "877e078ca9ef8ef1b431f9b5671ef47e7cd3a2ef",
+        "size": 17728,
+        "sha256": "212e0fb593e6d23ae74ebeca99d73bb9cc5c4bc23607dd384b7e5552a9cd6da6"
+       },
+       {
+        "name": "sysprof_48.0.orig.tar.xz",
+        "url": "https://snapshot.debian.org/file/167dfe689d21fc2ae1b472d68e1d46f372c388e0",
+        "sha1": "167dfe689d21fc2ae1b472d68e1d46f372c388e0",
+        "size": 1224264,
+        "sha256": "1b0f0380f2f30708ba87829321a06fee1db36dfa87797bbf07f0a7acf4498d18"
+       }
+      ]
+     },
+     {
+      "source": "zlib",
+      "version": "1:1.3.dfsg+really1.3.1-1",
+      "files": [
+       {
+        "name": "zlib_1.3.dfsg+really1.3.1-1.dsc",
+        "url": "https://snapshot.debian.org/file/f1d41173a0d8586644be4a5b9ee6185a794a767c",
+        "sha1": "f1d41173a0d8586644be4a5b9ee6185a794a767c",
+        "size": 2637,
+        "sha256": "ede2791e29c1d3b422f9208bdd7edf040c20445ea1e7453a72037576e64fa197"
+       },
+       {
+        "name": "zlib_1.3.dfsg+really1.3.1-1.debian.tar.xz",
+        "url": "https://snapshot.debian.org/file/8b454f72def33b4a329489b8dcb2568ba0ccac69",
+        "sha1": "8b454f72def33b4a329489b8dcb2568ba0ccac69",
+        "size": 16576,
+        "sha256": "9ed525955ce9fb0c1b39be8ff98f73450dbfc6305a9a27e6149c8972d38a0a9e"
+       },
+       {
+        "name": "zlib_1.3.dfsg+really1.3.1.orig.tar.gz",
+        "url": "https://snapshot.debian.org/file/3b19b81105d3436095134a648c521b678905eaac",
+        "sha1": "3b19b81105d3436095134a648c521b678905eaac",
+        "size": 1325737,
+        "sha256": "60dd315c07f616887caa029408308a018ace66e3d142726a97db164b3b8f69fb"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "e2fsprogs",
+   "title": "e2fsprogs 1.47.4 and util-linux 2.42.3, from Alpine Linux 3.24",
+   "licences": "GPL-2.0, LGPL-2.0, LGPL-2.1-or-later",
+   "covers": {
+    "micropod-oci-tools/e2fsprogs/dumpe2fs": "94cd30ec22c216f5cf476d230fb1517ba662c8c23e4b542f494037670cee831e",
+    "micropod-oci-tools/e2fsprogs/e2fsck": "9b4fd5bfa4aec8082f1d2ac716f3796bfaed288d12088dd619ba843062c4fa63",
+    "micropod-oci-tools/e2fsprogs/lib/libblkid.so.1": "71790a1903993019123b84ff1f935c59992ee921abde4ea00754def9e3cf11a3",
+    "micropod-oci-tools/e2fsprogs/lib/libcom_err.so.2": "24566328c96f483f5f52dd99c7c0a9654f84175cd96cb98dfcc838179bd805f2",
+    "micropod-oci-tools/e2fsprogs/lib/libe2p.so.2": "081b01f9a00f5da139e4644ebf5adcc31d21f1ecc6f553beca4235d49d851c82",
+    "micropod-oci-tools/e2fsprogs/lib/libeconf.so.0": "04fd33baed57573fd8e500c8adfcdd786991903b0422f698050f640a288f8c12",
+    "micropod-oci-tools/e2fsprogs/lib/libext2fs.so.2": "7a3f424af397551bc52ea97d9ec887e67641afaabd769b59525477e998389958",
+    "micropod-oci-tools/e2fsprogs/lib/libuuid.so.1": "49c90e9b4d831bcefcbb680e948261c42fe901a1718491d8d46f8f5b4ae91343",
+    "micropod-oci-tools/e2fsprogs/resize2fs": "4f69af9478125ba59c94809a7cd8c96795b1766faa749b5e9de42ea0d2304695",
+    "micropod-oci-tools/e2fsprogs/tune2fs": "d6b8afd8aed1ddcdda0b4ab556dc057285d5c93d2a6c6feead308fc6a025deb0"
+   },
+   "note": "The disk tools. libeconf, which is there too, is under the MIT licence and needs no source.",
+   "files": [
+    {
+     "name": "e2fsprogs-1.47.4.tar.gz",
+     "url": "https://github.com/tytso/e2fsprogs/archive/v1.47.4.tar.gz",
+     "sha256": "9f82eaa7002673291629077b80ee005cadfcd49854907a22007fed70b0ef596e",
+     "size": 10152465,
+     "sha512": "923c1ba52cf48557e190ee936be47ff3e43e4798950499e3c663f0f077470caefbb69ee845ebe1f969b3e7c1bb0c22e507188f1daca24649c54c5843c835b2f9"
+    },
+    {
+     "name": "util-linux-2.42.3.tar.xz",
+     "url": "https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.3.tar.xz",
+     "sha512": "2a307943d4fbb34ac02131e10ff7260f181dd706b21e68a891d25d6eb30476a612bcc19b674bb2256283c9c716146e0d79909f37324efc9aa9d45a44e0d58988"
+    }
+   ],
+   "git": [
+    {
+     "name": "alpine-3.24-e2fsprogs",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "ad30fb7df9d10685fc323bc2fa05df8b0bce18df",
+     "paths": [
+      "main/e2fsprogs"
+     ]
+    },
+    {
+     "name": "alpine-3.24-util-linux",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "ad30fb7df9d10685fc323bc2fa05df8b0bce18df",
+     "paths": [
+      "main/util-linux"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "base-disk",
+   "title": "Alpine Linux 3.21.3 base disk",
+   "licences": "GPL-2.0, GPL-3.0, LGPL and MPL-2.0 packages",
+   "disk": {
+    "file": "hvf-base-disk.ext4.zst",
+    "packages": {
+     "alpine-baselayout": [
+      "3.6.8-r1",
+      "alpine-baselayout",
+      "5f0cd7890349e7fe11128478ac506c709805224d"
+     ],
+     "alpine-baselayout-data": [
+      "3.6.8-r1",
+      "alpine-baselayout",
+      "5f0cd7890349e7fe11128478ac506c709805224d"
+     ],
+     "alpine-keys": [
+      "2.5-r0",
+      "alpine-keys",
+      "6d473fb38effb2389f567b29fb7eb27039b3a279"
+     ],
+     "alpine-release": [
+      "3.21.3-r0",
+      "alpine-base",
+      "899c70c801638ce9aea29a822aaa07a1488efa15"
+     ],
+     "apk-tools": [
+      "2.14.6-r3",
+      "apk-tools",
+      "41847d6ccff08940b5bf1ba0d6005e95897039f9"
+     ],
+     "busybox": [
+      "1.37.0-r12",
+      "busybox",
+      "9c49608930ef6a9936750e9e39edec56b3db9cd5"
+     ],
+     "busybox-binsh": [
+      "1.37.0-r12",
+      "busybox",
+      "9c49608930ef6a9936750e9e39edec56b3db9cd5"
+     ],
+     "ca-certificates": [
+      "20261020-r0",
+      "ca-certificates",
+      "660f223b42ca35e7d2a76ce568e15c847b92d33d"
+     ],
+     "ca-certificates-bundle": [
+      "20241121-r1",
+      "ca-certificates",
+      "707ff77afebd8ef5bd60f3a5dd1b08f8c480f531"
+     ],
+     "e2fsprogs": [
+      "1.47.1-r1",
+      "e2fsprogs",
+      "bc764c67f360d619df5289b5a96d4a3c186f55d3"
+     ],
+     "e2fsprogs-libs": [
+      "1.47.1-r1",
+      "e2fsprogs",
+      "bc764c67f360d619df5289b5a96d4a3c186f55d3"
+     ],
+     "gmp": [
+      "6.3.0-r2",
+      "gmp",
+      "b324434270c040f53644c8698889c6e07206e790"
+     ],
+     "iproute2": [
+      "6.11.0-r0",
+      "iproute2",
+      "68d979fa782e9566be4e4f037ea8f89e7942ddbf"
+     ],
+     "iproute2-minimal": [
+      "6.11.0-r0",
+      "iproute2",
+      "68d979fa782e9566be4e4f037ea8f89e7942ddbf"
+     ],
+     "iproute2-ss": [
+      "6.11.0-r0",
+      "iproute2",
+      "68d979fa782e9566be4e4f037ea8f89e7942ddbf"
+     ],
+     "iproute2-tc": [
+      "6.11.0-r0",
+      "iproute2",
+      "68d979fa782e9566be4e4f037ea8f89e7942ddbf"
+     ],
+     "iptables": [
+      "1.8.11-r1",
+      "iptables",
+      "c053e3bf85d1cc4ce331255722c0eaf8c89054d9"
+     ],
+     "jansson": [
+      "2.14-r4",
+      "jansson",
+      "98f1223d0dbb22dbfe0bede7a7f1a0fef68e0b15"
+     ],
+     "libblkid": [
+      "2.40.4-r1",
+      "util-linux",
+      "67123673d9594a0de26838c585ce77ac2e75e7de"
+     ],
+     "libcap2": [
+      "2.78-r0",
+      "libcap",
+      "b9cb172a928158ce3cedb488f4edaba270c7d728"
+     ],
+     "libcom_err": [
+      "1.47.1-r1",
+      "e2fsprogs",
+      "bc764c67f360d619df5289b5a96d4a3c186f55d3"
+     ],
+     "libcrypto3": [
+      "3.3.3-r0",
+      "openssl",
+      "ddbf4a43b534e1e2da4ccb72bdc4ffcd9b85ce03"
+     ],
+     "libeconf": [
+      "0.6.3-r0",
+      "libeconf",
+      "1e0aa723fba50417893fe5f6cf72f76d044b8192"
+     ],
+     "libelf": [
+      "0.191-r0",
+      "elfutils",
+      "73946d6789300358ecf5ef75975de57cef4df125"
+     ],
+     "libmnl": [
+      "1.0.5-r2",
+      "libmnl",
+      "fc95c59998285564fbcb0bfb2443898c62e10171"
+     ],
+     "libncursesw": [
+      "6.5_p20241006-r3",
+      "ncurses",
+      "2cf24c798675a7f7deb2603c350d4adc7b59c8bb"
+     ],
+     "libnftnl": [
+      "1.2.8-r0",
+      "libnftnl",
+      "40fd41dc44cf5714cee257d9d08e23de4825286a"
+     ],
+     "libssl3": [
+      "3.3.3-r0",
+      "openssl",
+      "ddbf4a43b534e1e2da4ccb72bdc4ffcd9b85ce03"
+     ],
+     "libuuid": [
+      "2.40.4-r1",
+      "util-linux",
+      "67123673d9594a0de26838c585ce77ac2e75e7de"
+     ],
+     "libxtables": [
+      "1.8.11-r1",
+      "iptables",
+      "c053e3bf85d1cc4ce331255722c0eaf8c89054d9"
+     ],
+     "musl": [
+      "1.2.5-r9",
+      "musl",
+      "efd4d5df7be0ea48d98512671f676fc5ceb14899"
+     ],
+     "musl-utils": [
+      "1.2.5-r9",
+      "musl",
+      "efd4d5df7be0ea48d98512671f676fc5ceb14899"
+     ],
+     "ncurses-terminfo-base": [
+      "6.5_p20241006-r3",
+      "ncurses",
+      "2cf24c798675a7f7deb2603c350d4adc7b59c8bb"
+     ],
+     "nftables": [
+      "1.1.1-r0",
+      "nftables",
+      "09bef361118bc0aba4bb2571ae665485ce9eff40"
+     ],
+     "readline": [
+      "8.2.13-r0",
+      "readline",
+      "7dff18068fb2ef6694db4f7bdc447755187e74ab"
+     ],
+     "scanelf": [
+      "1.3.8-r1",
+      "pax-utils",
+      "398a5aee3025ec8a4d0d761e448dc86ac777fa09"
+     ],
+     "ssl_client": [
+      "1.37.0-r12",
+      "busybox",
+      "9c49608930ef6a9936750e9e39edec56b3db9cd5"
+     ],
+     "zlib": [
+      "1.3.1-r2",
+      "zlib",
+      "4c2722e7ecc1c5e3ba882429044a101497121223"
+     ],
+     "zstd-libs": [
+      "1.6.0-r1",
+      "zstd",
+      "830652b9a76f070b8a2dd05979fe7e7475418a17"
+     ]
+    }
+   },
+   "note": "Alpine's packages that ask for source, each with its recipe and patches at the commit that built it.",
+   "files": [
+    {
+     "name": "netbase-protocols-6.4",
+     "url": "https://salsa.debian.org/md/netbase/-/raw/v6.4/etc/protocols",
+     "sha512": "3a00083bcdf5a9e884c9d07877d52311e3d99e79cbee656e236ba06e08ba0dddb7ba76494fdc9dd1a826c48e197a790a69e6bb458e9df64832d6b5e904e9fd15"
+    },
+    {
+     "name": "netbase-services-6.4",
+     "url": "https://salsa.debian.org/md/netbase/-/raw/v6.4/etc/services",
+     "sha512": "47b0f3ee73af2d259bd206a026204be0ea25531a895a0b035a904b38fe5407bc3dd2beab7f8fcb3d760587e6159702ebdb9cbc4f508942befdf7f10c10c87888"
+    },
+    {
+     "name": "apk-tools-v2.14.6.tar.gz",
+     "url": "https://gitlab.alpinelinux.org/alpine/apk-tools/-/archive/v2.14.6/apk-tools-v2.14.6.tar.gz",
+     "sha512": "5be32716fda98939845c50daae5b9e226c1758f4d43a9b9eb50d7e54e700ff2d300b0b8af672a1dd8dd172e704594d04dcb9c7c487a13362359120600234c97c"
+    },
+    {
+     "name": "busybox-1.37.0.tar.bz2",
+     "url": "https://busybox.net/downloads/busybox-1.37.0.tar.bz2",
+     "sha512": "ad8fd06f082699774f990a53d7a73b189ed404fe0a2166aff13eae4d9d8ee5c9239493befe949c98801fe7897520dbff3ed0224faa7205854ce4fa975e18467e"
+    },
+    {
+     "name": "ca-certificates-20261020.tar.bz2",
+     "url": "https://gitlab.alpinelinux.org/alpine/ca-certificates/-/archive/20261020/ca-certificates-20261020.tar.bz2",
+     "sha512": "d28eb01751b1a914ffb5d8cb99e662f0a35a95148c21dcf98de1ab3108b54db9714a99472d07715023867f4f76a21f2a79a2bc1c7e9876ce5167fdd865ad2dd7"
+    },
+    {
+     "name": "ca-certificates-20241121.tar.bz2",
+     "url": "https://gitlab.alpinelinux.org/alpine/ca-certificates/-/archive/20241121/ca-certificates-20241121.tar.bz2",
+     "sha512": "b24fba0f1f30933c9a27f1b2232ce3fcfddc6ad4de9f6bf42b5517ddc20268604823ed6e57821fe08ab9a5da7f2a4926ba0ecb08e095380eccc5c33cbe63df75"
+    },
+    {
+     "name": "e2fsprogs-1.47.1.tar.gz",
+     "url": "https://github.com/tytso/e2fsprogs/archive/v1.47.1.tar.gz",
+     "sha512": "7e59746e14df9e29034693f415dc4bcbd405217712e2d9e594dcc755bbc1c9f3c4f66ba37e4289b022c337c5aae3d96561c0cd88fa21082ed1017d2a000d3b82",
+     "size": 9995968
+    },
+    {
+     "name": "gmp-6.3.0.tar.xz",
+     "url": "https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz",
+     "sha512": "e85a0dab5195889948a3462189f0e0598d331d3457612e2d3350799dba2e244316d256f8161df5219538eb003e4b5343f989aaa00f96321559063ed8c8f29fd2"
+    },
+    {
+     "name": "iproute2-6.11.0.tar.xz",
+     "url": "https://kernel.org/pub/linux/utils/net/iproute2/iproute2-6.11.0.tar.xz",
+     "sha512": "06bedd7ae573fe5cf9c72af698987ba03e53dc6fce5f41813bf5bb155b683490e5c75cc835ce5ba4509e491eb6138e96da162204c28ea1b3d80887107997a3b3"
+    },
+    {
+     "name": "iptables-1.8.11.tar.xz",
+     "url": "https://www.netfilter.org/projects/iptables/files/iptables-1.8.11.tar.xz",
+     "sha512": "4937020bf52d57a45b76e1eba125214a2f4531de52ff1d15185faeef8bea0cd90eb77f99f81baa573944aa122f350a7198cef41d70594e1b65514784addbcc40"
+    },
+    {
+     "name": "util-linux-2.40.4.tar.xz",
+     "url": "https://www.kernel.org/pub/linux/utils/util-linux/v2.40/util-linux-2.40.4.tar.xz",
+     "sha512": "0024955056ba7b4c54040a917f9919f49692e57ba6d42d17a6c29c1eefe88bf48b1214a545072b71c468829a63a8f15237f49733e9127c134e11126d1e435124"
+    },
+    {
+     "name": "elfutils-0.191.tar.bz2",
+     "url": "https://sourceware.org/elfutils/ftp/0.191/elfutils-0.191.tar.bz2",
+     "sha512": "e22d85f25317a79b36d370347e50284c9120c86f9830f08791b7b6a7b4ad89b9bf4c7c71129133b8d193a0edffb2a2c17987b7e48428b9670aff5ce918777e04"
+    },
+    {
+     "name": "libmnl-1.0.5.tar.bz2",
+     "url": "https://www.netfilter.org/projects/libmnl/files/libmnl-1.0.5.tar.bz2",
+     "sha512": "16fa48e74c9da7724a85c655dfb0abd8369392627934639d65de951543e1447ac3e048d231248f1ce8861443c2ef62654a85a81feeedbbffaf2e5744f6cf4c9f"
+    },
+    {
+     "name": "libnftnl-1.2.8.tar.xz",
+     "url": "https://netfilter.org/projects/libnftnl/files/libnftnl-1.2.8.tar.xz",
+     "sha512": "c57030f34c50b09ae2fbf8dac5d9cf431eaaa5a5a08098e3e4c146a8bd4ae9b7753f5d2de5f2d0a6c15e5ba0c39f51275c9d8b03bdedeaadbafa6c96f9a972b6"
+    },
+    {
+     "name": "musl-1.2.5.tar.gz",
+     "url": "https://musl.libc.org/releases/musl-1.2.5.tar.gz",
+     "sha512": "7bb7f7833923cd69c7a1a9b8a5f1784bfd5289663eb6061dcd43d583e45987df8a68a1be05d75cc1c88a3f5b610653d1a70f4a9cff4d8f7fd41ae73ee058c17c"
+    },
+    {
+     "name": "nftables-1.1.1.tar.xz",
+     "url": "https://netfilter.org/projects/nftables/files/nftables-1.1.1.tar.xz",
+     "sha512": "676413d4adadffb15d52c1f8f6432636cab83a7bcda1a18d9f0e6b58819a2c027a49922588c02bd9ad386de930eaa697bfe74c0938b595bf1ee485bfa7cf2e50"
+    },
+    {
+     "name": "readline-8.2.tar.gz",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2.tar.gz",
+     "sha512": "0a451d459146bfdeecc9cdd94bda6a6416d3e93abd80885a40b334312f16eb890f8618a27ca26868cebbddf1224983e631b1cbc002c1a4d1cd0d65fba9fea49a"
+    },
+    {
+     "name": "readline82-001",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-001",
+     "sha512": "ea3800a62e992b3e594d78e77b6c4b662fb8c501b81010277e478656bb3b56db7747ba40c6c3d68c3ec5ab8e9e41be104788ec52268135d7e642ff40dea421a8"
+    },
+    {
+     "name": "readline82-002",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-002",
+     "sha512": "2d4058c5c886498486d8514c238c0a05c0a97409011a7da40745e842977f0a29754e8b678f7e6e7a47c00df7e2e4c522d34d473118a24524af3824eed912e74a"
+    },
+    {
+     "name": "readline82-003",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-003",
+     "sha512": "796df5a5bc4fc4077158621ac5359a7ccf81261e55880e6e70577ba24b50bd4fce4f2c70521d69a776f6ae8890d14d4f5c95cb9ba7c10f1065978c70626faeab"
+    },
+    {
+     "name": "readline82-004",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-004",
+     "sha512": "dc5e4cb6b7a058f433c9c6a587772a4c63e0aeef9c59f45f3f859a007cdbaa46dfd560c43cfe51b9c5c0a3a4d662c100540afc6026b2f8544984867ea3b52661"
+    },
+    {
+     "name": "readline82-005",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-005",
+     "sha512": "f20bcea5ce592edd0e41e0d725611ce536ceffc9ab176511ba6786ae802160b277c412ccbb2ce175da656bdfe5f0fd3f3ace11752cf1a152abff64c90f67a53a"
+    },
+    {
+     "name": "readline82-006",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-006",
+     "sha512": "0a2737b2e566fafd60da8c0c7abcbaef24139165fb62a422d257b4cf38835b1e9b7a639c9e64228bbaac432d6a9ce62363b134284e55f3473df788f6433fbe63"
+    },
+    {
+     "name": "readline82-007",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-007",
+     "sha512": "e96dafe28f20b1092af08422b9be99965e3a973a0c19f7c57669a6a7fbf74ad4cc3490fa2ad50a1845644a65b0a0e001cfc7ad29528b3b36827a1b9a2c9a96e7"
+    },
+    {
+     "name": "readline82-008",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-008",
+     "sha512": "a92a00a6b6fefc576ef26cf7522525ac99c1a05de510ca8bd5a72a6db40fb4dc5c277931efa1f4a91e7cf72c9da5287bb14bfa8f0668d36bec40e3ccd7cbe418"
+    },
+    {
+     "name": "readline82-009",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-009",
+     "sha512": "57c084c6186befac58a3432c483c9f879cd199d6947ad7dd29f0d60e67ae4ddf5ee8d861b0231b41582868dd6556ae2dda95a849caf11cbd3692fcd2f8663452"
+    },
+    {
+     "name": "readline82-010",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-010",
+     "sha512": "b611b42e31601ea5fcd7de59e6c1cdd3fece7cc8287e0e495ddfc4d5e8f765b3c6567b728fe0a317d6cb00240b772fa4c26f374c8bf361355a9d262bc5133874"
+    },
+    {
+     "name": "readline82-011",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-011",
+     "sha512": "13694129f388364bea8009e1d2156c2a27e4b63bf780be2bc18129134e9f0454cad82106b6aeed03fab5ffe1f1fa630b80b77d1bc8b824a3d2280a71bf5d2ea6"
+    },
+    {
+     "name": "readline82-012",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-012",
+     "sha512": "8921328ed899702a4e0f5c924efee7955d70909cc6ccd2722c87127891e0639376ef5a642ca4b27f92e0ee06d4fad7297fe5f2d2db425e1b6a9b1eaf5c1e4b63"
+    },
+    {
+     "name": "readline82-013",
+     "url": "https://ftp.gnu.org/gnu/readline/readline-8.2-patches/readline82-013",
+     "sha512": "9a768946c91e4af31e872fb856b017662cdd5a12ed432d84ba13013fbac327673b655a034dbcfab52da2ff9e45eb1fdb562c3e26c224a5f4e86bff23df25175e"
+    },
+    {
+     "name": "pax-utils-1.3.8.tar.xz",
+     "url": "https://dev.gentoo.org/~sam/distfiles/app-misc/pax-utils/pax-utils-1.3.8.tar.xz",
+     "sha512": "0dde95f86802729d80b7b38af84dec636e973f6abc70600633edcb05d3d5f95c1b2861300ce478dd7f798c7a1e5eccb1011c06c53adba38e11a996b69d463656"
+    }
+   ],
+   "git": [
+    {
+     "name": "alpine-3.21-alpine-baselayout-3.6.8-r1",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "5f0cd7890349e7fe11128478ac506c709805224d",
+     "paths": [
+      "main/alpine-baselayout"
+     ]
+    },
+    {
+     "name": "alpine-3.21-apk-tools-2.14.6-r3",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "41847d6ccff08940b5bf1ba0d6005e95897039f9",
+     "paths": [
+      "main/apk-tools"
+     ]
+    },
+    {
+     "name": "alpine-3.21-busybox-1.37.0-r12",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "9c49608930ef6a9936750e9e39edec56b3db9cd5",
+     "paths": [
+      "main/busybox"
+     ]
+    },
+    {
+     "name": "alpine-3.21-ca-certificates-20261020-r0",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "660f223b42ca35e7d2a76ce568e15c847b92d33d",
+     "paths": [
+      "main/ca-certificates"
+     ]
+    },
+    {
+     "name": "alpine-3.21-ca-certificates-20241121-r1",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "707ff77afebd8ef5bd60f3a5dd1b08f8c480f531",
+     "paths": [
+      "main/ca-certificates"
+     ]
+    },
+    {
+     "name": "alpine-3.21-e2fsprogs-1.47.1-r1",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "bc764c67f360d619df5289b5a96d4a3c186f55d3",
+     "paths": [
+      "main/e2fsprogs"
+     ]
+    },
+    {
+     "name": "alpine-3.21-gmp-6.3.0-r2",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "b324434270c040f53644c8698889c6e07206e790",
+     "paths": [
+      "main/gmp"
+     ]
+    },
+    {
+     "name": "alpine-3.21-iproute2-6.11.0-r0",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "68d979fa782e9566be4e4f037ea8f89e7942ddbf",
+     "paths": [
+      "main/iproute2"
+     ]
+    },
+    {
+     "name": "alpine-3.21-iptables-1.8.11-r1",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "c053e3bf85d1cc4ce331255722c0eaf8c89054d9",
+     "paths": [
+      "main/iptables"
+     ]
+    },
+    {
+     "name": "alpine-3.21-util-linux-2.40.4-r1",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "67123673d9594a0de26838c585ce77ac2e75e7de",
+     "paths": [
+      "main/util-linux"
+     ]
+    },
+    {
+     "name": "alpine-3.21-elfutils-0.191-r0",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "73946d6789300358ecf5ef75975de57cef4df125",
+     "paths": [
+      "main/elfutils"
+     ]
+    },
+    {
+     "name": "alpine-3.21-libmnl-1.0.5-r2",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "fc95c59998285564fbcb0bfb2443898c62e10171",
+     "paths": [
+      "main/libmnl"
+     ]
+    },
+    {
+     "name": "alpine-3.21-libnftnl-1.2.8-r0",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "40fd41dc44cf5714cee257d9d08e23de4825286a",
+     "paths": [
+      "main/libnftnl"
+     ]
+    },
+    {
+     "name": "alpine-3.21-musl-1.2.5-r9",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "efd4d5df7be0ea48d98512671f676fc5ceb14899",
+     "paths": [
+      "main/musl"
+     ]
+    },
+    {
+     "name": "alpine-3.21-nftables-1.1.1-r0",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "09bef361118bc0aba4bb2571ae665485ce9eff40",
+     "paths": [
+      "main/nftables"
+     ]
+    },
+    {
+     "name": "alpine-3.21-readline-8.2.13-r0",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "7dff18068fb2ef6694db4f7bdc447755187e74ab",
+     "paths": [
+      "main/readline"
+     ]
+    },
+    {
+     "name": "alpine-3.21-pax-utils-1.3.8-r1",
+     "repo": "https://github.com/alpinelinux/aports",
+     "commit": "398a5aee3025ec8a4d0d761e448dc86ac777fa09",
+     "paths": [
+      "main/pax-utils"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "go-mpl",
+   "title": "Go modules under the MPL 2.0",
+   "licences": "MPL-2.0",
+   "note": "Unchanged modules inside the Go programs.",
+   "files": [
+    {
+     "name": "cyphar-filepath-securejoin-v0.7.0.zip",
+     "url": "https://proxy.golang.org/github.com/cyphar/filepath-securejoin/@v/v0.7.0.zip",
+     "sha256": "601684f1d3cfc8391cbaf7e5973b0485db6a5037426d9cccf47935ca0a4d65dd",
+     "size": 141080
+    },
+    {
+     "name": "hashicorp-go-cleanhttp-v0.5.2.zip",
+     "url": "https://proxy.golang.org/github.com/hashicorp/go-cleanhttp/@v/v0.5.2.zip",
+     "sha256": "e9f3dcfcb33172ba499b4f8e888169252d7f1e072082182124a6e2053523f7df",
+     "size": 9586
+    },
+    {
+     "name": "hashicorp-go-immutable-radix-v2-v2.1.0.zip",
+     "url": "https://proxy.golang.org/github.com/hashicorp/go-immutable-radix/v2/@v/v2.1.0.zip",
+     "sha256": "60e7f581c8055e474b1ff5a9d88a68a9f755d0b3dc6d8e05fc0556b6e86de995",
+     "size": 36732
+    },
+    {
+     "name": "hashicorp-go-retryablehttp-v0.7.8.zip",
+     "url": "https://proxy.golang.org/github.com/hashicorp/go-retryablehttp/@v/v0.7.8.zip",
+     "sha256": "9e2c175e4af37cdfeba28ed89250ad1fd691eda0fab167fafa9928222646b71e",
+     "size": 33384
+    },
+    {
+     "name": "hashicorp-golang-lru-v2-v2.0.7.zip",
+     "url": "https://proxy.golang.org/github.com/hashicorp/golang-lru/v2/@v/v2.0.7.zip",
+     "sha256": "2eb92ff13970bccd460efae14255bfc03bb51474da0137e477a60f95561acc30",
+     "size": 29453
+    }
+   ]
+  }
+ ]
+}

@@ -312,6 +312,17 @@ jobs:
           test -x dist/Micropod.app/Contents/MacOS/MicropodMCP
           bash scripts/verify_release_payload.sh --source "$GITHUB_SHA" "${verify_targets[@]}"
 
+      # The GPL, LGPL and MPL parts of the app ask for their source, so it goes
+      # beside each release. This stops the build when the app ships another
+      # build of a part than the one guest/sources.lock.json names the source of
+      # (docs/releasing.md, "Source archives").
+      - name: Pack the source archives
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          python3 scripts/source_archives.py check dist/Micropod.app/Contents/Resources
+          python3 scripts/source_archives.py build --out dist/sources
+
       # Download and verify the pinned Sparkle release tools once per job so
       # manifest signing, runtime-components signing, and appcast signing share
       # the same verified sign_update binary.
@@ -455,6 +466,8 @@ jobs:
           extra_assets=("$tgz.sha256")
           if [ -s dist/release-manifest.json ]; then extra_assets+=(dist/release-manifest.json); fi
           if [ -s dist/release-manifest.json.sig ]; then extra_assets+=(dist/release-manifest.json.sig); fi
+          test -s dist/sources/micropod-source-SHA256SUMS
+          extra_assets+=(dist/sources/micropod-source-*)
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             [ "$DMG_ASSET" = "Micropod.dmg" ] || exit 1
             printf '%s\n' "$GITHUB_SHA" > dist/qualification-source.txt
