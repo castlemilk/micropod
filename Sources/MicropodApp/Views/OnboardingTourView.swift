@@ -45,7 +45,7 @@ struct OnboardingTourView: View {
             Divider()
 
             HStack {
-                Text(String(localized: "All set when the checkmarks are green — or skip any time."))
+                Text(String(localized: "All set when each step has its checkmark. You can skip this at any time."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
