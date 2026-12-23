@@ -23,14 +23,17 @@ import (
 )
 
 const (
-	primeWorkers              = 4
-	minStandbyPoolTarget      = 4
-	maxAutoStandbyPoolTarget  = 8
-	maxStandbyPoolTarget      = 16
-	standbyReplenishBusyFrac  = 0.85
-	standbyReplenishDebounce  = 100 * time.Millisecond
-	standbyReplenishRetryWait = time.Second
-	standbyReplenishPoll      = 10 * time.Second
+	primeWorkers                   = 6
+	minStandbyPoolTarget           = 4
+	maxAutoStandbyPoolTarget       = 8
+	maxStandbyPoolTarget           = 16
+	standbyReplenishBusyFrac       = 0.85
+	standbyLowWaterBusyFrac        = 0.95
+	standbyLowWaterTarget          = 2
+	standbyReplenishDebounce       = 100 * time.Millisecond
+	standbyReplenishEmptyRetryWait = 250 * time.Millisecond
+	standbyReplenishRetryWait      = time.Second
+	standbyReplenishPoll           = 10 * time.Second
 )
 
 func defaultStandbyPoolTargetForCPUs(cpus int) int {
@@ -290,6 +293,42 @@ func (s *dockerEngine) standbyPoolCanPrime() bool {
 	return true
 }
 
+// standbyPoolTargetForLoad returns how many standby pods the pool may prime
+// given the current ready count and machine load: full target when headroom
+// passes standbyPoolCanPrime, or an emergency low-water floor (up to 2 pods)
+// when the pool is completely empty and load is below saturation so continuous
+// CI bursts do not starve standby replenishment to zero.
+func (s *dockerEngine) standbyPoolTargetForLoad(ready, target int) int {
+	if ready >= target {
+		return 0
+	}
+	if s.standbyPoolCanPrime() {
+		return target
+	}
+	if ready > 0 {
+		return 0
+	}
+	s.mu.Lock()
+	stopping := s.machineStopping
+	s.mu.Unlock()
+	if stopping {
+		return 0
+	}
+	k := s.capacity.latest()
+	cpus := k.cpus
+	if cpus <= 0 {
+		cpus = runtime.NumCPU()
+	}
+	if k.cpus > 0 && k.cpuBusyFraction >= standbyLowWaterBusyFrac {
+		return 0
+	}
+	activeStarts := s.capacity.creating.Load() + s.capacity.starting.Load()
+	if activeStarts >= int64(max(4, cpus/4)) {
+		return 0
+	}
+	return min(standbyLowWaterTarget, target)
+}
+
 // runStandbyPodPool maintains a small pool of prewarmed crun pause pods in
 // readyDir so container starts skip RunPodSandbox (~40 ms/start). Replenishes
 // lazily after consumption and drains unused pods when ctx ends.
@@ -297,26 +336,32 @@ func (s *dockerEngine) runStandbyPodPool(ctx context.Context, target int) {
 	if target <= 0 {
 		return
 	}
-	refill := func() bool {
-		if !s.standbyPoolCanPrime() {
-			return false
-		}
+	refill := func() (done bool, empty bool) {
 		entries, err := readyPods()
-		if err != nil || len(entries) >= target {
-			return true
+		if err != nil {
+			return true, false
+		}
+		ready := len(entries)
+		if ready >= target {
+			return true, false
+		}
+		goal := s.standbyPoolTargetForLoad(ready, target)
+		if goal <= ready {
+			return false, ready == 0
 		}
 		pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		_, err = s.node.prime(pctx, target)
+		_, err = s.node.prime(pctx, goal)
 		cancel()
 		if err != nil && ctx.Err() == nil && !strings.Contains(err.Error(), "another preparation is active") {
 			log.Printf("standby pod pool: %v", err)
 		}
-		return true
+		return goal >= target, ready == 0
 	}
 
 	// Brief initial delay so startup recovery/socket readiness completes first.
 	timer := time.NewTimer(standbyReplenishDebounce)
 	defer timer.Stop()
+	timerArmed := true
 	ticker := time.NewTicker(standbyReplenishPoll)
 	defer ticker.Stop()
 
@@ -328,16 +373,21 @@ func (s *dockerEngine) runStandbyPodPool(ctx context.Context, target int) {
 			cancel()
 			return
 		case <-standbyWake:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
+			// Coalescing timer (NOT resetting debounce): arm once so sustained
+			// bursts of container starts cannot indefinitely starve refill.
+			if !timerArmed {
+				timer.Reset(standbyReplenishDebounce)
+				timerArmed = true
 			}
-			timer.Reset(standbyReplenishDebounce)
 		case <-timer.C:
-			if !refill() {
-				timer.Reset(standbyReplenishRetryWait)
+			timerArmed = false
+			if done, empty := refill(); !done {
+				wait := standbyReplenishRetryWait
+				if empty {
+					wait = standbyReplenishEmptyRetryWait
+				}
+				timer.Reset(wait)
+				timerArmed = true
 			}
 		case <-ticker.C:
 			refill()

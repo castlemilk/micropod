@@ -215,10 +215,12 @@ type dockerImageConfigSpec struct {
 	ImageSpec *struct {
 		Created *time.Time `json:"created"`
 		Config  *struct {
-			Labels     map[string]string
-			Entrypoint []string
-			Cmd        []string
-			Env        []string
+			Labels       map[string]string
+			Entrypoint   []string
+			Cmd          []string
+			Env          []string
+			ExposedPorts map[string]struct{}
+			Volumes      map[string]struct{}
 		}
 		RootFS       ocispec.RootFS `json:"rootfs"`
 		OS           string         `json:"os"`

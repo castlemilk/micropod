@@ -40,7 +40,7 @@ const SHUTDOWN_RCV: u32 = 1;
 const SHUTDOWN_SEND: u32 = 2;
 
 const VSOCK_HDR_LEN: usize = 44;
-const BUF_ALLOC: u32 = 2 * 1024 * 1024;
+const BUF_ALLOC: u32 = 4 * 1024 * 1024;
 const CREDIT_UPDATE_THRESHOLD: u32 = 256 * 1024;
 const MAX_PKT_PAYLOAD: usize = 64 * 1024;
 
@@ -696,8 +696,10 @@ impl MuxInner {
     fn pump_conn_host_to_guest(&mut self, key: (u32, u32), scratch: &mut [u8]) -> bool {
         let mut pushed = false;
         loop {
-            // Stop pumping if guest RX ring has backlog so we don't allocate unbounded memory
-            if self.rx_pending.len() >= 64 {
+            // Stop pumping as soon as the guest RX ring spills so we raise the
+            // RX IRQ immediately and let the host Unix socket provide natural
+            // zero-copy backpressure instead of heap-buffering 64 extra frames.
+            if !self.rx_pending.is_empty() {
                 break;
             }
             let (fd, hp, gp, fwd, credit) = {
@@ -1173,7 +1175,7 @@ fn run_vsock_io_loop(
 
             if do_rx || wake_triggered {
                 pushed_any |= g.drain_rx_pending();
-                if g.rx_pending.len() < 32 {
+                if g.rx_pending.is_empty() {
                     readable_keys.clear();
                     readable_keys.extend(
                         g.streams
@@ -1188,6 +1190,9 @@ fn run_vsock_io_loop(
                             .map(|(&k, _)| k),
                     );
                     for &key in &readable_keys {
+                        if !g.rx_pending.is_empty() {
+                            break;
+                        }
                         pushed_any |= g.pump_conn_host_to_guest(key, &mut scratch);
                     }
                 }
@@ -2089,5 +2094,44 @@ mod tests {
             assert_eq!(g.rx_pending[0].offset, 0);
         }
         assert_eq!(metrics.rx_packets.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn vsock_pump_stops_immediately_on_rx_ring_dry_without_extra_spills() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        // Write 4 KiB (fits inside macOS default 8 KiB Unix socket buffer without
+        // blocking) and cap per-read credit at 2 KiB so 2 KiB stays readable after
+        // the first spilled frame.
+        let payload = vec![0x5au8; 4096];
+        use std::io::Write;
+        b.write_all(&payload).unwrap();
+
+        let metrics = Arc::new(VsockMetrics::default());
+        let vsock = VirtioVsock::with_metrics(Vec::new(), HashMap::new(), metrics.clone());
+        let key = (40001, 2375);
+        {
+            let mut g = vsock.inner.lock().unwrap();
+            let mut conn = Conn::new(key.0, key.1, a.into_raw_fd(), true);
+            conn.peer_buf_alloc = 4096;
+            conn.host_readable = true;
+            g.streams.insert(key, conn);
+            // RX queue is None (dry): cap scratch at 2 KiB so 2 KiB remains in the
+            // socket after read #1. Pump must read at most 1 frame, record 1 spill,
+            // and stop immediately instead of draining extra frames into heap rx_pending.
+            let mut scratch = vec![0u8; 2048];
+            let _ = g.pump_conn_host_to_guest(key, &mut scratch);
+            assert_eq!(g.rx_pending.len(), 1);
+            assert_eq!(g.rx_pending[0].payload.len(), 2048);
+            // A subsequent pump while rx_pending is non-empty must do zero additional reads.
+            let _ = g.pump_conn_host_to_guest(key, &mut scratch);
+            assert_eq!(g.rx_pending.len(), 1);
+            if let Some(c) = g.streams.remove(&key)
+                && c.fd >= 0
+            {
+                unsafe { libc::close(c.fd) };
+            }
+        }
+        assert_eq!(metrics.rx_spills.load(Ordering::Relaxed), 1);
     }
 }

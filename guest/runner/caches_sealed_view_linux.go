@@ -7,7 +7,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -244,24 +247,39 @@ func copyViewUseTimes(upper string, store *os.File) uint64 {
 	}
 	defer up.Close()
 	names, _ := readDirFd(up)
-	now := time.Now()
-	var copied uint64
-	seen := 0
+	shards := make([]string, 0, len(names))
 	for _, name := range names {
-		if !isSealedShardString(name) || seen >= goUpperCountLimit {
-			continue
+		if isSealedShardString(name) {
+			shards = append(shards, name)
+		}
+	}
+	if len(shards) == 0 {
+		return 0
+	}
+	now := time.Now()
+	var copied atomic.Uint64
+	var seen atomic.Int64
+	processShard := func(name string) {
+		if seen.Load() >= goUpperCountLimit {
+			return
 		}
 		shard, err := openDirNoFollow(int(up.Fd()), name, filepath.Join(upper, name))
 		if err != nil {
-			continue
+			return
 		}
+		defer shard.Close()
 		entries, _ := readDirFd(shard)
 		var dst *os.File
+		defer func() {
+			if dst != nil {
+				dst.Close()
+			}
+		}()
+		var localCopied uint64
 		for _, e := range entries {
-			if seen >= goUpperCountLimit {
+			if seen.Add(1) > goUpperCountLimit {
 				break
 			}
-			seen++
 			if !isSealedEntryString(e) || e[:2] != name {
 				continue
 			}
@@ -287,15 +305,37 @@ func copyViewUseTimes(upper string, store *os.File) uint64 {
 			}
 			ts := unix.NsecToTimespec(mt.UnixNano())
 			if unix.UtimesNanoAt(int(dst.Fd()), e, []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW) == nil {
-				copied++
+				localCopied++
 			}
 		}
-		if dst != nil {
-			dst.Close()
+		if localCopied > 0 {
+			copied.Add(localCopied)
 		}
-		shard.Close()
 	}
-	return copied
+	workers := min(dfConcurrency, len(shards))
+	if workers <= 1 {
+		for _, name := range shards {
+			processShard(name)
+		}
+	} else {
+		jobs := make(chan string, len(shards))
+		for _, name := range shards {
+			jobs <- name
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for name := range jobs {
+					processShard(name)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	return copied.Load()
 }
 
 func isLowerHexByte(c byte) bool {
@@ -423,58 +463,100 @@ func harvestWriterUpper(upper string, store *os.File, sealed []*os.File) (uint64
 	if err != nil {
 		return 0, err
 	}
-	var moved uint64
-	inSealed := func(shard, name string) bool {
-		for _, d := range sealed {
-			if _, ok := statInLower(d, shard, name); ok {
-				return true
-			}
-		}
-		return false
-	}
+	var moved atomic.Uint64
+	var errMu sync.Mutex
 	var errs []error
-	move := func(from *os.File, to *os.File, name string, st unix.Stat_t) {
-		rel := name
+	addErr := func(e error) {
+		if e == nil {
+			return
+		}
+		errMu.Lock()
+		errs = append(errs, e)
+		errMu.Unlock()
+	}
+	move := func(from *os.File, to *os.File, name string, st unix.Stat_t) bool {
 		if isMetacopy(int(from.Fd()), name) {
 			// Go marking a store entry used; never later than now.
 			mt := st.Mtim
 			if now := unix.NsecToTimespec(time.Now().UnixNano()); mt.Nano() > now.Nano() {
 				mt = now
 			}
-			_ = unix.UtimesNanoAt(int(to.Fd()), rel, []unix.Timespec{mt, mt}, unix.AT_SYMLINK_NOFOLLOW)
-			return
+			_ = unix.UtimesNanoAt(int(to.Fd()), name, []unix.Timespec{mt, mt}, unix.AT_SYMLINK_NOFOLLOW)
+			return false
 		}
 		if err := stripOverlayXattrs(int(from.Fd()), name); err != nil {
-			errs = append(errs, err)
-			return
+			addErr(err)
+			return false
 		}
 		if err := unix.Renameat(int(from.Fd()), name, int(to.Fd()), name); err != nil {
-			errs = append(errs, fmt.Errorf("move %s: %w", name, err))
-			return
+			addErr(fmt.Errorf("move %s: %w", name, err))
+			return false
 		}
 		_ = unix.Fchmodat(int(to.Fd()), name, 0666, 0)
-		moved++
+		return true
 	}
+
+	shards := make([]string, 0, len(names))
 	for _, name := range names {
 		var st unix.Stat_t
 		if unix.Fstatat(int(up.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
 			continue
 		}
 		if st.Mode&unix.S_IFMT == unix.S_IFREG && (name == "trim.txt" || name == "testexpire.txt") {
-			move(up, store, name, st)
+			if move(up, store, name, st) {
+				moved.Add(1)
+			}
 			continue
 		}
-		if st.Mode&unix.S_IFMT != unix.S_IFDIR || !sealedShardName.MatchString(name) {
-			continue
+		if st.Mode&unix.S_IFMT == unix.S_IFDIR && isSealedShardString(name) {
+			shards = append(shards, name)
 		}
+	}
+
+	processShard := func(name string) {
 		shard, err := openDirNoFollow(int(up.Fd()), name, filepath.Join(upper, name))
 		if err != nil {
-			continue
+			return
 		}
+		defer shard.Close()
 		entries, _ := readDirFd(shard)
+		if len(entries) == 0 {
+			return
+		}
+		// Pre-open each sealed lower's shard directory once per shard so
+		// membership checks are single-component Fstatat calls with 0 allocs.
+		var lowerShards []*os.File
+		if len(sealed) > 0 {
+			lowerShards = make([]*os.File, 0, len(sealed))
+			for _, d := range sealed {
+				if ls, lerr := openDirNoFollow(int(d.Fd()), name, filepath.Join(d.Name(), name)); lerr == nil {
+					lowerShards = append(lowerShards, ls)
+				}
+			}
+			defer func() {
+				for _, ls := range lowerShards {
+					ls.Close()
+				}
+			}()
+		}
+		inSealedShard := func(entry string) bool {
+			for _, ls := range lowerShards {
+				var lst unix.Stat_t
+				if unix.Fstatat(int(ls.Fd()), entry, &lst, unix.AT_SYMLINK_NOFOLLOW) == nil && lst.Mode&unix.S_IFMT == unix.S_IFREG {
+					return true
+				}
+			}
+			return false
+		}
 		var dst *os.File
+		defer func() {
+			if dst != nil {
+				dst.Close()
+			}
+		}()
+		var localMoved uint64
 		for _, e := range entries {
-			if !sealedEntryName.MatchString(e) || e[:2] != name {
+			if !isSealedEntryString(e) || e[:2] != name {
 				continue
 			}
 			var est unix.Stat_t
@@ -483,35 +565,78 @@ func harvestWriterUpper(upper string, store *os.File, sealed []*os.File) (uint64
 			}
 			if dst == nil {
 				if dst, err = ensureDirAt(store, name, 0777, true, nil); err != nil {
-					errs = append(errs, err)
+					addErr(err)
 					break
 				}
 			}
 			switch {
 			case est.Mode&unix.S_IFMT == unix.S_IFCHR && est.Rdev == 0:
-				if !inSealed(name, e) {
+				if !inSealedShard(e) {
 					_ = unix.Unlinkat(int(dst.Fd()), e, 0)
 				}
-			case est.Mode&unix.S_IFMT == unix.S_IFREG && !inSealed(name, e):
-				move(shard, dst, e, est)
+			case est.Mode&unix.S_IFMT == unix.S_IFREG && !inSealedShard(e):
+				if move(shard, dst, e, est) {
+					localMoved++
+				}
 			}
 		}
-		if dst != nil {
-			dst.Close()
+		if localMoved > 0 {
+			moved.Add(localMoved)
 		}
-		shard.Close()
 	}
-	return moved, errors.Join(errs...)
+
+	workers := min(dfConcurrency, len(shards))
+	if workers <= 1 {
+		for _, name := range shards {
+			processShard(name)
+		}
+	} else {
+		jobs := make(chan string, len(shards))
+		for _, name := range shards {
+			jobs <- name
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for name := range jobs {
+					processShard(name)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	return moved.Load(), errors.Join(errs...)
+}
+
+var xattrListBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 4096)
+		return &b
+	},
+}
+
+func procFDEntryPath(dirfd int, name string) string {
+	var stack [128]byte
+	b := append(stack[:0], "/proc/self/fd/"...)
+	b = strconv.AppendInt(b, int64(dirfd), 10)
+	b = append(b, '/')
+	b = append(b, name...)
+	return string(b)
 }
 
 func isMetacopy(dirfd int, name string) bool {
-	_, err := unix.Lgetxattr(fmt.Sprintf("/proc/self/fd/%d/%s", dirfd, name), "trusted.overlay.metacopy", nil)
+	_, err := unix.Lgetxattr(procFDEntryPath(dirfd, name), "trusted.overlay.metacopy", nil)
 	return err == nil || errors.Is(err, unix.ERANGE)
 }
 
 func stripOverlayXattrs(dirfd int, name string) error {
-	p := fmt.Sprintf("/proc/self/fd/%d/%s", dirfd, name)
-	buf := make([]byte, 4096)
+	p := procFDEntryPath(dirfd, name)
+	bufPtr := xattrListBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer xattrListBufPool.Put(bufPtr)
 	n, err := unix.Llistxattr(p, buf)
 	if err != nil {
 		if errors.Is(err, unix.ENOTSUP) {

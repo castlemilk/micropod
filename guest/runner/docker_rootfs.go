@@ -111,6 +111,39 @@ func (r dockerRootFS) ensure(ctx context.Context, client dockerSnapshotClient, i
 	return r.ensureWithStat(ctx, client, id, bootID, first, save, nil, nil, false)
 }
 
+// ensureFreshDirect prepares a brand-new writable rootfs snapshot without a
+// prior Stat(own) RPC when the container has never created a snapshot and the
+// parent image layer is already verified. Returns (parentMissing=true, err) if
+// containerd reports codes.NotFound so the caller can evict its parent cache
+// and fall back cleanly.
+func (r dockerRootFS) ensureFreshDirect(ctx context.Context, client dockerSnapshotClient, id, bootID string, save func(dockerRootFS) error) (parentMissing bool, err error) {
+	if !fullContainerID.MatchString(id) {
+		return false, errors.New("invalid writable rootfs owner")
+	}
+	if !bootIDPattern.MatchString(bootID) || r.PrepareBootID == bootID {
+		return false, errUnconfirmedRootFSPrepare
+	}
+	r.PrepareBootID = bootID
+	r.LegacyPrepare = false
+	if err := save(r); err != nil {
+		return false, fmt.Errorf("record writable rootfs allocation: %w", err)
+	}
+	_, err = client.Prepare(ctx, &snapshots.PrepareSnapshotRequest{
+		Snapshotter: dockerRootFSSnapshotter, Key: dockerRootFSKey(id), Parent: r.Parent,
+		Labels: map[string]string{dockerRootFSOwner: id, snapshotGCRoot: time.Now().UTC().Format(time.RFC3339Nano)},
+	})
+	if err == nil {
+		return false, nil
+	}
+	if status.Code(err) == codes.NotFound {
+		return true, err
+	}
+	if status.Code(err) != codes.AlreadyExists {
+		return false, fmt.Errorf("prepare writable rootfs: %w", err)
+	}
+	return false, r.attest(ctx, client, id)
+}
+
 func (r dockerRootFS) ensureWithStat(ctx context.Context, client dockerSnapshotClient, id, bootID string, first bool, save func(dockerRootFS) error, initialRes *snapshots.StatSnapshotResponse, initialErr error, hasInitial bool) error {
 	if !first {
 		if err := r.fenceLegacyPrepare(bootID, save); err != nil {
@@ -154,20 +187,31 @@ func (r dockerRootFS) ensureWithStat(ctx context.Context, client dockerSnapshotC
 }
 
 func (r dockerRootFS) remove(ctx context.Context, client dockerSnapshotClient, id, bootID string, save func(dockerRootFS) error) error {
+	_, err := r.removeWithCommit(ctx, client, id, bootID, save)
+	return err
+}
+
+// removeWithCommit removes the writable rootfs snapshot and reports whether
+// containerd actually committed a snapshot deletion in meta.db (fdatasync on
+// the OS ext4 journal) versus finding the snapshot already absent.
+func (r dockerRootFS) removeWithCommit(ctx context.Context, client dockerSnapshotClient, id, bootID string, save func(dockerRootFS) error) (committed bool, err error) {
 	if err := r.fenceLegacyPrepare(bootID, save); err != nil {
-		return err
+		return false, err
 	}
 	if err := r.attest(ctx, client, id); status.Code(err) == codes.NotFound {
 		if !r.Ready && r.PrepareBootID == bootID {
-			return errUnconfirmedRootFSPrepare
+			return false, errUnconfirmedRootFSPrepare
 		}
-		return nil
+		return false, nil
 	} else if err != nil {
-		return err
+		return false, err
 	}
-	_, err := client.Remove(ctx, &snapshots.RemoveSnapshotRequest{Snapshotter: dockerRootFSSnapshotter, Key: dockerRootFSKey(id)})
+	_, err = client.Remove(ctx, &snapshots.RemoveSnapshotRequest{Snapshotter: dockerRootFSSnapshotter, Key: dockerRootFSKey(id)})
 	if status.Code(err) == codes.NotFound {
-		return nil
+		return false, nil
 	}
-	return err
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
