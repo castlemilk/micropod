@@ -1577,7 +1577,9 @@ on failed checks), `2` usage error. Install via `task install` (ships to
 Micropod is released under the [MIT licence](LICENSE).
 
 Parts that other people wrote keep their own licences, and the MIT licence does not
-replace them. The main ones are:
+replace them. The Apple and Lucide notices and licence texts are in
+[`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt), which ships inside the app. The main
+ones are:
 
 - the Go modules in `micropod-docker`, listed with their full texts in
   [`dockercli/NOTICE`](dockercli/NOTICE)

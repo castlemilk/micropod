@@ -203,6 +203,9 @@ codesign --force --sign - --entitlements signing/micropod-cli.entitlements "$APP
 codesign --force --sign - "$APP_BUNDLE/Contents/MacOS/MicropodMCP"
 echo "==> CLI + MCP server bundled (micropod-cli, MicropodMCP)"
 
+# The notices of the third-party code and icons inside the app.
+install -m 644 THIRD-PARTY-NOTICES.txt "$APP_BUNDLE/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+
 # Micropod's own docker command (dockercli/, Go): `micropod docker cli install`
 # links it as docker and docker-compose. Built here with the release's version;
 # no part of it is Docker's (docs/docker-cli.md). A release must carry it.
