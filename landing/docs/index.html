@@ -17,7 +17,7 @@
   <meta name="twitter:card" content="summary" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Mona+Sans:ital,wdth,wght@0,75..125,300..800;1,75..125,300..800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="../site.css" />
   <style>
     .ai-doc-bar {
@@ -30,7 +30,7 @@
       font-size: var(--text-xs);
     }
     .ai-doc-label {
-      color: var(--color-muted);
+      color: var(--color-graphite-muted);
       font-weight: 500;
       margin-right: 2px;
     }
@@ -39,35 +39,24 @@
       align-items: center;
       gap: 5px;
       padding: 4px 10px;
-      border-radius: var(--radius-pill);
-      border: var(--rule-hair) solid var(--color-rule-2);
-      background: var(--color-paper);
-      color: var(--color-ink-2);
+      border: var(--rule-hair) solid var(--color-graphite-glyph-3);
+      background: transparent;
+      color: var(--color-graphite-ink);
       text-decoration: none;
       font-family: var(--font-outlier);
       font-size: var(--text-xs);
       cursor: pointer;
       transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out), color 140ms var(--ease-out);
     }
-    .ai-doc-chip:hover {
-      border-color: var(--color-accent);
-      background: var(--color-accent-wash);
-      color: var(--color-accent-deep);
-    }
+    .ai-doc-chip:hover,
     .ai-doc-chip--primary {
-      border-color: var(--color-accent);
-      background: var(--color-accent-wash);
-      color: var(--color-accent-deep);
-      font-weight: 600;
+      border-color: var(--color-graphite-ink);
+      background: var(--color-graphite-ink);
+      color: var(--color-graphite);
     }
     .perf-callout {
       margin-top: var(--space-sm);
-      font-size: var(--text-sm);
-      color: var(--color-ink-2);
-    }
-    .perf-callout a {
-      color: var(--color-accent-deep);
-      font-weight: 500;
+      color: var(--color-graphite-muted);
     }
 
     /* Install Method Switcher */
@@ -116,7 +105,6 @@
       color: var(--color-accent-deep);
       border-bottom-color: var(--color-accent);
       background: var(--color-paper);
-      border-radius: 6px 6px 0 0;
     }
     .install-tab[aria-selected="true"] svg {
       opacity: 1;
@@ -159,7 +147,6 @@
       flex-shrink: 0;
       min-height: 30px;
       padding: 4px 10px;
-      border-radius: 5px;
       border: 1px solid color-mix(in oklab, var(--color-graphite-ink) 22%, transparent);
       background: color-mix(in oklab, var(--color-graphite-ink) 8%, transparent);
       color: var(--color-graphite-ink);
@@ -278,7 +265,7 @@
       width: 100%;
       padding: 0;
       border: none;
-      background: #f5f6f8;
+      background: var(--color-paper-2);
       cursor: zoom-in;
     }
     .ui-figure img {
@@ -303,7 +290,7 @@
       align-items: center;
       justify-content: center;
       padding: 24px;
-      background: rgba(15, 20, 32, 0.82);
+      background: rgb(8 9 10 / 0.86);
       backdrop-filter: blur(6px);
       cursor: zoom-out;
     }
@@ -313,7 +300,6 @@
     .ui-lightbox img {
       max-width: min(1240px, 95vw);
       max-height: 90vh;
-      border-radius: 10px;
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
       background: #fff;
     }
@@ -325,8 +311,8 @@
   <header class="masthead">
     <div class="container masthead-inner">
       <a class="wordmark" href="../">
-        <span class="wordmark-mark" aria-hidden="true">M</span>
-        <span>Micropod</span>
+        <svg class="wordmark-mark" viewBox="0 0 96 64" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="square" stroke-linejoin="round" d="M10 10H65L86 32L65 54H10ZM24 22V42M37 22V42M50 22V42M63 22L72 32L63 42"/></svg>
+        <span>micropod</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a class="nav-mobile-hide" href="../#features">Features</a>
@@ -340,7 +326,7 @@
   </header>
 
   <main id="main">
-    <section class="page-intro field-band">
+    <section class="page-intro">
       <div class="container">
         <h1>Micropod Documentation</h1>
         <p class="lead">Concise setup and daily reference for Apple Silicon Macs (macOS 26+): install Micropod, replace Docker Desktop with embedded BuildKit &amp; Compose v2, run sandboxes or Linux VMs, and troubleshoot via the native desktop UI.</p>
@@ -923,15 +909,28 @@ cuttle setup &amp;&amp; cuttle micropod install &amp;&amp; cuttle micropod upgra
 
   <footer class="mast-footer">
     <div class="container">
-      <div class="mast-wordmark">Micropod</div>
-      <div class="mast-links">
-        <a href="../">Home</a>
-        <a href="../benchmarks/">Benchmarks</a>
-        <a href="./">Docs</a>
-        <a href="../api/">API Reference</a>
-        <a href="../blog/">Blog</a>
-        <a href="../llms.txt">llms.txt</a>
-        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      <div class="mast-grid">
+        <div class="mast-brand">
+          <a class="wordmark" href="../"><svg class="wordmark-mark" viewBox="0 0 96 64" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="square" stroke-linejoin="round" d="M10 10H65L86 32L65 54H10ZM24 22V42M37 22V42M50 22V42M63 22L72 32L63 42"/></svg><span>micropod</span></a>
+          <p>Linux on Apple silicon, from the hypervisor up.</p>
+        </div>
+        <nav class="mast-links" aria-label="Learn">
+          <h2>Learn</h2>
+          <a href="../docs/">Docs</a>
+          <a href="../benchmarks/">Benchmarks</a>
+          <a href="../blog/">Blog</a>
+        </nav>
+        <nav class="mast-links" aria-label="Build with it">
+          <h2>Build with it</h2>
+          <a href="../api/">API Reference</a>
+          <a href="../llms.txt">llms.txt</a>
+        </nav>
+        <nav class="mast-links" aria-label="Project">
+          <h2>Project</h2>
+          <a href="../">Home</a>
+          <a href="https://github.com/castlemilk/micropod/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+        </nav>
       </div>
       <div class="mast-meta">
         <span>MIT. Built by skunkworq.</span>
@@ -1002,7 +1001,21 @@ cuttle setup &amp;&amp; cuttle micropod install &amp;&amp; cuttle micropod upgra
         });
       }
 
-      // 5. Screenshot zoom lightbox
+      // 5. Mark the topic being read in the sidebar
+      var links = {};
+      document.querySelectorAll('.docs-nav a[href^="#"]').forEach(function (a) { links[a.hash.slice(1)] = a; });
+      if ('IntersectionObserver' in window) {
+        var seen = new IntersectionObserver(function (entries) {
+          entries.forEach(function (e) {
+            if (!e.isIntersecting || !links[e.target.id]) return;
+            Object.keys(links).forEach(function (id) { links[id].removeAttribute('aria-current'); });
+            links[e.target.id].setAttribute('aria-current', 'true');
+          });
+        }, { rootMargin: '-15% 0px -75% 0px' });
+        sections.forEach(function (sec) { seen.observe(sec); });
+      }
+
+      // 6. Screenshot zoom lightbox
       var box = document.getElementById('ui-lightbox');
       var boxImg = document.getElementById('ui-lightbox-img');
       document.querySelectorAll('[data-zoom]').forEach(function (trigger) {

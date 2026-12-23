@@ -379,6 +379,35 @@ def enrich_openapi(version):
         spec.write_text(json.dumps(doc, indent=2) + "\n")
 
 
+PROTO_STYLE = """<style id="site-look">
+      body { box-sizing: border-box; width: auto; max-width: 76rem; margin: 0 auto; padding: 0 24px 6em; background: #f7f7f5; color: #0b0c0e; font-family: "Mona Sans", system-ui, sans-serif; line-height: 1.55; }
+      body::before { content: "micropod"; display: block; margin: 0 calc(50% - 50vw) 48px; padding: 18px calc(50vw - 50%); background: #08090a; color: #f2f3f1; font-weight: 560; font-stretch: 112%; font-size: 19px; letter-spacing: -0.03em; }
+      html { overflow-x: clip; }
+      h1, h2, h3 { border: 0; font-weight: 560; font-stretch: 112%; letter-spacing: -0.03em; line-height: 1.12; overflow-wrap: anywhere; }
+      h1 { font-size: 3rem; } h2 { margin: 2.4em 0 0.8em; padding-top: 0.8em; border-top: 1px solid #b7babb; font-size: 1.9rem; } h3 { font-size: 1.3rem; }
+      a { color: inherit; text-decoration: underline; text-underline-offset: 0.16em; }
+      code, pre, td:first-child, td:nth-child(2) { font-family: "JetBrains Mono", ui-monospace, monospace; }
+      table { display: block; overflow-x: auto; font-size: 0.875rem; }
+      thead { background: none; } tbody tr:nth-child(even) { background: none; }
+      td { padding: 10px 16px 10px 0; border: 0; border-bottom: 1px solid #dadbd8; vertical-align: top; } td p { text-indent: 0; }
+      .badge { background: #0b0c0e; color: #f7f7f5; border-radius: 0; }
+      :focus-visible { outline: 2px solid #1263d2; outline-offset: 2px; }
+    </style>
+  </head>"""
+PROTO_FONTS = ("https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500"
+               "&amp;family=Mona+Sans:wdth,wght@75..125,300..800&amp;display=swap")
+
+
+def style_proto_reference() -> None:
+    """Give protoc-gen-doc's page the site's type and colours."""
+    page = OUT / "proto-reference.html"
+    html = page.read_text()
+    if 'id="site-look"' in html:
+        return
+    html = re.sub(r"https://fonts\.googleapis\.com/css\?family=Ubuntu[^\"]*", PROTO_FONTS, html, count=1)
+    page.write_text(html.replace("</head>", PROTO_STYLE, 1))
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     version = git_version()
@@ -393,6 +422,7 @@ def main():
             sys.exit("buf generate failed")
         print("openapi + proto-reference regenerated")
         enrich_openapi(version)
+        style_proto_reference()
 
     # 2. REST routes extracted from the handler's route table + combined OpenAPI 3.1 spec.
     routes = extract_rest_routes()

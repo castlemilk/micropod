@@ -3,6 +3,8 @@ import type { Config } from "tailwindcss";
 const config: Config = {
   content: ["./src/**/*.{ts,tsx}"],
   theme: {
+    // Corners are square, as on the rest of the site; switches stay round.
+    borderRadius: { none: "0", sm: "0", DEFAULT: "0", md: "0", lg: "0", xl: "0", full: "9999px" },
     extend: {
       colors: {
         background: "var(--bg)",
@@ -17,7 +19,7 @@ const config: Config = {
         destructive: "var(--destructive)",
       },
       fontFamily: {
-        sans: ["'Instrument Sans'", "system-ui", "sans-serif"],
+        sans: ["'Mona Sans'", "system-ui", "sans-serif"],
         mono: ["'JetBrains Mono'", "ui-monospace", "monospace"],
       },
     },

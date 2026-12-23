@@ -16,7 +16,7 @@
   <meta name="twitter:card" content="summary" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Mona+Sans:ital,wdth,wght@0,75..125,300..800;1,75..125,300..800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="../site.css" />
 </head>
 <body>
@@ -25,8 +25,8 @@
   <header class="masthead">
     <div class="container masthead-inner">
       <a class="wordmark" href="../">
-        <span class="wordmark-mark" aria-hidden="true">M</span>
-        <span>Micropod</span>
+        <svg class="wordmark-mark" viewBox="0 0 96 64" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="square" stroke-linejoin="round" d="M10 10H65L86 32L65 54H10ZM24 22V42M37 22V42M50 22V42M63 22L72 32L63 42"/></svg>
+        <span>micropod</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a class="nav-mobile-hide" href="../#features">Features</a>
@@ -40,7 +40,7 @@
   </header>
 
   <main id="main">
-    <section class="page-intro field-band">
+    <section class="page-intro">
       <div class="container">
         <h1>Three surfaces, one runtime</h1>
         <p class="lead">Micropod exposes its HVF container engine, VM sandboxes, 15-tool caches, and rig controls over a local Unix socket (<code>~/.micropod/api.sock</code>) and <code>http://127.0.0.1:45454</code> via REST, Connect/gRPC, and stdio MCP.</p>
@@ -121,14 +121,28 @@
 
   <footer class="mast-footer">
     <div class="container">
-      <div class="mast-wordmark">Micropod</div>
-      <div class="mast-links">
-        <a href="../">Home</a>
-        <a href="../benchmarks/">Benchmarks</a>
-        <a href="../docs/">Docs</a>
-        <a href="./">API Reference</a>
-        <a href="../blog/">Blog</a>
-        <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+      <div class="mast-grid">
+        <div class="mast-brand">
+          <a class="wordmark" href="../"><svg class="wordmark-mark" viewBox="0 0 96 64" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="square" stroke-linejoin="round" d="M10 10H65L86 32L65 54H10ZM24 22V42M37 22V42M50 22V42M63 22L72 32L63 42"/></svg><span>micropod</span></a>
+          <p>Linux on Apple silicon, from the hypervisor up.</p>
+        </div>
+        <nav class="mast-links" aria-label="Learn">
+          <h2>Learn</h2>
+          <a href="../docs/">Docs</a>
+          <a href="../benchmarks/">Benchmarks</a>
+          <a href="../blog/">Blog</a>
+        </nav>
+        <nav class="mast-links" aria-label="Build with it">
+          <h2>Build with it</h2>
+          <a href="../api/">API Reference</a>
+          <a href="../llms.txt">llms.txt</a>
+        </nav>
+        <nav class="mast-links" aria-label="Project">
+          <h2>Project</h2>
+          <a href="../">Home</a>
+          <a href="https://github.com/castlemilk/micropod/releases" target="_blank" rel="noopener">Releases</a>
+          <a href="https://github.com/castlemilk/micropod" target="_blank" rel="noopener">GitHub</a>
+        </nav>
       </div>
       <div class="mast-meta">
         <span>Generated from protobuf, APIHandlers.swift, and live micropod-mcp tools/list.</span>

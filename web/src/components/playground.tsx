@@ -296,7 +296,7 @@ function Row({
             )}
           >
             {on && (
-              <svg viewBox="0 0 10 8" className="h-2 w-2 fill-none stroke-primary-foreground" strokeWidth="1.6">
+              <svg viewBox="0 0 10 8" className="h-2 w-2 fill-none stroke-background" strokeWidth="1.6">
                 <path d="M1 4l2.5 2.5L9 1" />
               </svg>
             )}

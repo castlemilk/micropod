@@ -49,7 +49,7 @@ export default function OverviewPage() {
     <div className="mx-auto max-w-4xl space-y-12 px-6 py-10 md:px-10">
       <div className="space-y-4">
         <div className="flex items-center gap-3">
-          <h1 className="text-4xl font-extrabold tracking-tight">Micropod API</h1>
+          <h1 className="text-5xl">Micropod API</h1>
           {version && (
             <span className="rounded-md border border-border bg-card px-2 py-1 font-mono text-xs font-semibold text-muted">
               v{version}
