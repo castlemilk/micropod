@@ -94,6 +94,10 @@ final class UpliftShotsTests: XCTestCase {
             try capture(
                 RunContainerSheet(store: store, initialImage: "ghcr.io/acme/shop-api:dev"), scheme,
                 width: 600, name: "sheet-run", seconds: 0.6)
+            store.showCommandPalette = true
+            try capture(
+                CommandPaletteView(store: store).frame(width: 900, height: 600).background(Tokens.Palette.canvas), scheme,
+                width: 900, name: "palette", seconds: 0.8)
             try capture(OnboardingTourView(store: store), scheme, width: nil, name: "sheet-start", seconds: 0.6)
             try capture(
                 ContainerLogsView(store: store, containerID: "shop-api", previewLines: logLines())
@@ -310,6 +314,7 @@ final class UpliftShotsTests: XCTestCase {
 
         applyWorkloads(store)
         store.clientAvailable = true
+        store.systemStatus = .with { $0.status = "running" }
         store.lastRefreshError = nil
         let images: [(String, UInt64, Double)] = [
             ("ghcr.io/acme/shop-api:dev", UInt64(184_000_000), 3_600.0),
@@ -550,6 +555,29 @@ final class UpliftShotsTests: XCTestCase {
         let rep = try bitmap(view.bounds.size, scale: 2)
         view.cacheDisplay(in: view.bounds, to: rep)
         try write(rep, name)
+        if ["recommendations", "cache", "storage", "palette", "dashboard"].contains(where: { name.contains($0) }) {
+            print("tree \(name)")
+            if name.contains("storage-light") { dump(view, 0) }
+            try layered(view, "\(name)-layers")
+        }
+    }
+
+    private func dump(_ view: NSView, _ depth: Int) {
+        guard depth < 14 else { return }
+        print(String(repeating: "  ", count: depth), type(of: view), view.frame, view.isOpaque, view.layer.map { type(of: $0) } as Any)
+        for sub in view.subviews { dump(sub, depth + 1) }
+    }
+
+    private func layered(_ view: NSView, _ name: String) throws {
+        let rep = try bitmap(view.bounds.size, scale: 2)
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep)).cgContext
+        let layer = try XCTUnwrap(view.layer)
+        if view.isFlipped {
+            context.translateBy(x: 0, y: view.bounds.height)
+            context.scaleBy(x: 1, y: -1)
+        }
+        layer.render(in: context)
+        try write(rep, name)
     }
 
     private func capture<V: View>(_ view: V, _ scheme: ColorScheme, width: CGFloat?, name: String, seconds: Double) throws {
@@ -572,6 +600,7 @@ final class UpliftShotsTests: XCTestCase {
         let rep = try bitmap(hosting.bounds.size, scale: 2)
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
         try write(rep, "\(name)-\(self.name(scheme))")
+        if name == "sheet-start" { try layered(hosting, "\(name)-\(self.name(scheme))-layers") }
     }
 
     private func bitmap(_ size: NSSize, scale: CGFloat) throws -> NSBitmapImageRep {
