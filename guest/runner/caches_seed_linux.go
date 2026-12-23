@@ -698,27 +698,34 @@ func (q *sealedSeeder) seed(ctx context.Context, j *seedJob, set sealedSettings)
 		if builtinDepproxy != nil && builtinDepproxy.running.Load() {
 			localProxy = fmt.Sprintf("http://127.0.0.1:%d/go", depProxyListenPort)
 		}
-		proxy := firstProxyURL(q.engine.cachePolicy.get().GoProxy)
-		if proxy == "" {
-			proxy = localProxy
+		rigProxy := firstProxyURL(q.engine.cachePolicy.get().GoProxy)
+		// Query the in-guest caches.ext4-backed depproxy FIRST (serving proxy/go,
+		// 8+ GiB scopes/global/gomod, and proxy/sumdb with zero VM exits) and fall
+		// back to the host rig depcache on local miss.
+		primary, secondary := rigProxy, ""
+		if localProxy != "" {
+			primary = localProxy
+			if rigProxy != "" && rigProxy != localProxy {
+				secondary = rigProxy
+			}
 		}
-		if proxy == "" {
+		if primary == "" {
 			return fail(harvestNoGoProxy, false)
 		}
-		base, _, ok := cacheOnlyGoBase(proxy)
-		cacheOK := ok && q.depproxyCacheOnly(ctx, proxy)
+		base, _, ok := cacheOnlyGoBase(primary)
+		cacheOK := ok && ((primary == localProxy && probeCacheOnly(ctx, localProxy)) || (primary != localProxy && q.depproxyCacheOnly(ctx, primary)))
 		if !cacheOK {
-			if localProxy != "" && localProxy != proxy {
-				if lbase, _, lok := cacheOnlyGoBase(localProxy); lok && probeCacheOnly(ctx, localProxy) {
-					base, cacheOK = lbase, true
+			if secondary != "" {
+				if sbase, _, sok := cacheOnlyGoBase(secondary); sok && q.depproxyCacheOnly(ctx, secondary) {
+					base, cacheOK = sbase, true
 				}
 			}
 			if !cacheOK {
 				return fail(harvestNoCacheOnly, false)
 			}
-		} else if localProxy != "" && localProxy != proxy {
-			if lbase, _, lok := cacheOnlyGoBase(localProxy); lok {
-				relayFallback = lbase
+		} else if secondary != "" {
+			if sbase, _, sok := cacheOnlyGoBase(secondary); sok && q.depproxyCacheOnly(ctx, secondary) {
+				relayFallback = sbase
 			}
 		}
 		// The seed reaches the proxy's cache-only path only, never /go/.

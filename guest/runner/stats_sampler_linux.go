@@ -166,6 +166,8 @@ type statsIdentity struct {
 	scopeOwner                 string // c.family(): whose delegated socket sees it
 	trust, cacheScope, standIn string
 	labels                     map[string]string
+	defaultLabels              map[string]string
+	defaultLabelsReady         bool
 	cpus                       float64
 	memoryLimit, pidsLimit     int64
 	state                      string
@@ -207,11 +209,17 @@ func (s *dockerEngine) statsIdentityLocked(c *dockerContainer, before *statsEntr
 		restarts: c.RestartCount, pressureKill: c.PressureKill}
 	if before != nil {
 		id.labels = before.ident.labels
-	} else if len(c.Config.Labels) > 0 {
-		id.labels = make(map[string]string, len(c.Config.Labels))
-		for k, v := range c.Config.Labels {
-			id.labels[k] = v
+		id.defaultLabels = before.ident.defaultLabels
+		id.defaultLabelsReady = before.ident.defaultLabelsReady
+	} else {
+		if len(c.Config.Labels) > 0 {
+			id.labels = make(map[string]string, len(c.Config.Labels))
+			for k, v := range c.Config.Labels {
+				id.labels[k] = v
+			}
+			id.defaultLabels = statsLabels(id.labels, "")
 		}
+		id.defaultLabelsReady = true
 	}
 	if c.Cache != nil {
 		id.trust, id.cacheScope = c.Cache.Trust, c.Cache.Scope
@@ -568,7 +576,7 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 	start, cpuStart := time.Now(), threadCPU()
 	s := cs.engine
 	targets := cs.targets[:0]
-	s.mu.Lock()
+	s.mu.RLock()
 	locked := time.Now()
 	for id, c := range s.containers {
 		if c.removed {
@@ -584,7 +592,7 @@ func (cs *containerStats) pass(now time.Time, pol statsPolicy) {
 		}
 		targets = append(targets, t)
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	held := time.Since(locked)
 
 	cs.diskMu.Lock()
@@ -770,22 +778,39 @@ func (cs *containerStats) budgetLocked(pol statsPolicy) int {
 		}
 	}
 	evicted := 0
-	for total > pol.maxMemory {
-		var victim *statsEntry
+	if total > pol.maxMemory {
+		var exited []*statsEntry
 		for _, e := range cs.entries {
-			if e.series != nil && !e.running && (victim == nil || e.ended.Before(victim.ended)) {
-				victim = e
+			if e.series != nil && !e.running {
+				exited = append(exited, e)
 			}
 		}
-		if victim != nil {
+		slices.SortFunc(exited, func(a, b *statsEntry) int {
+			if c := a.ended.Compare(b.ended); c != 0 {
+				return c
+			}
+			if a.id < b.id {
+				return -1
+			}
+			if a.id > b.id {
+				return 1
+			}
+			return 0
+		})
+		for _, victim := range exited {
+			if total <= pol.maxMemory {
+				break
+			}
 			total -= int64(victim.series.bytes())
 			evicted += victim.series.points()
 			victim.series = nil
 			if victim.gone {
 				delete(cs.entries, victim.id)
 			}
-			continue
 		}
+	}
+	for total > pol.maxMemory {
+		var victim *statsEntry
 		for _, e := range cs.entries {
 			if e.series != nil && e.series.points() > 1 && (victim == nil || e.series.points() > victim.series.points()) {
 				victim = e
@@ -943,7 +968,7 @@ func (cs *containerStats) diskPass(ctx context.Context, now time.Time, pol stats
 	start, cpuStart := time.Now(), threadCPU()
 	s := cs.engine
 	var jobs []statsDiskJob
-	s.mu.Lock()
+	s.mu.RLock()
 	for id, c := range s.containers {
 		if c.removed || !c.busy() {
 			continue
@@ -963,7 +988,7 @@ func (cs *containerStats) diskPass(ctx context.Context, now time.Time, pol stats
 		}
 		jobs = append(jobs, job)
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 
 	measured := false
 	due := func(key string) bool {

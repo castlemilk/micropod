@@ -194,6 +194,10 @@ type dockerContainer struct {
 	paused bool
 	// dropVolumes: its removal takes its anonymous volumes (`rm -v`).
 	dropVolumes bool
+	// forceRemoving: transient flag set by `remove(..., force=true)` before
+	// stopping a running container so its exit teardown skips throwaway Go
+	// view harvests and durable exited-state saves right before deletion.
+	forceRemoving bool
 	// restarts: the restarts of an AutoRemove c under way. Its exits keep it
 	// meanwhile (removedAtExit), as dockerd's HasBeenManuallyRestarted, and
 	// the last one to end removes it unless it runs (endAutoRemoveRestart).
@@ -330,17 +334,22 @@ type dockerEngine struct {
 	machineDir *privateRoot
 	// relayed are the gateway relays' connections, rechecked when a
 	// network change can withdraw their admission (recheckRelaysLocked).
-	relayed       relayedConns
-	events        dockerEventLog
-	mu            sync.Mutex
-	containers    map[string]*dockerContainer
-	creating      map[string]*dockerContainer
-	execs         map[string]*dockerExec
-	execTable     execRecords
-	execPipeDir   string
-	cachePolicy   policyLoader
-	volumesPolicy volumesPolicyLoader
-	imageFacts    factsLoader
+	relayed          relayedConns
+	events           dockerEventLog
+	mu               sync.RWMutex
+	containers       map[string]*dockerContainer
+	containersByName map[string]*dockerContainer
+	creating         map[string]*dockerContainer
+	execs            map[string]*dockerExec
+	execTable        execRecords
+	execPipeDir      string
+	cachePolicy      policyLoader
+	volumesPolicy    volumesPolicyLoader
+	imageFacts       factsLoader
+	// depProxyPrunedOnce / depProxyPrunedBytes skip full caches/proxy directory
+	// walks on non-pressure janitor passes when nothing was fetched since last check.
+	depProxyPrunedOnce  atomic.Bool
+	depProxyPrunedBytes atomic.Uint64
 	// capacity: the kernel's figures and the start latencies GET
 	// /micropod/capacity answers from (docker_capacity_linux.go).
 	capacity capacityState
@@ -745,6 +754,7 @@ func (s *dockerEngine) recover(ctx context.Context) error {
 			return fmt.Errorf("remove retired CRI log for %s: %w", c.ID, err)
 		}
 		s.containers[c.ID] = c
+		s.indexContainerNameLocked(c)
 	}
 	if err := s.verifyDockerNetworkReservations(); err != nil {
 		return err
@@ -1182,6 +1192,28 @@ func (s *dockerEngine) lookup(key string) (*dockerContainer, error) {
 	return s.resolveContainerLocked("", key)
 }
 
+// indexContainerNameLocked / unindexContainerNameLocked keep the O(1) name
+// lookup table aligned with s.containers while tolerating tests that populate
+// s.containers directly (resolveContainerLocked falls back cleanly on miss).
+func (s *dockerEngine) indexContainerNameLocked(c *dockerContainer) {
+	if c == nil || c.Name == "" {
+		return
+	}
+	if s.containersByName == nil {
+		s.containersByName = make(map[string]*dockerContainer, len(s.containers)+4)
+	}
+	s.containersByName[c.Name] = c
+}
+
+func (s *dockerEngine) unindexContainerNameLocked(c *dockerContainer, name string) {
+	if s.containersByName == nil || name == "" {
+		return
+	}
+	if s.containersByName[name] == c {
+		delete(s.containersByName, name)
+	}
+}
+
 // resolveContainerLocked is the container key names among those viewer sees
 // (seesContainer; all of them for the host's ""), in dockerd's order
 // (GetContainer): the full ID, then the name, then an ID prefix of at least
@@ -1189,9 +1221,12 @@ func (s *dockerEngine) lookup(key string) (*dockerContainer, error) {
 // match, whichever the map yields first, so ambiguity is decided after the
 // loop. On the machine's socket a buildx builder made through a job's socket
 // is that job's by its name (builderOfAnotherSocket): it is named by its ID.
-// Caller holds s.mu.
+// Caller holds s.mu (read or write).
 func (s *dockerEngine) resolveContainerLocked(viewer, key string) (*dockerContainer, error) {
 	if c := s.containers[key]; c != nil && seesContainer(viewer, c) {
+		return c, nil
+	}
+	if c := s.containersByName[key]; c != nil && c.Name == key && s.containers[c.ID] == c && seesContainer(viewer, c) && (viewer != "" || c.StandIn != standInBuildkitd || c.CreatedBy == "") {
 		return c, nil
 	}
 	var prefixed *dockerContainer
@@ -1472,6 +1507,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		return nil, diskErr
 	}
 	s.containers[id] = c
+	s.indexContainerNameLocked(c)
 	s.containerEvent(c, "create", nil)
 	s.metrics.creates.Add(1)
 	mounts, _ := spec.mounts()
@@ -1568,7 +1604,31 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 	}
 	var roots *childProbeRoots
 	probed := spec
-	if (pol.NpmRegistry != "" || pol.GoProxy != "") && !off {
+	// Gate host/virtio-fs proxy config probes so containers with no bind/volume
+	// mounts (e.g. postgres/redis/sidecar testcontainers), containers with
+	// explicit proxy env overrides, or non-Node images (for .yarnrc.yml) skip
+	// s.probeRoots (s.mu + FD dups) and virtio-fs ancestor lookups.
+	builtinRunning := builtinDepproxy != nil && builtinDepproxy.running.Load()
+	haveNpmProxy := pol.NpmRegistry != "" || builtinRunning
+	haveGoProxy := pol.GoProxy != "" || builtinRunning
+	hasMountSource := false
+	if !off && (haveNpmProxy || haveGoProxy) {
+		if mounts, err := spec.mounts(); err == nil {
+			for _, m := range mounts {
+				if (m.Type == "bind" && m.tmpfs == nil) || m.Type == "volume" {
+					hasMountSource = true
+					break
+				}
+			}
+		}
+	}
+	needNpmProbe := hasMountSource && haveNpmProxy && !envSet(env, "npm_config_registry", true)
+	needYarnProbe := needNpmProbe && !envSet(env, "YARN_NPM_REGISTRY_SERVER", false)
+	if needYarnProbe && facts.OK && requestCacheValue(spec) == "" && !facts.Binaries["node"] && !facts.Binaries["yarn"] && !facts.Binaries["corepack"] {
+		needYarnProbe = false
+	}
+	needGoProbe := hasMountSource && haveGoProxy && !envSet(env, "GOPROXY", false) && !requestGoEnvFile(spec.Env)
+	if needNpmProbe || needYarnProbe || needGoProbe {
 		roots = s.probeRoots(ctx, spec)
 		defer roots.close()
 		if roots != nil && roots.spec != nil {
@@ -1578,19 +1638,22 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 			probed = *roots.spec
 		}
 	}
-	if pol.NpmRegistry != "" && !off {
+	if needNpmProbe || needYarnProbe {
 		wd := spec.WorkingDir
 		if wd == "" {
 			wd = facts.WorkingDir
 		}
-		// The working directory and every one above it, as the project's
-		// own .npmrc, wherever a bind or a volume puts them.
-		req.projectNpmRegistry = s.projectNpmRegistry(probed, facts.WorkingDir, roots) ||
-			s.mountedConfigSets(probed, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
-		req.projectYarnRegistry = s.projectYarnRegistry(probed, facts.WorkingDir, roots) ||
-			s.mountedConfigSets(probed, yarnrcCandidates(env, facts.Passwd, user, wd), yarnrcSetsRegistry, roots)
+		// mountedConfigSets over npmrcCandidates/yarnrcCandidates already walks
+		// wd and every ancestor directory up to / across binds and named volumes,
+		// avoiding a duplicate virtio-fs ancestor walk via projectNpmRegistry.
+		if needNpmProbe {
+			req.projectNpmRegistry = s.mountedConfigSets(probed, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
+		}
+		if needYarnProbe {
+			req.projectYarnRegistry = s.mountedConfigSets(probed, yarnrcCandidates(env, facts.Passwd, user, wd), yarnrcSetsRegistry, roots)
+		}
 	}
-	if pol.GoProxy != "" && !off {
+	if needGoProbe {
 		req.projectGoProxy = s.mountedConfigSets(probed, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
 	}
 	plan, err := decideCachesFor(pol, spec, facts, req)
@@ -1943,7 +2006,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		var parentHeld bool
 		var bridgeRetireErr error
 		var directPrepared bool
-		unset := c.Config.unsetEnv(caches.env)
+		unset := filterEffectiveUnsetEnv(c.Config.unsetEnv(caches.env), c.ImageEnv)
 		needsOtherOCI := len(c.Config.HostConfig.Tmpfs) != 0 || jobParent != "" || len(c.Config.HostConfig.Ulimits) != 0 || c.Config.needsOCISpec() || c.Config.HostConfig.Privileged || len(unset) != 0
 		needsOCI := console != nil || needsOtherOCI
 		usesPrepared := c.usesPreparedRootFS()
@@ -1996,7 +2059,12 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 				var err error
 				if namedPrimary {
 					_, claimSpan := lifecycleStep(startCtx, "container.claim_network_pod")
-					err = s.claimDockerNetworkPod(c, pod)
+					// On full-journal ext4, when this start will run prepareDirectDockerRootFS
+					// + cri.CreateContainer (which syncs meta.db on the same filesystem before
+					// starting the process), piggyback the BridgeGeneration record commit onto
+					// that jbd2 commit instead of paying an extra ~40ms syncDir here.
+					durableClaim := !(usesPrepared && canElideRootFSPrepareCommit(c.dir()))
+					err = s.claimDockerNetworkPodWithDurability(c, pod, durableClaim)
 					endStep(claimSpan, err)
 					if err != nil {
 						return err
@@ -2106,6 +2174,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 			s.memoryPressure.remove(runtimeID)
 			s.mu.Lock()
 			c.taskEnded = true
+			c.signal()
 			s.mu.Unlock()
 		}
 		if usesPrepared {
@@ -2201,9 +2270,17 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		// them and queue their marks for a clear. The Go build-cache view
 		// first: what it left is counted, a writer's entries go into its
 		// store (still held), a reader's may be harvested by the sealed
-		// store's seeder.
+		// store's seeder. When docker rm -f is already tearing down a killed
+		// container, skip harvesting its interrupted upper so release() reclaims
+		// it immediately.
+		s.mu.RLock()
+		forceRemoving := c.forceRemoving
+		s.mu.RUnlock()
 		caches.touchAll()
-		goView := caches.closeGoView(s.goViewExit(c, held, res.ExitKnown))
+		var goView *goViewState
+		if !forceRemoving {
+			goView = caches.closeGoView(s.goViewExit(c, held, res.ExitKnown))
+		}
 		caches.release()
 		if goView != nil {
 			s.recordGoViewExit(c, goView)
@@ -2249,9 +2326,11 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 		noteVolumesWritten(c.volumeRefs())
 		// Persist the exited record off s.mu while c stays busy() in memory so
 		// removeContainer cannot retire c.dir() mid-save and wait() never
-		// wakes before the exit record is durable.
+		// wakes before the exit record is durable. Skip the throwaway exited
+		// commit when docker rm -f holds the lifecycle lock and is about to
+		// retire c.dir() immediately.
 		var saveErr error
-		if !c.removedAtExit() {
+		if !c.removedAtExit() && !c.forceRemoving {
 			stopping := s.machineStopping
 			tmp := &dockerContainer{dockerRecord: c.dockerRecord.cloneForSave(), manualStop: c.manualStop}
 			if launched {
@@ -2897,6 +2976,7 @@ func (s *dockerEngine) retireContainerForReclaimLocked(c *dockerContainer, allow
 	}
 	c.Phase = "removing"
 	delete(s.containers, c.ID)
+	s.unindexContainerNameLocked(c, c.Name)
 	c.removed = true
 	c.cancelRestartLocked()
 	dropped := s.volumeRemovalLocked()
@@ -3209,15 +3289,21 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 			}
 			return err
 		}
-		s.mu.Unlock()
-		c.saveMu.Unlock()
 		if !force {
+			s.mu.Unlock()
+			c.saveMu.Unlock()
 			return fail(409, "container is running")
 		}
+		c.forceRemoving = true
+		s.mu.Unlock()
+		c.saveMu.Unlock()
 		stopCtx, stopSpan := lifecycleStep(ctx, "container.stop_for_remove")
 		stopErr := s.stop(stopCtx, c, 0, "")
 		endStep(stopSpan, stopErr)
 		if stopErr != nil {
+			s.mu.Lock()
+			c.forceRemoving = false
+			s.mu.Unlock()
 			return stopErr
 		}
 	}

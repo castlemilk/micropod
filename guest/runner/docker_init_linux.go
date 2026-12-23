@@ -30,9 +30,11 @@ const dockerInitPath = "/sbin/docker-init"
 const dockerInitName = "docker-init"
 
 // needsOCISpec reports whether the container's OCI spec needs this file's
-// changes.
+// changes. Default 64 MiB /dev/shm without a container memory limit already
+// matches CRI's pod /dev/shm tmpfs, so skip the extra OCI update in that case.
 func (c dockerConfig) needsOCISpec() bool {
-	return c.HostConfig.ShmSize > 0 || c.HostConfig.Init != nil && *c.HostConfig.Init
+	needShm := c.HostConfig.ShmSize > 0 && (c.HostConfig.ShmSize != dockerShmDefault || c.HostConfig.Memory > 0)
+	return needShm || (c.HostConfig.Init != nil && *c.HostConfig.Init)
 }
 
 func (c dockerConfig) specWithShmAndInit(original []byte) ([]byte, error) {

@@ -2823,6 +2823,33 @@ func (c dockerConfig) unsetEnv(extra []string) []string {
 	return slices.DeleteFunc(slices.Clone(c.UnsetEnv), func(k string) bool { return set[k] })
 }
 
+// filterEffectiveUnsetEnv narrows an unset list to variables that could
+// actually appear in the CRI-generated OCI spec (the image's own env plus the
+// standard CRI/OCI defaults). When a container specifies `-e FOO` for a name
+// neither the image nor CRI sets, we avoid rewriting config.json and taking an
+// extra fsync on every container start. If imageEnv is empty (unknown), unset
+// is returned unchanged.
+func filterEffectiveUnsetEnv(unset, imageEnv []string) []string {
+	if len(unset) == 0 || len(imageEnv) == 0 {
+		return unset
+	}
+	present := make(map[string]struct{}, len(imageEnv)+4)
+	for _, kv := range imageEnv {
+		k, _, _ := strings.Cut(kv, "=")
+		present[k] = struct{}{}
+	}
+	for _, k := range []string{"PATH", "TERM", "HOME", "HOSTNAME"} {
+		present[k] = struct{}{}
+	}
+	var out []string
+	for _, k := range unset {
+		if _, ok := present[k]; ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 // specWithoutEnv drops names from the OCI process's environment: a bare
 // `-e NAME` the client does not set removes the image's NAME, as dockerd's
 // ReplaceOrAppendEnvValues does. CRI has no way to unset a variable, so the

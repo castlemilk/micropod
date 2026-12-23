@@ -578,7 +578,7 @@ func mountPersistentCacheDisk(params map[string]string) string {
 	} else if enabled {
 		fmt.Printf("[mp-hvf-init] enabled ext4 dir_index on %s\n", cacheDiskDevice)
 	}
-	if err := syscall.Mount(cacheDiskDevice, cacheDiskMount, "ext4", syscall.MS_NOATIME, "max_batch_time=15000"); err != nil {
+	if err := syscall.Mount(cacheDiskDevice, cacheDiskMount, "ext4", syscall.MS_NOATIME, "max_batch_time=0,commit=30"); err != nil {
 		reportGuestFailure("cache-disk", fmt.Sprintf("mount %s at %s: %v; shared caches are off", cacheDiskDevice, cacheDiskMount, err))
 		return cacheDiskUnavailable
 	}
@@ -632,7 +632,7 @@ func stage1SwitchRoot() {
 
 	_ = os.MkdirAll("/newroot", 0755)
 	for i := range 250 {
-		if err := syscall.Mount("/dev/vda", "/newroot", "ext4", syscall.MS_NOATIME, "max_batch_time=15000"); err == nil {
+		if err := syscall.Mount("/dev/vda", "/newroot", "ext4", syscall.MS_NOATIME, "max_batch_time=0,commit=30"); err == nil {
 			break
 		} else if i == 249 {
 			fatalReset(fmt.Errorf("mount /dev/vda: %w", err))

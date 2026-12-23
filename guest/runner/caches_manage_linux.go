@@ -699,7 +699,7 @@ func (s *dockerEngine) inspectCachesShared(includeStats, fresh bool) cacheInspec
 	s.cacheInspectFlight.call = c
 	s.cacheInspectFlight.mu.Unlock()
 
-	snap := s.inspectCachesWithOptions(true, !fresh, cacheInspectHTTPWorkers)
+	snap := s.inspectCachesWithOptions(true, !fresh, true, cacheInspectHTTPWorkers)
 	c.snap = snap
 	s.cacheInspectFlight.mu.Lock()
 	s.cacheInspectFlight.call = nil
@@ -714,10 +714,17 @@ func (s *dockerEngine) inspectCachesShared(includeStats, fresh bool) cacheInspec
 func (s *dockerEngine) inspectCaches(includeStats bool) cacheInspection {
 	// Keep direct inspectCaches single-goroutine so janitor withIdleIO() keeps
 	// every directory walk on its IOPRIO_CLASS_IDLE-locked OS thread.
-	return s.inspectCachesWithOptions(includeStats, false, 1)
+	return s.inspectCachesWithOptions(includeStats, false, true, 1)
 }
 
-func (s *dockerEngine) inspectCachesWithOptions(includeStats, useIdleUnitCache bool, workers int) cacheInspection {
+// inspectCachesForPrune measures cache units for prune/janitor passes on one
+// IOPRIO_CLASS_IDLE OS thread while reusing clean idle unit stats and skipping
+// the sealed-Go store walk that pruneCaches never reads.
+func (s *dockerEngine) inspectCachesForPrune() cacheInspection {
+	return s.inspectCachesWithOptions(true, true, false, 1)
+}
+
+func (s *dockerEngine) inspectCachesWithOptions(includeStats, useIdleUnitCache, includeSealed bool, workers int) cacheInspection {
 	pol := s.cachePolicy.get()
 	why := cacheDiskUnavailable()
 	scopes, units := map[string][]string{}, []cacheUnitUsage(nil)
@@ -827,8 +834,10 @@ func (s *dockerEngine) inspectCachesWithOptions(includeStats, useIdleUnitCache b
 	var sealed *sealedReport
 	var pressure *cachePressure
 	if why == "" {
-		r := sealedSeed.report(pol, includeStats)
-		sealed = &r
+		if includeSealed {
+			r := sealedSeed.report(pol, includeStats)
+			sealed = &r
+		}
 		if includeStats {
 			s.mu.Lock()
 			who := s.holderContainersLocked()
@@ -1528,7 +1537,12 @@ func evictWholeUnit(scope, kind string, uid *uint32, unit string) (string, error
 // do not count); within that a trim runs to its target, in batches, until ctx
 // ends (the janitor's time budget).
 func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, maintWait time.Duration) (cachePruneResult, error) {
-	defer s.invalidateCacheInspect()
+	mutated := false
+	defer func() {
+		if mutated {
+			s.invalidateCacheInspect()
+		}
+	}()
 	now := time.Now()
 	reason := req.Reason
 	if reason == "" {
@@ -1564,7 +1578,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	gen := cacheMaintenanceGen.Load()
 	if req.janitor && req.snap == nil {
 		withIdleIO(func() {
-			w := s.inspectCaches(true)
+			w := s.inspectCachesForPrune()
 			early = &w
 		})
 		afterEarlyWalk()
@@ -1618,7 +1632,7 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 	case early != nil && cacheMaintenanceGen.Load() == gen+1:
 		snap = *early
 	default:
-		snap = s.inspectCaches(true)
+		snap = s.inspectCachesForPrune()
 	}
 	res := cachePruneResult{
 		DryRun:      req.DryRun,
@@ -2339,6 +2353,9 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		res.StoppedBy = "canceled"
 	case res.CapReached:
 		res.StoppedBy = "max-units"
+	}
+	if !req.DryRun && (res.FreedBytes > 0 || res.EvictedUnits > 0 || res.FreedFiles > 0 || res.LiveTrimmedBytes > 0 || len(trashed) > 0) {
+		mutated = true
 	}
 	if !req.DryRun && (res.FreedBytes > 0 || res.EvictedUnits > 0 || res.FreedFiles > 0) {
 		s.metrics.cache.recordEviction(res.EvictedUnits, res.FreedFiles, res.FreedBytes, reason)
