@@ -119,14 +119,38 @@ Then either pass `KERNEL_URL=... KERNEL_SHA256=... task release:hvf` or update t
 defaults in `scripts/release_hvf_runtime.sh`.
 
 Keep the source archive, every patch, the configuration and `PROVENANCE.json` of that build, and
-update `ci/kernel/` and `guest/SOURCES.md` to match. The kernel is under the GPL, so whoever gets
+update `ci/kernel/`, `guest/SOURCES.md` and `guest/sources.lock.json` to match. The kernel is under the GPL, so whoever gets
 it has a right to exactly that source.
 
 ### Updating the Linux tools
 
 When crun, QEMU, BuildKit, containerd, the CNI plugins, e2fsprogs or the base disk change, update
-`guest/NOTICE` and `guest/SOURCES.md`. `scripts/test_guest_notices.py` fails when a pinned version
-isn't in them.
+`guest/NOTICE`, `guest/SOURCES.md` and `guest/sources.lock.json`. `scripts/test_guest_notices.py` and
+`scripts/test_source_archives.py` fail when a pinned version isn't in them.
+
+### Source archives
+
+The GPL, LGPL and MPL parts of the app ask for their source. `release.yml` packs it from
+`guest/sources.lock.json` and attaches it to the release: one `micropod-source-<part>.tar` for the
+kernel, crun, QEMU, e2fsprogs, the base disk and the MPL Go modules, and
+`micropod-source-SHA256SUMS`. The lock has where each project publishes its source, and its checksum.
+To make the archives yourself, which uploads nothing:
+
+```sh
+python3 scripts/source_archives.py build    # into dist/sources
+python3 scripts/source_archives.py check /Applications/Micropod.app/Contents/Resources
+```
+
+`check` compares the app's own files, and the packages on its base disk, with the ones the lock
+names. A release stops when they differ, because the source would then be another version's. The
+base disk takes Alpine's newest packages, so a rebuilt disk can need new entries even when nothing
+here changed: `check` names the packages.
+
+Debian's sources of QEMU and of the libraries linked into it are recorded with
+`python3 scripts/source_archives.py pin`, which reads their names from the Debian package. Run it
+again when QEMU changes, and commit the lock.
+
+Keep each release's archives for as long as the release can be downloaded.
 
 ### Rebuilding the website and API docs locally
 
