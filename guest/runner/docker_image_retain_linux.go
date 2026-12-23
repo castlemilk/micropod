@@ -361,31 +361,70 @@ func (n node) retainedLayersSize(ctx context.Context, layers *layerUsage) int64 
 		return 0
 	}
 	held, err := n.pulledRetained(imageMetadataContext(ctx))
-	if err != nil {
+	if err != nil || len(held) == 0 {
 		return 0
 	}
+	allRes := make([][]*leases.Resource, len(held))
+	if len(held) == 1 {
+		allRes[0] = n.pulledResources(ctx, held[0].GetID())
+	} else {
+		workers := min(len(held), dfConcurrency)
+		jobs := make(chan int, len(held))
+		for i := range held {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for i := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					allRes[i] = n.pulledResources(ctx, held[i].GetID())
+				}
+			})
+		}
+		wg.Wait()
+	}
 	seenBlob, seenSnapshot := map[string]bool{}, map[string]bool{}
+	layers.mu.Lock()
 	for d := range layers.blobs {
 		seenBlob[d] = true
 	}
 	for key := range layers.snapshots {
 		seenSnapshot[key] = true
 	}
-	var total int64
-	for _, l := range held {
-		for _, r := range n.pulledResources(ctx, l.GetID()) {
+	layers.mu.Unlock()
+	snapType := snapshotLeaseType()
+	var missingBlobs, missingSnaps []string
+	for _, resources := range allRes {
+		for _, r := range resources {
 			switch id := r.GetID(); {
 			case r.GetType() == "content" && !seenBlob[id]:
 				seenBlob[id] = true
-				if size, err := layers.blob(ctx, id); err == nil {
-					total += max(size, 0)
-				}
-			case r.GetType() == snapshotLeaseType() && !seenSnapshot[id]:
+				missingBlobs = append(missingBlobs, id)
+			case r.GetType() == snapType && !seenSnapshot[id]:
 				seenSnapshot[id] = true
-				if size, err := layers.snapshot(ctx, id); err == nil {
-					total += size
-				}
+				missingSnaps = append(missingSnaps, id)
 			}
+		}
+	}
+	if len(missingSnaps) > 0 {
+		_ = layers.prefetchSnapshots(ctx, missingSnaps)
+	}
+	if len(missingBlobs) > 0 {
+		layers.loadBlobCatalog(ctx)
+	}
+	var total int64
+	for _, id := range missingBlobs {
+		if size, err := layers.blob(ctx, id); err == nil {
+			total += max(size, 0)
+		}
+	}
+	for _, id := range missingSnaps {
+		if size, err := layers.snapshot(ctx, id); err == nil {
+			total += size
 		}
 	}
 	return total

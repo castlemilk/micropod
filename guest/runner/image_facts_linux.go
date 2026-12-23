@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	leases "github.com/containerd/containerd/api/services/leases/v1"
@@ -432,6 +433,21 @@ func (f *imageFacts) imageYarnRegistry(home, workDir string) bool {
 	return false
 }
 
+func (f imageFacts) clone() imageFacts {
+	out := f
+	out.Env = slices.Clone(f.Env)
+	out.Entrypoint = slices.Clone(f.Entrypoint)
+	out.Cmd = slices.Clone(f.Cmd)
+	out.Passwd = slices.Clone(f.Passwd)
+	out.Group = slices.Clone(f.Group)
+	out.Paths = maps.Clone(f.Paths)
+	out.Binaries = maps.Clone(f.Binaries)
+	out.NpmRegistry = maps.Clone(f.NpmRegistry)
+	out.YarnRegistry = maps.Clone(f.YarnRegistry)
+	out.GoEnvProxy = maps.Clone(f.GoEnvProxy)
+	return out
+}
+
 // rootfsFacts reads everything the decision needs from a mounted rootfs.
 func rootfsFacts(dir string, f *imageFacts) error {
 	rootFd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -439,6 +455,10 @@ func rootfsFacts(dir string, f *imageFacts) error {
 		return err
 	}
 	defer unix.Close(rootFd)
+	return rootfsFactsFD(rootFd, f)
+}
+
+func rootfsFactsFD(rootFd int, f *imageFacts) error {
 	f.Passwd = parsePasswd(readInRoot(rootFd, "/etc/passwd"))
 	f.Group = parseGroup(readInRoot(rootFd, "/etc/group"))
 	f.Paths = map[string]pathFact{}
@@ -498,14 +518,20 @@ func rootfsFacts(dir string, f *imageFacts) error {
 // imageConfigFacts fills Env/User/WorkingDir from CRI's verbose status, the
 // same imageSpec blob `docker image inspect` decodes.
 func imageConfigFacts(ctx context.Context, images cri.ImageServiceClient, imageID string, f *imageFacts) error {
+	_, _, err := imageConfigFactsWithParent(ctx, images, imageID, f)
+	return err
+}
+
+func imageConfigFactsWithParent(ctx context.Context, images cri.ImageServiceClient, imageID string, f *imageFacts) (string, bool, error) {
 	st, err := images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: imageID}, Verbose: true})
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	if st.GetImage().GetId() == "" {
-		return errors.New("image not found")
+		return "", false, errors.New("image not found")
 	}
 	var info struct {
+		ChainID   *string
 		ImageSpec struct {
 			Config struct {
 				User, WorkingDir string
@@ -515,12 +541,18 @@ func imageConfigFacts(ctx context.Context, images cri.ImageServiceClient, imageI
 			}
 		}
 	}
-	if err := json.Unmarshal([]byte(st.Info["info"]), &info); err != nil {
-		return fmt.Errorf("decode image status: %w", err)
+	rawInfo := st.Info["info"]
+	if err := json.Unmarshal([]byte(rawInfo), &info); err != nil {
+		return "", false, fmt.Errorf("decode image status: %w", err)
 	}
 	f.Env, f.User, f.WorkingDir = info.ImageSpec.Config.Env, info.ImageSpec.Config.User, info.ImageSpec.Config.WorkingDir
 	f.Entrypoint, f.Cmd = info.ImageSpec.Config.Entrypoint, info.ImageSpec.Config.Cmd
-	return nil
+	if st.GetImage().GetId() == imageID {
+		if parent, pErr := archiveImageParent(rawInfo); pErr == nil {
+			return parent, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 func runCtr(ctx context.Context, args ...string) ([]byte, error) {
@@ -536,14 +568,50 @@ func runCtr(ctx context.Context, args ...string) ([]byte, error) {
 // probeImage mounts the image read-only, reads its facts and always unmounts
 // with --rm, which also drops the probe's lease and View snapshot.
 func probeImage(ctx context.Context, images cri.ImageServiceClient, imageID string) (f imageFacts) {
+	return probeImageWithEngine(ctx, nil, images, imageID)
+}
+
+// probeImageWithEngine prefers containerd's in-process snapshot view + detached
+// kernel overlay mount when engine snapshots/leases are wired (zero ctr
+// subprocesses, zero redundant ImageStatus RPCs, and zero global mount-namespace
+// umount RCU stalls), falling back to `ctr images mount` when unavailable.
+// Callers passing a non-nil engine must already hold imageLock as a use.
+func probeImageWithEngine(ctx context.Context, engine *dockerEngine, images cri.ImageServiceClient, imageID string) (f imageFacts) {
 	begin := time.Now()
 	f = imageFacts{Version: factsVersion, ImageID: imageID}
 	defer func() { f.ProbeMS = time.Since(begin).Milliseconds() }()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := imageConfigFacts(ctx, images, imageID, &f); err != nil {
+	parent, hasParent, err := imageConfigFactsWithParent(ctx, images, imageID, &f)
+	if err != nil {
 		f.Error = err.Error()
 		return f
+	}
+	if engine != nil && engine.node.snapshots != nil && engine.node.leases != nil && hasParent && fullDockerImageID(imageID) {
+		viewCtx := dockerRootFSContext(ctx)
+		ownerID := strings.TrimPrefix(imageID, "sha256:")
+		if snapshot, mounts, err := engine.node.prepareArchiveImageView(viewCtx, ownerID, parent); err == nil {
+			rootFile, mErr := mountArchiveSnapshot(mounts, true)
+			if mErr == nil {
+				if parent != "" {
+					if rErr := snapshot.remove(snapshot.leased(viewCtx)); rErr == nil {
+						snapshot.pending = false
+					}
+				}
+				factsErr := rootfsFactsFD(int(rootFile.Fd()), &f)
+				_ = rootFile.Close()
+				if cErr := snapshot.close(viewCtx); cErr != nil {
+					log.Printf("image facts: release snapshot %s: %v", snapshot.key, cErr)
+				}
+				if factsErr != nil {
+					f.Error = factsErr.Error()
+					return f
+				}
+				f.OK = true
+				return f
+			}
+			_ = snapshot.close(viewCtx)
+		}
 	}
 	if err := os.MkdirAll(probeRoot, 0700); err != nil {
 		f.Error = err.Error()
@@ -615,18 +683,94 @@ func writeCachedFacts(f imageFacts) error {
 	return os.Rename(tmp, file)
 }
 
+const maxImageFactsMemCache = 2048
+
 // factsLoader serialises probes per image so concurrent creates of one new
-// image probe it once.
+// image probe it once, and keeps an in-memory cache of immutable sha256
+// imageFacts so repeated creates and execs avoid re-reading and unmarshaling
+// JSON from disk on every container start.
 type factsLoader struct {
 	mu       sync.Mutex
 	inflight map[string]chan struct{}
+	memCount atomic.Int32
+	mem      sync.Map // string (imageFactsDir + "\x00" + imageID) -> imageFacts
+}
+
+func (l *factsLoader) memKey(imageID string) string {
+	return imageFactsDir + "\x00" + imageID
+}
+
+func (l *factsLoader) getMem(imageID string) (imageFacts, bool) {
+	if l == nil || !fullDockerImageID(imageID) {
+		return imageFacts{}, false
+	}
+	raw, ok := l.mem.Load(l.memKey(imageID))
+	if !ok {
+		return imageFacts{}, false
+	}
+	return raw.(imageFacts).clone(), true
+}
+
+func (l *factsLoader) putMem(f imageFacts) {
+	if l == nil || !f.OK || !fullDockerImageID(f.ImageID) {
+		return
+	}
+	if l.memCount.Load() >= maxImageFactsMemCache {
+		l.mem.Clear()
+		l.memCount.Store(0)
+	}
+	if _, existed := l.mem.Swap(l.memKey(f.ImageID), f.clone()); !existed {
+		l.memCount.Add(1)
+	}
 }
 
 // load returns cached facts, or probes. probed reports a real probe (for the
 // cache_probe_ms metric). Failures are never cached and never an error.
 func (l *factsLoader) load(ctx context.Context, images cri.ImageServiceClient, imageID string) (f imageFacts, probed bool) {
+	return l.loadWithEngine(ctx, nil, images, imageID)
+}
+
+// loadForEngine loads facts for a caller that does NOT hold imageLock (such as
+// exec user lookup). Cache hits stay lock-free; cold probes acquire imageLock
+// before entering factsLoader.inflight so the global lock order is strictly
+// imageLock -> factsLoader.inflight everywhere.
+func (l *factsLoader) loadForEngine(ctx context.Context, engine *dockerEngine, imageID string) (f imageFacts, probed bool) {
+	if f, ok := l.getMem(imageID); ok {
+		return f, false
+	}
+	if f, ok := readCachedFacts(imageID); ok {
+		l.putMem(f)
+		return f, false
+	}
+	if engine == nil {
+		return l.loadWithEngine(ctx, nil, nil, imageID)
+	}
+	release, err := engine.useImages(ctx, "image facts "+shortImageID(imageID))
+	if err != nil {
+		return imageFacts{ImageID: imageID, Error: err.Error()}, false
+	}
+	defer release()
+	return l.loadForEngineLocked(ctx, engine, imageID)
+}
+
+// loadForEngineLocked loads facts for a caller that ALREADY holds imageLock as
+// a use (createContainer). It never re-acquires imageLock, preventing deadlocks
+// when a concurrent image drop transitions imageLock to dropDrainUses.
+func (l *factsLoader) loadForEngineLocked(ctx context.Context, engine *dockerEngine, imageID string) (f imageFacts, probed bool) {
+	var imgs cri.ImageServiceClient
+	if engine != nil {
+		imgs = engine.node.images
+	}
+	return l.loadWithEngine(ctx, engine, imgs, imageID)
+}
+
+func (l *factsLoader) loadWithEngine(ctx context.Context, engine *dockerEngine, images cri.ImageServiceClient, imageID string) (f imageFacts, probed bool) {
 	for {
+		if f, ok := l.getMem(imageID); ok {
+			return f, false
+		}
 		if f, ok := readCachedFacts(imageID); ok {
+			l.putMem(f)
 			return f, false
 		}
 		l.mu.Lock()
@@ -638,8 +782,9 @@ func (l *factsLoader) load(ctx context.Context, images cri.ImageServiceClient, i
 			done := make(chan struct{})
 			l.inflight[imageID] = done
 			l.mu.Unlock()
-			f = probeImage(ctx, images, imageID)
+			f = probeImageWithEngine(ctx, engine, images, imageID)
 			if f.OK {
+				l.putMem(f)
 				if err := writeCachedFacts(f); err != nil {
 					log.Printf("image facts: cache %s: %v", imageID, err)
 				}

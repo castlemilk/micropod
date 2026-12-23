@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	images "github.com/containerd/containerd/api/services/images/v1"
@@ -26,6 +27,7 @@ import (
 type imageListLabelCRI struct {
 	cri.ImageServiceClient
 	t        *testing.T
+	mu       sync.Mutex
 	list     []*cri.Image
 	status   map[string]*cri.ImageStatusResponse
 	lists    int
@@ -36,6 +38,7 @@ type imageListLabelCRI struct {
 type imageListTestCatalog struct {
 	imageMetadataClient
 	t     *testing.T
+	mu    sync.Mutex
 	rows  map[string]*images.Image
 	lists int
 	err   error
@@ -48,13 +51,16 @@ func (f *imageListTestCatalog) List(ctx context.Context, req *images.ListImagesR
 		len(req.GetFilters()) != 0 {
 		f.t.Fatalf("expected a bounded catalog snapshot in %q", dockerRuntimeNamespace)
 	}
+	f.mu.Lock()
 	f.lists++
-	if f.err != nil {
-		return nil, f.err
-	}
+	err := f.err
 	rows := make([]*images.Image, 0, len(f.rows))
 	for _, row := range f.rows {
 		rows = append(rows, row)
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	return &images.ListImagesResponse{Images: rows}, nil
 }
@@ -64,8 +70,11 @@ func (f *imageListLabelCRI) ListImages(_ context.Context, request *cri.ListImage
 	if request.GetFilter() != nil {
 		f.t.Fatal("containerd CRI does not filter image config labels in ListImages")
 	}
+	f.mu.Lock()
 	f.lists++
-	return &cri.ListImagesResponse{Images: f.list}, nil
+	list := f.list
+	f.mu.Unlock()
+	return &cri.ListImagesResponse{Images: list}, nil
 }
 
 func (f *imageListLabelCRI) ImageStatus(ctx context.Context, request *cri.ImageStatusRequest, _ ...grpc.CallOption) (*cri.ImageStatusResponse, error) {
@@ -74,8 +83,11 @@ func (f *imageListLabelCRI) ImageStatus(ctx context.Context, request *cri.ImageS
 	if _, ok := ctx.Deadline(); !ok || !request.GetVerbose() || !fullDockerImageID(id) {
 		f.t.Fatalf("expected bounded verbose lookup by config ID, got %v", request)
 	}
+	f.mu.Lock()
 	f.requests = append(f.requests, id)
-	return f.status[id], nil
+	st := f.status[id]
+	f.mu.Unlock()
+	return st, nil
 }
 
 func imageListLabelFixture(t *testing.T) (*dockerEngine, *imageListLabelCRI) {

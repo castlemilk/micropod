@@ -1516,7 +1516,7 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 	var facts imageFacts
 	if needFacts {
 		var probed bool
-		facts, probed = s.imageFacts.load(ctx, s.node.images, imageID)
+		facts, probed = s.imageFacts.loadForEngineLocked(ctx, s, imageID)
 		if probed {
 			s.metrics.cache.recordProbe(facts.ProbeMS, facts.OK)
 		}

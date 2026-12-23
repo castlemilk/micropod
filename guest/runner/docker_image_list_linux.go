@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	images "github.com/containerd/containerd/api/services/images/v1"
@@ -309,23 +310,40 @@ func (c dockerImageConfig) setPlatform(row map[string]any) {
 	}
 }
 
+const maxImageConfigCache = 4096
+
 // dockerImageConfigCache keeps dockerImageConfig per image ID in a lock-free
 // sync.Map, so a listing reads only the configs of images it has not seen
 // before (one verbose CRI status each) and the steady state costs no runtime
 // call or mutex acquisition per image.
 type dockerImageConfigCache struct {
+	count   atomic.Int32
 	configs sync.Map // string -> dockerImageConfig
 }
 
 func (c *dockerImageConfigCache) store(id string, config dockerImageConfig) {
-	c.configs.Store(id, config)
+	if c.count.Load() >= maxImageConfigCache {
+		c.configs.Clear()
+		c.count.Store(0)
+	}
+	if _, existed := c.configs.Swap(id, config); !existed {
+		c.count.Add(1)
+	}
 }
 
 // dockerImageConfigs returns the config facts of every image in ids, reading
-// the ones not yet known, and forgets IDs no longer listed (ids is a whole
-// listing). An image whose config cannot be read now is left out, not
-// remembered: the next listing tries again.
+// the ones not yet known concurrently, and forgets IDs no longer listed (ids
+// is a whole machine listing). An image whose config cannot be read now is
+// left out, not remembered: the next listing tries again.
 func (s *dockerEngine) dockerImageConfigs(ctx context.Context, ids []string) map[string]dockerImageConfig {
+	return s.dockerImageConfigsWithPrune(ctx, ids, true)
+}
+
+// dockerImageConfigsWithPrune is dockerImageConfigs where pruneUnlisted
+// controls whether cached IDs absent from ids are evicted. Filtered or
+// family-scoped listings pass pruneUnlisted=false so they never thrash
+// immutable sha256 config entries for the rest of the machine's images.
+func (s *dockerEngine) dockerImageConfigsWithPrune(ctx context.Context, ids []string, pruneUnlisted bool) map[string]dockerImageConfig {
 	out := make(map[string]dockerImageConfig, len(ids))
 	listed := make(map[string]bool, len(ids))
 	var missing []string
@@ -340,16 +358,52 @@ func (s *dockerEngine) dockerImageConfigs(ctx context.Context, ids []string) map
 			missing = append(missing, id)
 		}
 	}
-	s.imageConfigs.configs.Range(func(k, _ any) bool {
-		id := k.(string)
-		if !listed[id] {
-			s.imageConfigs.configs.Delete(id)
+	if pruneUnlisted {
+		s.imageConfigs.configs.Range(func(k, _ any) bool {
+			id := k.(string)
+			if !listed[id] {
+				if _, deleted := s.imageConfigs.configs.LoadAndDelete(id); deleted {
+					s.imageConfigs.count.Add(-1)
+				}
+			}
+			return true
+		})
+	}
+	if len(missing) <= 1 {
+		for _, id := range missing {
+			if config, ok := s.readDockerImageConfig(ctx, id); ok {
+				out[id] = config
+			}
 		}
-		return true
-	})
-	for _, id := range missing {
-		if config, ok := s.readDockerImageConfig(ctx, id); ok {
-			out[id] = config
+		return out
+	}
+	type configResult struct {
+		cfg dockerImageConfig
+		ok  bool
+	}
+	results := make([]configResult, len(missing))
+	workers := min(len(missing), dfConcurrency)
+	jobs := make(chan int, len(missing))
+	for i := range missing {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				cfg, ok := s.readDockerImageConfig(ctx, missing[i])
+				results[i] = configResult{cfg: cfg, ok: ok}
+			}
+		})
+	}
+	wg.Wait()
+	for i, res := range results {
+		if res.ok {
+			out[missing[i]] = res.cfg
 		}
 	}
 	return out
@@ -395,17 +449,42 @@ func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, 
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	listed, err := s.node.images.ListImages(ctx, &cri.ListImagesRequest{})
-	if err != nil {
-		return err
+	var (
+		listed      *cri.ListImagesResponse
+		listErr     error
+		catalogRows *images.ListImagesResponse
+		catalogErr  error
+	)
+	if s.node.imageStore != nil {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			listed, listErr = s.node.images.ListImages(ctx, &cri.ListImagesRequest{})
+		})
+		wg.Go(func() {
+			catalogRows, catalogErr = s.node.imageStore.List(imageMetadataContext(ctx), &images.ListImagesRequest{})
+		})
+		wg.Wait()
+	} else {
+		listed, listErr = s.node.images.ListImages(ctx, &cri.ListImagesRequest{})
 	}
-	all, pulled, err := s.node.visibleDockerImageNames(ctx, listed.GetImages())
-	if err != nil {
-		return err
+	if listErr != nil {
+		return listErr
 	}
+	var all []*cri.Image
+	var pulled map[string][]string
+	if len(listed.GetImages()) > 0 {
+		if catalogErr != nil || catalogRows == nil {
+			return fail(http.StatusServiceUnavailable, "containerd image inventory could not be verified")
+		}
+		all, pulled, err = s.node.visibleDockerImageNamesWithCatalog(ctx, listed.GetImages(), catalogRows)
+		if err != nil {
+			return err
+		}
+	}
+	sc := s.imageScopeOf(ctx)
 	// A job family sees its own names under the names it gave, and none of
 	// another family's (docker_image_scope_linux.go).
-	if all, pulled, err = s.viewImageRows(ctx, s.imageScopeOf(ctx), all, pulled); err != nil {
+	if all, pulled, err = s.viewImageRows(ctx, sc, all, pulled); err != nil {
 		return err
 	}
 	// MicropodPulledAs (not Docker's) names the repo:tag@digest references
@@ -428,7 +507,7 @@ func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, 
 		for _, image := range all {
 			ids = append(ids, image.GetId())
 		}
-		before, since, err := filters.createdBounds(all, s.dockerImageConfigs(ctx, ids))
+		before, since, err := filters.createdBounds(all, s.dockerImageConfigsWithPrune(ctx, ids, !sc.family()))
 		if err != nil {
 			return err
 		}
@@ -443,7 +522,8 @@ func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, 
 		for _, image := range rows {
 			ids = append(ids, image.GetId())
 		}
-		configs := s.dockerImageConfigs(ctx, ids)
+		pruneUnlisted := !sc.family() && len(rows) == len(all)
+		configs := s.dockerImageConfigsWithPrune(ctx, ids, pruneUnlisted)
 		for _, image := range rows {
 			if !created(configs[image.GetId()].created) {
 				continue
@@ -640,11 +720,21 @@ func (n node) visibleDockerImageNames(ctx context.Context, rows []*cri.Image) ([
 	if len(rows) == 0 {
 		return nil, nil, nil
 	}
-	ctx = imageMetadataContext(ctx)
-	catalogRows, err := n.imageStore.List(ctx, &images.ListImagesRequest{})
+	catalogRows, err := n.imageStore.List(imageMetadataContext(ctx), &images.ListImagesRequest{})
 	if err != nil || catalogRows == nil {
 		return nil, nil, fail(http.StatusServiceUnavailable, "containerd image inventory could not be verified")
 	}
+	return n.visibleDockerImageNamesWithCatalog(ctx, rows, catalogRows)
+}
+
+func (n node) visibleDockerImageNamesWithCatalog(ctx context.Context, rows []*cri.Image, catalogRows *images.ListImagesResponse) ([]*cri.Image, map[string][]string, error) {
+	if len(rows) == 0 {
+		return nil, nil, nil
+	}
+	if catalogRows == nil {
+		return nil, nil, fail(http.StatusServiceUnavailable, "containerd image inventory could not be verified")
+	}
+	ctx = imageMetadataContext(ctx)
 	pulled := map[string][]string{}
 	for _, record := range catalogRows.GetImages() {
 		if names := pulledAs(record); len(names) != 0 {
@@ -744,9 +834,10 @@ func (n node) visibleDockerImageNames(ctx context.Context, rows []*cri.Image) ([
 			// tag (targetConfigID).
 			configID, known := aliasConfigs[digest]
 			if !known {
-				configID, err = n.targetConfigID(ctx, target)
+				var targetErr error
+				configID, targetErr = n.targetConfigID(ctx, target)
 				var problem apiError
-				if err != nil && (!errors.As(err, &problem) || problem.code != http.StatusConflict) {
+				if targetErr != nil && (!errors.As(targetErr, &problem) || problem.code != http.StatusConflict) {
 					return nil, nil, fail(http.StatusServiceUnavailable, "containerd image alias could not be verified")
 				}
 				aliasConfigs[digest] = configID

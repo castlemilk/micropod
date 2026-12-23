@@ -146,6 +146,19 @@ func applyCachedCopyUp(entry *copyUpMetaEntry, dst string) error {
 	return unix.UtimesNanoAt(unix.AT_FDCWD, dst, []unix.Timespec{entry.atim, entry.mtim}, unix.AT_SYMLINK_NOFOLLOW)
 }
 
+// isDirEmpty reports whether dir exists and has zero directory entries using
+// Readdirnames(1), avoiding O(N log N) ReadDir reads and sorts on large
+// populated named volumes.
+func isDirEmpty(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	_, err = f.Readdirnames(1)
+	return errors.Is(err, io.EOF)
+}
+
 func copyUpSlots() chan struct{} {
 	copyUpSlotsOnce.Do(func() {
 		n := min(max(runtime.GOMAXPROCS(0), 4), 8)
@@ -198,7 +211,7 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 		if anonymousVolumeName(m.Source) && !slices.Contains(spec.AnonymousVolumes, m.Source) {
 			continue
 		}
-		if entries, err := os.ReadDir(volumePath(m.Source)); err == nil && len(entries) == 0 {
+		if isDirEmpty(volumePath(m.Source)) {
 			fills = append(fills, fill{m.Source, filepath.Clean(m.Target)})
 		}
 	}
@@ -234,8 +247,7 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 	for _, cf := range cachedFills {
 		vlock, _ := volumeCopyUpLocks.LoadOrStore(cf.volume, &sync.Mutex{})
 		vlock.(*sync.Mutex).Lock()
-		entries, rerr := os.ReadDir(volumePath(cf.volume))
-		if rerr != nil || len(entries) > 0 {
+		if !isDirEmpty(volumePath(cf.volume)) {
 			vlock.(*sync.Mutex).Unlock()
 			continue
 		}
@@ -263,8 +275,7 @@ func (s *dockerEngine) copyUpVolumes(c *dockerContainer) (err error) {
 		vlock, _ := volumeCopyUpLocks.LoadOrStore(f.volume, &sync.Mutex{})
 		vlock.(*sync.Mutex).Lock()
 		// Re-check emptiness under per-volume lock in case another container populated it first.
-		entries, rerr := os.ReadDir(volumePath(f.volume))
-		if rerr != nil || len(entries) > 0 {
+		if !isDirEmpty(volumePath(f.volume)) {
 			vlock.(*sync.Mutex).Unlock()
 			continue
 		}
@@ -635,21 +646,11 @@ func copyFileBytes(out, in *os.File, expected int64, buf []byte) (int64, error) 
 		n, err := unix.CopyFileRange(inFD, nil, outFD, nil, chunk, 0)
 		if n > 0 {
 			written += int64(n)
-			if expected > 0 && written >= expected {
-				// Confirm EOF (in case expected was stale, keep looping if needed).
-				n2, err2 := unix.CopyFileRange(inFD, nil, outFD, nil, 1, 0)
-				if err2 == nil && n2 == 0 {
-					return written, nil
-				}
-				if n2 > 0 {
-					written += int64(n2)
-					continue
-				}
-				if err2 != nil && !errors.Is(err2, unix.EINTR) {
-					err = err2
-				} else {
-					continue
-				}
+			if expected > 0 && written == expected {
+				// Source files live inside an immutable read-only image
+				// snapshot whose size cannot grow during copy; skip the extra
+				// 1-byte EOF copy_file_range syscall per file.
+				return written, nil
 			}
 			if err == nil {
 				continue

@@ -147,7 +147,9 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 		imgDone = make(chan struct{})
 		wg.Go(func() {
 			defer close(imgDone)
-			imgs, total, err := s.imageDiskUsage(ctx, viewer, layers)
+			imgCtx, imgSpan := lifecycleStep(ctx, "df.images")
+			imgs, total, err := s.imageDiskUsage(imgCtx, viewer, layers)
+			endStep(imgSpan, err)
 			if err != nil {
 				imgErr = err
 				return
@@ -160,24 +162,32 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 				// taken, and prune -a gives it back. A job's report does not
 				// learn what other jobs pulled.
 				if !familyScoped(ctx) {
-					layersTotal += s.node.retainedLayersSize(ctx, layers)
+					retCtx, retSpan := lifecycleStep(ctx, "df.retained_layers")
+					layersTotal += s.node.retainedLayersSize(retCtx, layers)
+					endStep(retSpan, nil)
 				}
 			}
 		})
 	}
 	if want["container"] {
 		wg.Go(func() {
-			ctrsOut = s.containerDiskUsage(ctx, viewer, layers, imgDone)
+			ctrCtx, ctrSpan := lifecycleStep(ctx, "df.containers")
+			ctrsOut = s.containerDiskUsage(ctrCtx, viewer, layers, imgDone)
+			endStep(ctrSpan, nil)
 		})
 	}
 	if want["volume"] {
 		wg.Go(func() {
+			_, volSpan := lifecycleStep(ctx, "df.volumes")
 			volsOut = s.volumeDiskUsage(viewer)
+			endStep(volSpan, nil)
 		})
 	}
 	if want["build-cache"] {
 		wg.Go(func() {
-			records, err := s.buildCacheDiskUsage(ctx)
+			bcCtx, bcSpan := lifecycleStep(ctx, "df.build_cache")
+			records, err := s.buildCacheDiskUsage(bcCtx)
+			endStep(bcSpan, err)
 			if err != nil {
 				buildErr = err
 				return
@@ -664,20 +674,45 @@ type diskImage struct {
 func (s *dockerEngine) imageDiskUsage(ctx context.Context, viewer string, layers *layerUsage) ([]dockerDiskUsageImage, int64, error) {
 	listCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	listed, err := s.node.images.ListImages(listCtx, &cri.ListImagesRequest{})
-	if err != nil {
-		return nil, 0, err
+	// Run CRI ListImages, the single containerd imageStore.List, and the
+	// snapshot/blob catalog prefetches concurrently in one RTT instead of
+	// scanning imageStore twice serially.
+	var (
+		listed     *cri.ListImagesResponse
+		listErr    error
+		catalog    *images.ListImagesResponse
+		catalogErr error
+		catWG      sync.WaitGroup
+	)
+	catWG.Go(func() {
+		listed, listErr = s.node.images.ListImages(listCtx, &cri.ListImagesRequest{})
+	})
+	if s.node.imageStore != nil {
+		catWG.Go(func() {
+			catalog, catalogErr = s.node.imageStore.List(imageMetadataContext(listCtx), &images.ListImagesRequest{})
+		})
 	}
-	rows, err := s.node.visibleDockerImageRows(listCtx, listed.GetImages())
+	if layers != nil {
+		catWG.Go(func() {
+			layers.loadSnapshotCatalog(listCtx)
+		})
+		catWG.Go(func() {
+			layers.loadBlobCatalog(listCtx)
+		})
+	}
+	catWG.Wait()
+	if listErr != nil {
+		return nil, 0, listErr
+	}
+	if catalogErr != nil || catalog == nil {
+		return nil, 0, fail(http.StatusServiceUnavailable, "containerd image inventory could not be verified")
+	}
+	rows, _, err := s.node.visibleDockerImageNamesWithCatalog(listCtx, listed.GetImages(), catalog)
 	if err != nil {
 		return nil, 0, err
 	}
 	// Each image's own ID record names its target (CRI writes one per
 	// image); the tags and digests are aliases of it.
-	catalog, err := s.node.imageStore.List(imageMetadataContext(listCtx), &images.ListImagesRequest{})
-	if err != nil {
-		return nil, 0, fail(http.StatusServiceUnavailable, "containerd image inventory could not be verified")
-	}
 	targets := map[string]*types.Descriptor{}
 	for _, record := range catalog.GetImages() {
 		if t := record.GetTarget(); fullDockerImageID(record.GetName()) && t != nil {

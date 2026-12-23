@@ -44,7 +44,7 @@ func (s *dockerEngine) execUser(ctx context.Context, c *dockerContainer, user st
 	if err := validateDockerUser(user); err != nil {
 		return nil, fail(400, err.Error())
 	}
-	facts, _ := s.imageFacts.load(ctx, s.node.images, c.ImageID)
+	facts, _ := s.imageFacts.loadForEngine(ctx, s, c.ImageID)
 	if facts.OK {
 		uid, gid, _, err := resolveUser(user, &facts)
 		if err != nil {
