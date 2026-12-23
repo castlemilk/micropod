@@ -98,6 +98,14 @@ final class UpliftShotsTests: XCTestCase {
             try capture(
                 CommandPaletteView(store: store).frame(width: 900, height: 600).background(Tokens.Palette.canvas), scheme,
                 width: 900, name: "palette", seconds: 0.8)
+            for (part, view) in [
+                ("storage", AnyView(StorageView(store: store))), ("accelerate", AnyView(AccelerateView(store: store))),
+                ("cache", AnyView(CacheView(store: store))),
+            ] {
+                try capture(
+                    view.frame(width: 1080, height: 1500), scheme, width: 1080, name: "alone-\(part)", seconds: 1.0,
+                    refill: { try self.fill(store) })
+            }
             try capture(OnboardingTourView(store: store), scheme, width: nil, name: "sheet-start", seconds: 0.6)
             try capture(
                 ContainerLogsView(store: store, containerID: "shop-api", previewLines: logLines())
@@ -557,15 +565,24 @@ final class UpliftShotsTests: XCTestCase {
         try write(rep, name)
         if ["recommendations", "cache", "storage", "palette", "dashboard"].contains(where: { name.contains($0) }) {
             print("tree \(name)")
-            if name.contains("storage-light") { dump(view, 0) }
+            if name == "main-storage-light" || name == "main-dashboard-light" {
+                var lines: [String] = []
+                if let layer = view.layer { dump(layer, 0, &lines) }
+                try lines.joined(separator: "\n").write(
+                    to: out.appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
+            }
             try layered(view, "\(name)-layers")
         }
     }
 
-    private func dump(_ view: NSView, _ depth: Int) {
-        guard depth < 14 else { return }
-        print(String(repeating: "  ", count: depth), type(of: view), view.frame, view.isOpaque, view.layer.map { type(of: $0) } as Any)
-        for sub in view.subviews { dump(sub, depth + 1) }
+    private func dump(_ layer: CALayer, _ depth: Int, _ lines: inout [String]) {
+        guard depth < 40, lines.count < 6000 else { return }
+        let owner = layer.delegate.map { String(describing: type(of: $0)).prefix(70) } ?? "-"
+        let contents = layer.contents.map { String(describing: CFCopyTypeIDDescription(CFGetTypeID($0 as CFTypeRef))) } ?? "-"
+        lines.append(
+            String(repeating: " ", count: depth)
+                + "\(type(of: layer)) \(owner) f=\(layer.frame.integral) o=\(layer.opacity) hid=\(layer.isHidden) opaque=\(layer.isOpaque) bg=\(layer.backgroundColor.map { "\($0.components ?? [])" } ?? "-") c=\(contents) comp=\(layer.compositingFilter.map { "\($0)" } ?? "-") fil=\(layer.filters?.count ?? 0) mask=\(layer.mask != nil)")
+        for sub in layer.sublayers ?? [] { dump(sub, depth + 1, &lines) }
     }
 
     private func layered(_ view: NSView, _ name: String) throws {
@@ -580,7 +597,7 @@ final class UpliftShotsTests: XCTestCase {
         try write(rep, name)
     }
 
-    private func capture<V: View>(_ view: V, _ scheme: ColorScheme, width: CGFloat?, name: String, seconds: Double) throws {
+    private func capture<V: View>(_ view: V, _ scheme: ColorScheme, width: CGFloat?, name: String, seconds: Double, refill: () throws -> Void = {}) throws {
         let hosting = NSHostingView(rootView: view)
         let window = OffscreenWindow(
             contentRect: NSRect(x: -20_000, y: -20_000, width: width ?? 400, height: 640), styleMask: [.borderless],
@@ -592,6 +609,8 @@ final class UpliftShotsTests: XCTestCase {
         window.orderBack(nil)
         defer { window.orderOut(nil) }
         spin(seconds)
+        try refill()
+        spin(0.2)
         let fit = hosting.fittingSize
         let size = NSSize(width: width ?? max(fit.width, 200), height: max(fit.height, 100))
         window.setContentSize(size)

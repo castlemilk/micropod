@@ -42,6 +42,6 @@ jobs:
       - name: Pictures in the log
         if: always()
         run: |
-          cd "$RUNNER_TEMP/shots" && tar cf ../shots.tar *.png && echo "TAR $(shasum -a 256 < ../shots.tar)"
+          cd "$RUNNER_TEMP/shots" && tar cf ../shots.tar *.* && echo "TAR $(shasum -a 256 < ../shots.tar)"
           base64 -b 8000 -i ../shots.tar | sed 's/^/B64:/'
           rm -rf ../shots ../shots.tar
