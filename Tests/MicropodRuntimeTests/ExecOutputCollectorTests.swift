@@ -112,9 +112,17 @@ final class ExecOutputCollectorTests: XCTestCase {
         let stderr = Pipe()
         let collector = ExecOutputCollector(stdout: stdout.fileHandleForReading, stderr: stderr.fileHandleForReading)
         let outWrite = stdout.fileHandleForWriting
+        // Keep a late write from terminating the test runner with SIGPIPE once
+        // collector.finish cancels its read source and closes its reference.
+        _ = fcntl(outWrite.fileDescriptor, F_SETNOSIGPIPE, 1)
         let chatter = Task.detached {
+            let chunk = Data("x".utf8)
             while !Task.isCancelled {
-                outWrite.write(Data("x".utf8))
+                do {
+                    try outWrite.write(contentsOf: chunk)
+                } catch {
+                    break
+                }
                 try? await Task.sleep(for: .milliseconds(5))
             }
         }
@@ -128,9 +136,13 @@ final class ExecOutputCollectorTests: XCTestCase {
         let output = await collector.finish(quiet: .seconds(60), cap: .seconds(2))
         let elapsed = ContinuousClock.now - started
 
+        chatter.cancel()
+        await chatter.value
+
         XCTAssertFalse(output.stdout.isEmpty)
         XCTAssertGreaterThanOrEqual(elapsed, .seconds(2))
         XCTAssertLessThan(elapsed, .seconds(30), "the cap, not the 60 s quiet window, must end it")
+        withExtendedLifetime(stdout) {}
         withExtendedLifetime(stderr) {}
     }
 }
