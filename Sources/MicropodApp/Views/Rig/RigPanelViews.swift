@@ -2,23 +2,22 @@ import AppKit
 import MicropodCore
 import SwiftUI
 
-/// The menu-bar panel for a rig whose workloads run in the hvf machine:
-/// the machine, the containers on it by job, start latency, the caches and
-/// what changed. Keep this root a plain VStack with bounded lists:
-/// MenuBarExtra needs a bounded fitting height.
+/// The menu-bar panel for a rig whose workloads run in the hvf machine: its
+/// state, three meters, the busiest containers and Rig details; the machine,
+/// the caches and what changed are a line each that opens. Whatever needs a
+/// look is a notice, never behind a line. Keep this root a plain VStack with
+/// bounded lists: MenuBarExtra needs a bounded fitting height.
 ///
-/// Each section is its own view that reads only what it draws, so a read
-/// re-renders the sections it changed (the listing: the header and the
-/// containers; the resource series: the containers) and not the panel.
+/// Each part is its own view that reads only what it draws, so a read
+/// re-renders the parts it changed (the listing: the header and the
+/// containers) and not the panel.
 struct RigMenuBarPanel: View {
     @Bindable var store: AppStore
     /// Opens the main window on a tab and closes the panel.
     let open: (AppStore.ActiveTab) -> Void
+    @State private var section: PanelSection?
 
-    static let groupsShown = 4
-    /// Two: the caches' health line took the third one's height (seeds and
-    /// failures are in it), and the panel's height stays bounded.
-    static let activityShown = 2
+    static let activityShown = 4
 
     private var monitor: RigMonitor { store.rig }
     private var controls: RigControls { store.rigControls }
@@ -27,57 +26,64 @@ struct RigMenuBarPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
             RigPanelHeader(monitor: monitor, machine: machine, controls: controls, open: open)
-            RigMachineCard(machine: machine, monitor: monitor, controls: controls, compact: true)
-            RigPanelContainers(monitor: monitor, open: open)
-            RigPanelCaches(monitor: monitor, open: open)
-            RigPanelActivity(monitor: monitor)
-            RigPanelFooter(controls: controls, open: open)
+            RigPanelNotices(monitor: monitor, machine: machine, controls: controls, open: open)
+            RigPanelMeters(monitor: monitor, machine: machine)
+            RigPanelContainers(monitor: monitor, controls: controls, open: open)
+            if machine.needsSetup {
+                MachineSetupView(machine: machine, compact: true)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    RigPanelMachine(monitor: monitor, machine: machine, controls: controls, section: $section)
+                    RigPanelCaches(monitor: monitor, section: $section, open: open)
+                    RigPanelActivity(monitor: monitor, section: $section)
+                }
+                .overlay(alignment: .top) { Divider().offset(y: -Tokens.Spacing.sm) }
+            }
+            RigPanelFooter(machine: machine, controls: controls, open: open)
         }
         .rigMachineConfirmation(controls)
     }
 }
 
-/// The panel's title, the rig's health and its refresh and more menus.
+/// The gauge, how many run and how the rig is.
 private struct RigPanelHeader: View {
     let monitor: RigMonitor
     let machine: MachineModel
     let controls: RigControls
     let open: (AppStore.ActiveTab) -> Void
 
-    var body: some View { header }
-
-    private var header: some View {
+    var body: some View {
         let health = monitor.health(machine: machine)
-        return HStack(spacing: Tokens.Spacing.md) {
-            BrandMark(size: 32)
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                Text(AppInstance.marker.map { "Micropod \($0)" } ?? "Micropod")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Tokens.Palette.primary)
-                HStack(spacing: Tokens.Spacing.xs) {
-                    Image(systemName: health.indicator.symbol).font(.system(size: 7, weight: .bold))
-                        .foregroundStyle(health.indicator.color)
-                    Text(headerLine(health)).font(Tokens.Typography.metadata)
-                        .foregroundStyle(Tokens.Palette.secondary).lineLimit(1).truncationMode(.tail)
-                }
-                .accessibilityElement(children: .combine)
-                .help(health.reasons.joined(separator: "\n"))
-            }
-            Spacer(minLength: Tokens.Spacing.xs)
-            Button {
-                monitor.refreshNow()
-            } label: {
-                Image(systemName: "arrow.clockwise").frame(width: 28, height: 28).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).foregroundStyle(Tokens.Palette.secondary)
-            .subtleHoverSurface(cornerRadius: Tokens.Radius.sm)
-            .help("Read the machine again").accessibilityLabel("Refresh")
+        PanelHeader(
+            indicator: health.indicator, levels: MenuBarLevels(capacity: monitor.capacity.value),
+            title: title(health), state: state(health), help: health.reasons.joined(separator: "\n")
+        ) {
+            PanelIconButton(title: "Refresh", symbol: "arrow.clockwise") { monitor.refreshNow() }
             overflowMenu
         }
     }
 
-    private func headerLine(_ health: RigHealth) -> String {
-        "Rig \(health.indicator.title) · \(health.reasons.first ?? machine.headline.lowercased())"
+    private func title(_ health: RigHealth) -> String {
+        switch health.indicator {
+        case .stopped: machine.headline
+        case .unhealthy: PanelNotice.sentence(health.reasons.first ?? machine.headline)
+        case .idle: "Nothing running"
+        case .running, .busy:
+            machine.transitioning
+                ? machine.headline
+                : monitor.runningCount(machine: machine).map { "\($0) running" } ?? machine.headline
+        }
+    }
+
+    private func state(_ health: RigHealth) -> String? {
+        let word: String? =
+            switch health.indicator {
+            case .running, .idle: "Healthy"
+            case .busy: machine.transitioning ? nil : "Busy"
+            case .unhealthy: "Needs a look"
+            case .stopped: nil
+            }
+        return [AppInstance.marker, word].compactMap { $0 }.joined(separator: " · ").nonEmpty
     }
 
     private var overflowMenu: some View {
@@ -106,98 +112,149 @@ private struct RigPanelHeader: View {
     }
 }
 
-/// The containers on the machine by job, its resources and start latency.
-private struct RigPanelContainers: View {
+extension String {
+    fileprivate var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+/// What needs a look: why the rig is busy or unhealthy, a cache that keeps
+/// failing, and the last control's outcome.
+private struct RigPanelNotices: View {
     let monitor: RigMonitor
+    let machine: MachineModel
+    let controls: RigControls
     let open: (AppStore.ActiveTab) -> Void
 
-    var body: some View { containersSection(now: Date()) }
+    var body: some View {
+        let health = monitor.health(machine: machine)
+        // The header has an unhealthy rig's first reason.
+        let reasons = health.indicator == .busy && !machine.transitioning
+            ? health.reasons : health.indicator == .unhealthy ? Array(health.reasons.dropFirst()) : []
+        let failing =
+            monitor.caches.value == nil
+            ? [] : monitor.cacheHealth(now: Date()).attention.filter { $0.severity == .danger }
+        VStack(spacing: Tokens.Spacing.xs) {
+            if let message = controls.message {
+                PanelNotice(text: message, tone: controls.messageIsError ? .danger : .good)
+            }
+            if !reasons.isEmpty {
+                PanelNotice(
+                    text: PanelNotice.sentence(reasons.joined(separator: "; ")),
+                    tone: health.indicator == .unhealthy ? .danger : .warning)
+            }
+            if let reason = machine.reason, !machine.needsSetup {
+                PanelNotice(text: PanelNotice.sentence(reason), tone: .danger)
+            }
+            if let first = failing.first {
+                PanelNotice(
+                    text: failing.count > 1 ? "\(first.compactTitle), and \(failing.count - 1) more" : first.compactTitle,
+                    tone: .danger
+                ) { open(.rig) }
+            }
+        }
+    }
+}
 
-    private func containersSection(now: Date) -> some View {
-        let containers = monitor.containers.value ?? []
-        let counts = RigContainerGrouping.counts(containers, capacity: monitor.capacity.value)
-        let groups = RigContainerGrouping.groups(
-            containers, capacity: monitor.capacity.value, usage: monitor.usage,
-            defaultTrust: monitor.caches.value?.policy?.defaultTrust, now: now)
-        let starts = RigStartFacts.make(capacity: monitor.capacity.value, metrics: monitor.metrics.value)
-        return VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            RigSectionHeading(title: "Containers", icon: "container") {
-                Button("View all") { open(.rig) }
-                    .buttonStyle(.plain).foregroundStyle(Tokens.Palette.accentText)
-                    .help("Open every container on the machine")
+private struct RigPanelMeters: View {
+    let monitor: RigMonitor
+    let machine: MachineModel
+
+    var body: some View {
+        let readings = machine.phase == .running ? PanelReading.machine(monitor.capacity.value) : []
+        if !readings.isEmpty { PanelMeters(readings: readings) }
+    }
+}
+
+/// The busiest containers. A container's job page and name are a click away.
+private struct RigPanelContainers: View {
+    let monitor: RigMonitor
+    let controls: RigControls
+    let open: (AppStore.ActiveTab) -> Void
+
+    var body: some View {
+        let items = Self.items(monitor)
+        if !items.isEmpty {
+            PanelWorkloads(items: items, openAll: { open(.rig) }, open: { _ in open(.rig) }, actions: actions)
+        }
+    }
+
+    private func actions(_ item: PanelWorkload) -> [PanelRowAction] {
+        var actions: [PanelRowAction] = []
+        if let link = item.link {
+            actions.append(
+                PanelRowAction(id: "job", title: "Open its job", symbol: "arrow.up.right") {
+                    NSWorkspace.shared.open(link)
+                })
+        }
+        actions.append(
+            PanelRowAction(id: "copy", title: "Copy name", symbol: "doc.on.doc") { controls.copy(item.name) })
+        return actions
+    }
+
+    /// The engine's series where it has one, else the listing with the last
+    /// sampled use; busiest first.
+    private static func items(_ monitor: RigMonitor) -> [PanelWorkload] {
+        if let snapshot = monitor.resources.value {
+            return RigResourceGrouping.top(snapshot, by: .cpu, count: snapshot.containers.count).map { row in
+                let near = row.guardState.map { $0.state == .hot || $0.state == .wouldKill } ?? false
+                return PanelWorkload(
+                    id: row.id, name: row.sourceLink?.title ?? row.name, cores: row.cpu, memoryBytes: row.memory,
+                    warning: near ? row.guardState?.state.title : nil, link: row.sourceLink?.url,
+                    help: "\(row.name)\n\(row.image)")
             }
-            RigCard {
-                VStack(alignment: .leading, spacing: 6) {
-                    if monitor.containers.value == nil {
-                        RigPlaceholder(
-                            text: monitor.engineReachable
-                                ? (monitor.containers.error ?? "Listing the machine's containers…")
-                                : "The machine's engine is not serving")
-                    } else {
-                        HStack(spacing: 6) {
-                            Text(
-                                monitor.resources.value != nil && !groups.isEmpty
-                                    ? "\(counts.summary) · \(groups.count) job\(groups.count == 1 ? "" : "s")"
-                                    : counts.summary
-                            )
-                            .foregroundStyle(Tokens.Palette.primary)
-                            Spacer(minLength: 4)
-                            if let headroom = counts.headroom {
-                                Text("room for \(headroom)").foregroundStyle(Tokens.Palette.tertiary)
-                                    .help(counts.limits ?? "")
-                            }
-                        }
-                        .font(Tokens.Typography.metadata.monospacedDigit())
-                        if let error = monitor.containers.error {
-                            RigStaleNote(error: error, since: monitor.containers.updatedAt, now: now)
-                        }
-                        if let snapshot = monitor.resources.value {
-                            // The engine's series: the machine's sparklines and
-                            // the busiest containers stand in for the job lines
-                            // (every job is in Rig details).
-                            Divider()
-                            RigResourcePanelContent(snapshot: snapshot)
-                                .help(groups.map { "\($0.title): \($0.running) running" }.joined(separator: "\n"))
-                        } else if groups.isEmpty {
-                            Text("No containers running").font(Tokens.Typography.metadata)
-                                .foregroundStyle(Tokens.Palette.secondary).padding(.vertical, 4)
-                        } else {
-                            VStack(spacing: 0) {
-                                ForEach(
-                                    Array(groups.prefix(RigMenuBarPanel.groupsShown).enumerated()), id: \.element.id
-                                ) {
-                                    index, group in
-                                    if index > 0 { Divider() }
-                                    RigGroupLine(group: group)
-                                }
-                            }
-                            if groups.count > RigMenuBarPanel.groupsShown {
-                                let rest = groups.dropFirst(RigMenuBarPanel.groupsShown)
-                                Text(
-                                    "+\(rest.count) more job\(rest.count == 1 ? "" : "s") · \(rest.reduce(0) { $0 + $1.running }) running"
-                                )
-                                .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.tertiary)
-                            }
-                        }
-                    }
-                    if let line = starts.startLine {
-                        Divider()
-                        HStack(spacing: 6) {
-                            Text("Starts").foregroundStyle(Tokens.Palette.secondary)
-                            Text(line).foregroundStyle(Tokens.Palette.primary).lineLimit(1)
-                            Spacer(minLength: 2)
-                            if let failures = starts.runtimeFailures {
-                                Text("\(failures) failed").foregroundStyle(
-                                    failures > 0 ? Tokens.Palette.danger : Tokens.Palette.tertiary)
-                            }
-                        }
-                        .font(Tokens.Typography.micro.monospacedDigit())
-                        .help(
+        }
+        return (monitor.containers.value ?? []).filter(\.isRunning).map { container in
+            let use = monitor.usage[container.id]
+            return PanelWorkload(
+                id: container.id, name: container.name, cores: use?.cores, memoryBytes: use?.memoryBytes,
+                link: RigSourceLink(labels: container.labels)?.url, help: container.shortImage)
+        }
+        .sorted(by: PanelWorkload.busier)
+    }
+}
+
+/// The machine's facts, its live series, start times, and its guarded Start,
+/// Stop and Restart.
+private struct RigPanelMachine: View {
+    let monitor: RigMonitor
+    let machine: MachineModel
+    let controls: RigControls
+    @Binding var section: PanelSection?
+
+    static let facts: Set<String> = [
+        "Payload", "Engine", "Uptime", "Restarts", "Watchdog", "Host reach", "OS disk", "Cache disk",
+    ]
+
+    var body: some View {
+        let facts = RigMachineFacts.make(
+            status: machine.status, record: monitor.record.value, update: monitor.update.value,
+            version: monitor.version.value, capacity: monitor.capacity.value, now: Date()
+        ).filter { Self.facts.contains($0.label) }
+        let uptime = facts.first { $0.label == "Uptime" }?.value.components(separatedBy: " (").first
+        PanelDisclosure(
+            section: .machine, title: "Machine", icon: "microvm",
+            summary: machine.phase == .running ? uptime.map { "Up \($0)" } ?? "Running" : machine.headline,
+            warning: facts.contains { $0.tone == .warning || $0.tone == .danger }, open: $section
+        ) {
+            if let snapshot = monitor.resources.value { RigPanelSeries(snapshot: snapshot) }
+            ForEach(facts) { RigFactRow(fact: $0, lines: 2) }
+            let starts = RigStartFacts.make(capacity: monitor.capacity.value, metrics: monitor.metrics.value)
+            if let line = starts.startLine {
+                RigFactRow(
+                    fact: RigFact(
+                        label: "Starts",
+                        value: line + (starts.runtimeFailures.map { $0 > 0 ? " · \($0) failed" : "" } ?? ""),
+                        tone: (starts.runtimeFailures ?? 0) > 0 ? .danger : .normal,
+                        detail:
                             "Start latency over the engine's latest starts (create to process running). Teardown \(starts.teardownP50 ?? "—") p50, \(starts.teardownP95 ?? "—") p95."
-                        )
-                    }
-                }
+                    ), lines: 2)
             }
+            HStack(spacing: Tokens.Spacing.sm) {
+                RigMachineActions(machine: machine, controls: controls)
+                Spacer(minLength: 0)
+                PanelTextButton("Copy status") { Task { await controls.copyMachineStatus() } }
+                    .disabled(controls.busy).help("Copy `micropod machine status` to the clipboard")
+            }
+            .padding(.top, 2)
         }
     }
 }
@@ -205,65 +262,51 @@ private struct RigPanelContainers: View {
 /// The shared caches, the sealed Go store, storage and the caches' health.
 private struct RigPanelCaches: View {
     let monitor: RigMonitor
+    @Binding var section: PanelSection?
     let open: (AppStore.ActiveTab) -> Void
 
-    var body: some View { cachesSection(now: Date()) }
-
-    private func cachesSection(now: Date) -> some View {
+    var body: some View {
+        let now = Date()
         let facts = RigCacheFacts.make(monitor.caches.value, now: now)
+        if facts.totalBytes != nil || facts.unavailable != nil || monitor.caches.error != nil {
+            PanelDisclosure(
+                section: .caches, title: "Caches", icon: "cache",
+                summary: facts.totalLine?.components(separatedBy: " · ").first ?? "Unavailable",
+                warning: monitor.caches.error != nil || (facts.utilization ?? 0) > 0.9, open: $section
+            ) { details(facts, now: now) }
+        }
+    }
+
+    @ViewBuilder private func details(_ facts: RigCacheFacts, now: Date) -> some View {
         let storage = RigStorageFacts.make(monitor.diskUsage.value)
-        return VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            RigSectionHeading(title: "Caches", icon: "cache") {
-                Button("Manage") { open(.rig) }
-                    .buttonStyle(.plain).foregroundStyle(Tokens.Palette.accentText)
-                    .help("Scopes, tools, the sealed Go store, and pruning")
+        if let unavailable = facts.unavailable {
+            RigPlaceholder(text: "No shared caches this boot: \(unavailable)")
+        } else if facts.totalBytes != nil {
+            if let utilization = facts.utilization {
+                RigValueRow(title: "Of its limit", value: PanelReading.percent(utilization))
+                    .help(
+                        "L0 \(RigFormat.bytes(facts.l0Bytes)) · L1 \(RigFormat.bytes(facts.l1Bytes)) · \(facts.inUse ?? 0) of \(facts.unitCount ?? 0) units in use"
+                    )
             }
-            RigCard {
-                VStack(alignment: .leading, spacing: 5) {
-                    if let unavailable = facts.unavailable {
-                        RigPlaceholder(text: "No shared caches this boot: \(unavailable)")
-                    } else if let total = facts.totalLine {
-                        RigValueRow(title: "Shared caches", value: total)
-                            .help(
-                                "L0 \(RigFormat.bytes(facts.l0Bytes)) · L1 \(RigFormat.bytes(facts.l1Bytes)) · \(facts.inUse ?? 0) of \(facts.unitCount ?? 0) units in use"
-                            )
-                        if let utilization = facts.utilization {
-                            ProgressView(value: utilization).progressViewStyle(.linear)
-                                .tint(utilization > 0.9 ? Tokens.Palette.warning : Tokens.Palette.accent)
-                                .accessibilityLabel("Cache budget used")
-                                .accessibilityValue("\(Int(utilization * 100)) percent")
-                        }
-                        if let sealed = facts.sealed {
-                            RigValueRow(title: "Sealed Go", value: sealedLine(sealed))
-                                .help(sealedHelp(sealed))
-                        }
-                    } else {
-                        RigPlaceholder(
-                            text: monitor.caches.error
-                                ?? (monitor.engineReachable
-                                    ? "Reading the cache inventory…" : "The machine's engine is not serving"))
-                    }
-                    if storage.buildBytes != nil || storage.images != nil {
-                        RigValueRow(
-                            title: "BuildKit · images · volumes",
-                            value:
-                                "\(RigFormat.bytes(storage.buildBytes)) · \(RigFormat.bytes(storage.layersBytes)) · \(RigFormat.bytes(storage.volumesBytes))"
-                        )
-                        .help(
-                            "BuildKit cache \(storage.buildRecords ?? 0) records; \(storage.images ?? 0) images; \(storage.volumes ?? 0) volumes (/system/df, read every 2 minutes while shown)."
-                        )
-                    }
-                    if let error = monitor.caches.error, monitor.caches.value != nil {
-                        RigStaleNote(error: error, since: monitor.caches.updatedAt, now: now)
-                    }
-                    if facts.unavailable == nil, monitor.caches.value != nil {
-                        Divider()
-                        RigCacheHealthCompact(report: monitor.cacheHealth(now: now))
-                            .help("Cache health by workload: open Rig details for the matrix")
-                    }
-                }
+            if let sealed = facts.sealed {
+                RigValueRow(title: "Sealed Go", value: sealedLine(sealed)).help(sealedHelp(sealed))
             }
         }
+        if storage.buildBytes != nil || storage.images != nil {
+            RigValueRow(title: "BuildKit", value: RigFormat.bytes(storage.buildBytes))
+                .help("\(storage.buildRecords ?? 0) records (/system/df, read every 2 minutes while shown)")
+            RigValueRow(title: "Images", value: RigFormat.bytes(storage.layersBytes)).help("\(storage.images ?? 0) images")
+            RigValueRow(title: "Volumes", value: RigFormat.bytes(storage.volumesBytes))
+                .help("\(storage.volumes ?? 0) volumes")
+        }
+        if let error = monitor.caches.error {
+            RigStaleNote(error: error, since: monitor.caches.updatedAt, now: now)
+        }
+        if facts.unavailable == nil, monitor.caches.value != nil {
+            RigCacheHealthCompact(report: monitor.cacheHealth(now: now))
+                .help("Cache health by workload: open Rig details for the matrix")
+        }
+        PanelTextButton("Manage caches") { open(.rig) }.padding(.top, 2)
     }
 
     private func sealedLine(_ sealed: RigSealedFacts) -> String {
@@ -291,53 +334,51 @@ private struct RigPanelCaches: View {
 /// What changed lately: the newest entries, when there are any.
 private struct RigPanelActivity: View {
     let monitor: RigMonitor
+    @Binding var section: PanelSection?
 
     var body: some View {
-        if !monitor.activity.isEmpty {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                Text("Recent activity").font(Tokens.Typography.metadata.weight(.semibold))
-                    .foregroundStyle(Tokens.Palette.secondary)
-                ForEach(monitor.activity.prefix(RigMenuBarPanel.activityShown)) { entry in
-                    RigActivityLine(entry: entry)
-                }
+        if let latest = monitor.activity.first {
+            let shown = monitor.activity.prefix(RigMenuBarPanel.activityShown)
+            PanelDisclosure(
+                section: .activity, title: "Activity", icon: "activity",
+                summary: latest.at.formatted(.relative(presentation: .named)),
+                warning: shown.contains { $0.level == .error }, open: $section
+            ) {
+                ForEach(shown) { RigActivityLine(entry: $0) }
             }
         }
     }
 }
 
-/// The last control's outcome, Rig details and Copy status.
+/// The one main action: start a stopped machine, else Rig details.
 private struct RigPanelFooter: View {
+    let machine: MachineModel
     let controls: RigControls
     let open: (AppStore.ActiveTab) -> Void
 
     var body: some View {
-        if let message = controls.message { RigMessageLine(text: message, error: controls.messageIsError) }
-        bottomActions
-    }
-
-    private var bottomActions: some View {
         HStack(spacing: Tokens.Spacing.sm) {
-            Button {
-                open(.rig)
-            } label: {
-                HStack(spacing: Tokens.Spacing.xs) {
-                    WorkspaceIcon(name: "microvm", size: 14, fallback: "server.rack")
-                    Text("Rig details")
+            if machine.canStart, !machine.needsSetup {
+                Button {
+                    Task { await controls.requestMachine(.start) }
+                } label: {
+                    Text("Start…").frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.pod)
-            Button {
-                Task { await controls.copyMachineStatus() }
-            } label: {
-                HStack(spacing: Tokens.Spacing.xs) {
-                    Image(systemName: "doc.on.doc")
-                    Text("Copy status")
+                .buttonStyle(.pod).disabled(controls.busy).accessibilityLabel("Start the machine")
+                Button {
+                    open(.rig)
+                } label: {
+                    Text("Rig details").frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+                .buttonStyle(.bordered)
+            } else {
+                Button {
+                    open(.rig)
+                } label: {
+                    Text("Rig details").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.pod)
             }
-            .buttonStyle(.bordered).disabled(controls.busy)
-            .help("Copy `micropod machine status` to the clipboard")
         }
         .controlSize(.regular)
     }
@@ -350,26 +391,21 @@ struct RigMachineCard: View {
     @Bindable var machine: MachineModel
     let monitor: RigMonitor
     let controls: RigControls
-    var compact: Bool
     /// The clock the facts' ages are told against; nil: when drawn.
     var now: Date? = nil
-
-    /// The facts the menu bar shows; the Rig tab shows all of them.
-    static let compactFacts: Set<String> = ["Payload", "Engine", "Uptime", "Watchdog", "Host reach", "Compute"]
 
     var body: some View {
         let now = now ?? Date()
         let facts = RigMachineFacts.make(
             status: machine.status, record: monitor.record.value, update: monitor.update.value,
             version: monitor.version.value, capacity: monitor.capacity.value, now: now)
-        let shown = compact ? facts.filter { Self.compactFacts.contains($0.label) } : facts
-        VStack(alignment: .leading, spacing: compact ? 5 : 7) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: Tokens.Spacing.sm) {
                 StatusDot(color: machine.color, size: 8, active: machine.transitioning)
                 Text(machine.headline).font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Tokens.Palette.primary).lineLimit(1).fixedSize()
                 Spacer(minLength: Tokens.Spacing.xs)
-                actions
+                RigMachineActions(machine: machine, controls: controls)
             }
             if machine.needsSetup {
                 MachineSetupView(machine: machine, compact: true)
@@ -377,8 +413,8 @@ struct RigMachineCard: View {
                 Text(reason).font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.danger)
                     .lineLimit(2).truncationMode(.tail).help(reason)
             }
-            ForEach(shown) { fact in
-                RigFactRow(fact: fact, compact: compact)
+            ForEach(facts) { fact in
+                RigFactRow(fact: fact, compact: false)
             }
         }
         .padding(.horizontal, Tokens.Spacing.md).padding(.vertical, Tokens.Spacing.sm)
@@ -386,7 +422,14 @@ struct RigMachineCard: View {
         .cardSurface(cornerRadius: Tokens.Radius.lg, fillOpacity: 1)
     }
 
-    @ViewBuilder private var actions: some View {
+}
+
+/// The machine's guarded Start, Restart and Stop.
+struct RigMachineActions: View {
+    let machine: MachineModel
+    let controls: RigControls
+
+    var body: some View {
         HStack(spacing: Tokens.Spacing.xs) {
             if machine.canStart {
                 Button("Start…") { Task { await controls.requestMachine(.start) } }
@@ -441,12 +484,13 @@ private struct RigMachineConfirmation: ViewModifier {
 struct RigFactRow: View {
     let fact: RigFact
     var compact = true
+    var lines: Int?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(fact.label).foregroundStyle(Tokens.Palette.secondary)
                 .frame(width: compact ? 74 : 110, alignment: .leading)
-            Text(fact.value).foregroundStyle(color).lineLimit(compact ? 1 : 3).truncationMode(.tail)
+            Text(fact.value).foregroundStyle(color).lineLimit(lines ?? (compact ? 1 : 3)).truncationMode(.tail)
                 .textSelection(.enabled)
             Spacer(minLength: 0)
         }
@@ -524,33 +568,6 @@ struct RigActivityLine: View {
         }
         .font(Tokens.Typography.micro).foregroundStyle(Tokens.Palette.secondary)
         .help(entry.message).accessibilityElement(children: .combine)
-    }
-}
-
-struct RigSectionHeading<Action: View>: View {
-    let title: String
-    let icon: String
-    @ViewBuilder var action: () -> Action
-
-    var body: some View {
-        HStack(spacing: Tokens.Spacing.xs) {
-            WorkspaceIcon(name: icon, size: 14, fallback: "square.stack.3d.up")
-                .foregroundStyle(Tokens.Palette.secondary)
-            Text(title).fontWeight(.semibold).foregroundStyle(Tokens.Palette.secondary)
-            Spacer(minLength: Tokens.Spacing.xs)
-            action()
-        }
-        .font(Tokens.Typography.metadata)
-    }
-}
-
-struct RigCard<Content: View>: View {
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        content().padding(.horizontal, Tokens.Spacing.md).padding(.vertical, Tokens.Spacing.sm)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardSurface(cornerRadius: Tokens.Radius.lg, fillOpacity: 1)
     }
 }
 

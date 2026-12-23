@@ -10,6 +10,7 @@ struct MenuBarPanelView: View {
     var cacheRefresh: (@MainActor () async -> Void)? = nil
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
+    @State private var section: PanelSection?
     @State private var confirmRuntimeStop = false
     @State private var cacheObservation = MenuBarCacheObservation()
 
@@ -52,46 +53,48 @@ struct MenuBarPanelView: View {
         // Filtered and sorted once a render, not once a use.
         let running = runningWorkloads
         return VStack(alignment: .leading, spacing: Tokens.Spacing.md) {
-            header
-            if store.hvfMachine.isShown { MachineStatusCard(model: store.hvfMachine, controls: store.rigControls) }
-            resourceSummary(running)
-            workloadSection(running)
-            cacheSection
-            if !store.activity.isEmpty { activitySection }
+            header(running)
+            if let reason = store.hvfMachine.reason, store.hvfMachine.isShown, !store.hvfMachine.needsSetup {
+                PanelNotice(text: PanelNotice.sentence(reason), tone: .danger)
+            }
+            meters(running)
+            if running.isEmpty {
+                Text(
+                    computeAvailable
+                        ? "Run a container and it shows here."
+                        : (store.hvfMachine.drivesHeader
+                            ? "Start the machine to run workloads." : "Start the runtime to run workloads.")
+                )
+                .font(Tokens.Typography.metadata).foregroundStyle(Tokens.Palette.secondary)
+            } else {
+                PanelWorkloads(
+                    items: running.map(Self.item), openAll: { openAndSet { store.activeTab = .workloads } },
+                    open: { item in
+                        guard let workload = running.first(where: { $0.id == item.id }) else { return }
+                        openAndSet { store.openWorkload(workload) }
+                    }, actions: { item in actions(running.first { $0.id == item.id }) })
+            }
+            if store.hvfMachine.needsSetup { MachineSetupView(machine: store.hvfMachine, compact: true) }
+            VStack(alignment: .leading, spacing: 0) {
+                if store.hvfMachine.isShown, !store.hvfMachine.needsSetup { machineSection }
+                cacheSection
+                if !store.activity.isEmpty { activitySection }
+            }
+            .overlay(alignment: .top) { Divider().offset(y: -Tokens.Spacing.sm) }
             bottomActions
         }
         .rigMachineConfirmation(store.rigControls)
     }
 
-    private var header: some View {
-        HStack(spacing: Tokens.Spacing.md) {
-            BrandMark(size: 32)
-            VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-                Text("Micropod")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Tokens.Palette.primary)
-                HStack(spacing: Tokens.Spacing.xs) {
-                    StatusDot(color: healthColor, size: 6, active: runtimeTransitioning)
-                    Text(healthLabel)
-                        .font(Tokens.Typography.metadata)
-                        .foregroundStyle(Tokens.Palette.secondary)
-                        .lineLimit(1)
-                }
-                .accessibilityElement(children: .combine)
-            }
-            Spacer(minLength: Tokens.Spacing.xs)
-            Button {
-                openAndSet { store.activeTab = .settings }
-            } label: {
-                WorkspaceIcon(name: "settings", size: 18, fallback: "gearshape")
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Tokens.Palette.secondary)
-            .subtleHoverSurface(cornerRadius: Tokens.Radius.sm)
-            .help("Micropod settings")
-            .accessibilityLabel("Open Micropod settings")
+    private func header(_ running: [WorkloadItem]) -> some View {
+        PanelHeader(
+            indicator: store.desktopIndicator,
+            levels: MenuBarLevels(capacity: store.hvfMachine.drivesHeader ? store.hvfMachine.capacity : nil),
+            title: computeAvailable ? (running.isEmpty ? "Nothing running" : "\(running.count) running") : healthLabel,
+            state: computeAvailable ? healthLabel : nil,
+            help: "Runners that are idle count as running: whether a runner has a job is not known here."
+        ) {
+            PanelIconButton(title: "Settings", symbol: "gearshape") { openAndSet { store.activeTab = .settings } }
             overflowMenu
         }
     }
@@ -185,243 +188,136 @@ struct MenuBarPanelView: View {
         return store.isRuntimeRunning
     }
 
-    private func resourceSummary(_ runningWorkloads: [WorkloadItem]) -> some View {
-        let metrics = MenuBarGuestMetrics(workloads: runningWorkloads, available: computeAvailable)
-        return card {
-            VStack(alignment: .leading, spacing: Tokens.Spacing.sm) {
-                HStack(spacing: Tokens.Spacing.md) {
-                    metric(
-                        "\(runningWorkloads.count)",
-                        label: computeAvailable ? "Running compute" : "Last seen compute")
-                    metric(metrics.cpuText, label: "CPU · cores")
-                    metric(metrics.memoryText, label: "Guest memory")
-                }
-                // Runtime state and resource samples describe compute, not
-                // runner job activity. Without a fresh, identity-bound job
-                // observation we cannot label a running runner busy or idle.
-                HStack(spacing: Tokens.Spacing.sm) {
-                    Text("Active jobs: Unknown").fixedSize()
-                    Text(metrics.detail)
-                        .lineLimit(1)
-                        .foregroundStyle(Tokens.Palette.tertiary)
-                }
-                .font(Tokens.Typography.micro)
-                .foregroundStyle(Tokens.Palette.secondary)
-                .accessibilityElement(children: .combine)
-                .help("Job activity is unavailable. Running compute includes idle runners. \(metrics.detail).")
-            }
+    /// The machine's own readings, or what the running guests report where
+    /// there is no machine to measure against.
+    @ViewBuilder private func meters(_ running: [WorkloadItem]) -> some View {
+        let capacity =
+            store.hvfMachine.drivesHeader && store.hvfMachine.phase == .running ? store.hvfMachine.capacity : nil
+        let readings = PanelReading.machine(capacity)
+        if !readings.isEmpty {
+            PanelMeters(readings: readings)
+        } else if !running.isEmpty {
+            let metrics = MenuBarGuestMetrics(workloads: running, available: computeAvailable)
+            PanelMeters(readings: [
+                PanelReading(title: "CPU", share: nil, value: "\(metrics.cpuText) cores", detail: metrics.detail),
+                PanelReading(title: "Memory", share: nil, value: metrics.memoryText, detail: metrics.detail),
+            ])
+            .help(metrics.detail)
         }
     }
 
-    private func metric(_ value: String, label: String) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Text(value)
-                .font(Tokens.Typography.metric)
-                .foregroundStyle(Tokens.Palette.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Text(label)
-                .font(Tokens.Typography.micro)
-                .foregroundStyle(Tokens.Palette.secondary)
-                .lineLimit(1)
-        }
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label): \(value)")
+    private static func item(_ workload: WorkloadItem) -> PanelWorkload {
+        let stale = workload.metricsAreStale(at: Date())
+        return PanelWorkload(
+            id: workload.id, name: workload.name, icon: workload.kind == .container ? "container" : "microvm",
+            cores: stale ? nil : workload.cpuCores, memoryBytes: stale ? nil : workload.memoryBytes,
+            help: "\(workload.kindLabel) · \(workload.engineLabel)\n\(workload.image)")
     }
 
-    private func workloadSection(_ runningWorkloads: [WorkloadItem]) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            sectionHeading("Running compute", icon: "workloads") {
-                Button("View all") { openAndSet { store.activeTab = .workloads } }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Tokens.Palette.accentText)
-                    .help("Open all containers and microVMs")
-                    .accessibilityLabel("View all containers and microVMs")
+    private func actions(_ workload: WorkloadItem?) -> [PanelRowAction] {
+        guard let workload else { return [] }
+        var actions = [
+            PanelRowAction(id: "copy", title: "Copy name", symbol: "doc.on.doc") {
+                store.rigControls.copy(workload.name)
             }
-            card {
-                if runningWorkloads.isEmpty {
-                    HStack(spacing: Tokens.Spacing.sm) {
-                        WorkspaceIcon(name: "workloads", size: 18, fallback: "square.stack.3d.up")
-                        Text(
-                            computeAvailable
-                                ? "No workloads running"
-                                : (store.hvfMachine.drivesHeader
-                                    ? "Start the machine to run workloads" : "Start the runtime to run workloads")
-                        )
-                        .lineLimit(2)
-                    }
-                    .font(Tokens.Typography.metadata)
-                    .foregroundStyle(Tokens.Palette.secondary)
-                    .padding(.vertical, Tokens.Spacing.sm)
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(runningWorkloads.prefix(3).enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { Divider() }
-                            workloadShortcut(item)
-                        }
-                        if runningWorkloads.count > 3 {
-                            Text("+\(runningWorkloads.count - 3) more running · View all to inspect")
-                                .font(Tokens.Typography.micro)
-                                .foregroundStyle(Tokens.Palette.tertiary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, Tokens.Spacing.xs)
-                        }
-                    }
-                }
-            }
+        ]
+        if case .container(let id) = workload.route {
+            actions.append(
+                PanelRowAction(id: "stop", title: "Stop", symbol: "stop.fill", confirms: true) {
+                    Task { await store.stopContainer(id) }
+                })
         }
+        return actions
     }
 
-    private func workloadShortcut(_ item: WorkloadItem) -> some View {
-        Button {
-            openAndSet { store.openWorkload(item) }
-        } label: {
-            HStack(spacing: Tokens.Spacing.sm) {
-                WorkspaceIconTile(
-                    name: item.kind == .container ? "container" : "microvm", size: 28, iconSize: 16,
-                    color: Tokens.Palette.accentText, fallback: item.kind.symbol
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Tokens.Palette.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text("\(item.kindLabel) · \(item.engineLabel)")
-                        .font(Tokens.Typography.micro)
-                        .foregroundStyle(Tokens.Palette.tertiary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: Tokens.Spacing.xs)
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(
-                        item.metricsAreStale(at: Date())
-                            ? "— cores" : item.cpuCores.map { String(format: "%.2f cores", $0) } ?? "— cores")
-                    Text(item.metricsAreStale(at: Date()) ? "—" : item.memoryBytes.map(ByteFormat.string) ?? "—")
-                }
-                .font(Tokens.Typography.micro.monospacedDigit())
-                .foregroundStyle(Tokens.Palette.secondary)
-                .fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(Tokens.Palette.tertiary)
-            }
-            .frame(height: Tokens.Layout.tableRow)
-            .contentShape(Rectangle())
-            .subtleHoverSurface(cornerRadius: Tokens.Radius.sm)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Open \(item.name), \(item.kindLabel), \(item.state)")
-        .help("Inspect \(item.name)")
+    private var machineSection: some View {
+        PanelDisclosure(
+            section: .machine, title: "Machine", icon: "microvm",
+            summary: store.hvfMachine.updatePending
+                ? "Update ready" : store.hvfMachine.phase == .running ? "Running" : store.hvfMachine.headline,
+            open: $section
+        ) { MachineStatusCard(model: store.hvfMachine, controls: store.rigControls).padding(.leading, -22) }
     }
 
     private var cacheSection: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            sectionHeading("Cache", icon: "cache") {
-                HStack(spacing: Tokens.Spacing.sm) {
-                    Button {
-                        cacheObservation.refreshNow()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Tokens.Palette.secondary)
-                    .disabled(
-                        store.cacheStore.isRefreshing || store.ciCacheStore.isRefreshing || store.hvfCache.isRefreshing
-                    )
-                    .help("Refresh cache observations")
-                    .accessibilityLabel("Refresh cache observations")
-                    Button("Manage") { openAndSet { store.activeTab = .cache } }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Tokens.Palette.accentText)
-                        .accessibilityLabel("Open cache management")
-                }
-            }
-            card {
+        let summary = MenuBarCacheSummary(cache: store.cacheStore, ci: store.ciCacheStore, now: Date())
+        let measured =
+            store.hvfCache.isAvailable || store.cacheStore.snapshot != nil || store.ciCacheStore.inventory != nil
+            || store.ciCacheStore.inventoryError != nil || store.ciCacheStore.telemetry != nil
+        return PanelDisclosure(
+            section: .caches, title: "Caches", icon: "cache", summary: cacheLine(summary, measured: measured),
+            warning: measured && summary.hasWarning, open: $section
+        ) {
+            if measured {
                 MenuBarCacheView(cache: store.cacheStore, ci: store.ciCacheStore, hvfCache: store.hvfCache)
+            } else {
+                Text("Nothing has been measured yet.").font(Tokens.Typography.metadata)
+                    .foregroundStyle(Tokens.Palette.secondary)
             }
+            HStack(spacing: Tokens.Spacing.md) {
+                PanelTextButton("Manage caches") { openAndSet { store.activeTab = .cache } }
+                PanelTextButton("Measure again") { cacheObservation.refreshNow() }
+                    .disabled(
+                        store.cacheStore.isRefreshing || store.ciCacheStore.isRefreshing || store.hvfCache.isRefreshing)
+            }
+            .padding(.top, 2)
         }
+    }
+
+    private func cacheLine(_ summary: MenuBarCacheSummary, measured: Bool) -> String {
+        guard measured else { return "Not measured" }
+        if store.hvfCache.isAvailable { return ByteFormat.string(store.hvfCache.totalBytes) }
+        if let volumes = store.ciCacheStore.inventory?.volumes.count {
+            return "\(volumes) volume\(volumes == 1 ? "" : "s")"
+        }
+        return store.ciCacheStore.inventoryError == nil ? summary.build : "Unavailable"
     }
 
     private var activitySection: some View {
-        VStack(alignment: .leading, spacing: Tokens.Spacing.xs) {
-            Text("Recent activity")
-                .font(Tokens.Typography.metadata.weight(.semibold))
-                .foregroundStyle(Tokens.Palette.secondary)
-            ForEach(store.recentActivity(limit: 2)) { entry in
-                HStack(spacing: Tokens.Spacing.sm) {
-                    Image(systemName: activityIcon(entry))
-                        .font(Tokens.Typography.micro)
-                        .foregroundStyle(entry.level == .error ? Tokens.Palette.danger : Tokens.Palette.tertiary)
-                        .frame(width: 12)
-                    Text(entry.message)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: Tokens.Spacing.xs)
-                    Text(entry.timestamp.formatted(.relative(presentation: .named)))
-                        .foregroundStyle(Tokens.Palette.tertiary)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .font(Tokens.Typography.micro)
-                .foregroundStyle(Tokens.Palette.secondary)
-                .help(entry.message)
-                .accessibilityElement(children: .combine)
+        let entries = store.recentActivity(limit: 4)
+        return PanelDisclosure(
+            section: .activity, title: "Activity", icon: "activity",
+            summary: entries.first?.timestamp.formatted(.relative(presentation: .named)) ?? "",
+            warning: entries.contains { $0.level == .error }, open: $section
+        ) {
+            ForEach(entries) { entry in
+                RigActivityLine(
+                    entry: RigActivity(
+                        at: entry.timestamp, level: entry.level, category: entry.category, message: entry.message))
             }
         }
     }
 
+    /// Start where nothing can run yet, else Run; and the app.
     private var bottomActions: some View {
-        HStack(spacing: Tokens.Spacing.sm) {
-            Button {
-                openAndSet {
-                    store.activeTab = .workloads
-                    store.pendingRunSheet = true
+        let machine = store.hvfMachine
+        return HStack(spacing: Tokens.Spacing.sm) {
+            if machine.drivesHeader, machine.canStart, !machine.needsSetup {
+                Button {
+                    Task { await store.rigControls.requestMachine(.start) }
+                } label: {
+                    Text("Start…").frame(maxWidth: .infinity)
                 }
-            } label: {
-                HStack(spacing: Tokens.Spacing.xs) {
-                    WorkspaceIcon(name: "play", size: 14, fallback: "play")
-                    Text("Run…")
+                .buttonStyle(.pod).disabled(store.rigControls.busy).accessibilityLabel("Start the machine")
+            } else {
+                Button {
+                    openAndSet {
+                        store.activeTab = .workloads
+                        store.pendingRunSheet = true
+                    }
+                } label: {
+                    Text("Run…").frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+                .buttonStyle(.pod).accessibilityLabel("Run a container")
             }
-            .buttonStyle(.pod)
-            .accessibilityLabel("Run a container")
             Button {
                 openAndSet {}
             } label: {
-                HStack(spacing: Tokens.Spacing.xs) {
-                    WorkspaceIcon(name: "external-link", size: 14, fallback: "arrow.up.right.square")
-                    Text("Open Micropod")
-                }
-                .frame(maxWidth: .infinity)
+                Text("Open Micropod").frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
         }
         .controlSize(.regular)
-    }
-
-    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .padding(.horizontal, Tokens.Spacing.md)
-            .padding(.vertical, Tokens.Spacing.sm)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardSurface(cornerRadius: Tokens.Radius.lg, fillOpacity: 1)
-    }
-
-    private func sectionHeading<Action: View>(_ title: String, icon: String, @ViewBuilder action: () -> Action)
-        -> some View
-    {
-        HStack(spacing: Tokens.Spacing.xs) {
-            WorkspaceIcon(name: icon, size: 14, fallback: "square.stack.3d.up")
-                .foregroundStyle(Tokens.Palette.secondary)
-            Text(title)
-                .fontWeight(.semibold)
-                .foregroundStyle(Tokens.Palette.secondary)
-            Spacer(minLength: Tokens.Spacing.xs)
-            action()
-        }
-        .font(Tokens.Typography.metadata)
     }
 
     private var runningWorkloads: [WorkloadItem] {
@@ -448,13 +344,6 @@ struct MenuBarPanelView: View {
         if agentsDegraded { return "Runtime running · helper unavailable" }
         return store.runtimeHealth == .healthy ? "Runtime healthy" : "Runtime running · checking health"
     }
-    private var healthColor: Color {
-        if store.hvfMachine.drivesHeader { return store.hvfMachine.color }
-        if !store.clientAvailable { return Tokens.Palette.danger }
-        if runtimeTransitioning || store.runtimeHealth == .wedged || agentsDegraded { return Tokens.Palette.warning }
-        return store.isRuntimeRunning && store.runtimeHealth == .healthy
-            ? Tokens.Palette.success : Tokens.Palette.tertiary
-    }
     private var agentsDegraded: Bool {
         store.agentStatuses.contains { $0.state == .retryPending || $0.state == .missing }
     }
@@ -465,13 +354,6 @@ struct MenuBarPanelView: View {
         configure()
         dismiss()
         MainWindowPresenter.shared.show { openWindow(id: MainWindowPresenter.sceneID) }
-    }
-    private func activityIcon(_ entry: ActivityEntry) -> String {
-        switch entry.level {
-        case .success: "checkmark.circle"
-        case .error: "exclamationmark.circle"
-        case .info: "clock"
-        }
     }
 }
 
