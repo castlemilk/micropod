@@ -246,18 +246,25 @@ def curl_json(url):
 
 
 def snapshot_package(name, version, read=curl_json):
+    """{file name: entry} of a Debian source package, and the name of its .dsc.
+
+    snapshot knows a file by its contents, and lists every name those contents
+    ever had: an unchanged part of an older upload has that upload's name too.
+    """
     quoted = urllib.parse.quote(version, safe="")
     answer = read(f"{SNAPSHOT}/mr/package/{urllib.parse.quote(name)}/{quoted}/srcfiles?fileinfo=1")
-    files = []
+    files = {}
     for item in answer["result"]:
         sha1 = item["hash"]
-        info = answer["fileinfo"][sha1][0]
-        if not re.fullmatch(r"[0-9a-f]{40}", sha1) or not SAFE_NAME.fullmatch(info["name"]):
-            raise SourceError(f"{name} {version}: unexpected answer from {SNAPSHOT}")
-        files.append({"name": info["name"], "url": f"{SNAPSHOT}/file/{sha1}", "sha1": sha1, "size": info["size"]})
-    if sum(f["name"].endswith(".dsc") for f in files) != 1:
-        raise SourceError(f"{name} {version}: {SNAPSHOT} doesn't list one .dsc")
-    return {"source": name, "version": version, "files": sorted(files, key=lambda f: f["name"])}
+        for info in answer["fileinfo"][sha1]:
+            if not re.fullmatch(r"[0-9a-f]{40}", sha1) or not SAFE_NAME.fullmatch(info["name"]):
+                raise SourceError(f"{name} {version}: unexpected answer from {SNAPSHOT}")
+            files[info["name"]] = {"name": info["name"], "url": f"{SNAPSHOT}/file/{sha1}", "sha1": sha1,
+                                   "size": info["size"]}
+    dsc = f"{name}_{version.split(':', 1)[-1]}.dsc"
+    if dsc not in files:
+        raise SourceError(f"{name} {version}: {SNAPSHOT} doesn't list {dsc}")
+    return files, dsc
 
 
 def dsc_sums(text):
@@ -283,20 +290,16 @@ def pin(lock, downloads):
             raise SourceError(f"{debian['binary']['name']} doesn't say which libraries are linked into it")
         packages = []
         for name, version in [tuple(debian["source"])] + [p for p in linked if p != tuple(debian["source"])]:
-            package = snapshot_package(name, version)
-            dsc = next(f for f in package["files"] if f["name"].endswith(".dsc"))
-            path = fetch(dsc, downloads)
+            files, dsc = snapshot_package(name, version)
+            path = fetch(files[dsc], downloads)
+            files[dsc]["sha256"] = digest(path, "sha256")
             sums = dsc_sums(path.read_text(encoding="utf-8", errors="replace"))
-            dsc["sha256"] = digest(path, "sha256")
-            for f in package["files"]:
-                if f is dsc:
-                    continue
-                if f["name"] in sums:
-                    f["sha256"] = sums.pop(f["name"])
-            if sums:
-                raise SourceError(f"{name} {version}: {SNAPSHOT} lacks {', '.join(sorted(sums))}")
-            packages.append(package)
-            print(f"{name} {version}: {len(package['files'])} files")
+            missing = sorted(set(sums) - set(files))
+            if missing:
+                raise SourceError(f"{name} {version}: {SNAPSHOT} lacks {', '.join(missing)}")
+            entries = [files[dsc]] + [dict(files[f], sha256=sums[f]) for f in sorted(sums)]
+            packages.append({"source": name, "version": version, "files": entries})
+            print(f"{name} {version}: {len(entries)} files", flush=True)
         debian["packages"] = packages
     LOCK.write_text(json.dumps(lock, indent=1) + "\n")
 

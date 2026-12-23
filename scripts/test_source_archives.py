@@ -114,12 +114,17 @@ class Debian(unittest.TestCase):
             sa.built_using("Built-Using: glibc\n")
 
     def test_snapshot_package_and_dsc(self):
+        # The tarball came unchanged from an older upload, so it has two names.
         answer = {"result": [{"hash": "1" * 40}, {"hash": "2" * 40}],
-                  "fileinfo": {"1" * 40: [{"name": "a_1.dsc", "size": 3}], "2" * 40: [{"name": "a_1.tar.xz", "size": 4}]}}
+                  "fileinfo": {"1" * 40: [{"name": "a_1~x.dsc", "size": 3}],
+                               "2" * 40: [{"name": "a_0.orig.tar.xz", "size": 4}, {"name": "a_1.orig.tar.xz", "size": 4}]}}
         asked = []
-        package = sa.snapshot_package("a", "1:1~x", lambda url: asked.append(url) or answer)
+        files, dsc = sa.snapshot_package("a", "1:1~x", lambda url: asked.append(url) or answer)
         self.assertEqual(asked, ["https://snapshot.debian.org/mr/package/a/1%3A1~x/srcfiles?fileinfo=1"])
-        self.assertEqual([f["name"] for f in package["files"]], ["a_1.dsc", "a_1.tar.xz"])
+        self.assertEqual(dsc, "a_1~x.dsc")
+        self.assertEqual(files["a_1.orig.tar.xz"]["url"], "https://snapshot.debian.org/file/" + "2" * 40)
+        with self.assertRaisesRegex(sa.SourceError, "doesn't list a_2.dsc"):
+            sa.snapshot_package("a", "2", lambda url: answer)
         sums = sa.dsc_sums(f"Checksums-Sha1:\n {'2' * 40} 4 a_1.tar.xz\nChecksums-Sha256:\n {'3' * 64} 4 a_1.tar.xz\nFiles:\n x 4 a\n")
         self.assertEqual(sums, {"a_1.tar.xz": "3" * 64})
 
