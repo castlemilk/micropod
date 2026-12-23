@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,18 +24,24 @@ import (
 
 const (
 	primeWorkers              = 4
-	defaultStandbyPoolTarget  = 4
+	minStandbyPoolTarget      = 4
+	maxAutoStandbyPoolTarget  = 8
 	maxStandbyPoolTarget      = 16
 	standbyReplenishBusyFrac  = 0.85
-	standbyReplenishDebounce  = 250 * time.Millisecond
+	standbyReplenishDebounce  = 100 * time.Millisecond
 	standbyReplenishRetryWait = time.Second
 	standbyReplenishPoll      = 10 * time.Second
 )
 
+func defaultStandbyPoolTargetForCPUs(cpus int) int {
+	return min(max(cpus/2, minStandbyPoolTarget), maxAutoStandbyPoolTarget)
+}
+
 var (
-	readyDir          = "/run/micropod-oci/standby"
-	standbyPoolTarget = parseStandbyTarget(os.Getenv("MICROPOD_STANDBY_PODS"))
-	standbyWake       = make(chan struct{}, 1)
+	defaultStandbyPoolTarget = defaultStandbyPoolTargetForCPUs(runtime.NumCPU())
+	readyDir                 = "/run/micropod-oci/standby"
+	standbyPoolTarget        = parseStandbyTarget(os.Getenv("MICROPOD_STANDBY_PODS"))
+	standbyWake              = make(chan struct{}, 1)
 )
 
 func parseStandbyTarget(raw string) int {

@@ -194,12 +194,14 @@ func TestPrepareDirectDockerRootFSElidesSecondSyncAndSkipsPostPrepareStat(t *tes
 		if err != nil || !ok || key != dockerRootFSKey(dockerID) {
 			t.Fatalf("prepareDirectDockerRootFS = (%q, %v, %v)", key, ok, err)
 		}
-		// Expect 1 durable PrepareBootID save, then 1 non-durable Ready=true save.
-		if len(saves) != 2 || !saves[0].durable || saves[0].record.RootFS.Ready || saves[1].durable || !saves[1].record.RootFS.Ready {
-			t.Fatalf("saves = %+v, want [durable prepare, non-durable ready]", saves)
+		// Expect both PrepareBootID (piggybacked on snapshots.Prepare meta.db commit)
+		// and Ready=true (piggybacked on cri.CreateContainer meta.db commit) to elide
+		// standalone dir fsyncs on full-journal ext4 when direct attach is confirmed.
+		if len(saves) != 2 || saves[0].durable || saves[0].record.RootFS.Ready || saves[1].durable || !saves[1].record.RootFS.Ready {
+			t.Fatalf("saves = %+v, want [non-durable prepare, non-durable ready]", saves)
 		}
-		if s.rootfsPrepareCommitsElided.Load() != 1 {
-			t.Fatalf("rootfsPrepareCommitsElided = %d, want 1", s.rootfsPrepareCommitsElided.Load())
+		if s.rootfsPrepareCommitsElided.Load() != 2 {
+			t.Fatalf("rootfsPrepareCommitsElided = %d, want 2", s.rootfsPrepareCommitsElided.Load())
 		}
 		// Exactly 2 Stat calls (parent + pre-Prepare check overlapped), 0 post-Prepare Stat.
 		if got := snaps.statCalls.Load(); got != 2 {

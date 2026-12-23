@@ -378,13 +378,23 @@ enum RigRecommendations {
 
         // Version alignment groups from running containers, cached images, and Go toolchain telemetry.
         var ecoCounts: [String: [String: (count: Int, images: Set<String>)]] = [:]
+        func normalizeVersion(_ eco: String, _ ver: String) -> String {
+            guard eco == "go" else { return ver }
+            let trimmed = ver.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("go") { return trimmed }
+            if let first = trimmed.first, first.isNumber, !trimmed.contains("-") {
+                return "go\(trimmed)"
+            }
+            return trimmed
+        }
         func record(_ eco: String, _ ver: String, _ img: String, weight: Int) {
-            guard !eco.isEmpty, !ver.isEmpty else { return }
+            let norm = normalizeVersion(eco, ver)
+            guard !eco.isEmpty, !norm.isEmpty else { return }
             var byVer = ecoCounts[eco] ?? [:]
-            var entry = byVer[ver] ?? (0, [])
+            var entry = byVer[norm] ?? (0, [])
             entry.count += weight
             if !img.isEmpty { entry.images.insert(img) }
-            byVer[ver] = entry
+            byVer[norm] = entry
             ecoCounts[eco] = byVer
         }
 
@@ -399,10 +409,11 @@ enum RigRecommendations {
         for im in diskUsage?.images ?? [] {
             for tag in im.repoTags ?? [] where seenTags.insert(tag).inserted {
                 if let (eco, ver) = canonicalEcosystemVersion(tag) {
-                    if ecoCounts[eco]?[ver] == nil {
-                        record(eco, ver, tag, weight: 1)
+                    let norm = normalizeVersion(eco, ver)
+                    if ecoCounts[eco]?[norm] == nil {
+                        record(eco, norm, tag, weight: 1)
                     } else {
-                        ecoCounts[eco]?[ver]?.images.insert(tag)
+                        ecoCounts[eco]?[norm]?.images.insert(tag)
                     }
                     if eco == "postgres" || eco == "redis" || eco == "valkey" { hasServiceWorkload = true }
                 }
@@ -410,7 +421,8 @@ enum RigRecommendations {
         }
         for (ver, n) in unpinnedGo { record("go", ver, "toolchain:\(ver)", weight: max(1, n)) }
         for (ver, n) in matchedGo { record("go", ver, "toolchain:\(ver)", weight: max(1, n)) }
-        for ver in pinnedGoVers where ecoCounts["go"]?[ver] == nil {
+        let normPinnedGoVers = Set(pinnedGoVers.map { normalizeVersion("go", $0) })
+        for ver in normPinnedGoVers where ecoCounts["go"]?[ver] == nil {
             record("go", ver, "pinned:\(ver)", weight: 1)
         }
 
@@ -422,7 +434,13 @@ enum RigRecommendations {
                 if lhs.count != rhs.count { return lhs.count > rhs.count }
                 return lhs.version > rhs.version
             }
-            guard let dominant = rows.first else { continue }
+            guard var dominant = rows.first else { continue }
+            if eco == "go", !normPinnedGoVers.isEmpty {
+                let pinnedRows = rows.filter { normPinnedGoVers.contains($0.version) }
+                if let bestPinned = pinnedRows.first {
+                    dominant = bestPinned
+                }
+            }
             versionGroups.append(
                 RigVersionGroupItem(
                     ecosystem: eco,

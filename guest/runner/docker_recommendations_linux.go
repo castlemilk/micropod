@@ -93,7 +93,7 @@ func canonicalEcosystemVersion(raw string) (ecosystem, version string) {
 	}
 	switch base {
 	case "golang", "go":
-		return "go", tag
+		return "go", normalizeGoVersion(tag)
 	case "node", "nodejs":
 		return "node", tag
 	case "python":
@@ -117,6 +117,20 @@ func canonicalEcosystemVersion(raw string) (ecosystem, version string) {
 	default:
 		return "", ""
 	}
+}
+
+// normalizeGoVersion canonicalizes bare Go semver tags ("1.27.4") to match
+// Go toolchain GOVERSION strings ("go1.27.4") so golang:1.27.4 images and
+// go1.27.4 sealed toolchains coalesce into a single version group entry.
+func normalizeGoVersion(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || strings.HasPrefix(v, "go") {
+		return v
+	}
+	if v[0] >= '0' && v[0] <= '9' && !strings.Contains(v, "-") {
+		return "go" + v
+	}
+	return v
 }
 
 func ecosystemDisplayName(eco string) string {
@@ -278,14 +292,19 @@ func (s *dockerEngine) buildRecommendations(ctx context.Context, now time.Time) 
 
 	// Incorporate live Go compiler versions observed in sealed Go views/harvests.
 	for ver, n := range unpinnedGoVers {
-		recordEcoVer("go", ver, "toolchain:"+ver, int(n))
+		norm := normalizeGoVersion(ver)
+		recordEcoVer("go", norm, "toolchain:"+norm, int(n))
 	}
 	for ver, n := range matchedGoVers {
-		recordEcoVer("go", ver, "toolchain:"+ver, int(n))
+		norm := normalizeGoVersion(ver)
+		recordEcoVer("go", norm, "toolchain:"+norm, int(n))
 	}
+	normPinnedGo := map[string]bool{}
 	for ver := range pinnedGoVers {
-		if ecoVersions["go"] == nil || ecoVersions["go"][ver] == nil {
-			recordEcoVer("go", ver, "pinned:"+ver, 1)
+		norm := normalizeGoVersion(ver)
+		normPinnedGo[norm] = true
+		if ecoVersions["go"] == nil || ecoVersions["go"][norm] == nil {
+			recordEcoVer("go", norm, "pinned:"+norm, 1)
 		}
 	}
 
@@ -310,9 +329,21 @@ func (s *dockerEngine) buildRecommendations(ctx context.Context, now time.Time) 
 		if len(rows) == 0 {
 			continue
 		}
+		dominant := rows[0].Version
+		// When pinned sealed Go toolchains exist, prefer the highest-usage
+		// pinned toolchain as the consolidation target rather than recommending
+		// downgrading onto an unpinned version.
+		if eco == "go" && len(normPinnedGo) > 0 {
+			for _, row := range rows {
+				if normPinnedGo[row.Version] {
+					dominant = row.Version
+					break
+				}
+			}
+		}
 		versionGroups = append(versionGroups, versionAlignmentGroup{
 			Ecosystem:       eco,
-			DominantVersion: rows[0].Version,
+			DominantVersion: dominant,
 			Versions:        rows,
 			Fragmented:      len(rows) >= 2,
 		})

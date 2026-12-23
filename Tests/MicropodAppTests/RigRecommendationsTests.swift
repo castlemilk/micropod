@@ -160,5 +160,38 @@ final class RigRecommendationsTests: XCTestCase {
         let pg = snap.versionGroups.first { $0.ecosystem == "postgres" }
         XCTAssertEqual(pg?.dominantVersion, "16-alpine")
         XCTAssertEqual(pg?.fragmented, true)
+
+        let goGrp = snap.versionGroups.first { $0.ecosystem == "go" }
+        XCTAssertEqual(goGrp?.dominantVersion, "go1.27.4")
+        XCTAssertEqual(goGrp?.fragmented, true)
+    }
+
+    func testFallbackCoalescesBareGoImageTagAndPrefersPinnedToolchain() {
+        var metrics = RigEngineMetrics()
+        metrics.cacheSealedUnpinnedGoVersions = ["go1.26.4": 7]
+        metrics.cacheSealedUnpinnedMatchedGoVersions = ["go1.27.5": 2, "go1.27.4": 1]
+
+        let caches = RigCacheReport(
+            policy: RigCacheReport.Policy(
+                mode: "auto", sharedL0: true, goTrimpath: true,
+                sealedGo: RigCacheReport.Policy.SealedGo(
+                    mode: "modules", toolchains: ["docker.io/library/golang@sha256:aa"])),
+            sealed: RigCacheReport.Sealed(
+                mode: "modules",
+                keys: [
+                    RigCacheReport.Sealed.Key(key: "k1", pinned: true, goVersion: "go1.27.5"),
+                    RigCacheReport.Sealed.Key(key: "k2", pinned: true, goVersion: "go1.27.4"),
+                ]),
+            metrics: nil)
+
+        let disk = RigDiskUsage(
+            images: [RigDiskUsage.Image(id: "img1", repoTags: ["docker.io/library/golang:1.27.4"])])
+        let snap = RigRecommendations.derive(
+            live: nil, metrics: metrics, caches: caches, containers: [], diskUsage: disk)
+        let goGrp = snap.versionGroups.first { $0.ecosystem == "go" }
+        XCTAssertNotNil(goGrp)
+        XCTAssertEqual(goGrp?.versions.count, 3)
+        XCTAssertFalse(goGrp?.versions.contains(where: { $0.version == "1.27.4" }) ?? true)
+        XCTAssertEqual(goGrp?.dominantVersion, "go1.27.5")
     }
 }

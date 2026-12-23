@@ -5994,6 +5994,27 @@ fn return_msgs_drop_core(v: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     v
 }
 
+impl FsShared {
+    /// Clears `mutable_ro_cache` after an idle timeout only when NO virtqueue
+    /// processed any FUSE request during the wait window (`reqs_before`).
+    /// Prevents an idle secondary queue (`q_idx > 0`) from flushing the shared
+    /// RO descriptor pool while another queue is actively serving reads.
+    fn try_flush_idle_ro_cache(&self, reqs_before: u64) -> bool {
+        if self.metrics.requests.load(Ordering::Relaxed) != reqs_before {
+            return false;
+        }
+        let mut core = self.core.lock().unwrap();
+        if self.metrics.requests.load(Ordering::Relaxed) != reqs_before {
+            return false;
+        }
+        if core.mutable_ro_cache.is_empty() {
+            return false;
+        }
+        core.clear_mutable_ro_cache();
+        true
+    }
+}
+
 /// Dedicated per-queue P-core Virtio-FS async I/O worker with Virtio 1.2
 /// `VRING_USED_F_NO_NOTIFY` / `EVENT_IDX` kick suppression, adaptive spinning,
 /// and lock-free parallel `preadv`/`pwritev`/`fsync` execution.
@@ -6038,6 +6059,7 @@ fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
                         .is_ok_and(|c| !c.mutable_ro_cache.is_empty())
                     && !shared.ro_cache_flusher_active.swap(true, Ordering::AcqRel);
                 if claim_ro_flush {
+                    let reqs_before = shared.metrics.requests.load(Ordering::Relaxed);
                     let (next_st, timeout) = q_cv.wait_timeout(st, MUTABLE_RO_IDLE_FLUSH).unwrap();
                     st = next_st;
                     if timeout.timed_out()
@@ -6047,7 +6069,7 @@ fn run_fs_queue_loop(shared: Arc<FsShared>, q_idx: usize) {
                         && !shared.shutdown.load(Ordering::Relaxed)
                     {
                         drop(st);
-                        shared.core.lock().unwrap().clear_mutable_ro_cache();
+                        shared.try_flush_idle_ro_cache(reqs_before);
                         shared
                             .ro_cache_flusher_active
                             .store(false, Ordering::Release);
@@ -9978,6 +10000,37 @@ mod tests {
             assert!(!c.mutable_ro_cache.contains_key(&ids[2]));
             assert!(!c.mutable_ro_cache.contains_key(&ids[3]));
         }
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn idle_ro_cache_flusher_skips_clear_when_another_queue_served_requests() {
+        let (base, share, _) = scratch("ro-cache-idle-multiqueue");
+        let mut fsys = writable(&share);
+        fs::write(share.join("hot.txt"), "hot-data").unwrap();
+        let id = lookup_in(&mut fsys, ROOT, b"hot.txt").unwrap();
+
+        let rep = open(&mut fsys, id, 0);
+        assert_eq!(errno(&rep), 0);
+        let fh = u64::from_le_bytes(rep[16..24].try_into().unwrap());
+        request(&mut fsys, FUSE_RELEASE, id, &fh.to_le_bytes());
+        assert_eq!(core(&fsys).mutable_ro_cache.len(), 1);
+
+        // Snapshot global FUSE request counter before simulated idle wait on q1.
+        let reqs_before = fsys.shared.metrics.requests.load(Ordering::Relaxed);
+        // Simulate another virtqueue (q0) serving a FUSE request while q1 slept.
+        fsys.shared.metrics.requests.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            !fsys.shared.try_flush_idle_ro_cache(reqs_before),
+            "idle secondary queue must not flush mutable_ro_cache when another queue served FUSE traffic"
+        );
+        assert_eq!(core(&fsys).mutable_ro_cache.len(), 1);
+
+        // Once ALL queues are genuinely idle (counter unchanged), flush succeeds.
+        let idle_epoch = fsys.shared.metrics.requests.load(Ordering::Relaxed);
+        assert!(fsys.shared.try_flush_idle_ro_cache(idle_epoch));
+        assert!(core(&fsys).mutable_ro_cache.is_empty());
 
         let _ = fs::remove_dir_all(base);
     }

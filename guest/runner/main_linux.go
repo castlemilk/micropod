@@ -395,7 +395,10 @@ func (n node) removeOwnedPod(ctx context.Context, id, sandboxID string) error {
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil // nothing is mounted there (a pod removeOrphanPods found)
 	}
-	if err := syscall.Unmount(dir, 0); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOENT) {
+	// Detach the ephemeral tmpfs lazily (MNT_DETACH) so container teardown
+	// never blocks on the kernel's global mount-namespace lock and synchronous
+	// RCU grace period; RemoveAll reclaims the empty underlying directory now.
+	if err := syscall.Unmount(dir, syscall.MNT_DETACH); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOENT) {
 		return err
 	}
 	return os.RemoveAll(dir)
