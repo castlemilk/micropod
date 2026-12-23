@@ -113,17 +113,18 @@ final class UpliftShotsTests: XCTestCase {
 
     func testMenuBarPanel() throws {
         for scheme in [ColorScheme.light, .dark] {
-            let rig = desktopStore()
-            try fill(rig)
-            try capture(
-                MenuBarPanelView(store: rig, activateRuntimeObservation: false), scheme, width: nil,
-                name: "panel-machine", seconds: 0.5)
-
+            let calm = desktopStore()
+            try fill(calm, seedsFail: false)
+            let views: [(String, PanelPreview)] = [
+                ("rest", PanelPreview()), ("row", PanelPreview(hovered: "shop-api")),
+                ("meter", PanelPreview(hovered: "Memory")), ("machine", PanelPreview(section: .machine)),
+                ("caches", PanelPreview(section: .caches, hovered: "Caches")),
+                ("activity", PanelPreview(section: .activity, showsAll: true)),
+            ]
+            for (name, preview) in views { try panel(calm, preview, scheme, "panel-\(name)") }
             let busy = desktopStore()
             try fill(busy, busy: true)
-            try capture(
-                MenuBarPanelView(store: busy, activateRuntimeObservation: false), scheme, width: nil,
-                name: "panel-busy", seconds: 0.5)
+            try panel(busy, PanelPreview(), scheme, "panel-busy")
 
             let stopped = desktopStore()
             var status = try RigFixture.machineStatus()
@@ -132,23 +133,25 @@ final class UpliftShotsTests: XCTestCase {
             status.supervisorAlive = false
             status.stoppedOnRequest = true
             stopped.hvfMachine.applyForPreview(status, defaultRuntime: "hvf")
-            try capture(
-                MenuBarPanelView(store: stopped, activateRuntimeObservation: false), scheme, width: nil,
-                name: "panel-stopped", seconds: 0.5)
+            try panel(stopped, PanelPreview(), scheme, "panel-stopped")
 
             let apple = AppStore(
                 dependencies: AppDependencies(client: AppTestCLI.makeFailing()),
                 machineClient: FakeMachineControl(), appleRuntimeEnabled: true, role: .desktop,
                 rigReader: FakeRigReader())
             applyWorkloads(apple)
-            var system = Micropod_V1_SystemStatus()
-            system.status = "running"
             apple.clientAvailable = true
-            apple.systemStatus = system
-            try capture(
-                MenuBarPanelView(store: apple, activateRuntimeObservation: false), scheme, width: nil,
-                name: "panel-desktop", seconds: 0.5)
+            apple.systemStatus = .with { $0.status = "running" }
+            try panel(apple, PanelPreview(), scheme, "panel-apple")
+            try panel(apple, PanelPreview(section: .caches), scheme, "panel-apple-caches")
+            try panel(apple, PanelPreview(hovered: "container:shop-api"), scheme, "panel-apple-row")
         }
+    }
+
+    private func panel(_ store: AppStore, _ preview: PanelPreview, _ scheme: ColorScheme, _ name: String) throws {
+        try capture(
+            MenuBarPanelView(store: store, activateRuntimeObservation: false).environment(\.panelPreview, preview),
+            scheme, width: nil, name: name, seconds: 0.4)
     }
 
     func testMenuBarIcons() throws {
@@ -290,7 +293,7 @@ final class UpliftShotsTests: XCTestCase {
         }
     }
 
-    private func fill(_ store: AppStore, busy: Bool = false) throws {
+    private func fill(_ store: AppStore, busy: Bool = false, seedsFail: Bool = true) throws {
         var machine = try RigFixture.machineStatus()
         machine.phase = "running"
         machine.readiness = "running"
@@ -405,9 +408,11 @@ final class UpliftShotsTests: XCTestCase {
                 labels: pod.project.map { ["com.docker.compose.project": $0] } ?? [:])
         }
         let report = try JSONDecoder().decode(HVFRecommendationsReport.self, from: Data(recommendations.utf8))
+        var caches = try RigFixture.caches()
+        if !seedsFail { caches.sealed = nil }
         store.rig.applyForPreview(
             record: try RigFixture.record(), containers: rigContainers, capacity: capacity,
-            version: try RigFixture.version(), metrics: try RigFixture.metrics(), caches: try RigFixture.caches(),
+            version: try RigFixture.version(), metrics: try RigFixture.metrics(), caches: caches,
             update: try RigFixture.updateStatus(), diskUsage: try RigFixture.diskUsage(),
             usage: Dictionary(
                 uniqueKeysWithValues: pods.filter { $0.state == "running" }.map {

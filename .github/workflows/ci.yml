@@ -38,10 +38,15 @@ jobs:
           rm -rf "$RUNNER_TEMP/shots"; mkdir -p "$RUNNER_TEMP/shots"
           HOME="$home" CFFIXED_USER_HOME="$home" MICROPOD_SHOTS_OUT="$RUNNER_TEMP/shots" \
           MICROPOD_API_SOCK="$home/none.sock" MICROPOD_API_PORT=1 MICROPOD_HVF_ROOT="$home/hvf" MICROPOD_AGENTS_DISABLED=1 \
-            swift test --skip-build --filter 'UpliftShotsTests' 2>&1 | tail -120
-      - name: Launch
+            swift test --skip-build --filter 'UpliftShotsTests/testMenuBarPanel' 2>&1 | tail -60
+      - name: Format
         if: always()
-        run: bash scripts/shots_launch.sh
+        run: |
+          swift format --in-place --recursive Sources/MicropodApp Tests/MicropodAppTests; git diff -- Sources Tests ':!Tests/MicropodAppTests/UpliftShotsTests.swift' | sed 's/^/DIFF:/'
+          git checkout -q -- Sources Tests
+      - name: App tests
+        if: always()
+        run: python3 scripts/ci_swift_test.py --jobs 4 --only MicropodAppTests 2>&1 | tail -80
       - name: Pictures in the log
         if: always()
         run: |
