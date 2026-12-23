@@ -477,6 +477,26 @@ public struct CIWorker: Sendable {
         return try await inspectEngine(active, config: runningConfiguration(active))
     }
 
+    /// Reads both `status()` and `kernelMetrics()` for HVF workers with a single
+    /// `machine.status()` and a single `GET /micropod/capacity` round trip.
+    func statusAndKernelMetrics() async throws -> (Status, KernelMetrics?) {
+        if let hvfLayout {
+            let machine = HVFMachineClient(layout: hvfLayout, environment: resourceEnvironment)
+            let st = machine.status()
+            guard FileManager.default.fileExists(atPath: hvfLayout.dockerSocket.path) else {
+                throw MicropodError.message("HVF machine is stopped")
+            }
+            let cfg = try? HVFMachineConfig.load(from: hvfLayout.config)
+            let guest = try? await machine.guestCapacity(timeout: .seconds(2))
+            let status = Self.hvfStatus(layout: hvfLayout, state: st, config: cfg, guest: guest)
+            let km = guest.map { Self.hvfKernelMetrics(guest: $0, state: st) }
+            return (status, km)
+        }
+        let current = try await status()
+        let km = try? await kernelMetrics()
+        return (current, km)
+    }
+
     private func hvfMachineStatus(_ layout: HVFMachineLayout) async throws -> Status {
         let machine = HVFMachineClient(layout: layout, environment: resourceEnvironment)
         let st = machine.status()
@@ -484,9 +504,15 @@ public struct CIWorker: Sendable {
             throw MicropodError.message("HVF machine is stopped")
         }
         let cfg = try? HVFMachineConfig.load(from: layout.config)
-        let capacity = try? await machine.capacityMessage(timeout: .seconds(2))
-        let cpus = capacity.map { Int($0.cpus) } ?? cfg?.cpus ?? 4
-        let memoryBytes = capacity?.memoryBytes ?? (UInt64(cfg?.memoryMiB ?? 4096) * 1024 * 1024)
+        let guest = try? await machine.guestCapacity(timeout: .seconds(2))
+        return Self.hvfStatus(layout: layout, state: st, config: cfg, guest: guest)
+    }
+
+    private static func hvfStatus(
+        layout: HVFMachineLayout, state st: HVFMachineStatus, config cfg: HVFMachineConfig?, guest: HVFGuestCapacity?
+    ) -> Status {
+        let cpus = guest.map { Int($0.capacity.cpus) } ?? cfg?.cpus ?? 4
+        let memoryBytes = guest?.capacity.memoryBytes ?? (UInt64(cfg?.memoryMiB ?? 4096) * 1024 * 1024)
         let stableWorker = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
         let bootSeed = st.state?.vmmStartSeconds ?? 0
         let bootHex = String(format: "%012llx", UInt64(max(0, bootSeed)))
@@ -511,6 +537,38 @@ public struct CIWorker: Sendable {
             storageDriver: "overlayfs",
             kataPrerequisitesPresent: nil,
             cgroupDriver: "cgroupfs")
+    }
+
+    private static func hvfKernelMetrics(guest: HVFGuestCapacity, state st: HVFMachineStatus) -> KernelMetrics {
+        let stableBoot = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+        let uptime: Double? = {
+            guard let started = st.state?.vmmStartSeconds, started > 0 else { return nil }
+            return max(0, Date().timeIntervalSince1970 - Double(started))
+        }()
+        return KernelMetrics(
+            boot: stableBoot,
+            uptimeSeconds: uptime,
+            availableBytes: guest.usage.memoryAvailableBytes,
+            memoryBytes: guest.capacity.memoryBytes,
+            fileCacheBytes: guest.usage.memoryFileCacheBytes,
+            slabReclaimableBytes: guest.usage.memorySlabReclaimableBytes,
+            anonBytes: guest.usage.memoryAnonBytes,
+            oomKills: guest.usage.oomKills,
+            containerOomKills: guest.usage.containerOomKills,
+            reclaimIdleRuns: guest.reclaim?.idleRuns,
+            reclaimIdleBytes: guest.reclaim?.idleBytes,
+            reclaimActiveRuns: guest.reclaim?.activeRuns,
+            reclaimActiveBytes: guest.reclaim?.activeBytes,
+            schedExt: nil,
+            cpu: .init(
+                someUsec: guest.pressure.available ? guest.pressure.cpu?.some.totalUsec : nil,
+                fullUsec: guest.pressure.available ? guest.pressure.cpu?.full.totalUsec : nil),
+            memory: .init(
+                someUsec: guest.pressure.available ? guest.pressure.memory?.some.totalUsec : nil,
+                fullUsec: guest.pressure.available ? guest.pressure.memory?.full.totalUsec : nil),
+            io: .init(
+                someUsec: guest.pressure.available ? guest.pressure.io?.some.totalUsec : nil,
+                fullUsec: guest.pressure.available ? guest.pressure.io?.full.totalUsec : nil))
     }
 
     private func runningConfiguration(_ active: Session) throws -> Configuration {
@@ -785,35 +843,7 @@ public struct CIWorker: Sendable {
         if let hvfLayout {
             let machine = HVFMachineClient(layout: hvfLayout, environment: resourceEnvironment)
             let guest = try await machine.guestCapacity(timeout: .seconds(2))
-            let stableBoot = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
-            let uptime: Double? = {
-                guard let started = machine.status().state?.vmmStartSeconds, started > 0 else { return nil }
-                return max(0, Date().timeIntervalSince1970 - Double(started))
-            }()
-            return KernelMetrics(
-                boot: stableBoot,
-                uptimeSeconds: uptime,
-                availableBytes: guest.usage.memoryAvailableBytes,
-                memoryBytes: guest.capacity.memoryBytes,
-                fileCacheBytes: guest.usage.memoryFileCacheBytes,
-                slabReclaimableBytes: guest.usage.memorySlabReclaimableBytes,
-                anonBytes: guest.usage.memoryAnonBytes,
-                oomKills: guest.usage.oomKills,
-                containerOomKills: guest.usage.containerOomKills,
-                reclaimIdleRuns: guest.reclaim?.idleRuns,
-                reclaimIdleBytes: guest.reclaim?.idleBytes,
-                reclaimActiveRuns: guest.reclaim?.activeRuns,
-                reclaimActiveBytes: guest.reclaim?.activeBytes,
-                schedExt: nil,
-                cpu: .init(
-                    someUsec: guest.pressure.available ? guest.pressure.cpu?.some.totalUsec : nil,
-                    fullUsec: guest.pressure.available ? guest.pressure.cpu?.full.totalUsec : nil),
-                memory: .init(
-                    someUsec: guest.pressure.available ? guest.pressure.memory?.some.totalUsec : nil,
-                    fullUsec: guest.pressure.available ? guest.pressure.memory?.full.totalUsec : nil),
-                io: .init(
-                    someUsec: guest.pressure.available ? guest.pressure.io?.some.totalUsec : nil,
-                    fullUsec: guest.pressure.available ? guest.pressure.io?.full.totalUsec : nil))
+            return Self.hvfKernelMetrics(guest: guest, state: machine.status())
         }
         guard try liveSession()?.nativeOCI == true else {
             throw MicropodError.message("Kernel metrics require a running native CI worker")

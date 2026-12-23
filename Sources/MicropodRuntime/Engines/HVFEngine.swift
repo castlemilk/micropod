@@ -175,7 +175,7 @@ public struct HVFEngine: RuntimeEngine, ContainerServing, LogStreaming, StatsSam
             return batched
         }
         let entries = try await docker.listWithIDs()
-        index.update { $0.refresh(from: Self.indexEntries(entries), listedAt: listedAt) }
+        index.refresh(from: Self.indexEntries(entries), listedAt: listedAt)
         let listed = entries.map(\.container)
         let docker = self.docker
         let ports = await withTaskGroup(of: (String, [Micropod_V1_PortMapping]).self) { group in
@@ -225,7 +225,7 @@ public struct HVFEngine: RuntimeEngine, ContainerServing, LogStreaming, StatsSam
         let idxEntries: [(id: String, name: String?)] = payload.containers.map { row in
             (row.id, row.name.isEmpty || row.name == row.id ? nil : row.name)
         }
-        index.update { $0.refresh(from: idxEntries, listedAt: listedAt) }
+        index.refresh(from: idxEntries, listedAt: listedAt)
         return payload.containers.map { row in
             Micropod_V1_Container.with {
                 $0.id = row.name.isEmpty ? row.id : row.name

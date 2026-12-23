@@ -991,26 +991,54 @@ extension CIWorker {
         return (verdict, warnings)
     }
 
+    /// Run blocking Unix-socket VMM telemetry scrape off Swift's cooperative pool.
+    private static func fetchHypervisorTelemetryAsync(
+        socket: URL, timeoutMs: Int
+    ) async -> HypervisorTelemetry? {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                cont.resume(returning: Self.fetchHypervisorTelemetry(socket: socket, timeoutMs: timeoutMs))
+            }
+        }
+    }
+
+    /// Run blocking Unix-socket VMM Prometheus scrape off Swift's cooperative pool.
+    private static func fetchHypervisorPrometheusAsync(
+        socket: URL, timeoutMs: Int
+    ) async -> String? {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                cont.resume(returning: Self.fetchHypervisorPrometheus(socket: socket, timeoutMs: timeoutMs))
+            }
+        }
+    }
+
     /// Unified engine, hypervisor, guest kernel, cache store, and live workload health snapshot
     /// queried live over Unix sockets (zero metric files on disk).
     public func health() async throws -> HealthReport {
         let obs = (try? ObservabilityConfig.load(environment: resourceEnvironment)) ?? ObservabilityConfig()
-        let current = try await status()
         let api = DockerClient(endpoint: .unix(dockerSocket.path), apiVersion: Self.apiVersion)
+        let telemSock = telemetrySocket
+        let vmmTimeout = obs.health.vmmTimeoutMs
 
+        async let statusKernelReq = statusAndKernelMetrics()
         async let containersReq = api.request("GET", "/containers/json", query: ["all": "1"], timeout: .seconds(5))
         async let volumesReq = api.request("GET", "/volumes", timeout: .seconds(5))
         async let buildkitReq = api.request("GET", "/micropod/buildkit", timeout: .seconds(3))
         async let engineMetricsReq = api.request("GET", "/micropod/metrics", timeout: .seconds(3))
         async let storageReq = api.request("GET", "/micropod/storage", timeout: .seconds(3))
         async let cachesReq = api.request("GET", "/micropod/caches", timeout: .seconds(5))
-        async let kernelReq: KernelMetrics? = try? await kernelMetrics()
         async let ociReq: NativeOCIMetrics? = try? await nativeMetrics()
+        async let hvTelemetryReq: HypervisorTelemetry? =
+            hvfLayout != nil ? Self.fetchHypervisorTelemetryAsync(socket: telemSock, timeoutMs: vmmTimeout) : nil
 
-        let (containersResp, volumesResp, buildkitResp, engineMetricsResp, storageResp, cachesResp, km, oci) =
-            try await (
-                containersReq, volumesReq, buildkitReq, engineMetricsReq, storageReq, cachesReq, kernelReq, ociReq
-            )
+        let (
+            (current, km), containersResp, volumesResp, buildkitResp, engineMetricsResp, storageResp, cachesResp, oci,
+            preloadedHV
+        ) = try await (
+            statusKernelReq, containersReq, volumesReq, buildkitReq, engineMetricsReq, storageReq, cachesReq, ociReq,
+            hvTelemetryReq
+        )
 
         let metricsDecoder = Self.makeRuntimeMetricsDecoder()
         let snakeDecoder = JSONDecoder()
@@ -1129,14 +1157,11 @@ extension CIWorker {
         let runningIds = rawContainers.filter { $0.State.lowercased() == "running" }.prefix(16).map(\.Id)
         var statsByID = [String: RawStats]()
         if !runningIds.isEmpty {
-            let sockPath = dockerSocket.path
-            let ver = Self.apiVersion
             await withTaskGroup(of: (String, RawStats?).self) { group in
                 for id in runningIds {
                     group.addTask {
-                        let c = DockerClient(endpoint: .unix(sockPath), apiVersion: ver)
                         guard
-                            let resp = try? await c.request(
+                            let resp = try? await api.request(
                                 "GET", "/containers/\(id)/stats", query: ["stream": "false"], timeout: .seconds(2)
                             ), resp.status == 200,
                             let parsed = try? JSONDecoder().decode(RawStats.self, from: resp.body)
@@ -1269,10 +1294,14 @@ extension CIWorker {
                 ioPressureSomeUsec: k.io.someUsec)
         }
 
-        let hvTelemetry =
-            current.vmm == .hvf
-            ? Self.fetchHypervisorTelemetry(socket: telemetrySocket, timeoutMs: obs.health.vmmTimeoutMs)
-            : nil
+        let hvTelemetry: HypervisorTelemetry?
+        if let preloadedHV {
+            hvTelemetry = preloadedHV
+        } else if current.vmm == .hvf {
+            hvTelemetry = await Self.fetchHypervisorTelemetryAsync(socket: telemSock, timeoutMs: vmmTimeout)
+        } else {
+            hvTelemetry = nil
+        }
         let (verdict, warnings) = Self.evaluateHealth(
             vmm: current.vmm ?? .vz, hypervisor: hvTelemetry, kernel: kernelSummary, nativeOCI: oci,
             runtimeEngine: runtimeEngineMetrics, cacheInventory: cacheInventory, thresholds: obs.health)
@@ -1460,13 +1489,27 @@ extension CIWorker {
     /// Unified Prometheus / OpenMetrics exposition combining live VMM, guest kernel, workload & cache metrics.
     public func prometheusMetrics() async throws -> String {
         let obs = (try? ObservabilityConfig.load(environment: resourceEnvironment)) ?? ObservabilityConfig()
-        let report = try await health()
+        let telemSock = telemetrySocket
+        let vmmTimeout = obs.health.vmmTimeoutMs
+        async let reportReq = health()
+        async let vmmPromReq: String? =
+            hvfLayout != nil ? Self.fetchHypervisorPrometheusAsync(socket: telemSock, timeoutMs: vmmTimeout) : nil
+        async let depproxyReq = Self.fetchLoopbackDepproxyPrometheus()
+
+        let report = try await reportReq
+        let preloadedVmmProm = await vmmPromReq
         var lines: [String] = []
 
-        if report.engine.vmm == .hvf,
-            let vmmProm = Self.fetchHypervisorPrometheus(socket: telemetrySocket, timeoutMs: obs.health.vmmTimeoutMs)
-        {
-            lines.append(vmmProm.trimmingCharacters(in: .whitespacesAndNewlines))
+        if report.engine.vmm == .hvf {
+            let vmmProm: String?
+            if let preloadedVmmProm {
+                vmmProm = preloadedVmmProm
+            } else {
+                vmmProm = await Self.fetchHypervisorPrometheusAsync(socket: telemSock, timeoutMs: vmmTimeout)
+            }
+            if let vmmProm {
+                lines.append(vmmProm.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
         }
 
         let workerLabel = Self.promEscape(report.engine.worker.uuidString)
@@ -2107,7 +2150,7 @@ extension CIWorker {
             }
         }
 
-        if let depproxy = await Self.fetchLoopbackDepproxyPrometheus() {
+        if let depproxy = await depproxyReq {
             lines.append(depproxy)
         }
 

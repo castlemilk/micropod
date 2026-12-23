@@ -42,23 +42,57 @@ final class APIHandlers: Sendable {
     /// The metrics history `GetMetricsHistory` reads and `DeleteContainer`
     /// prunes (`MetricsStore.url(environment:)`: beside this API's socket).
     let metricsDatabase: URL
-    /// Short-lived cache for `/metrics` engine/cache/depproxy scrapes so
-    /// frequent Prometheus polls never stampede the guest cache stat walk.
+    /// Short-lived stale-while-revalidate + single-flight cache for `/metrics`
+    /// engine/cache/depproxy scrapes so frequent Prometheus polls never stampede
+    /// or block synchronously on the guest scrape.
     actor EngineMetricsScrapeCache {
         private var cached: (at: Date, text: String)?
-        private let ttl: TimeInterval
+        private var inFlight: Task<String?, Never>?
+        private let freshTTL: TimeInterval
+        private let staleTTL: TimeInterval
 
-        init(ttl: TimeInterval = 5) { self.ttl = ttl }
+        init(ttl: TimeInterval = 5, staleTTL: TimeInterval = 15) {
+            self.freshTTL = ttl
+            self.staleTTL = max(ttl, staleTTL)
+        }
 
-        func getOrFetch(_ fetch: @Sendable () async -> String?) async -> String? {
-            if let cached, Date().timeIntervalSince(cached.at) < ttl {
-                return cached.text
+        func getOrFetch(_ fetch: @escaping @Sendable () async -> String?) async -> String? {
+            let now = Date()
+            if let cached {
+                let age = now.timeIntervalSince(cached.at)
+                if age < freshTTL {
+                    return cached.text
+                }
+                if age < staleTTL {
+                    _ = startRefreshIfNeeded(fetch)
+                    return cached.text
+                }
             }
-            guard let fresh = await fetch(), !fresh.isEmpty else {
-                return cached.flatMap { Date().timeIntervalSince($0.at) < ttl * 3 ? $0.text : nil }
+            let task = startRefreshIfNeeded(fetch)
+            if let fresh = await task.value, !fresh.isEmpty {
+                return fresh
             }
-            cached = (Date(), fresh)
-            return fresh
+            return cached.flatMap { Date().timeIntervalSince($0.at) < staleTTL ? $0.text : nil }
+        }
+
+        private func startRefreshIfNeeded(
+            _ fetch: @escaping @Sendable () async -> String?
+        ) -> Task<String?, Never> {
+            if let inFlight { return inFlight }
+            let task = Task { [weak self] () -> String? in
+                let result = await fetch()
+                await self?.finishRefresh(result)
+                return result
+            }
+            inFlight = task
+            return task
+        }
+
+        private func finishRefresh(_ result: String?) {
+            if let result, !result.isEmpty {
+                cached = (Date(), result)
+            }
+            inFlight = nil
         }
     }
 

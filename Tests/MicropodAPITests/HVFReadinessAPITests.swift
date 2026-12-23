@@ -461,6 +461,44 @@ final class HVFReadinessAPITests: XCTestCase {
         XCTAssertEqual(
             guest.requests.map(\.path), ["/_ping"], "six concurrent expired pings must coalesce into one /_ping")
     }
+
+    func testEngineMetricsScrapeCacheCoalescesAndServesStaleWhileRevalidate() async throws {
+        let cache = APIHandlers.EngineMetricsScrapeCache(ttl: 0.05, staleTTL: 5.0)
+        let fetches = LockedCounter()
+        // Six concurrent cold requests coalesce into one fetch.
+        let cold = await withTaskGroup(of: String?.self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    await cache.getOrFetch {
+                        let n = fetches.increment()
+                        try? await Task.sleep(for: .milliseconds(30))
+                        return "metric_v\(n)"
+                    }
+                }
+            }
+            var out: [String?] = []
+            for await v in group { out.append(v) }
+            return out
+        }
+        XCTAssertEqual(cold, Array(repeating: "metric_v1", count: 6))
+        XCTAssertEqual(fetches.value, 1, "concurrent cold scrapes must single-flight")
+
+        // After fresh TTL expires (within staleTTL), returns cached value immediately and refreshes once in background.
+        try await Task.sleep(for: .milliseconds(70))
+        let swr = await cache.getOrFetch {
+            let n = fetches.increment()
+            try? await Task.sleep(for: .milliseconds(20))
+            return "metric_v\(n)"
+        }
+        XCTAssertEqual(swr, "metric_v1", "stale-while-revalidate must serve cached scrape without blocking")
+        try await Task.sleep(for: .milliseconds(60))
+        let refreshed = await cache.getOrFetch {
+            let n = fetches.increment()
+            return "metric_v\(n)"
+        }
+        XCTAssertEqual(refreshed, "metric_v2", "background refresh must publish updated scrape")
+        XCTAssertEqual(fetches.value, 2, "fresh post-SWR hit must not trigger another fetch")
+    }
 }
 
 // MARK: - Fakes
@@ -488,6 +526,8 @@ private struct NoAppleContainers: ContainerServing {
 final class LockedCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
+
+    var value: Int { lock.withLock { count } }
 
     /// The new count.
     func increment() -> Int {

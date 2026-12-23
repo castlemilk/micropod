@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MicropodCore
+import Synchronization
 
 /// `<root>/run/containers.json`: the ids and names of the containers on the
 /// machine's disk. The engine keeps it (create, run and delete record and
@@ -97,6 +98,55 @@ struct HVFContainerIndexStore: Sendable {
         return index
     }
 
+    private struct CleanSnapshot: Equatable {
+        var keys: Set<String>
+        var ino: UInt64
+        var mtimeSec: Int
+        var mtimeNsec: Int
+        var size: off_t
+    }
+
+    private static let cleanCache = Mutex<[String: CleanSnapshot]>([:])
+
+    private static func fileStamp(_ path: String) -> (ino: UInt64, mtimeSec: Int, mtimeNsec: Int, size: off_t)? {
+        var st = Darwin.stat()
+        guard lstat(path, &st) == 0 else { return nil }
+        return (st.st_ino, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec, st.st_size)
+    }
+
+    private static func entryKeys(_ entries: [(id: String, name: String?)]) -> Set<String> {
+        var keys = Set<String>()
+        keys.reserveCapacity(entries.count)
+        for e in entries { keys.insert("\(e.id)\u{0}\(e.name ?? "")") }
+        return keys
+    }
+
+    /// Fast-path refresh for container listings: skips `flock` + file read +
+    /// JSON decode when the listed container set and on-disk `containers.json`
+    /// stat stamp match our last verified snapshot. Cross-process updates replace
+    /// `containers.json` atomically (changing inode/mtime) and immediately miss.
+    func refresh(from listing: [(id: String, name: String?)], listedAt: Date) {
+        let indexPath = layout.containerIndex.path
+        let keys = Self.entryKeys(listing)
+        if let stamp = Self.fileStamp(indexPath),
+            let cached = Self.cleanCache.withLock({ $0[indexPath] }),
+            cached.ino == stamp.ino, cached.mtimeSec == stamp.mtimeSec,
+            cached.mtimeNsec == stamp.mtimeNsec, cached.size == stamp.size,
+            cached.keys == keys
+        {
+            return
+        }
+        update { $0.refresh(from: listing, listedAt: listedAt) }
+        if let stamp = Self.fileStamp(indexPath) {
+            Self.cleanCache.withLock { cache in
+                if cache.count >= 16 { cache.removeAll(keepingCapacity: true) }
+                cache[indexPath] = CleanSnapshot(
+                    keys: keys, ino: stamp.ino, mtimeSec: stamp.mtimeSec,
+                    mtimeNsec: stamp.mtimeNsec, size: stamp.size)
+            }
+        }
+    }
+
     /// Applies `body` to the current index and writes the result when the
     /// set of containers changed. Best-effort.
     func update(_ body: (inout HVFContainerIndex) -> Void) {
@@ -110,11 +160,13 @@ struct HVFContainerIndexStore: Sendable {
         var updated = current
         body(&updated)
         guard !updated.sameContainers(as: current) else { return }
+        _ = Self.cleanCache.withLock { $0.removeValue(forKey: layout.containerIndex.path) }
         try? HVFFiles.writeAtomically(Self.encoder.encode(updated), to: layout.containerIndex)
     }
 
     /// Forgets every container (a new machine disk holds none).
     func reset() throws {
+        _ = Self.cleanCache.withLock { $0.removeValue(forKey: layout.containerIndex.path) }
         if unlink(layout.containerIndex.path) != 0, errno != ENOENT {
             throw HVFFiles.posixError("remove \(layout.containerIndex.path)")
         }

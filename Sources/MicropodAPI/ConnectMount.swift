@@ -36,7 +36,7 @@ extension APIHandlers {
         // answering, so `runtime_backend` flips to native on the first
         // Ping/GetSystem after the swap.
         let services =
-            method == "Ping" || method == "GetSystem"
+            (method == "Ping" || method == "GetSystem") && installedDefaultHVFMachine == nil
             ? await runtime.refreshIfNeeded() : await runtime.current
         func reply<M: Message>(_ message: M) -> HTTPResponse {
             unary(message, binary: useBinaryProto)
@@ -74,8 +74,10 @@ extension APIHandlers {
                         ?? 0
                     disk.containers.sizeBytes = diskSize
                     snapshot.diskUsage = disk
-                    await versionManifest(apple: AppleObservation(reported: "", state: .stopped), digests: false)
-                        .apply(to: &snapshot)
+                    await versionManifest(
+                        apple: AppleObservation(reported: "", state: .stopped), digests: false,
+                        hvfPayload: readiness.payloadStatus
+                    ).apply(to: &snapshot)
                     snapshot.components.append(Self.hvfMachineComponent(readiness))
                     return reply(snapshot)
                 }

@@ -1,5 +1,6 @@
 import Foundation
 import MicropodCore
+import Synchronization
 
 /// `runner/manifest.json` in a guest tool bundle, written by
 /// `ci/build-runner-tools.sh`: which engine it carries and what that engine
@@ -191,13 +192,34 @@ public struct HVFMachineCapabilities: Codable, Sendable, Equatable {
 }
 
 extension HVFMachineClient {
+    /// Process-wide cache of guest `/version` answers keyed by
+    /// `"\(dockerSocket.path)#\(vmmPID)"`: a booted VMM process runs one fixed
+    /// guest engine payload for its entire lifetime, so polling `/version` on
+    /// every `GetMachineStatus` is redundant.
+    private static let engineVersionCache = Mutex<[String: HVFMachineCapabilities.Engine]>([:])
+
     /// The guest engine's `/version` while the machine serves; nil when it
     /// is not running or does not answer. Never boots it.
-    public func engineVersion(timeout: Duration = .seconds(2)) async -> HVFMachineCapabilities.Engine? {
-        guard isServing, let response = try? await docker.request("GET", "/version", timeout: timeout),
-            response.status == 200
+    public func engineVersion(
+        timeout: Duration = .seconds(2), vmmPID: Int32? = nil
+    ) async -> HVFMachineCapabilities.Engine? {
+        guard isServing else { return nil }
+        let resolvedPID = vmmPID ?? (try? HVFMachineState.load(from: layout.state))?.vmmPID
+        let cacheKey = resolvedPID.flatMap { $0 > 0 ? "\(layout.dockerSocket.path)#\($0)" : nil }
+        if let cacheKey, let cached = Self.engineVersionCache.withLock({ $0[cacheKey] }) {
+            return cached
+        }
+        guard let response = try? await docker.request("GET", "/version", timeout: timeout),
+            response.status == 200,
+            let parsed = HVFMachineCapabilities.Engine(version: response.body)
         else { return nil }
-        return HVFMachineCapabilities.Engine(version: response.body)
+        if let cacheKey {
+            Self.engineVersionCache.withLock { cache in
+                if cache.count >= 64 { cache.removeAll(keepingCapacity: true) }
+                cache[cacheKey] = parsed
+            }
+        }
+        return parsed
     }
 
     /// buildx's docker-driver probe: `POST /grpc` asking to upgrade to h2c.

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MicropodCore
 
@@ -124,6 +125,53 @@ enum DockerResources {
         return "removed \(removed) volumes, reclaimed \(bytes) bytes"
     }
 
+    /// Fast zero-formatter UTC RFC3339 (`YYYY-MM-DDTHH:MM:SSZ`) matching
+    /// `ISO8601DateFormatter` with `[.withInternetDateTime]`.
+    static func rfc3339UTC(_ date: Date) -> String {
+        rfc3339UTC(seconds: Int64(date.timeIntervalSince1970.rounded(.towardZero)))
+    }
+
+    static func rfc3339UTC(seconds: Int64) -> String {
+        var t = time_t(seconds)
+        var tm = Darwin.tm()
+        guard gmtime_r(&t, &tm) != nil else {
+            return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+        }
+        let year = Int(tm.tm_year) + 1900
+        guard year >= 0, year <= 9999 else {
+            return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
+        }
+        let mon = Int(tm.tm_mon) + 1
+        let day = Int(tm.tm_mday)
+        let hour = Int(tm.tm_hour)
+        let min = Int(tm.tm_min)
+        let sec = Int(tm.tm_sec)
+        let zero = UInt8(ascii: "0")
+        let bytes: [UInt8] = [
+            zero &+ UInt8((year / 1000) % 10),
+            zero &+ UInt8((year / 100) % 10),
+            zero &+ UInt8((year / 10) % 10),
+            zero &+ UInt8(year % 10),
+            UInt8(ascii: "-"),
+            zero &+ UInt8(mon / 10),
+            zero &+ UInt8(mon % 10),
+            UInt8(ascii: "-"),
+            zero &+ UInt8(day / 10),
+            zero &+ UInt8(day % 10),
+            UInt8(ascii: "T"),
+            zero &+ UInt8(hour / 10),
+            zero &+ UInt8(hour % 10),
+            UInt8(ascii: ":"),
+            zero &+ UInt8(min / 10),
+            zero &+ UInt8(min % 10),
+            UInt8(ascii: ":"),
+            zero &+ UInt8(sec / 10),
+            zero &+ UInt8(sec % 10),
+            UInt8(ascii: "Z"),
+        ]
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     // MARK: Images
 
     static func image(from entry: [String: Any]) -> Micropod_V1_Image {
@@ -142,7 +190,7 @@ enum DockerResources {
                 image.digest = String(digest)
             }
             if let created = entry["Created"] as? Double, created > 0 {
-                image.createdAt = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: created))
+                image.createdAt = Self.rfc3339UTC(seconds: Int64(created))
             } else if let created = entry["Created"] as? String {
                 image.createdAt = created
             }

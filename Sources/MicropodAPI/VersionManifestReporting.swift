@@ -141,9 +141,9 @@ final class HostComponentCache: @unchecked Sendable {
     private var kept: (key: Key, components: Components, at: ContinuousClock.Instant)?
     private var observing: (key: Key, task: Task<Components, Never>)?
 
-    init(maxAge: Duration = .seconds(2), refreshAfter: Duration? = nil) {
+    init(maxAge: Duration = .seconds(30), refreshAfter: Duration? = nil) {
         self.maxAge = maxAge
-        self.refreshAfter = refreshAfter ?? maxAge / 2
+        self.refreshAfter = refreshAfter ?? min(.seconds(2), maxAge / 2)
     }
 
     func components(for key: Key, observe: @escaping @Sendable () -> Components) async -> Components {
@@ -278,7 +278,7 @@ final class DesktopObserver: @unchecked Sendable {
         -> DesktopObservation
     {
         let now = ContinuousClock.now
-        let refreshAfter = maxAge / 2
+        let refreshAfter = min(.seconds(2), maxAge / 2)
         let (hit, pending): (DesktopObservation?, Task<DesktopObservation, Never>?) = lock.withLock {
             if maxAge > .zero, let cached, now - cached.at < maxAge {
                 if now - cached.at >= refreshAfter {
@@ -344,7 +344,7 @@ extension APIHandlers {
     /// The version manifest this server can observe. `digests` (GetSystem)
     /// also hashes executables and checks the root helper is running.
     func versionManifest(
-        apple: AppleObservation, digests: Bool, desktopAge: Duration = .seconds(2),
+        apple: AppleObservation, digests: Bool, desktopAge: Duration = .seconds(30),
         hvfPayload: HVFPayloadStatus? = nil
     ) async
         -> VersionManifest

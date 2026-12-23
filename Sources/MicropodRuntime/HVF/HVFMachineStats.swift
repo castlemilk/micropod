@@ -123,32 +123,153 @@ extension HVFMachineClient {
     /// does not have: for a singular field that is proto JSON's own unset,
     /// and in a series column it becomes NaN, which proto JSON spells "NaN".
     /// Fields this build does not know are skipped (the schema only adds).
+    ///
+    /// Fast path: scans the UTF-8 JSON linearly in a single pass, rewriting
+    /// `null` literals inside JSON arrays (`[...]`) to `"NaN"` without building
+    /// an intermediate `JSONSerialization` object graph (zero copy when no array
+    /// `null` is present), then decodes directly into `SwiftProtobuf`.
     public static func decodeEngineStats<M: SwiftProtobuf.Message>(_ body: Data, as _: M.Type = M.self) throws -> M {
-        let parsed = try JSONSerialization.jsonObject(with: body)
-        guard let object = parsed as? [String: Any] else {
+        guard Self.firstNonWhitespaceByte(in: body) == UInt8(ascii: "{") else {
             throw StatsUnavailable(code: .unavailable, message: "the answer is not a JSON object")
         }
-        if let schema = object["schema"] as? String, schema != engineStatsSchema {
-            throw StatsUnavailable(
-                code: .unavailable,
-                message: "the guest engine answers stats schema \(schema); this build reads \(engineStatsSchema)")
-        }
-        func nanForNull(_ value: Any) -> Any {
-            switch value {
-            case let array as [Any]:
-                return array.map { $0 is NSNull ? "NaN" as Any : nanForNull($0) }
-            case let dictionary as [String: Any]:
-                return dictionary.mapValues(nanForNull)
-            default:
-                return value
-            }
-        }
-        let data = try JSONSerialization.data(withJSONObject: nanForNull(object))
+        let normalized = Self.replaceNullInJSONArrays(body) ?? body
         var options = JSONDecodingOptions()
         options.ignoreUnknownFields = true
-        return try M(jsonUTF8Data: data, options: options)
+        do {
+            let decoded = try M(jsonUTF8Data: normalized, options: options)
+            if let schemaMsg = decoded as? any EngineStatsSchemaMessage,
+                !schemaMsg.schema.isEmpty, schemaMsg.schema != engineStatsSchema
+            {
+                throw StatsUnavailable(
+                    code: .unavailable,
+                    message:
+                        "the guest engine answers stats schema \(schemaMsg.schema); this build reads \(engineStatsSchema)"
+                )
+            }
+            return decoded
+        } catch let error as StatsUnavailable {
+            throw error
+        } catch {
+            if let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                let schema = object["schema"] as? String, schema != engineStatsSchema
+            {
+                throw StatsUnavailable(
+                    code: .unavailable,
+                    message: "the guest engine answers stats schema \(schema); this build reads \(engineStatsSchema)")
+            }
+            throw error
+        }
+    }
+
+    private static func firstNonWhitespaceByte(in data: Data) -> UInt8? {
+        for byte in data {
+            switch byte {
+            case 0x20, 0x09, 0x0A, 0x0D: continue
+            default: return byte
+            }
+        }
+        return nil
+    }
+
+    /// Rewrites JSON `null` tokens that appear directly inside JSON arrays
+    /// (`[...]`) to `"NaN"` (protobuf JSON NaN) in a single linear UTF-8 scan,
+    /// leaving `null` values in JSON objects untouched (protobuf unset) and
+    /// ignoring strings. Returns `nil` when no array `null` was found so the
+    /// caller can decode the original buffer with zero copies.
+    static func replaceNullInJSONArrays(_ data: Data) -> Data? {
+        data.withUnsafeBytes { rawBuf -> Data? in
+            let bytes = rawBuf.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            guard count >= 6 else { return nil }  // minimum: `[null]`
+            var stack: [Bool] = []  // true = array, false = object
+            stack.reserveCapacity(16)
+            var out: Data?
+            var copyStart = 0
+            var i = 0
+            let nanQuoted: [UInt8] = [0x22, 0x4E, 0x61, 0x4E, 0x22]  // "NaN"
+
+            while i < count {
+                let b = bytes[i]
+                if b == 0x22 {  // '"'
+                    i += 1
+                    while i < count {
+                        let c = bytes[i]
+                        if c == 0x5C {  // '\\'
+                            i += 2
+                            continue
+                        }
+                        if c == 0x22 {
+                            i += 1
+                            break
+                        }
+                        i += 1
+                    }
+                    continue
+                }
+                switch b {
+                case 0x5B:  // '['
+                    stack.append(true)
+                    i += 1
+                case 0x7B:  // '{'
+                    stack.append(false)
+                    i += 1
+                case 0x5D, 0x7D:  // ']', '}'
+                    if !stack.isEmpty { stack.removeLast() }
+                    i += 1
+                case 0x6E:  // 'n' -> possible "null"
+                    if stack.last == true,
+                        i + 4 <= count,
+                        bytes[i + 1] == 0x75,  // 'u'
+                        bytes[i + 2] == 0x6C,  // 'l'
+                        bytes[i + 3] == 0x6C,  // 'l'
+                        i == 0 || Self.isJSONDelimiter(bytes[i - 1]),
+                        i + 4 == count || Self.isJSONDelimiter(bytes[i + 4])
+                    {
+                        if out == nil {
+                            var buf = Data()
+                            buf.reserveCapacity(count + 64)
+                            out = buf
+                        }
+                        if i > copyStart {
+                            out!.append(bytes.baseAddress! + copyStart, count: i - copyStart)
+                        }
+                        out!.append(contentsOf: nanQuoted)
+                        i += 4
+                        copyStart = i
+                    } else {
+                        i += 1
+                    }
+                default:
+                    i += 1
+                }
+            }
+            guard var result = out else { return nil }
+            if copyStart < count {
+                result.append(bytes.baseAddress! + copyStart, count: count - copyStart)
+            }
+            return result
+        }
+    }
+
+    @inline(__always)
+    private static func isJSONDelimiter(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 0x20, 0x09, 0x0A, 0x0D, 0x2C, 0x5B, 0x5D, 0x7B, 0x7D, 0x3A:  // ws , [ ] { } :
+            return true
+        default:
+            return false
+        }
     }
 }
+
+private protocol EngineStatsSchemaMessage {
+    var schema: String { get }
+}
+
+extension Micropod_V1_EngineContainerStatsList: EngineStatsSchemaMessage {}
+extension Micropod_V1_EngineContainerStatsReply: EngineStatsSchemaMessage {}
+extension Micropod_V1_EngineFamilyStatsList: EngineStatsSchemaMessage {}
+extension Micropod_V1_EngineMachineStatsReply: EngineStatsSchemaMessage {}
 
 extension Micropod_V1_EngineStatsQuery {
     /// A query from the CLI's and the REST routes' spelling: `since` and
