@@ -186,24 +186,24 @@ export function flat(g, set, { cam, u }, W, H) {
 function FOGK(u, d) { const f = Math.exp(-((d * u.FOG[0]) ** u.FOG[1])); return u.YARD ? (f * .45 + .55) * Math.exp(-d * .012) * f ** .35 : f; }
 
 /* ---- putting a scene on the page ---- */
-export function stage(box, kind, { calm, fine, progress = () => 0 }) {
-  let cv = box.querySelector('canvas'), seen = false; const set = kind === 'yard' ? YARD : FIELD, me = { on: false, kick() {}, draw() {} }; let gl, paint, W = 0, H = 0, dpr = 1, lean = 1, slow = 0, t = kind === 'yard' ? 20 : 3.2, last = 0, raf = 0, cam = null, hold = 0;
+export function stage(box, kind, { calm, fine, progress = () => 0, tell = () => {} }) {
+  let cv = box.querySelector('canvas'), seen = false; const set = kind === 'yard' ? YARD : FIELD, me = { on: false, seen: false, frames: 0, kick() {}, draw() {} }; let gl, paint, W = 0, H = 0, dpr = 1, lean = 1, slow = 0, t = kind === 'yard' ? 20 : 3.2, last = 0, raf = 0, cam = null, hold = 0;
   const m = { x: 0, y: 0, k: 0, want: 0, tx: 0, ty: 0, px: 0, py: 0, qx: 0, qy: 0 }, waves = [];
   const size = () => { const r = box.getBoundingClientRect(); if (!r.width || !r.height) return; dpr = Math.min(devicePixelRatio || 1, r.width < 800 ? 1.75 : 1.6) * lean; W = Math.round(r.width * dpr); H = Math.round(r.height * dpr); cv.width = W; cv.height = H; };
   me.draw = () => { if (!paint || !W) return; const v = kind === 'yard' ? yardView(t, W, H, m.px) : fieldView(t, W, H, progress(), m, waves, me.hero ?? 1); cam = v.cam; paint(v.u, W, H, kind === 'yard'); };
-  const loop = now => { raf = 0; if (!me.on || calm.matches) return; const dt = Math.min(.05, (now - last) / 1000 || .016); last = now; if (dt > .034) { if (++slow > 40 && lean > .5) { lean *= .78; slow = 0; size(); } } else slow = Math.max(0, slow - .5);
+  const loop = now => { raf = 0; if (!me.on || calm.matches) return; me.frames++; const dt = Math.min(.05, (now - last) / 1000 || .016); last = now; if (dt > .034) { if (++slow > 40 && lean > .5) { lean *= .78; slow = 0; size(); } } else slow = Math.max(0, slow - .5);
     t += dt; m.k += (m.want - m.k) * Math.min(1, dt * 5); m.x += (m.tx - m.x) * Math.min(1, dt * 9); m.y += (m.ty - m.y) * Math.min(1, dt * 9); m.px += (m.qx - m.px) * dt * 3; m.py += (m.qy - m.py) * dt * 3; for (const w of waves) w.t += dt; while (waves.length && waves[0].t > 9) waves.shift(); me.draw(); raf = requestAnimationFrame(loop); };
   const run = () => { if (!raf && me.on && !calm.matches) { last = performance.now(); raf = requestAnimationFrame(loop); } };
   me.kick = (x = 0, z = 0) => { waves.push({ x, z, t: 0 }); if (waves.length > 3) waves.shift(); if (calm.matches) { waves[waves.length - 1].t = 2; me.draw(); } };
   me.point = e => { const r = box.getBoundingClientRect(), nx = (e.clientX - r.left) / r.width * 2 - 1, ny = 1 - (e.clientY - r.top) / r.height * 2; return cam && ground(cam, nx, ny); };
   // Starting takes two things, in either order: the scene is ready, and it is on screen.
-  const sync = () => { me.on = seen && !!paint; run(); }, ready = p => { paint = p; size(); me.draw(); box.classList.add('live'); sync(); };
-  const plain = () => { if (gl) { const n = cv.cloneNode(false); cv.replaceWith(n); cv = n; gl = null; } const g = cv.getContext('2d'); if (g) { lean = .8; ready((u, w, h) => flat(g, set, { cam, u }, w, h)); } };
+  const sync = () => { me.seen = seen; me.on = seen && !!paint; run(); }, ready = (p, how = 'webgl') => { paint = p; box.dataset.drawn = how; tell(); size(); me.draw(); box.classList.add('live'); sync(); };
+  const plain = why => { box.dataset.why = why; if (gl) { const n = cv.cloneNode(false); cv.replaceWith(n); cv = n; gl = null; } const g = cv.getContext('2d'); if (g) { lean = .8; ready((u, w, h) => flat(g, set, { cam, u }, w, h), 'flat'); } };
   let begun = false; const begin = () => {
     if (begun) return; begun = true; new ResizeObserver(() => { size(); me.draw(); }).observe(box);
-    try { gl = cv.getContext('webgl', { alpha: false, antialias: true, powerPreference: 'low-power' }); if (!gl) return plain(); ready(engine(gl, set.data, set.n)); } catch (e) { console.warn('Drawing this scene without WebGL.', e); return plain(); }
-    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); paint = null; box.classList.remove('live'); sync(); setTimeout(() => { if (!paint) plain(); }, 1500); });
-    cv.addEventListener('webglcontextrestored', () => { if (!gl) return; try { ready(engine(gl, set.data, set.n)); } catch (e) { plain(); } });
+    try { gl = cv.getContext('webgl', { alpha: false, antialias: true, powerPreference: 'low-power' }); if (!gl) return plain('no WebGL here'); ready(engine(gl, set.data, set.n)); } catch (e) { console.warn('Drawing this scene without WebGL.', e); return plain(e.message); }
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); paint = null; box.classList.remove('live'); sync(); setTimeout(() => { if (!paint) plain('the graphics were taken away'); }, 1500); });
+    cv.addEventListener('webglcontextrestored', () => { if (!gl) return; try { ready(engine(gl, set.data, set.n)); } catch (e) { plain(e.message); } });
   };
   new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) begin(); }), { rootMargin: '700px' }).observe(box);
   new IntersectionObserver(es => es.forEach(e => { seen = e.isIntersecting; if (seen) begin(); sync(); })).observe(box);
