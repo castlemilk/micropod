@@ -77,7 +77,20 @@ final class RigPanelSnapshotTests: XCTestCase {
         let populatedSize = fittingSize(MenuBarPanelView(store: populated, activateRuntimeObservation: false))
         XCTAssertLessThanOrEqual(populatedSize.width, 360.5)
         XCTAssertGreaterThanOrEqual(populatedSize.width, 359.5)
-        XCTAssertLessThanOrEqual(populatedSize.height, 760, "MenuBarExtra needs a bounded height: \(populatedSize)")
+        XCTAssertLessThanOrEqual(populatedSize.height, 440, "at rest: \(populatedSize)")
+        for section in [PanelSection.machine, .caches, .activity] {
+            let open = fittingSize(
+                MenuBarPanelView(store: populated, activateRuntimeObservation: false)
+                    .environment(\.panelPreview, PanelPreview(section: section, showsAll: true)))
+            XCTAssertEqual(open.width, 360, accuracy: 0.5, "\(section)")
+            XCTAssertLessThanOrEqual(open.height, 860, "MenuBarExtra needs a bounded height: \(section) \(open)")
+        }
+        // Pointing at a row changes what it shows, never the panel's size.
+        let row = try XCTUnwrap(populated.rig.resources.value?.containers.first?.id)
+        let hovered = fittingSize(
+            MenuBarPanelView(store: populated, activateRuntimeObservation: false)
+                .environment(\.panelPreview, PanelPreview(hovered: row)))
+        XCTAssertEqual(hovered.height, populatedSize.height, accuracy: 0.5)
 
         let linked = try rigStore()
         try populate(

@@ -65,7 +65,7 @@ struct MenuBarLabel: View {
     /// label and the panel, not the bar.
     private var desktopLabel: some View {
         MenuBarMark(
-            indicator: healthIndicator,
+            indicator: store.desktopIndicator,
             levels: MenuBarLevels(capacity: store.hvfMachine.drivesHeader ? store.hvfMachine.capacity : nil),
             badge: showMenuBarCount ? Self.badgeText(runningCount, showsZero: false) : nil
         )
@@ -121,29 +121,6 @@ struct MenuBarLabel: View {
         store.agentStatuses.contains { $0.state == .retryPending || $0.state == .missing }
     }
 
-    /// The desktop's health in the rig's terms, for the mark's chevron: running
-    /// and healthy, busy (pressure, a transition or a degraded helper),
-    /// unhealthy, or stopped and not yet known. The phases map as
-    /// `MachineModel.color` colours them.
-    private var healthIndicator: RigIndicator {
-        if store.hvfMachine.drivesHeader {
-            if store.hvfMachine.capacity?.headroom.underPressure == true { return .busy }
-            switch store.hvfMachine.phase {
-            case .running: return .running
-            case .starting, .stopping, .notReady: return .busy
-            case .failed, .unavailable: return .unhealthy
-            case .stopped, .notInstalled: return .stopped
-            }
-        }
-        if !store.clientAvailable { return .unhealthy }
-        if store.runtimeHealth == .wedged || store.isHealingRuntime || store.isStartingRuntime
-            || store.isRestartingRuntime || store.isInstallingKernel || helpersDegraded
-        {
-            return .busy
-        }
-        return store.isRuntimeRunning && store.runtimeHealth == .healthy ? .running : .stopped
-    }
-
     private func startBootstrapIfNeeded() {
         guard activateRuntimeObservation, !didBootstrap else { return }
         didBootstrap = true
@@ -165,5 +142,30 @@ struct MenuBarMark: View {
     var body: some View {
         Image(nsImage: MenuBarImages.mark(indicator, levels: levels, badge: badge))
             .id(MenuBarImages.key(indicator, levels: levels, badge: badge))
+    }
+}
+
+extension AppStore {
+    /// The desktop's health in the rig's terms, for the mark's chevron: running
+    /// and healthy, busy (pressure, a transition or a degraded helper),
+    /// unhealthy, or stopped and not yet known. The phases map as
+    /// `MachineModel.color` colours them.
+    var desktopIndicator: RigIndicator {
+        if hvfMachine.drivesHeader {
+            if hvfMachine.capacity?.headroom.underPressure == true { return .busy }
+            switch hvfMachine.phase {
+            case .running: return .running
+            case .starting, .stopping, .notReady: return .busy
+            case .failed, .unavailable: return .unhealthy
+            case .stopped, .notInstalled: return .stopped
+            }
+        }
+        if !clientAvailable { return .unhealthy }
+        if runtimeHealth == .wedged || isHealingRuntime || isStartingRuntime
+            || isRestartingRuntime || isInstallingKernel || agentStatuses.contains(where: { $0.state == .retryPending || $0.state == .missing })
+        {
+            return .busy
+        }
+        return isRuntimeRunning && runtimeHealth == .healthy ? .running : .stopped
     }
 }
