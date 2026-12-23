@@ -18,7 +18,13 @@ const scroll = () => { tick = 0; s = calm.matches ? 0 : part(hero); pin.style.se
 addEventListener('scroll', () => { tick ||= requestAnimationFrame(scroll); }, { passive: true }); addEventListener('resize', scroll); scroll();
 
 /* the two live scenes */
-const field = stage($('#field'), 'field', { calm, fine, progress: () => s }); stage($('#yard'), 'yard', { calm, fine });
+// They follow the device's reduce motion setting until someone presses play or pause, which then holds for both.
+const heard = []; let choice = null; const still = { get matches() { return choice === null ? calm.matches : choice === 'still'; }, addEventListener: (_, f) => heard.push(f) };
+const draft = 'draft' in root.dataset, label = () => $$('.motion').forEach(m => { const off = m.dataset.off = still.matches, flat = $('.scene', m.parentElement).dataset.drawn === 'flat'; $('span', m).textContent = off ? 'Play motion' : 'Pause motion'; $('path', m).setAttribute('d', off ? 'M7 4l14 8-14 8z' : 'M6 4h4v16H6zM14 4h4v16h-4z'); $('p', m).textContent = off && choice === null ? 'Still, because this device asks for less motion' : flat ? 'Drawn simply, because 3D is off in this browser' + (draft ? ': ' + $('.scene', m.parentElement).dataset.why : '') : ''; });
+const field = stage($('#field'), 'field', { calm: still, fine, progress: () => s, tell: label }); const yard = stage($('#yard'), 'yard', { calm: still, fine, tell: label });
+if (draft) { let was = [0, 0]; setInterval(() => { if (document.hidden) return; [field, yard].forEach((v, i) => { const m = $$('.motion')[i]; if (v.seen && !still.matches && v.frames === was[i]) $('p', m).textContent = 'No new picture in 3 seconds'; was[i] = v.frames; }); }, 3000); }
+const turn = () => { heard.forEach(f => f()); label(); }; calm.addEventListener?.('change', turn); label();
+$$('.motion button').forEach(b => { b.onclick = e => { e.stopPropagation(); choice = still.matches ? 'moving' : 'still'; turn(); }; });
 pin.addEventListener('click', e => { if (e.target.closest('a')) return; const p = e.target.closest('.tap') ? null : field.point?.(e); field.kick(...(p || [0, 0])); });
 
 /* measured */
