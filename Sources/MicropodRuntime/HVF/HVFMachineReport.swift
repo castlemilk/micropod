@@ -33,8 +33,8 @@ extension HVFMachineClient {
         timeout: Duration = .seconds(1), autostart: HVFMachineAutostartAgent? = nil
     ) async -> Micropod_V1_HVFMachineStatus {
         let status = status()
-        async let readiness = readiness(pingTimeout: timeout)
-        async let engine = engineVersion(timeout: timeout)
+        async let readiness = readiness(status: status, pingTimeout: timeout)
+        async let engine = engineVersion(timeout: timeout, vmmPID: status.state?.vmmPID)
         async let containers = containerCounts(timeout: timeout)
         async let cacheDisk = cacheDiskObservation(timeout: timeout)
         let agent = autostart ?? HVFMachineAutostartAgent(layout: layout, environment: environment, launch: launch)
@@ -75,9 +75,7 @@ extension HVFMachineClient {
     /// The fields that need no guest round trip, from `status()`.
     public static func statusMessage(_ s: HVFMachineStatus) -> Micropod_V1_HVFMachineStatus {
         func rfc3339(_ date: Date) -> String {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime]
-            return formatter.string(from: date)
+            DockerResources.rfc3339UTC(date)
         }
         return .with {
             $0.root = s.root

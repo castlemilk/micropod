@@ -83,9 +83,11 @@ public struct HVFMachineReadiness: Sendable, Equatable {
     /// background so steady traffic never blocks on a synchronous round trip.
     public static var pingFreshness: Duration { freshness.withLock { $0 } }
 
-    /// `pingFreshness`, 3 s. Tests that count guest round trips lengthen
-    /// it: a loaded machine can run two reads further apart than this.
-    static let freshness = Mutex<Duration>(.seconds(3))
+    /// `pingFreshness`, 15 s (refreshed asynchronously after 2 s so 5–10 s
+    /// rig health polls never block on a synchronous `_ping` round trip while
+    /// still probing the guest every ~2 s). Tests that count guest round trips
+    /// lengthen it: a loaded machine can run two reads further apart than this.
+    static let freshness = Mutex<Duration>(.seconds(15))
 
     /// The last `_ping` answer and any single-flight ping task per Docker
     /// socket and VMM pid, so a VMM the supervisor relaunched is pinged afresh
@@ -108,7 +110,7 @@ public struct HVFMachineReadiness: Sendable, Equatable {
         key: String, now: ContinuousClock.Instant, probe: @escaping @Sendable () async -> Bool
     ) -> PingLookup {
         let stands = pingFreshness
-        let refreshAfter = stands / 2
+        let refreshAfter = min(.seconds(2), stands / 2)
         return pingCache.withLock { entries in
             var entry = entries[key] ?? PingCacheEntry()
             if let at = entry.answeredAt, now - at < stands {
@@ -165,7 +167,12 @@ extension HVFMachineClient {
     /// at most one guest round trip (`_ping`, `pingTimeout`), and none while
     /// a recent answer stands or the supervisor does not report `running`.
     public func readiness(pingTimeout: Duration = .seconds(1)) async -> HVFMachineReadiness {
-        let status = status()
+        await readiness(status: status(), pingTimeout: pingTimeout)
+    }
+
+    /// `readiness(pingTimeout:)` reusing a `status()` snapshot the caller
+    /// already read (avoids scanning the payload store and state.json twice).
+    public func readiness(status: HVFMachineStatus, pingTimeout: Duration = .seconds(1)) async -> HVFMachineReadiness {
         let version = status.payload?.current?.version ?? "hvf"
         let revision = status.payload?.current?.revision ?? "unknown"
         func notReady(_ value: HVFMachineReadiness.Status, _ detail: String? = nil) -> HVFMachineReadiness {

@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import MicropodCore
+import Synchronization
 
 /// What `HVFMachineAutostartAgent` needs of the machine itself: whether a
 /// supervisor runs, what a stop would interrupt, and stop/start. The live
@@ -244,13 +245,42 @@ public struct HVFMachineAutostartAgent: Sendable {
         public var summary: String
     }
 
+    /// Short-TTL cache of real `/bin/launchctl print` results so frequent
+    /// `GetMachineStatus` polls do not spawn a 20 ms `launchctl` subprocess on
+    /// every call. Invalidated immediately on `enable`/`disable`, and bypassed
+    /// when `realLaunchd == false` (tests and custom `MICROPOD_LAUNCHCTL`).
+    private static let realLaunchdLoadedCache = Mutex<[String: (loaded: Bool, at: ContinuousClock.Instant)]>([:])
+    private static let realLaunchdLoadedTTL: Duration = .seconds(15)
+
+    private func cachedIsLoaded() async -> Bool {
+        guard realLaunchd else { return await launch.isLoaded(label) }
+        let now = ContinuousClock.now
+        if let cached = Self.realLaunchdLoadedCache.withLock({ $0[label] }),
+            now - cached.at < Self.realLaunchdLoadedTTL
+        {
+            return cached.loaded
+        }
+        let loaded = await launch.isLoaded(label)
+        let recordedAt = ContinuousClock.now
+        Self.realLaunchdLoadedCache.withLock { cache in
+            if cache.count >= 32 { cache.removeAll(keepingCapacity: true) }
+            cache[label] = (loaded, recordedAt)
+        }
+        return loaded
+    }
+
+    private func invalidateLoadedCache() {
+        guard realLaunchd else { return }
+        _ = Self.realLaunchdLoadedCache.withLock { $0.removeValue(forKey: label) }
+    }
+
     /// Never changes anything. Asks launchd whether the job is loaded only
     /// when there is a record or a plist for this root: a root that never
     /// had autostart runs no launchctl.
     public func status() async -> Status {
         let record = Self.loadRecord(layout: layout)
         let plistPresent = FileManager.default.fileExists(atPath: plistURL.path)
-        let loaded = record != nil || plistPresent ? await launch.isLoaded(label) : false
+        let loaded = record != nil || plistPresent ? await cachedIsLoaded() : false
         guard let record, record.enabled else {
             var summary =
                 "off (the machine starts on demand from micropod and the API; nothing stops it cleanly at logout)"
@@ -348,6 +378,7 @@ public struct HVFMachineAutostartAgent: Sendable {
             lines.append("stopped the machine running outside launchd")
         }
         try await launch.bootstrap(plistURL, label: label)
+        invalidateLoadedCache()
         lines.append("autostart: on (\(where_); loaded: launchd starts the machine now and at every login)")
         return lines
     }
@@ -369,6 +400,7 @@ public struct HVFMachineAutostartAgent: Sendable {
         var lines: [String] = []
         if loaded {
             try await launch.bootout(label)
+            invalidateLoadedCache()
             lines.append("unloaded \(label)")
         }
         let fm = FileManager.default
