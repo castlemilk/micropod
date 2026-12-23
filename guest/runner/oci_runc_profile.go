@@ -72,7 +72,7 @@ func DefaultLinuxExecutionProfileManifest(domain ExecutionTrustDomain, mode OCIP
 		WorkloadsSupported:    []string{"docker", "containerd", "buildkit-executor"},
 		Components: []PinnedComponentProvenance{
 			{Name: "linux-kernel", Version: "6.12.28-micropod", SHA256: "sha256:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f60001", License: "GPL-2.0-only", SBOMRef: "sbom/kernel-6.12.28.spdx.json"},
-			{Name: "micropod-init", Version: "1.0.0", SHA256: "sha256:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f60002", License: "Apache-2.0", SBOMRef: "sbom/init-1.0.0.spdx.json"},
+			{Name: "micropod-init", Version: "1.0.0", SHA256: "sha256:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f60002", License: "MIT", SBOMRef: "sbom/init-1.0.0.spdx.json"},
 			{Name: "containerd", Version: "2.0.5", SHA256: "sha256:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f60003", License: "Apache-2.0", SBOMRef: "sbom/containerd-2.0.5.spdx.json"},
 			{Name: "runc", Version: "1.2.6", SHA256: "sha256:a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f60004", License: "Apache-2.0", SBOMRef: "sbom/runc-1.2.6.spdx.json"},
 		},

@@ -21,7 +21,7 @@
       },
       "homepage": "https://castlemilk.github.io/micropod/",
       "repository": "https://github.com/castlemilk/micropod",
-      "license": "Apache-2.0",
+      "license": "MIT",
       "keywords": [
         "containers",
         "docker",

@@ -1571,3 +1571,21 @@ Global flags: `--json` (machine-readable), `--cli <path>` / `MICROPOD_CONTAINER_
 (runtime override), `--no-color`. Exit codes: `0` ok, `1` failure (doctor exits non-zero
 on failed checks), `2` usage error. Install via `task install` (ships to
 `~/.local/bin/micropod` alongside `micropod-mcp`).
+
+## Licence
+
+Micropod is released under the [MIT licence](LICENSE).
+
+Parts that other people wrote keep their own licences, and the MIT licence does not
+replace them. The main ones are:
+
+- the Go modules in `micropod-docker`, listed with their full texts in
+  [`dockercli/NOTICE`](dockercli/NOTICE)
+- the XPC client in `Sources/MicropodRuntime` (`XPCChannel.swift`,
+  `APIServerProtocol.swift`), ported from [apple/container](https://github.com/apple/container),
+  and the vendored `sandbox_context.proto` from
+  [apple/containerization](https://github.com/apple/containerization), both Apache-2.0
+- the generated OpenAPI types in `sdk/ts/src/vendor/gnostic`, Apache-2.0
+- the [Lucide](https://lucide.dev) icons, ISC
+- the Linux guest kernel, and the benchmark eBPF programs in `scripts/relaybench/bpf`, GPL-2.0
+- QEMU, used for amd64 emulation, GPL-2.0 with LGPL-2.1 and BSD parts
