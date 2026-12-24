@@ -46,13 +46,18 @@ const (
 	// reclaim only the coldest LRU clean file pages and reclaimable slab via
 	// cgroup v2 memory.reclaim (swappiness=0) in bounded 2 GiB steps down to
 	// 75% of the high-water mark, rate-limiting compact_memory to >= 10m.
-	activeReclaimInterval       = 60 * time.Second
-	activeReclaimMinHighWater   = 4 << 30
-	activeReclaimMaxHighWater   = 16 << 30
-	activeReclaimMaxStepBytes   = 2 << 30
-	activeReclaimMinStepBytes   = 256 << 20
-	activeReclaimIOStallCeiling = 0.15
-	activeCompactMinInterval    = 10 * time.Minute
+	activeReclaimInterval               = 60 * time.Second
+	activeReclaimBurstInterval          = 20 * time.Second
+	activeReclaimMinHighWater           = 4 << 30
+	activeReclaimMaxHighWater           = 16 << 30
+	activeReclaimMaxStepBytes           = 2 << 30
+	activeReclaimElevatedStepBytes      = 4 << 30
+	activeReclaimUrgentStepBytes        = 8 << 30
+	activeReclaimMinStepBytes           = 256 << 20
+	activeReclaimIOStallCeiling         = 0.15
+	activeReclaimElevatedIOStallCeiling = 0.25
+	activeReclaimUrgentIOStallCeiling   = 0.35
+	activeCompactMinInterval            = 10 * time.Minute
 	// Short 5m idle lulls between CI waves preserve a warm floor of hot
 	// container layers and compilers (min(2 GiB, MemTotal/16)) via LRU
 	// memory.reclaim instead of wiping 100% with drop_caches=3. Full
@@ -137,13 +142,18 @@ func parseMeminfoReclaimSummary(meminfo []byte) meminfoReclaimSummary {
 	}
 }
 
-// activeReclaimBytes returns how many bytes of coldest clean file cache and
-// reclaimable kernel slab (SReclaimable dentries/inodes) to reclaim
-// proactively when the machine is active, or 0 when combined reclaimable
-// memory is within the working-set high-water bound.
-func activeReclaimBytes(s meminfoReclaimSummary) uint64 {
+// activeReclaimPlan returns the reclaim step size, next poll interval, and
+// allowable I/O PSI stall ceiling for active clean page-cache + slab trimming.
+// Under heavy CI write bursts (~200 MB/s), a flat 2 GiB / 60 s (~34 MB/s) cap
+// cannot keep up and lets guest page cache climb past 35 GiB, pushing macOS to
+// swap out gigabytes of micropod-vmm RAM. Scaling step size and cadence once
+// reclaimable memory exceeds 1.5x and 2.0x high-water keeps guest cache near
+// the working-set cap without hurting moderate workloads.
+func activeReclaimPlan(s meminfoReclaimSummary) (bytes uint64, nextInterval time.Duration, ioCeiling float64) {
+	nextInterval = activeReclaimInterval
+	ioCeiling = activeReclaimIOStallCeiling
 	if s.memTotalBytes == 0 {
-		return 0
+		return 0, nextInterval, ioCeiling
 	}
 	highWater := min(uint64(activeReclaimMaxHighWater), max(uint64(activeReclaimMinHighWater), s.memTotalBytes/4))
 	if half := s.memTotalBytes / 2; highWater > half {
@@ -151,17 +161,37 @@ func activeReclaimBytes(s meminfoReclaimSummary) uint64 {
 	}
 	reclaimable := s.fileCacheBytes + s.slabBytes
 	if reclaimable <= highWater {
-		return 0
+		return 0, nextInterval, ioCeiling
+	}
+	stepCap := uint64(activeReclaimMaxStepBytes)
+	switch {
+	case reclaimable > highWater*2:
+		stepCap = activeReclaimUrgentStepBytes
+		nextInterval = activeReclaimBurstInterval
+		ioCeiling = activeReclaimUrgentIOStallCeiling
+	case reclaimable > highWater*3/2:
+		stepCap = activeReclaimElevatedStepBytes
+		nextInterval = activeReclaimBurstInterval
+		ioCeiling = activeReclaimElevatedIOStallCeiling
 	}
 	target := highWater * 3 / 4
 	excess := reclaimable - target
 	if excess < activeReclaimMinStepBytes {
-		return 0
+		return 0, nextInterval, ioCeiling
 	}
-	if excess > activeReclaimMaxStepBytes {
-		return activeReclaimMaxStepBytes
+	if excess > stepCap {
+		return stepCap, nextInterval, ioCeiling
 	}
-	return excess
+	return excess, nextInterval, ioCeiling
+}
+
+// activeReclaimBytes returns how many bytes of coldest clean file cache and
+// reclaimable kernel slab (SReclaimable dentries/inodes) to reclaim
+// proactively when the machine is active, or 0 when combined reclaimable
+// memory is within the working-set high-water bound.
+func activeReclaimBytes(s meminfoReclaimSummary) uint64 {
+	bytes, _, _ := activeReclaimPlan(s)
+	return bytes
 }
 
 // idleWarmReclaimBytes returns how many bytes to trim on a short deep-idle

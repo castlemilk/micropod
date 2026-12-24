@@ -80,6 +80,31 @@ func TestActiveReclaimBytes(t *testing.T) {
 	}
 }
 
+func TestActiveReclaimPlanScalesUnderHeavyCacheBacklog(t *testing.T) {
+	const gib = uint64(1 << 30)
+	// 48 GiB VM: high-water = 12 GiB, 1.5x = 18 GiB, 2.0x = 24 GiB.
+	// Moderate excess (14 GiB): 2 GiB step, 60s cadence, 0.15 IO ceiling.
+	b, wait, ioCeil := activeReclaimPlan(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 14 * gib})
+	if b != activeReclaimMaxStepBytes || wait != activeReclaimInterval || ioCeil != activeReclaimIOStallCeiling {
+		t.Fatalf("moderate excess: got (%d, %v, %v)", b, wait, ioCeil)
+	}
+	// Elevated excess (20 GiB > 18 GiB): 4 GiB step, 20s burst cadence, 0.25 IO ceiling.
+	b, wait, ioCeil = activeReclaimPlan(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 20 * gib})
+	if b != activeReclaimElevatedStepBytes || wait != activeReclaimBurstInterval || ioCeil != activeReclaimElevatedIOStallCeiling {
+		t.Fatalf("elevated excess: got (%d, %v, %v)", b, wait, ioCeil)
+	}
+	// Urgent runaway backlog (35 GiB file + 4 GiB slab > 24 GiB): 8 GiB step, 20s burst cadence, 0.35 IO ceiling.
+	b, wait, ioCeil = activeReclaimPlan(meminfoReclaimSummary{memTotalBytes: 48 * gib, fileCacheBytes: 35 * gib, slabBytes: 4 * gib})
+	if b != activeReclaimUrgentStepBytes || wait != activeReclaimBurstInterval || ioCeil != activeReclaimUrgentIOStallCeiling {
+		t.Fatalf("urgent excess: got (%d, %v, %v)", b, wait, ioCeil)
+	}
+	// Small 16 GiB VM (high-water 4 GiB, 2x = 8 GiB): at 10 GiB, excess = 7 GiB (< 8 GiB cap).
+	b, wait, ioCeil = activeReclaimPlan(meminfoReclaimSummary{memTotalBytes: 16 * gib, fileCacheBytes: 10 * gib})
+	if b != 7*gib || wait != activeReclaimBurstInterval || ioCeil != activeReclaimUrgentIOStallCeiling {
+		t.Fatalf("16 GiB urgent excess: got (%d, %v, %v)", b, wait, ioCeil)
+	}
+}
+
 func TestIdleWarmReclaimBytes(t *testing.T) {
 	const gib = uint64(1 << 30)
 	// 48 GiB VM: warm floor is min(2 GiB, 48/16=3 GiB) = 2 GiB.

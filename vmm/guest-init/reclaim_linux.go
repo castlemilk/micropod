@@ -151,21 +151,24 @@ func startIdleReclaim(params map[string]string) {
 	// from growing unbounded when back-to-back CI jobs prevent deep idle.
 	go func() {
 		var lastCompact time.Time
+		wait := activeReclaimInterval
 		for !trimStopping.Load() {
-			time.Sleep(activeReclaimInterval)
+			time.Sleep(wait)
 			if trimStopping.Load() {
 				return
 			}
 			raw, err := os.ReadFile("/proc/meminfo")
 			if err != nil {
+				wait = activeReclaimInterval
 				continue
 			}
 			s := parseMeminfoReclaimSummary(raw)
-			excess := activeReclaimBytes(s)
+			excess, nextWait, ioCeiling := activeReclaimPlan(s)
+			wait = nextWait
 			if excess == 0 {
 				continue
 			}
-			if !ioStallLow(activeReclaimIOStallCeiling) || trimStopping.Load() {
+			if !ioStallLow(ioCeiling) || trimStopping.Load() {
 				continue
 			}
 			now := time.Now()
@@ -182,6 +185,8 @@ func startIdleReclaim(params map[string]string) {
 					if before > afterTotal {
 						freed = before - afterTotal
 					}
+					_, afterWait, _ := activeReclaimPlan(after)
+					wait = afterWait
 				}
 				guestReclaimStats.record("active", freed, time.Now())
 			}
