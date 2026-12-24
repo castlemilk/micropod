@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -42,14 +43,23 @@ func echoTarget(t *testing.T) (addr string, accepted *atomic.Int32) {
 	return l.Addr().String(), accepted
 }
 
+// freePort returns a loopback port nothing listens on, from below the range
+// the kernel gives out by itself (ip_local_port_range starts at 32768). One
+// from that range, closed again here, can go to the next listener on port 0
+// before the caller binds it: the relay's own target, often.
 func freePort(t *testing.T) uint16 {
 	t.Helper()
-	probe, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		port := 20000 + rand.IntN(12000)
+		probe, err := net.ListenTCP("tcp4", &net.TCPAddr{Port: port})
+		if err != nil {
+			continue
+		}
+		probe.Close()
+		return uint16(port)
 	}
-	defer probe.Close()
-	return uint16(probe.Addr().(*net.TCPAddr).Port)
+	t.Fatal("no free port from 20000 to 31999")
+	return 0
 }
 
 // roundTrip sends hello and returns what comes back before EOF or 2 s.
