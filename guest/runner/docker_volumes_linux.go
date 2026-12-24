@@ -653,9 +653,9 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		// so disk I/O never stalls concurrent container starts or execs.
 		var refs map[string]int
 		if len(filters["dangling"]) > 0 {
-			s.mu.Lock()
+			s.mu.RLock()
 			refs = s.volumeRefsLocked("")
-			s.mu.Unlock()
+			s.mu.RUnlock()
 		}
 		volNames, err := allVolumeNames()
 		if err != nil {
@@ -678,7 +678,7 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 			candidates = append(candidates, v)
 		}
 		list := make([]volumeInfo, 0, len(candidates))
-		s.mu.Lock()
+		s.mu.RLock()
 		for _, v := range candidates {
 			if !s.seesVolumeLocked(viewer, v) {
 				continue
@@ -698,7 +698,7 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 				list = append(list, v)
 			}
 		}
-		s.mu.Unlock()
+		s.mu.RUnlock()
 		writeJSON(w, 200, map[string]any{"Volumes": list, "Warnings": []string{}})
 		return nil
 	}
@@ -707,31 +707,47 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 		return fail(404, "no such volume")
 	}
 	viewer := viewerOf(r.Context())
+	if r.Method == "GET" {
+		// Read volume metadata off s.mu so high-frequency inspect/404 probes
+		// never stall behind exclusive container mutations or perform disk I/O
+		// under the engine lock.
+		v, err := inspectVolume(name)
+		if err == nil {
+			s.mu.RLock()
+			visible := s.seesVolumeLocked(viewer, v)
+			s.mu.RUnlock()
+			if !visible {
+				err = os.ErrNotExist
+			}
+		}
+		if err != nil {
+			if os.IsNotExist(err) {
+				return fail(404, "no such volume")
+			}
+			return err
+		}
+		writeJSON(w, 200, v)
+		return nil
+	}
+	if r.Method != "DELETE" {
+		return fail(501, "unsupported volume operation")
+	}
 	s.mu.Lock()
 	v, err := inspectVolume(name)
-	if err == nil && (!s.seesVolumeLocked(viewer, v) || r.Method == "DELETE" && viewer != "" && v.createdBy != viewer) {
+	if err == nil && (!s.seesVolumeLocked(viewer, v) || viewer != "" && v.createdBy != viewer) {
 		// Another job's, or (to remove) one this delegated socket did not create.
 		err = os.ErrNotExist
 	}
 	if err != nil {
 		s.mu.Unlock()
 		if os.IsNotExist(err) {
-			if r.Method == "DELETE" && truth(r.URL.Query().Get("force")) {
+			if truth(r.URL.Query().Get("force")) {
 				w.WriteHeader(204)
 				return nil
 			}
 			return fail(404, "no such volume")
 		}
 		return err
-	}
-	if r.Method == "GET" {
-		s.mu.Unlock()
-		writeJSON(w, 200, v)
-		return nil
-	}
-	if r.Method != "DELETE" {
-		s.mu.Unlock()
-		return fail(501, "unsupported volume operation")
 	}
 	removal := s.volumeRemovalLocked()
 	err = removal.remove(name)

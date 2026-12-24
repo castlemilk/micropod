@@ -110,6 +110,37 @@ type dockerBuildCacheRecord struct {
 // diskUsageTypes are the `type` values Docker defines for /system/df.
 var diskUsageTypes = []string{"container", "image", "volume", "build-cache"}
 
+// dfSingleFlight coalesces concurrent GET /system/df requests that share the
+// same (viewer, familyScoped, type-mask) key into a single computation. It
+// holds no post-completion TTL cache so sequential calls after mutations are
+// always fresh.
+type dfSingleFlight struct {
+	mu       sync.Mutex
+	inFlight map[dfFlightKey]*dfFlightCall
+}
+
+type dfFlightKey struct {
+	viewer       string
+	familyScoped bool
+	wantMask     uint8
+}
+
+type dfFlightCall struct {
+	done chan struct{}
+	body []byte
+	err  error
+}
+
+func dfWantMask(want map[string]bool) uint8 {
+	var m uint8
+	for i, k := range diskUsageTypes {
+		if want[k] {
+			m |= 1 << uint(i)
+		}
+	}
+	return m
+}
+
 func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) error {
 	want := map[string]bool{}
 	for _, t := range r.URL.Query()["type"] {
@@ -129,12 +160,73 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 	}
 	ctx := r.Context()
 	viewer := viewerOf(ctx)
+	key := dfFlightKey{
+		viewer:       viewer,
+		familyScoped: familyScoped(ctx),
+		wantMask:     dfWantMask(want),
+	}
+
+	s.dfFlight.mu.Lock()
+	if call := s.dfFlight.inFlight[key]; call != nil {
+		s.dfFlight.mu.Unlock()
+		select {
+		case <-call.done:
+			if call.err != nil {
+				return call.err
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(call.body)
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	call := &dfFlightCall{done: make(chan struct{})}
+	if s.dfFlight.inFlight == nil {
+		s.dfFlight.inFlight = make(map[dfFlightKey]*dfFlightCall)
+	}
+	s.dfFlight.inFlight[key] = call
+	s.dfFlight.mu.Unlock()
+
+	go func() {
+		// Detach from the leader's cancelation so a single timed-out caller
+		// does not abort coalesced peers, bounded by a generous safety timeout.
+		runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+		defer cancel()
+		report, err := s.computeSystemDiskUsage(runCtx, viewer, key.familyScoped, want)
+		if err == nil {
+			call.body, err = json.Marshal(report)
+		}
+		call.err = err
+		s.dfFlight.mu.Lock()
+		delete(s.dfFlight.inFlight, key)
+		s.dfFlight.mu.Unlock()
+		close(call.done)
+	}()
+
+	select {
+	case <-call.done:
+		if call.err != nil {
+			return call.err
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(call.body)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *dockerEngine) computeSystemDiskUsage(ctx context.Context, viewer string, isFamilyScoped bool, want map[string]bool) (dockerDiskUsage, error) {
 	report := dockerDiskUsage{}
 	layers := newLayerUsageWithCache(s.node, &s.layerSizes, s.imageLock.dropGeneration())
 
 	var (
 		wg          sync.WaitGroup
 		imgDone     chan struct{}
+		imgDoneOnce sync.Once
 		imgErr      error
 		buildErr    error
 		imagesOut   []dockerDiskUsageImage
@@ -143,10 +235,15 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 		volsOut     []dockerDiskUsageVolume
 		buildOut    []dockerBuildCacheRecord
 	)
+	closeImgDone := func() {
+		if imgDone != nil {
+			imgDoneOnce.Do(func() { close(imgDone) })
+		}
+	}
 	if want["image"] || want["container"] {
 		imgDone = make(chan struct{})
 		wg.Go(func() {
-			defer close(imgDone)
+			defer closeImgDone()
 			imgCtx, imgSpan := lifecycleStep(ctx, "df.images")
 			imgs, total, err := s.imageDiskUsage(imgCtx, viewer, layers)
 			endStep(imgSpan, err)
@@ -154,6 +251,9 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 				imgErr = err
 				return
 			}
+			// Release df.containers immediately once layers.unpacked is
+			// populated so retained-layer accounting overlaps container sizing.
+			closeImgDone()
 			if want["image"] {
 				imagesOut, layersTotal = imgs, total
 				// On the machine's socket, the disk also holds what the engine
@@ -161,7 +261,7 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 				// (docker_image_retain_linux.go): no image, but the space is
 				// taken, and prune -a gives it back. A job's report does not
 				// learn what other jobs pulled.
-				if !familyScoped(ctx) {
+				if !isFamilyScoped {
 					retCtx, retSpan := lifecycleStep(ctx, "df.retained_layers")
 					layersTotal += s.node.retainedLayersSize(retCtx, layers)
 					endStep(retSpan, nil)
@@ -197,10 +297,10 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 	}
 	wg.Wait()
 	if imgErr != nil {
-		return imgErr
+		return dockerDiskUsage{}, imgErr
 	}
 	if buildErr != nil {
-		return buildErr
+		return dockerDiskUsage{}, buildErr
 	}
 	if want["image"] {
 		report.Images, report.LayersSize = imagesOut, layersTotal
@@ -214,8 +314,7 @@ func (s *dockerEngine) systemDiskUsage(w http.ResponseWriter, r *http.Request) e
 	if want["build-cache"] {
 		report.BuildCache = buildOut
 	}
-	writeJSON(w, http.StatusOK, report)
-	return nil
+	return report, nil
 }
 
 const maxImmutableLayerSizeCache = 4096
