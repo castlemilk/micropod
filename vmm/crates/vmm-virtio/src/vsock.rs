@@ -2150,11 +2150,8 @@ mod tests {
             // A subsequent pump while rx_pending is non-empty must do zero additional reads.
             let _ = g.pump_conn_host_to_guest(key, &mut scratch);
             assert_eq!(g.rx_pending.len(), 1);
-            if let Some(c) = g.streams.remove(&key)
-                && c.fd >= 0
-            {
-                unsafe { libc::close(c.fd) };
-            }
+            // Dropping the removed Conn invokes Conn::drop -> close_fd() once.
+            g.streams.remove(&key);
         }
         assert_eq!(metrics.rx_spills.load(Ordering::Relaxed), 1);
     }
@@ -2192,11 +2189,8 @@ mod tests {
                 !c.credit_requested,
                 "stream still had positive credit and must not record a zero-credit stall"
             );
-            if let Some(c) = g.streams.remove(&key)
-                && c.fd >= 0
-            {
-                unsafe { libc::close(c.fd) };
-            }
+            // Dropping the removed Conn invokes Conn::drop -> close_fd() once.
+            g.streams.remove(&key);
         }
         assert_eq!(metrics.credit_stalls.load(Ordering::Relaxed), 0);
     }
