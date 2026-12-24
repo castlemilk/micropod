@@ -29,9 +29,15 @@ func TestParseCtrlCommand(t *testing.T) {
 		t.Fatalf("unexpected SHUTDOWN_BUDGET parse: %+v %v", cmd, err)
 	}
 
+	cmd, err = parseCtrlCommand("RESIZE_FS cache 68719476736\n")
+	if err != nil || cmd.kind != ctrlCmdResizeFS || cmd.resizeDisk != "cache" || cmd.resizeBytes != 64<<30 {
+		t.Fatalf("unexpected RESIZE_FS parse: %+v %v", cmd, err)
+	}
+
 	for _, bad := range []string{
 		"CLOCK 0", "CLOCK -1", "CLOCK abc", "CLOCK 1577836799999999999", "NOOP",
 		"SHUTDOWN_BUDGET 999", "SHUTDOWN_BUDGET -5", "SHUTDOWN_BUDGET 600001", "SHUTDOWN_BUDGET x",
+		"RESIZE_FS", "RESIZE_FS unknown 68719476736", "RESIZE_FS cache 1024", "RESIZE_FS os 67108865",
 	} {
 		if _, err := parseCtrlCommand(bad); err == nil {
 			t.Fatalf("expected error for %q", bad)
@@ -40,9 +46,10 @@ func TestParseCtrlCommand(t *testing.T) {
 }
 
 func TestProcessCtrlStream(t *testing.T) {
-	input := "CLOCK 1770000000000000000\nGARBAGE\nSHUTDOWN_BUDGET 4000\nCLOCK 1770000005000000000\nPOWEROFF\n"
+	input := "CLOCK 1770000000000000000\nGARBAGE\nSHUTDOWN_BUDGET 4000\nRESIZE_FS cache 68719476736\nCLOCK 1770000005000000000\nPOWEROFF\n"
 	var clocks []int64
 	var budgets []time.Duration
+	var resizes []string
 	poweroffs := 0
 	if err := processCtrlStream(strings.NewReader(input), ctrlHandlers{
 		clock: func(ns int64) error {
@@ -51,8 +58,12 @@ func TestProcessCtrlStream(t *testing.T) {
 		},
 		poweroff: func() { poweroffs++ },
 		budget:   func(d time.Duration) { budgets = append(budgets, d) },
+		resizeFS: func(disk string, bytes uint64) { resizes = append(resizes, disk) },
 	}); err != nil {
 		t.Fatalf("processCtrlStream failed: %v", err)
+	}
+	if len(resizes) != 1 || resizes[0] != "cache" {
+		t.Fatalf("unexpected resizes: %v", resizes)
 	}
 	if len(clocks) != 2 || clocks[0] != 1770000000000000000 || clocks[1] != 1770000005000000000 {
 		t.Fatalf("unexpected clocks: %v", clocks)

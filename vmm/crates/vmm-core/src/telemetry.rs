@@ -394,6 +394,8 @@ pub struct TelemetrySource {
     /// `blk_*` totals sum across all attached disks and Prometheus also exports
     /// `{disk="os"|"cache"}` flush/I/O series.
     pub blk_disks: Vec<(&'static str, Arc<BlkMetrics>)>,
+    /// Live online resize handles for attached virtio-blk disks ("os", "cache").
+    pub blk_resizers: Vec<(&'static str, vmm_virtio::BlkResizeHandle)>,
     pub balloon: Arc<BalloonMetrics>,
     pub net: Arc<NetMetrics>,
     pub fs: Arc<FsMetrics>,
@@ -1630,7 +1632,11 @@ fn handle_http_conn<S: Read + Write>(mut stream: S, source: &TelemetrySource) {
     let first_line = req.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("GET");
-    let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/");
+    let raw_target = parts.next().unwrap_or("/");
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (raw_target, ""),
+    };
 
     let (status, ctype, body) = match (method, path) {
         ("GET", "/metrics") => (
@@ -1685,6 +1691,7 @@ fn handle_http_conn<S: Read + Write>(mut stream: S, source: &TelemetrySource) {
                 source.render_tracing_status_json(),
             )
         }
+        ("POST", "/v1/disks/grow") => handle_disk_grow(source, query),
         _ => (
             "404 Not Found",
             "text/plain; charset=utf-8",
@@ -1696,6 +1703,71 @@ fn handle_http_conn<S: Read + Write>(mut stream: S, source: &TelemetrySource) {
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
+}
+
+fn handle_disk_grow(source: &TelemetrySource, query: &str) -> (&'static str, &'static str, String) {
+    let mut disk: Option<&str> = None;
+    let mut bytes: Option<u64> = None;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            match k {
+                "disk" => disk = Some(v),
+                "bytes" => bytes = v.parse::<u64>().ok(),
+                _ => {}
+            }
+        }
+    }
+    let Some(disk_name) = disk.filter(|d| *d == "os" || *d == "cache") else {
+        return (
+            "400 Bad Request",
+            "application/json",
+            "{\"error\":\"disk must be os or cache\"}\n".into(),
+        );
+    };
+    let Some(target_bytes) = bytes else {
+        return (
+            "400 Bad Request",
+            "application/json",
+            "{\"error\":\"bytes must be a positive integer\"}\n".into(),
+        );
+    };
+    let Some((_, resizer)) = source
+        .blk_resizers
+        .iter()
+        .find(|(name, _)| *name == disk_name)
+    else {
+        return (
+            "404 Not Found",
+            "application/json",
+            format!("{{\"error\":\"disk {disk_name} is not attached\"}}\n"),
+        );
+    };
+    let before = resizer.capacity_bytes();
+    match resizer.grow(target_bytes) {
+        Ok(after) => {
+            let guest_notified = source.guest_ctrl.send_disk_resize(disk_name, after);
+            (
+                "200 OK",
+                "application/json",
+                format!(
+                    "{{\"disk\":\"{disk_name}\",\"beforeBytes\":{before},\"afterBytes\":{after},\"guestNotified\":{guest_notified}}}\n"
+                ),
+            )
+        }
+        Err(e) => {
+            let status = match e.kind() {
+                io::ErrorKind::InvalidInput => "400 Bad Request",
+                io::ErrorKind::PermissionDenied => "409 Conflict",
+                _ => "500 Internal Server Error",
+            };
+            let msg = e.to_string().replace('"', "\\\"");
+            (
+                status,
+                "application/json",
+                format!("{{\"error\":\"{msg}\"}}\n"),
+            )
+        }
+    }
 }
 
 /// Parse an `http://host:port/path` OTLP endpoint into `(host:port, path)`.
@@ -2263,6 +2335,7 @@ mod tests {
             guest_ctrl: Arc::new(GuestControl::new()),
             blk,
             blk_disks: Vec::new(),
+            blk_resizers: Vec::new(),
             balloon: Arc::new(BalloonMetrics::default()),
             net: Arc::new(NetMetrics::default()),
             fs,
@@ -2320,6 +2393,7 @@ mod tests {
             guest_ctrl: Arc::new(GuestControl::new()),
             blk: os_blk.clone(),
             blk_disks: vec![("os", os_blk), ("cache", cache_blk)],
+            blk_resizers: Vec::new(),
             balloon: Arc::new(BalloonMetrics::default()),
             net: Arc::new(NetMetrics::default()),
             fs: Arc::new(FsMetrics::default()),

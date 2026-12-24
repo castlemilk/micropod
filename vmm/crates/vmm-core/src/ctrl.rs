@@ -140,6 +140,25 @@ impl GuestControl {
         }
     }
 
+    /// Request an online filesystem resize (`RESIZE_FS <disk> <bytes>\n`) inside
+    /// the guest after a live `virtio-blk` capacity grow.
+    pub fn send_disk_resize(&self, disk: &str, new_bytes: u64) -> bool {
+        if disk != "os" && disk != "cache" {
+            return false;
+        }
+        let cmd = format!("RESIZE_FS {disk} {new_bytes}\n");
+        let mut g = self.inner.lock().unwrap();
+        let Some((_, ref mut stream)) = g.active else {
+            return false;
+        };
+        if write_cmd(stream, &cmd) {
+            true
+        } else {
+            g.active = None;
+            false
+        }
+    }
+
     /// Request a graceful guest poweroff. Returns `true` if `POWEROFF` was delivered
     /// to an active guest control connection (so the caller should wait for `PSCI_SYSTEM_OFF`).
     pub fn request_poweroff(&self) -> bool {
@@ -375,5 +394,32 @@ mod tests {
             1_000_000_000,
             threshold
         ));
+    }
+
+    #[test]
+    fn guest_control_sends_resize_fs_and_rejects_unknown_disk() {
+        let ctrl = GuestControl::new();
+        assert!(!ctrl.send_disk_resize("unknown", 64 << 30));
+        let (host_end, mut guest_end) = UnixStream::pair().unwrap();
+        guest_end
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let handler = ctrl.vsock_handler();
+        let t = std::thread::spawn(move || handler(host_end));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !ctrl.is_connected() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ctrl.is_connected());
+        assert!(ctrl.send_disk_resize("cache", 64u64 << 30));
+        assert!(!ctrl.send_disk_resize("bogus", 64u64 << 30));
+        let _ = guest_end.shutdown(std::net::Shutdown::Write);
+        let mut buf = String::new();
+        let _ = guest_end.read_to_string(&mut buf);
+        assert!(
+            buf.contains("RESIZE_FS cache 68719476736\n"),
+            "missing RESIZE_FS line: {buf}"
+        );
+        let _ = t.join();
     }
 }

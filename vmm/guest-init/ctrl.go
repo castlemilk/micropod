@@ -18,6 +18,7 @@ const (
 	ctrlCmdClock
 	ctrlCmdPoweroff
 	ctrlCmdShutdownBudget
+	ctrlCmdResizeFS
 )
 
 // Bounds on the shutdown time the host may grant the guest.
@@ -25,12 +26,16 @@ const (
 	defaultShutdownBudget = 7 * time.Second
 	minShutdownBudget     = time.Second
 	maxShutdownBudget     = 10 * time.Minute
+	minResizeFSBytes      = 64 << 20
+	maxResizeFSBytes      = 16 << 40
 )
 
 type ctrlCommand struct {
-	kind   ctrlCommandKind
-	unixNs int64
-	budget time.Duration
+	kind        ctrlCommandKind
+	unixNs      int64
+	budget      time.Duration
+	resizeDisk  string
+	resizeBytes uint64
 }
 
 func parseCtrlCommand(line string) (ctrlCommand, error) {
@@ -56,6 +61,17 @@ func parseCtrlCommand(line string) (ctrlCommand, error) {
 		}
 		return ctrlCommand{kind: ctrlCmdShutdownBudget, budget: d}, nil
 	}
+	if val, ok := strings.CutPrefix(trimmed, "RESIZE_FS "); ok {
+		fields := strings.Fields(val)
+		if len(fields) != 2 || (fields[0] != "os" && fields[0] != "cache") {
+			return ctrlCommand{}, fmt.Errorf("invalid RESIZE_FS %q", val)
+		}
+		bytes, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil || bytes < minResizeFSBytes || bytes > maxResizeFSBytes || bytes%4096 != 0 {
+			return ctrlCommand{}, fmt.Errorf("invalid RESIZE_FS size %q", fields[1])
+		}
+		return ctrlCommand{kind: ctrlCmdResizeFS, resizeDisk: fields[0], resizeBytes: bytes}, nil
+	}
 	return ctrlCommand{kind: ctrlCmdUnknown}, fmt.Errorf("unknown control command %q", trimmed)
 }
 
@@ -64,6 +80,7 @@ type ctrlHandlers struct {
 	clock    func(unixNs int64) error
 	poweroff func()
 	budget   func(time.Duration)
+	resizeFS func(disk string, bytes uint64)
 }
 
 func processCtrlStream(r io.Reader, h ctrlHandlers) error {
@@ -85,6 +102,10 @@ func processCtrlStream(r io.Reader, h ctrlHandlers) error {
 		case ctrlCmdShutdownBudget:
 			if h.budget != nil {
 				h.budget(cmd.budget)
+			}
+		case ctrlCmdResizeFS:
+			if h.resizeFS != nil {
+				h.resizeFS(cmd.resizeDisk, cmd.resizeBytes)
 			}
 		}
 	}

@@ -386,6 +386,9 @@ func runHostControlLoop(poweroffCh chan<- struct{}) {
 				}
 			},
 			budget: budget.Store,
+			resizeFS: func(disk string, bytes uint64) {
+				go resizeOnlineDisk(disk, bytes)
+			},
 		})
 		_ = syscall.Close(vfd)
 	}
