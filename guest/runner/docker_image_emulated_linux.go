@@ -14,15 +14,12 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	contentapi "github.com/containerd/containerd/api/services/content/v1"
 	images "github.com/containerd/containerd/api/services/images/v1"
-	snapshots "github.com/containerd/containerd/api/services/snapshots/v1"
 	streaming "github.com/containerd/containerd/api/services/streaming/v1"
 	transferapi "github.com/containerd/containerd/api/services/transfer/v1"
 	"github.com/containerd/containerd/api/types"
@@ -33,7 +30,6 @@ import (
 	dockerconfig "github.com/containerd/containerd/remotes/docker/config"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
-	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -640,70 +636,21 @@ func (n node) tryReuseLocalEmulatedImage(ctx context.Context, name string, manif
 		return false, false, nil
 	}
 	storeCtx := imageMetadataContext(ctx)
-	checkBlob := func(desc ocispec.Descriptor) (durable, ok bool) {
-		if desc.Digest == "" {
-			return false, false
-		}
-		info, ierr := n.content.Info(storeCtx, &contentapi.InfoRequest{Digest: desc.Digest.String()})
-		if ierr != nil || info.GetInfo() == nil {
-			return false, false
-		}
-		if desc.Size > 0 && info.GetInfo().GetSize() != desc.Size {
-			return false, false
-		}
-		created := info.GetInfo().GetCreatedAt()
-		return durableBefore > 0 && created != nil && created.AsTime().UnixNano() < durableBefore, true
-	}
-	allDurable, ok := checkBlob(manifest)
+	stored, allDurable, ok := n.storedImageWhole(ctx, manifest, manifest, durableBefore)
 	if !ok {
 		return false, false, nil
 	}
+	// BuildKit stores the same blobs without the references the collector
+	// follows, and a collection may run before the record holds them
+	// (tryReuseLocalFamilyImage).
+	if lerr := n.referenceStoredImage(ctx, stored); lerr != nil {
+		if ctx.Err() != nil {
+			return false, false, ctx.Err()
+		}
+		log.Printf("reuse local image as %s: reference its content: %v", name, lerr)
+		return false, false, nil
+	}
 	manifestDesc := &types.Descriptor{MediaType: manifest.MediaType, Digest: manifest.Digest.String(), Size: manifest.Size}
-	rawManifest, rerr := n.readVerifiedImageBlob(storeCtx, manifestDesc, "image manifest")
-	if rerr != nil {
-		return false, false, nil
-	}
-	var parsedManifest ocispec.Manifest
-	if json.Unmarshal(rawManifest, &parsedManifest) != nil || parsedManifest.Config.Digest == "" {
-		return false, false, nil
-	}
-	if d, ok := checkBlob(parsedManifest.Config); !ok {
-		return false, false, nil
-	} else {
-		allDurable = allDurable && d
-	}
-	for _, layer := range parsedManifest.Layers {
-		if d, ok := checkBlob(layer); !ok {
-			return false, false, nil
-		} else {
-			allDurable = allDurable && d
-		}
-	}
-	configDesc := &types.Descriptor{
-		MediaType: parsedManifest.Config.MediaType,
-		Digest:    parsedManifest.Config.Digest.String(),
-		Size:      parsedManifest.Config.Size,
-	}
-	rawConfig, rerr := n.readVerifiedImageBlob(storeCtx, configDesc, "image config")
-	if rerr != nil {
-		return false, false, nil
-	}
-	var cfg ocispec.Image
-	if json.Unmarshal(rawConfig, &cfg) != nil {
-		return false, false, nil
-	}
-	snapCtx := dockerRootFSContext(ctx)
-	for _, chain := range identity.ChainIDs(slices.Clone(cfg.RootFS.DiffIDs)) {
-		st, serr := n.snapshots.Stat(snapCtx, &snapshots.StatSnapshotRequest{
-			Snapshotter: dockerRootFSSnapshotter,
-			Key:         chain.String(),
-		})
-		if serr != nil || st.GetInfo() == nil || st.GetInfo().GetKind() != snapshots.Kind_COMMITTED {
-			return false, false, nil
-		}
-		created := st.GetInfo().GetCreatedAt()
-		allDurable = allDurable && durableBefore > 0 && created != nil && created.AsTime().UnixNano() < durableBefore
-	}
 	// Strip CRI's managed label when creating or forcing a re-index so CRI's
 	// image event handler indexes the record and writes its config-ID record.
 	createLabels := maps.Clone(labels)
@@ -727,7 +674,7 @@ func (n node) tryReuseLocalEmulatedImage(ctx context.Context, name string, manif
 		if t.GetDigest() == manifestDesc.Digest && t.GetMediaType() == manifestDesc.MediaType && t.GetSize() == manifestDesc.Size &&
 			img.GetLabels()[criManagedImage] == "managed" {
 			if lookup, lerr := n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: name}}); lerr == nil && lookup.GetImage().GetId() != "" {
-				return true, allDurable, nil
+				return n.reusedImageStays(ctx, name, manifest, manifest, allDurable)
 			}
 		}
 		if uerr := updateRecord(); uerr != nil {
@@ -736,7 +683,7 @@ func (n node) tryReuseLocalEmulatedImage(ctx context.Context, name string, manif
 			}
 			return false, false, nil
 		}
-		return true, allDurable, nil
+		return n.reusedImageStays(ctx, name, manifest, manifest, allDurable)
 	}
 	if status.Code(gerr) != codes.NotFound {
 		if ctx.Err() != nil {
@@ -749,7 +696,7 @@ func (n node) tryReuseLocalEmulatedImage(ctx context.Context, name string, manif
 	}); cerr != nil {
 		if status.Code(cerr) == codes.AlreadyExists {
 			if uerr := updateRecord(); uerr == nil {
-				return true, allDurable, nil
+				return n.reusedImageStays(ctx, name, manifest, manifest, allDurable)
 			}
 		}
 		if ctx.Err() != nil {
@@ -757,7 +704,7 @@ func (n node) tryReuseLocalEmulatedImage(ctx context.Context, name string, manif
 		}
 		return false, false, nil
 	}
-	return true, allDurable, nil
+	return n.reusedImageStays(ctx, name, manifest, manifest, allDurable)
 }
 
 func manifestPlatform(manifest ocispec.Descriptor, want ocispec.Platform) *ocispec.Platform {

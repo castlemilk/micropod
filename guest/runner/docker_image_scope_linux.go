@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/platforms"
 	"github.com/distribution/reference"
+	"github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"google.golang.org/grpc/codes"
@@ -1008,83 +1010,212 @@ func (n node) verifyLocalImageState(ctx context.Context, rawRef, imageRef string
 // they do, it writes (or updates) the family's image record directly without
 // CRI's managed label so CRI indexes it, and reports whether every blob and
 // snapshot was already committed strictly before durableBefore.
+//
+// Two things make what the record names outlast whatever else held it:
+//
+//   - containerd's collector follows the gc.ref labels on the blobs, from the
+//     record's target down. A pull writes them, but BuildKit does not: a
+//     build's `FROM alpine:3.19` stores the same index, manifest and config
+//     with no label, under leases of its own (five minutes for an image it
+//     only resolved, its cache record for one it unpacked). A record written
+//     over those held the index alone, and the first collection after the
+//     leases went took the manifest, the config, the layers and the snapshots
+//     from under it: every later create failed with "error unpacking image:
+//     content digest ... not found" (Gamma-64GB, 24 Dec 2026: alpine:3.19 ran
+//     at 08:17 and was gone by 08:23, on a disk too short for retainPulled to
+//     hold it). So the labels a pull would have written are written first.
+//   - A collection between the check and the record (retention yields to a
+//     short disk without the image lock) takes what nothing named yet. So the
+//     store is checked again once the record holds it, and an image found
+//     short is left to the transfer pull, which fetches what is missing.
 func (n node) tryReuseLocalFamilyImage(ctx context.Context, name string, root, manifest ocispec.Descriptor, durableBefore int64) (reused, allDurable bool, err error) {
 	if n.content == nil || n.snapshots == nil || n.imageStore == nil || n.images == nil {
 		return false, false, nil
 	}
-	storeCtx := imageMetadataContext(ctx)
-	checkBlob := func(desc ocispec.Descriptor) (durable, ok bool) {
-		if desc.Digest == "" {
-			return false, false
-		}
-		info, ierr := n.content.Info(storeCtx, &contentapi.InfoRequest{Digest: desc.Digest.String()})
-		if ierr != nil || info.GetInfo() == nil {
-			return false, false
-		}
-		if desc.Size > 0 && info.GetInfo().GetSize() != desc.Size {
-			return false, false
-		}
-		created := info.GetInfo().GetCreatedAt()
-		return durableBefore > 0 && created != nil && created.AsTime().UnixNano() < durableBefore, true
-	}
-	durable, ok := checkBlob(root)
+	stored, allDurable, ok := n.storedImageWhole(ctx, root, manifest, durableBefore)
 	if !ok {
 		return false, false, nil
 	}
-	allDurable = durable
-	if manifest.Digest != root.Digest {
-		d, ok := checkBlob(manifest)
-		if !ok {
-			return false, false, nil
+	if lerr := n.referenceStoredImage(ctx, stored); lerr != nil {
+		if ctx.Err() != nil {
+			return false, false, ctx.Err()
 		}
-		allDurable = allDurable && d
-	}
-	manifestDesc := &types.Descriptor{MediaType: manifest.MediaType, Digest: manifest.Digest.String(), Size: manifest.Size}
-	rawManifest, rerr := n.readVerifiedImageBlob(storeCtx, manifestDesc, "image manifest")
-	if rerr != nil {
+		log.Printf("reuse local image as %s: reference its content: %v", name, lerr)
 		return false, false, nil
+	}
+	if reused, err = n.recordStoredImage(ctx, name, root); !reused || err != nil {
+		return false, false, err
+	}
+	return n.reusedImageStays(ctx, name, root, manifest, allDurable)
+}
+
+// reusedImageStays checks, once name's record holds root, that no collection
+// took part of the image before it did. One that is short is not reused: the
+// transfer pull that follows fetches what is missing.
+func (n node) reusedImageStays(ctx context.Context, name string, root, manifest ocispec.Descriptor, allDurable bool) (reused, durable bool, err error) {
+	if _, _, ok := n.storedImageWhole(ctx, root, manifest, 0); ok {
+		return true, allDurable, nil
+	}
+	if ctx.Err() != nil {
+		return false, false, ctx.Err()
+	}
+	log.Printf("reuse local image as %s: a collection took part of it before its record held it; pulling it", name)
+	return false, false, nil
+}
+
+// storedImageRefs is what one stored blob must name for containerd's
+// collector to keep what is below it: the gc.ref labels it does not carry.
+type storedImageRefs struct {
+	digest  string
+	missing map[string]string
+}
+
+// storedImageWhole reports whether root, manifest, its config, every layer
+// blob and every committed layer snapshot are in containerd, whether each was
+// committed before durableBefore, and which references between them the
+// collector would not see.
+func (n node) storedImageWhole(ctx context.Context, root, manifest ocispec.Descriptor, durableBefore int64) (refs []storedImageRefs, allDurable, ok bool) {
+	storeCtx := imageMetadataContext(ctx)
+	allDurable = true
+	labels := map[digest.Digest]map[string]string{}
+	checkBlob := func(desc ocispec.Descriptor) bool {
+		if desc.Digest == "" {
+			return false
+		}
+		info, err := n.content.Info(storeCtx, &contentapi.InfoRequest{Digest: desc.Digest.String()})
+		if err != nil || info.GetInfo() == nil {
+			return false
+		}
+		if desc.Size > 0 && info.GetInfo().GetSize() != desc.Size {
+			return false
+		}
+		created := info.GetInfo().GetCreatedAt()
+		allDurable = allDurable && durableBefore > 0 && created != nil && created.AsTime().UnixNano() < durableBefore
+		labels[desc.Digest] = info.GetInfo().GetLabels()
+		return true
+	}
+	read := func(desc ocispec.Descriptor, what string, into any) bool {
+		raw, err := n.readVerifiedImageBlob(storeCtx, &types.Descriptor{MediaType: desc.MediaType, Digest: desc.Digest.String(), Size: desc.Size}, what)
+		return err == nil && json.Unmarshal(raw, into) == nil
+	}
+	need := func(of digest.Digest, want map[string]string) {
+		for key, value := range want {
+			if labels[of][key] == value {
+				delete(want, key)
+			}
+		}
+		if len(want) != 0 {
+			refs = append(refs, storedImageRefs{digest: of.String(), missing: want})
+		}
+	}
+	if !checkBlob(root) {
+		return nil, false, false
 	}
 	var parsedManifest ocispec.Manifest
-	if json.Unmarshal(rawManifest, &parsedManifest) != nil || parsedManifest.Config.Digest == "" {
-		return false, false, nil
+	if manifest.Digest != root.Digest && !checkBlob(manifest) {
+		return nil, false, false
 	}
-	if d, ok := checkBlob(parsedManifest.Config); !ok {
-		return false, false, nil
-	} else {
-		allDurable = allDurable && d
+	if !read(manifest, "image manifest", &parsedManifest) || !checkBlob(parsedManifest.Config) {
+		return nil, false, false
 	}
 	for _, layer := range parsedManifest.Layers {
-		if d, ok := checkBlob(layer); !ok {
-			return false, false, nil
-		} else {
-			allDurable = allDurable && d
+		if !checkBlob(layer) {
+			return nil, false, false
 		}
 	}
-	configDesc := &types.Descriptor{
-		MediaType: parsedManifest.Config.MediaType,
-		Digest:    parsedManifest.Config.Digest.String(),
-		Size:      parsedManifest.Config.Size,
-	}
-	rawConfig, rerr := n.readVerifiedImageBlob(storeCtx, configDesc, "image config")
-	if rerr != nil {
-		return false, false, nil
-	}
 	var cfg ocispec.Image
-	if json.Unmarshal(rawConfig, &cfg) != nil {
-		return false, false, nil
+	if !read(parsedManifest.Config, "image config", &cfg) {
+		return nil, false, false
 	}
 	snapCtx := dockerRootFSContext(ctx)
-	for _, chain := range identity.ChainIDs(slices.Clone(cfg.RootFS.DiffIDs)) {
-		st, serr := n.snapshots.Stat(snapCtx, &snapshots.StatSnapshotRequest{
+	chains := identity.ChainIDs(slices.Clone(cfg.RootFS.DiffIDs))
+	for _, chain := range chains {
+		st, err := n.snapshots.Stat(snapCtx, &snapshots.StatSnapshotRequest{
 			Snapshotter: dockerRootFSSnapshotter,
 			Key:         chain.String(),
 		})
-		if serr != nil || st.GetInfo() == nil || st.GetInfo().GetKind() != snapshots.Kind_COMMITTED {
-			return false, false, nil
+		if err != nil || st.GetInfo() == nil || st.GetInfo().GetKind() != snapshots.Kind_COMMITTED {
+			return nil, false, false
 		}
 		created := st.GetInfo().GetCreatedAt()
 		allDurable = allDurable && durableBefore > 0 && created != nil && created.AsTime().UnixNano() < durableBefore
 	}
+
+	// The keys are the ones containerd's own pull writes
+	// (images.ChildGCLabels: m.<n>, config, l.<n>, counted per kind), so a
+	// blob a pull stored misses none.
+	if manifest.Digest != root.Digest {
+		var idx ocispec.Index
+		if !read(root, "image index", &idx) {
+			return nil, false, false
+		}
+		at := slices.IndexFunc(idx.Manifests, func(m ocispec.Descriptor) bool { return m.Digest == manifest.Digest })
+		if at < 0 {
+			return nil, false, false
+		}
+		if !slices.Contains(gcReferenced(labels[root.Digest]), manifest.Digest.String()) {
+			need(root.Digest, map[string]string{gcContentLabel + "m." + strconv.Itoa(at): manifest.Digest.String()})
+		}
+	}
+	children := map[string]string{}
+	held := gcReferenced(labels[manifest.Digest])
+	if !slices.Contains(held, parsedManifest.Config.Digest.String()) {
+		children[gcContentLabel+"config"] = parsedManifest.Config.Digest.String()
+	}
+	for i, layer := range parsedManifest.Layers {
+		if !slices.Contains(held, layer.Digest.String()) {
+			children[gcContentLabel+"l."+strconv.Itoa(i)] = layer.Digest.String()
+		}
+	}
+	need(manifest.Digest, children)
+	if len(chains) != 0 {
+		// The top snapshot holds the ones under it.
+		need(parsedManifest.Config.Digest, map[string]string{gcSnapshotLabel: chains[len(chains)-1].String()})
+	}
+	return refs, allDurable, true
+}
+
+// gcContentLabel starts the labels by which containerd's collector goes from
+// one blob to the blobs it names.
+const gcContentLabel = "containerd.io/gc.ref.content."
+
+// gcReferenced are the blobs that labels name for the collector.
+func gcReferenced(labels map[string]string) []string {
+	var out []string
+	for key, value := range labels {
+		if strings.HasPrefix(key, gcContentLabel) {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+// referenceStoredImage writes the references the blobs do not carry; a blob
+// that has them all costs nothing.
+func (n node) referenceStoredImage(ctx context.Context, refs []storedImageRefs) error {
+	storeCtx := imageMetadataContext(ctx)
+	for _, r := range refs {
+		paths := make([]string, 0, len(r.missing))
+		for key := range r.missing {
+			paths = append(paths, "labels."+key)
+		}
+		slices.Sort(paths)
+		if _, err := n.content.Update(storeCtx, &contentapi.UpdateRequest{
+			Info:       &contentapi.Info{Digest: r.digest, Labels: r.missing},
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: paths},
+		}); err != nil {
+			return fmt.Errorf("label %s: %w", r.digest, err)
+		}
+	}
+	return nil
+}
+
+// recordStoredImage writes name's record over root, whose content is stored,
+// without CRI's managed label so that CRI indexes it. It leaves a record CRI
+// has already indexed for root as it is. False with no error: the record
+// could not be written, and the pull does it.
+func (n node) recordStoredImage(ctx context.Context, name string, root ocispec.Descriptor) (bool, error) {
+	storeCtx := imageMetadataContext(ctx)
 	target := &types.Descriptor{MediaType: root.MediaType, Digest: root.Digest.String(), Size: root.Size}
 	existing, gerr := n.imageStore.Get(storeCtx, &images.GetImageRequest{Name: name})
 	if gerr == nil {
@@ -1093,7 +1224,7 @@ func (n node) tryReuseLocalFamilyImage(ctx context.Context, name string, root, m
 		if t.GetDigest() == target.Digest && t.GetMediaType() == target.MediaType && t.GetSize() == target.Size &&
 			img.GetLabels()[criManagedImage] == "managed" {
 			if lookup, lerr := n.images.ImageStatus(ctx, &cri.ImageStatusRequest{Image: &cri.ImageSpec{Image: name}}); lerr == nil && lookup.GetImage().GetId() != "" {
-				return true, allDurable, nil
+				return true, nil
 			}
 		}
 		// Replace target and clear labels so CRI re-indexes and writes the config-ID record.
@@ -1102,17 +1233,17 @@ func (n node) tryReuseLocalFamilyImage(ctx context.Context, name string, root, m
 			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"target", "labels"}},
 		}); uerr != nil {
 			if ctx.Err() != nil {
-				return false, false, ctx.Err()
+				return false, ctx.Err()
 			}
-			return false, false, nil
+			return false, nil
 		}
-		return true, allDurable, nil
+		return true, nil
 	}
 	if status.Code(gerr) != codes.NotFound {
 		if ctx.Err() != nil {
-			return false, false, ctx.Err()
+			return false, ctx.Err()
 		}
-		return false, false, nil
+		return false, nil
 	}
 	if _, cerr := n.imageStore.Create(storeCtx, &images.CreateImageRequest{
 		Image: &images.Image{Name: name, Target: target},
@@ -1122,15 +1253,15 @@ func (n node) tryReuseLocalFamilyImage(ctx context.Context, name string, root, m
 				Image:      &images.Image{Name: name, Target: target, Labels: nil},
 				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"target", "labels"}},
 			}); uerr == nil {
-				return true, allDurable, nil
+				return true, nil
 			}
 		}
 		if ctx.Err() != nil {
-			return false, false, ctx.Err()
+			return false, ctx.Err()
 		}
-		return false, false, nil
+		return false, nil
 	}
-	return true, allDurable, nil
+	return true, nil
 }
 
 // storedFirst is fetch that reads a blob from the content store when it is
