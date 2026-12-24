@@ -385,14 +385,42 @@ func hasExpiredCacheUnit(maxAgeDays int) bool {
 	return false
 }
 
+// cacheEffectiveMaxBytes dynamically bounds pol.MaxBytes to what fits on the
+// cache disk alongside its low-water target free space (cacheTargetFree) and
+// the sealed Go store (sealedBytes). When the cache disk grows online or on
+// restart, total rises and the effective ceiling automatically expands back up
+// to pol.MaxBytes without static config edits.
+func cacheEffectiveMaxBytes(pol cachePolicy, total, sealedBytes uint64) uint64 {
+	if pol.MaxBytes == 0 || total == 0 {
+		return pol.MaxBytes
+	}
+	overhead := cacheTargetFree(pol, total) + sealedBytes
+	if overhead >= total {
+		return min(pol.MaxBytes, 256<<20)
+	}
+	headroom := total - overhead
+	if headroom < pol.MaxBytes {
+		return max(headroom, min(pol.MaxBytes, 256<<20))
+	}
+	return pol.MaxBytes
+}
+
+func currentSealedStoreBytes() uint64 {
+	if _, err := os.Stat(sealedRoot()); err != nil {
+		return 0
+	}
+	return measureSealedUsage().bytes
+}
+
 // janitorHasWork reports whether a pass could find anything to do without
-// measuring the stores: the disk under its reserve, a scope cap, an aged-out
-// unit (checked cheaply from .meta timestamps), disk usage exceeding the store
-// budget, or a unit that may be over its cap. Because whole-disk used bytes is
-// an upper bound on store bytes, used <= pol.MaxBytes guarantees the budget is
-// not exceeded without walking 500k+ cache files every timer tick.
+// measuring the stores: the disk under its low-water target (warn or reserve),
+// a scope cap, an aged-out unit (checked cheaply from .meta timestamps), disk
+// usage exceeding the effective store budget, or a unit that may be over its
+// cap. Because whole-disk used bytes is an upper bound on store bytes,
+// used <= effectiveMax guarantees the budget is not exceeded without walking
+// 500k+ cache files every timer tick.
 func (s *dockerEngine) janitorHasWork(pol cachePolicy, total, free uint64, diskOK bool) bool {
-	if diskOK && free < cacheDiskReserve(pol, total) {
+	if diskOK && free < cacheTargetFree(pol, total) {
 		return true
 	}
 	evp := pol.eviction()
@@ -408,7 +436,8 @@ func (s *dockerEngine) janitorHasWork(pol cachePolicy, total, free uint64, diskO
 		return pol.MaxBytes > 0
 	}
 	used := total - min(total, free)
-	if pol.MaxBytes > 0 && used > pol.MaxBytes {
+	effectiveMax := cacheEffectiveMaxBytes(pol, total, currentSealedStoreBytes())
+	if effectiveMax > 0 && used > effectiveMax {
 		return true
 	}
 	smallest := uint64(math.MaxUint64)
@@ -498,7 +527,9 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 	enospc := trigger == janitorTriggerENOSPC
 	reserve := cacheDiskReserve(pol, total)
 	target := cacheTargetFree(pol, total)
-	pressure := (diskOK && free < reserve) || inodePressure || enospc
+	criticalPressure := (diskOK && free < reserve) || inodePressure || enospc
+	warnPressure := diskOK && free < target
+	pressure := criticalPressure || warnPressure
 	if !inodePressure && !enospc && !s.janitorHasWork(pol, total, free, diskOK) {
 		if trigger == janitorTriggerTimer {
 			sweepIdleEmptyCacheUnits(time.Now(), emptyIdleUnitRetention)
@@ -521,7 +552,8 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 	var last cachePruneResult
 	var snap *cacheInspection // one walk of the stores per pass
 	stores := uint64(math.MaxUint64)
-	lowWater := evp.lowWater(pol.MaxBytes)
+	effectiveMax := cacheEffectiveMaxBytes(pol, total, currentSealedStoreBytes())
+	lowWater := evp.lowWater(effectiveMax)
 	for round := 0; round < janitorMaxRounds && ctx.Err() == nil; round++ {
 		var freeNeed uint64
 		if pressure && diskOK && free < target {
@@ -541,7 +573,7 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 		if round == 0 {
 			ageSecs = int64(pol.MaxAgeDays) * 86400
 		}
-		overBudget := pol.MaxBytes > 0 && (round == 0 || stores > lowWater)
+		overBudget := effectiveMax > 0 && (round == 0 || stores > lowWater)
 		if round > 0 && freeNeed == 0 && !overBudget {
 			break
 		}
@@ -555,7 +587,7 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 			snap:           snap,
 		}
 		if overBudget {
-			req.MaxBytes, req.lowWater = pol.MaxBytes, lowWater
+			req.MaxBytes, req.lowWater = effectiveMax, lowWater
 			if round > 0 {
 				req.MaxBytes = lowWater // carry on to the low water it set out for
 			}
@@ -642,10 +674,12 @@ func (s *dockerEngine) runCacheJanitorPass(ctx context.Context, trigger string) 
 	if rec.StoppedBy == "time-budget" {
 		log.Printf("cache janitor (%s): the pass reached its %s time budget with %d bytes still to free; the next pass goes on", trigger, evp.passBudget(), last.ShortBytes)
 	}
-	if last.ShortBytes == 0 {
+	if last.ShortBytes == 0 || (!criticalPressure && !(effectiveMax > 0 && stores > effectiveMax)) {
 		s.metrics.cache.recordJanitorPass(trigger, nil)
-		cacheJanitor.setHeld(nil)
-		s.janitorReport(nil)
+		if last.ShortBytes == 0 {
+			cacheJanitor.setHeld(nil)
+			s.janitorReport(nil)
+		}
 		return out
 	}
 	short := &cacheShortfall{

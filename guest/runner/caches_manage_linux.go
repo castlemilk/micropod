@@ -2268,6 +2268,12 @@ func (s *dockerEngine) pruneCaches(ctx context.Context, req cachePruneRequest, m
 		// stale entries across idle scopes are reclaimed before hot objects.
 		over := false
 		for scope, b := range scopeBytes {
+			// "global" holds rig-wide shared L0 stores (gomod/npm/pnpm) used by
+			// every project, not one runaway project scope; holding it in use
+			// must never block eviction of idle per-project stores.
+			if scope == "global" {
+				continue
+			}
 			over = over || share > 0 && b > share && !isProtected(scope)
 		}
 		for bandStart := 0; bandStart < len(order) && !stop && freed < need; {
