@@ -42,6 +42,9 @@ const SHUTDOWN_SEND: u32 = 2;
 const VSOCK_HDR_LEN: usize = 44;
 const BUF_ALLOC: u32 = 4 * 1024 * 1024;
 const CREDIT_UPDATE_THRESHOLD: u32 = 256 * 1024;
+/// Minimum guest `peer_buf_alloc` before sending proactive in-flight credit
+/// requests when remaining peer credit drops to <= 25% of the window.
+const EARLY_CREDIT_MIN_WINDOW: u32 = 64 * 1024;
 const MAX_PKT_PAYLOAD: usize = 64 * 1024;
 
 /// Lock-free Virtio-Vsock traffic and backpressure counters exposed via VMM telemetry.
@@ -418,6 +421,7 @@ struct Conn {
     host_readable: bool,
     write_ev_armed: bool,
     credit_requested: bool,
+    early_credit_requested: bool,
     rst_sent: bool,
     tx_cnt: u32,          // bytes host has sent to guest
     fwd_cnt: u32,         // bytes host has forwarded from guest to host UnixStream
@@ -442,6 +446,7 @@ impl Conn {
             host_readable: true,
             write_ev_armed: false,
             credit_requested: false,
+            early_credit_requested: false,
             rst_sent: false,
             tx_cnt: 0,
             fwd_cnt: 0,
@@ -738,13 +743,21 @@ impl MuxInner {
             let rc = unsafe { libc::read(fd, scratch.as_mut_ptr().cast(), cap) };
             if rc > 0 {
                 let n = rc as usize;
-                let fwd_now = {
+                let (fwd_now, send_early_credit_req) = {
                     let Some(c) = self.streams.get_mut(&key) else {
                         return pushed;
                     };
                     c.tx_cnt = c.tx_cnt.wrapping_add(n as u32);
                     c.credit_requested = false;
-                    c.fwd_cnt
+                    let rem = c.peer_credit();
+                    let need_early = c.peer_buf_alloc >= EARLY_CREDIT_MIN_WINDOW
+                        && rem > 0
+                        && rem <= c.peer_buf_alloc / 4
+                        && !c.early_credit_requested;
+                    if need_early {
+                        c.early_credit_requested = true;
+                    }
+                    (c.fwd_cnt, need_early)
                 };
                 pushed |= self.send_rx(
                     VsockHdr {
@@ -761,6 +774,12 @@ impl MuxInner {
                     },
                     &scratch[..n],
                 );
+                if send_early_credit_req && self.rx_pending.is_empty() {
+                    pushed |= self.send_rx(
+                        VsockHdr::host_ctrl(hp, gp, VIRTIO_VSOCK_OP_CREDIT_REQUEST, 0, fwd_now),
+                        &[],
+                    );
+                }
                 // Under EV_CLEAR, always keep looping until WouldBlock, EOF, or credit == 0!
             } else if rc == 0 {
                 // Distinguish a clean half-close (peer called shutdown(SHUT_WR), still reading)
@@ -1440,6 +1459,7 @@ impl VirtioVsock {
                     c.peer_buf_alloc = hdr.buf_alloc;
                     c.peer_fwd_cnt = hdr.fwd_cnt;
                     c.credit_requested = false;
+                    c.early_credit_requested = false;
                     pushed_rx |= g.pump_conn_host_to_guest(key, scratch);
                 }
             }
@@ -1460,6 +1480,9 @@ impl VirtioVsock {
                     if c.peer_credit() > 0 && c.host_readable {
                         c.credit_requested = false;
                         try_pump = true;
+                    }
+                    if c.peer_credit() > c.peer_buf_alloc / 2 {
+                        c.early_credit_requested = false;
                     }
                     if payload_len > 0 && c.fd >= 0 {
                         if c.to_host_buf.is_empty() {
@@ -1604,6 +1627,7 @@ impl VirtioVsock {
                     c.peer_buf_alloc = hdr.buf_alloc;
                     c.peer_fwd_cnt = hdr.fwd_cnt;
                     c.credit_requested = false;
+                    c.early_credit_requested = false;
                     c.host_readable && c.peer_credit() > 0
                 } else {
                     false
@@ -2126,12 +2150,48 @@ mod tests {
             // A subsequent pump while rx_pending is non-empty must do zero additional reads.
             let _ = g.pump_conn_host_to_guest(key, &mut scratch);
             assert_eq!(g.rx_pending.len(), 1);
-            if let Some(c) = g.streams.remove(&key)
-                && c.fd >= 0
-            {
-                unsafe { libc::close(c.fd) };
-            }
+            // Dropping the removed Conn invokes Conn::drop -> close_fd() once.
+            g.streams.remove(&key);
         }
         assert_eq!(metrics.rx_spills.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn vsock_proactive_early_credit_request_fires_before_zero_credit_stall() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        let payload = vec![0x77u8; 4096];
+        use std::io::Write;
+        b.write_all(&payload).unwrap();
+
+        let metrics = Arc::new(VsockMetrics::default());
+        let vsock = VirtioVsock::with_metrics(Vec::new(), HashMap::new(), metrics.clone());
+        let key = (40002, 2375);
+        {
+            let mut g = vsock.inner.lock().unwrap();
+            let mut conn = Conn::new(key.0, key.1, a.into_raw_fd(), true);
+            // 64 KiB guest window with 48 KiB already in flight -> 16 KiB remaining.
+            // Reading 4 KiB leaves 12 KiB (<= 25% of 64 KiB) without stalling at 0.
+            conn.peer_buf_alloc = 64 * 1024;
+            conn.tx_cnt = 48 * 1024;
+            conn.peer_fwd_cnt = 0;
+            conn.host_readable = true;
+            g.streams.insert(key, conn);
+
+            let mut scratch = vec![0u8; 4096];
+            let _ = g.pump_conn_host_to_guest(key, &mut scratch);
+            let c = g.streams.get(&key).unwrap();
+            assert!(
+                c.early_credit_requested,
+                "remaining credit <= 25% of window must arm early credit request"
+            );
+            assert!(
+                !c.credit_requested,
+                "stream still had positive credit and must not record a zero-credit stall"
+            );
+            // Dropping the removed Conn invokes Conn::drop -> close_fd() once.
+            g.streams.remove(&key);
+        }
+        assert_eq!(metrics.credit_stalls.load(Ordering::Relaxed), 0);
     }
 }
