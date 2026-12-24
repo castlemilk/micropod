@@ -609,6 +609,7 @@ func (s *dockerEngine) pullEmulatedImage(w http.ResponseWriter, r *http.Request,
 			return err
 		}
 	}
+	s.notePulledImage(ctx, pinned)
 	releaseImage()
 	// The unpacked files are on the disk before the pull answers
 	// (image_durability_linux.go). When every blob and snapshot was already

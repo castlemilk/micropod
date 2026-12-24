@@ -281,6 +281,9 @@ type dockerEngine struct {
 	// imageConfigs remembers each listed image's config creation time and
 	// layer chain (docker_image_list_linux.go).
 	imageConfigs dockerImageConfigCache
+	// imageUses is when each image was last used here
+	// (docker_image_use_linux.go).
+	imageUses imageUses
 	// imageMisses memoizes short-lived GET /images/{id}/json 404 misses,
 	// invalidated immediately whenever imageLock.generation() advances.
 	imageMisses imageMissCache
@@ -1291,6 +1294,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if img.GetImage().GetId() == "" {
 		return nil, fail(404, "No such image: "+spec.Image)
 	}
+	s.imageUses.note(img.GetImage().GetId())
 	// An image of another platform runs only through emulation; without it,
 	// say so now rather than with an exec format error at start.
 	imagePlatformName := ""
@@ -2981,6 +2985,7 @@ func (s *dockerEngine) retireContainerForReclaimLocked(c *dockerContainer, allow
 	}
 	c.Phase = "removing"
 	delete(s.containers, c.ID)
+	s.imageUses.note(c.ImageID)
 	s.unindexContainerNameLocked(c, c.Name)
 	c.removed = true
 	c.cancelRestartLocked()

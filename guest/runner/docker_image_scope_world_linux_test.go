@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
@@ -97,6 +98,8 @@ func (w *imageWorld) storeLocked(img *images.Image) {
 		labels[criManagedImage] = "managed"
 		img.Labels = labels
 	}
+	// containerd dates every write of a record itself.
+	img.UpdatedAt = timestamppb.New(osDiskGCNow())
 	w.records[img.Name] = img
 	w.writes = append(w.writes, img.Name)
 }

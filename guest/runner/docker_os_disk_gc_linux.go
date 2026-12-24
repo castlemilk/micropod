@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	images "github.com/containerd/containerd/api/services/images/v1"
 	control "github.com/moby/buildkit/api/services/control"
 	cri "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
@@ -19,14 +20,18 @@ import (
 //
 // Two watermarks govern how aggressively it reclaims:
 //   - soft (< max(15% of total, 12 GiB)): prunes unused BuildKit cache older
-//     than 1h, then oldest unused images older than 30m until free space
-//     reaches the recovery target (max(25% of total, 18 GiB)).
+//     than 1h, then images unused for 30m, least recently used first, until
+//     free space reaches the recovery target (max(25% of total, 18 GiB)).
 //   - hard (< max(10% of total, 6 GiB)): prunes all unused BuildKit cache
-//     older than 5m, then oldest unused images older than 5m.
+//     older than 5m, then images unused for 5m, least recently used first.
 //
-// In-use images (referenced by any running or stopped container) and named
-// volumes are never touched. After reclaiming space, it notifies the OS-disk
-// fstrim path so macOS APFS immediately recovers the freed extents.
+// An image's age is the time since it was last used on this machine
+// (docker_image_use_linux.go), never since it was built: a job's pull of an
+// image published a year ago has just used it. In-use images (referenced by
+// any running or stopped container), images that a job still here has a name
+// for, and named volumes are never touched. After reclaiming space, it
+// notifies the OS-disk fstrim path so macOS APFS immediately recovers the
+// freed extents.
 
 type osDiskGCLevel int
 
@@ -148,6 +153,7 @@ func (s *dockerEngine) runOSDiskPressureGC(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+			s.imageUses.save()
 			total, free, ok := osDiskGCSpace()
 			if !ok {
 				continue
@@ -176,8 +182,9 @@ func (s *dockerEngine) runOSDiskPressureGC(ctx context.Context) {
 
 // runOSDiskPressureGCPass executes one adaptive OS-disk pressure pass:
 //  1. Prune unused BuildKit cache layers older than plan.buildKeepDur.
-//  2. Re-check OS-disk free space; if still below target, prune oldest unused
-//     images older than plan.imageGraceAge until reclaimed >= remaining need.
+//  2. Re-check OS-disk free space; if still below target, prune the images no
+//     job names that were not used for plan.imageGraceAge, least recently used
+//     first, until reclaimed >= remaining need.
 //  3. Notify the OS-disk fstrim tracker so APFS recovers the freed extents.
 func (s *dockerEngine) runOSDiskPressureGCPass(ctx context.Context, plan osDiskGCPlan) osDiskGCResult {
 	res := osDiskGCResult{level: plan.level}
@@ -208,8 +215,8 @@ func (s *dockerEngine) runOSDiskPressureGCPass(ctx context.Context, plan osDiskG
 		remainingNeed -= res.buildReclaimed
 	}
 
-	// Step 2: If still short of targetFree, prune oldest unused images that
-	// are past the recency grace window.
+	// Step 2: If still short of targetFree, prune the least recently used
+	// images that are past the recency grace window.
 	if remainingNeed > 0 && s.node.images != nil {
 		removed, reclaimed := s.pruneUnusedImagesForOSPressure(passCtx, plan.imageGraceAge, remainingNeed)
 		res.imagesRemoved = removed
@@ -265,7 +272,8 @@ func (s *dockerEngine) pruneBuildCacheForOSPressure(ctx context.Context, plan os
 
 type osPressureImageCandidate struct {
 	row     *cri.Image
-	created int64
+	lastUse time.Time
+	written time.Time // when a record of it was last written: breaks a tie
 	size    uint64
 }
 
@@ -289,22 +297,28 @@ func (s *dockerEngine) pruneUnusedImagesForOSPressure(ctx context.Context, grace
 	if err != nil {
 		return 0, 0
 	}
-	rows, _, err := s.node.visibleDockerImageNames(listCtx, listed.GetImages())
+	catalog, err := s.node.imageStore.List(imageMetadataContext(listCtx), &images.ListImagesRequest{})
+	if err != nil {
+		return 0, 0
+	}
+	rows, _, err := s.node.visibleDockerImageNamesWithCatalog(listCtx, listed.GetImages(), catalog)
 	if err != nil || len(rows) == 0 {
 		return 0, 0
 	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.GetId())
-	}
-	configs := s.dockerImageConfigsWithPrune(ctx, ids, false)
-	cutoff := osDiskGCNow().Add(-graceAge).Unix()
+	records := indexImageRecords(catalog.GetImages())
+	sockets, headers := s.socketFamilies(), s.headerFamilies()
+	cutoff := osDiskGCNow().Add(-graceAge)
 
 	var candidates []osPressureImageCandidate
 	for _, row := range rows {
-		created := configs[row.GetId()].created
-		if created > 0 && created > cutoff {
-			continue // recently created/pulled image stays warm
+		named := records.of(row)
+		written := lastWritten(named)
+		lastUse := s.imageUses.lastUse(row.GetId(), written)
+		if lastUse.After(cutoff) {
+			continue // a job may be between two containers of it
+		}
+		if jobNames(named, sockets, headers, lastUse) {
+			continue // a job that is still here may run it again
 		}
 		if _, err := s.imageIDRemovalUsage(ctx, row.GetId(), false); err != nil {
 			var api apiError
@@ -315,19 +329,25 @@ func (s *dockerEngine) pruneUnusedImagesForOSPressure(ctx context.Context, grace
 		}
 		candidates = append(candidates, osPressureImageCandidate{
 			row:     row,
-			created: created,
+			lastUse: lastUse,
+			written: written,
 			size:    row.GetSize(),
 		})
 	}
 	if len(candidates) == 0 {
 		return 0, 0
 	}
-	// Evict oldest unused images first; break ties by largest size first.
+	// Evict the least recently used images first; break ties by the record's
+	// age, then by largest size first.
 	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].created != candidates[j].created {
-			return candidates[i].created < candidates[j].created
+		a, b := candidates[i], candidates[j]
+		if !a.lastUse.Equal(b.lastUse) {
+			return a.lastUse.Before(b.lastUse)
 		}
-		return candidates[i].size > candidates[j].size
+		if !a.written.Equal(b.written) {
+			return a.written.Before(b.written)
+		}
+		return a.size > b.size
 	})
 
 	var (
