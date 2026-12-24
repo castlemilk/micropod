@@ -973,6 +973,7 @@ func serveEngine(ctx context.Context, n node) error {
 	// not hold up the socket.
 	if !privateRootless() {
 		go s.node.runPulledPressure(ctx)
+		go s.runOSDiskPressureGC(ctx)
 	}
 	// Anonymous volumes nothing references go after a grace period
 	// (docker_anonymous_volumes_linux.go): a rig runs no volume prune.
