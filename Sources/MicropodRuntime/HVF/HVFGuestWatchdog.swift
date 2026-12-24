@@ -698,14 +698,26 @@ enum HVFUnixHTTP {
     /// concurrency thread blocks, and returns by `timeout` whatever the peer
     /// does: every wait is a poll against the deadline.
     static func get(_ socketPath: String, _ path: String, timeout: Duration) async -> Data? {
+        await request(method: "GET", socketPath: socketPath, path: path, timeout: timeout)
+    }
+
+    static func post(_ socketPath: String, _ path: String, timeout: Duration) async -> Data? {
+        await request(method: "POST", socketPath: socketPath, path: path, timeout: timeout)
+    }
+
+    static func request(method: String, socketPath: String, path: String, timeout: Duration) async -> Data? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: getBlocking(socketPath, path, deadline: .now + timeout))
+                continuation.resume(
+                    returning: requestBlocking(
+                        method: method, socketPath: socketPath, path: path, deadline: .now + timeout))
             }
         }
     }
 
-    static func getBlocking(_ socketPath: String, _ path: String, deadline: ContinuousClock.Instant) -> Data? {
+    static func requestBlocking(
+        method: String, socketPath: String, path: String, deadline: ContinuousClock.Instant
+    ) -> Data? {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
@@ -734,7 +746,9 @@ enum HVFUnixHTTP {
             var length = socklen_t(MemoryLayout<Int32>.size)
             guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) == 0, error == 0 else { return nil }
         }
-        let request = Array("GET \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".utf8)
+        let contentLen = method == "POST" ? "Content-Length: 0\r\n" : ""
+        let request = Array(
+            "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\n\(contentLen)Connection: close\r\n\r\n".utf8)
         var sent = 0
         while sent < request.count {
             let n = request.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + sent, request.count - sent) }
