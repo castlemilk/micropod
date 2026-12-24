@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": "fba70b452f1a0e399de18b4d699ab942f4cdf51d",
+  "targetVersion": "0.24.24",
+  "payloadVerified": true,
+  "smokePassed": true,
+  "upgradePassed": true,
+  "rollbackPassed": true,
+  "testedAt": "2026-12-24",
+  "host": "two Apple silicon Cuttlefish CI rigs (Gamma-128GB 18-core / 128 GB and Gamma-64GB 12-core / 64 GB, macOS 26.5, Micropod HVF engine only)",
+  "evidence": {
+    "payloadVerified": "100% Cuttlefish-built, verified, and published release ($0 GitHub-hosted minutes): HVF runtime run 51552645644 (SHA-256 b0280f049a815be3924d270f4a7d03b1f201a2bc849e64a0e87f775b2dfd5287 on cuttlefish-Gamma-128GB and cuttlefish-Gamma-64GB); full CI run 51554524284 (all jobs green on Cuttlefish runners); signed/notarized qualification draft run 51556530860 on cuttlefish-Gamma-128GB-release and cf-vm-* runners (including GPL/LGPL/MPL source archives micropod-source-*.tar + micropod-source-SHA256SUMS); qualification publication run 51564860850 (`scripts/release_verify.sh --channel qualification 0.24.24` verified Ed25519 signature valid, schema 1, 38 HVF files, digest 4cd776e5647b4557..., qualification-appcast.xml matches signed manifest, v0.24.24 and sdk/go/v0.24.24 tags present, all 7 GitHub Pages routes HTTP 200).",
+    "upgradePassed": "Upgraded both Cuttlefish rigs via `cuttle micropod upgrade --channel qualification --version 0.24.24 --yes`: Gamma-64GB upgraded in 5m29s (downloaded & verified in 48.3s, installed in 26.8s, verified in 20.5s, freed 1.2 GiB, `Running VM: 0.24.24`, `Known-good: 0.24.24`, `Previous: 0.24.23`, intake resumed) and Gamma-128GB upgraded in 6m26s (downloaded & verified in 2m19s, verified in 41.7s, freed 1.2 GiB, `Running VM: 0.24.24`, `Known-good: 0.24.24`, `Previous: 0.24.23`, `micropod telemetry health` `verdict: healthy`, `warnings: []`, OS disk 66.95 GB free of 135.15 GB, 24 running containers).",
+    "smokePassed": "Verified Wave 6A/6B/6C live on both Cuttlefish rigs: (1) Container smoke (`docker run --rm busybox:1.36.1`) and ephemeral Linux HVF sandbox smoke (`micropod sandbox run --no-tmpfs busybox:1.36.1`) passed cleanly on BOTH Gamma-64GB (`GAMMA64_DOCKER_02424_OK`, `GAMMA64_SANDBOX_02424_OK`, `RESTORE_02424_OK`, `GAMMA64_SANDBOX_AFTER_RESTORE_OK`) and Gamma-128GB (`GAMMA128_DOCKER_02424_OK`, `GAMMA128_SANDBOX_02424_OK`); (2) Live Wave 6A adaptive cache self-healing verified on Gamma-64GB within 25 minutes of boot: cache disk recovered automatically from `warn — 7.45 GiB free` (85.4% budget, 0 evictions under v0.24.23 due to `global` scope-share lock) to `ok — 12.75 GiB free of 31.50 GiB` (78.9% budget, 2 sweeps freeing 2.38 GiB across 3 units / 10,318 files, plus `janitor-os` discarding 3.79 GiB back to macOS APFS) with zero manual intervention or restart.",
+    "rollbackPassed": "On Gamma-64GB, `micropod update hvf rollback --previous --force` staged, booted, and passed health probes on previous payload 0.24.23 (91a53ea84063, switchover 1,045 ms, `Running VM: 0.24.23`, `Known-good: 0.24.23`, container smoke `ROLLBACK_02423_OK`). A second `micropod update hvf rollback --previous --force` staged, booted, and restored 0.24.24 (fba70b452f1a, switchover 10,644 ms, `Running VM: 0.24.24`, `Known-good: 0.24.24`, container smoke `RESTORE_02424_OK`, sandbox smoke `GAMMA64_SANDBOX_AFTER_RESTORE_OK`)."
+  },
+  "notCovered": [
+    "unclean machine power loss / crash-fence recovery under sudden SIGKILL (all stops and rollbacks here were graceful)",
+    "kind Kubernetes clusters and privileged container workloads (disabled by policy on Gamma-128GB)",
+    "desktop Micropod.app GUI interactions (both rigs run the headless HVF engine via CLI and Cuttlefish)"
+  ]
+}
