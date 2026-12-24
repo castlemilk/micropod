@@ -779,6 +779,7 @@ func (s *dockerEngine) pullFamilyImage(w http.ResponseWriter, r *http.Request, s
 			log.Printf("pull %s: keep its content for the next job: %v", familiar, err)
 		}
 	}
+	s.notePulledImage(ctx, name)
 	releaseImage()
 	// The unpacked files are on the disk before the pull answers
 	// (image_durability_linux.go). imageSync.Sync only flushes the OS
@@ -1323,17 +1324,7 @@ func (s *dockerEngine) reapOrphanScopeImages(ctx context.Context) {
 		log.Printf("image names of removed Docker sockets: %v", err)
 		return
 	}
-	s.mu.Lock()
-	live := map[string]bool{}
-	for id, c := range s.containers {
-		if c.ownsFamily() {
-			live[socketImageKey(id)] = true
-		}
-		if c.CreatedBy != "" {
-			live[socketImageKey(c.CreatedBy)] = true // reapFamily's
-		}
-	}
-	s.mu.Unlock()
+	live := s.socketFamilies()
 	orphans := map[string]bool{}
 	for _, record := range listed.GetImages() {
 		if key := imageRecordKey(record.GetName()); (strings.HasPrefix(key, "s") && !live[key]) || strings.HasPrefix(key, "p") {

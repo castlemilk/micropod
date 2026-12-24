@@ -112,6 +112,7 @@ func (s *dockerEngine) tagImage(w http.ResponseWriter, r *http.Request, source s
 	if err := s.node.waitForDockerImageTag(ctx, destName, id); err != nil {
 		return err
 	}
+	s.imageUses.note(id)
 	name := reference.FamiliarString(dest)
 	var details struct {
 		ImageSpec struct {

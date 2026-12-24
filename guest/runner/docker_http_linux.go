@@ -940,6 +940,7 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 				if err := s.node.rememberPulledTag(r.Context(), ref); err != nil {
 					log.Printf("pull %s: remember its tag: %v", ref, err)
 				}
+				s.notePulledImage(r.Context(), ref)
 				releaseImage()
 				imagePullsLocalDigestHits.Add(1)
 				if !localDurable {
@@ -970,6 +971,7 @@ func (s *dockerEngine) images(w http.ResponseWriter, r *http.Request, path strin
 			log.Printf("pull %s: remember its metadata: %v", ref, err)
 		}
 		alreadyDurable := s.node.pulledImageAlreadyDurable(r.Context(), ref, pulled.GetImageRef(), imageSync.DurableBefore())
+		s.imageUses.note(pulled.GetImageRef())
 		releaseImage()
 		// The unpacked files are on the disk before the pull answers
 		// (image_durability_linux.go). Release the image lock before the
