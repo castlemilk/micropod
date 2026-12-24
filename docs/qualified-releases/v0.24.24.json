@@ -1,0 +1,88 @@
+{
+  "policy": "workload-preserving-candidate",
+  "tag": "v0.24.24",
+  "source": "fba70b452f1a0e399de18b4d699ab942f4cdf51d",
+  "releaseID": 495928400,
+  "qualificationRun": 51556530860,
+  "workloadProtocol": 1,
+  "minimumUpdaterVersion": "0.13.6",
+  "sparkleSignature": "qCR4ElJ3VTfjxOJgFjIX4v9SRR5uMJ5qBVcgs9wI2cZJSHlPFrBXwqfYGPmTS+OAOIVI7D86tKutHQaJWovSCw==",
+  "assets": {
+    "micropod-source-base-disk.tar": {
+      "id": 933724419,
+      "size": 41697280,
+      "sha256": "b7544e50480acba75414d00eeab05d4f694f6c5914a7339b6704547a6903a012"
+    },
+    "micropod-source-crun.tar": {
+      "id": 933724412,
+      "size": 96552960,
+      "sha256": "fe47cf580e9d82b2d71cf599f6110f53a212797238576296e2649e55f77b89a1"
+    },
+    "micropod-source-e2fsprogs.tar": {
+      "id": 933724453,
+      "size": 20930560,
+      "sha256": "32a9f6609d7a0843d298891186fbb0df850c91a5869341460e591d4739dcad3b"
+    },
+    "micropod-source-go-mpl.tar": {
+      "id": 933727157,
+      "size": 266240,
+      "sha256": "50d41b9232e6a664aeacf39114e1238fc41256aad3f080519e8e9c7e11890d45"
+    },
+    "micropod-source-linux.tar": {
+      "id": 933727255,
+      "size": 162570240,
+      "sha256": "cd0ddc93887b8f59daf79c71b57562462e41761ebcf89e0697c3dbcd9e429f82"
+    },
+    "micropod-source-qemu.tar": {
+      "id": 933727361,
+      "size": 174673920,
+      "sha256": "d5781b76e685a27ccb232e4db33da307be01adb7ba45af2431df33b90709d2ac"
+    },
+    "micropod-source-SHA256SUMS": {
+      "id": 933730840,
+      "size": 559,
+      "sha256": "fb909e13be8d9f7fbf1484b9aa7d7c74a46b148abcaade345f10f20cf3795154"
+    },
+    "Micropod.0.24.24.tgz": {
+      "id": 933724246,
+      "size": 315601521,
+      "sha256": "43fbbb4c8a1ee2f444870d30635198fd319908fefa993fa4b1e11ea30a0eb1c6"
+    },
+    "Micropod.0.24.24.tgz.sha256": {
+      "id": 933724241,
+      "size": 87,
+      "sha256": "3c1b2ef0d0a0ae6b4cbaf1ae728e729cb66e7fca58c78fd87fab44b13e7ee209"
+    },
+    "Micropod.dmg": {
+      "id": 933724243,
+      "size": 348156657,
+      "sha256": "1ae675479e9c653ac73e80e74a9669332de17f9af6216e990c149a69be65db7e"
+    },
+    "Micropod.dmg.sha256": {
+      "id": 933724242,
+      "size": 79,
+      "sha256": "ea03d9a8d2bc22028e002f2db4977660497f1d73770f07557deb9980f22f1df3"
+    },
+    "qualification-appcast.xml": {
+      "id": 933743979,
+      "size": 32075,
+      "sha256": "7f8316e58bc8833be9a843ff91f8e772373fae1d23d1980edc29ae9311650ba3"
+    },
+    "qualification-source.txt": {
+      "id": 933730928,
+      "size": 41,
+      "sha256": "73677d7bde1813661bd34354b47b5cc3cccc29d7334c2ec1dfbbeef4e5ea3c22"
+    },
+    "release-manifest.json": {
+      "id": 933724244,
+      "size": 6744,
+      "sha256": "d333a321bb1017cbf7a1f8e8f350662e96e7074bce27d9ac6466376fb624fa90"
+    },
+    "release-manifest.json.sig": {
+      "id": 933724343,
+      "size": 89,
+      "sha256": "469c0c6ad7c80872e81030415991cbdb58b2c2f47fc93e782225a7087c73e46e"
+    }
+  },
+  "runtimeComponentsSecurityFloor": null
+}
