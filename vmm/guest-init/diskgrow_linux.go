@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func newDiskGrower(dev, tools string) diskGrower {
@@ -58,4 +59,42 @@ func growDiskAndPowerOff() {
 	syscall.Sync()
 	_ = syscall.Reboot(syscall.LINUX_REBOOT_CMD_POWER_OFF)
 	os.Exit(1)
+}
+
+// resizeOnlineDisk expands a mounted ext4 filesystem live after the host grew
+// its backing virtio-blk device and raised VIRTIO_MMIO_INTERRUPT_CONFIG_CHANGE.
+// Legacy sparse_super2 disks decline online resize harmlessly (resize2fs exits
+// non-zero and logs the reason; the host falls back to pending offline grow).
+func resizeOnlineDisk(disk string, targetBytes uint64) {
+	dev := "/dev/vda"
+	if disk == "cache" {
+		dev = "/dev/vdb"
+	}
+	g := newDiskGrower(dev, toolsDir)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if sz, err := g.size(dev); err == nil && sz >= targetBytes {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	before, err := g.geometry(dev)
+	if err != nil {
+		g.log("online resize %s (%s): read superblock: %v", disk, dev, err)
+		return
+	}
+	start := time.Now()
+	code, err := g.run("resize2fs", dev)
+	if err != nil || code != 0 {
+		g.log("online resize %s (%s) declined (exit %d, err %v)", disk, dev, code, err)
+		return
+	}
+	after, err := g.geometry(dev)
+	if err != nil {
+		g.log("online resize %s (%s) finished in %v (re-read superblock: %v)", disk, dev, time.Since(start).Round(time.Millisecond), err)
+		return
+	}
+	g.log("online resize %s (%s) succeeded in %v: %d -> %d blocks (%d -> %d MiB)",
+		disk, dev, time.Since(start).Round(time.Millisecond),
+		before.blocks, after.blocks, before.bytes()>>20, after.bytes()>>20)
 }

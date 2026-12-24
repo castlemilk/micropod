@@ -102,7 +102,7 @@ E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mke2fs \
     -L micropod-root \
     -U "$FIXED_UUID" \
     -b 4096 \
-    -O "^metadata_csum_seed" \
+    -O "^metadata_csum_seed,^sparse_super2,resize_inode" \
     -m 1 \
     -F "$IMG"
 

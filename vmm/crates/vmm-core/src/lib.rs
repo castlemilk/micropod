@@ -1390,6 +1390,7 @@ pub fn run_vm_with_parent(
                 flush.cache_disk.name()
             );
         }
+        let mut blk_resizers: Vec<(&'static str, vmm_virtio::BlkResizeHandle)> = Vec::new();
         let default_blk_queues = (num_vcpus as usize).clamp(1, vmm_virtio::BLK_DEFAULT_QUEUES);
         if let Some(disk) = &disk {
             let file = disk
@@ -1410,6 +1411,7 @@ pub fn run_vm_with_parent(
             )
             .map_err(|e| format!("init virtio-blk: {e}"))?
             .with_ephemeral(cfg.disk_ephemeral);
+            blk_resizers.push(("os", blk.resize_handle()));
             blk_disks.push(("os", os_blk_metrics.clone()));
             push_dev(Box::new(blk));
         }
@@ -1431,6 +1433,7 @@ pub fn run_vm_with_parent(
                 "micropod-vmm-blk1",
             )
             .map_err(|e| format!("init cache virtio-blk: {e}"))?;
+            blk_resizers.push(("cache", blk.resize_handle()));
             blk_disks.push(("cache", cache_blk_metrics.clone()));
             push_dev(Box::new(blk));
         }
@@ -1666,6 +1669,7 @@ pub fn run_vm_with_parent(
             guest_ctrl: guest_ctrl.clone(),
             blk: os_blk_metrics.clone(),
             blk_disks: blk_disks.clone(),
+            blk_resizers,
             balloon: balloon_metrics.clone(),
             net: net_metrics.clone(),
             fs: fs_metrics.clone(),

@@ -1190,8 +1190,14 @@ struct BlkQueueSlot {
 struct BlkShared {
     file: File,
     read_only: bool,
-    /// The disk's size in 512-byte sectors: a discard/write-zeroes segment past it fails.
-    capacity_sectors: u64,
+    /// The disk's size in 512-byte sectors (updated atomically on live online grow):
+    /// a discard/write-zeroes segment past it fails.
+    capacity_sectors: AtomicU64,
+    /// Config generation counter incremented on live capacity grow so the guest
+    /// virtio-blk driver re-reads config space on `VIRTIO_MMIO_INTERRUPT_CONFIG_CHANGE`.
+    config_generation: AtomicU32,
+    /// IRQ line set in `attach()` so online disk growth can raise a config-change IRQ.
+    irq: Mutex<Option<IrqLine>>,
     /// 20-byte NUL-padded device ID returned by `VIRTIO_BLK_T_GET_ID`.
     disk_id: [u8; 20],
     /// How guest flushes (and the device's own) reach the host disk.
@@ -1231,12 +1237,71 @@ struct BlkShared {
 }
 
 pub struct VirtioBlk {
-    capacity_sectors: u64,
     read_only: bool,
     num_queues: usize,
     shared: Arc<BlkShared>,
     worker_handles: Vec<Option<thread::JoinHandle<()>>>,
     flush_handle: Option<thread::JoinHandle<()>>,
+}
+
+/// Maximum ext4 disk size without 64-bit block numbers (16 TiB).
+const BLK_MAX_ONLINE_GROW_BYTES: u64 = 16u64 << 40;
+
+/// Cloneable handle for safely growing an attached `VirtioBlk` backing file
+/// online (sparse `ftruncate` + atomic capacity update + virtio config-change IRQ).
+#[derive(Clone)]
+pub struct BlkResizeHandle {
+    shared: Arc<BlkShared>,
+}
+
+impl BlkResizeHandle {
+    /// Current capacity of the virtio-blk device in bytes.
+    pub fn capacity_bytes(&self) -> u64 {
+        self.shared.capacity_sectors.load(Ordering::Acquire) * 512
+    }
+
+    /// Grow the backing file to `new_bytes` (must be strictly larger, 4 KiB-aligned,
+    /// writable, and <= 16 TiB), update virtio-blk config space, bump
+    /// `config_generation`, and raise `VIRTIO_MMIO_INTERRUPT_CONFIG_CHANGE` so
+    /// Linux's `virtio_blk` driver sees the new block device size immediately.
+    pub fn grow(&self, new_bytes: u64) -> std::io::Result<u64> {
+        if self.shared.read_only {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "cannot grow a read-only virtio-blk disk",
+            ));
+        }
+        if new_bytes == 0
+            || !new_bytes.is_multiple_of(4096)
+            || new_bytes > BLK_MAX_ONLINE_GROW_BYTES
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("new disk size {new_bytes} must be 4 KiB-aligned and <= 16 TiB"),
+            ));
+        }
+        let current_bytes = self.capacity_bytes();
+        if new_bytes <= current_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("disk cannot be shrunk or unchanged ({current_bytes} -> {new_bytes})"),
+            ));
+        }
+        let fd = self.shared.file.as_raw_fd();
+        if unsafe { libc::ftruncate(fd, new_bytes as libc::off_t) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        self.shared
+            .capacity_sectors
+            .store(new_bytes / 512, Ordering::Release);
+        self.shared
+            .config_generation
+            .fetch_add(1, Ordering::Release);
+        if let Some(irq) = self.shared.irq.lock().unwrap().as_ref() {
+            irq.raise_config_change();
+        }
+        Ok(new_bytes)
+    }
 }
 
 /// Default multi-queue count offered via `VIRTIO_BLK_F_MQ`. Eight queues per
@@ -2058,7 +2123,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                             match discard_segment_bytes(
                                                 seg_sec,
                                                 num_sec,
-                                                shared.capacity_sectors,
+                                                shared.capacity_sectors.load(Ordering::Acquire),
                                             ) {
                                                 Some(r) => discard_ranges.push(r),
                                                 None => status = 1,
@@ -2100,7 +2165,7 @@ fn run_blk_io_loop(shared: Arc<BlkShared>, q_idx: usize) {
                                             match discard_segment_bytes(
                                                 seg_sec,
                                                 num_sec,
-                                                shared.capacity_sectors,
+                                                shared.capacity_sectors.load(Ordering::Acquire),
                                             ) {
                                                 Some((off, len)) => zero_ranges.push((
                                                     off,
@@ -2505,13 +2570,14 @@ impl VirtioBlk {
             .collect();
         let worker_handles = (0..num_queues).map(|_| None).collect();
         Ok(Self {
-            capacity_sectors: len / 512,
             read_only,
             num_queues,
             shared: Arc::new(BlkShared {
                 file,
                 read_only,
-                capacity_sectors: len / 512,
+                capacity_sectors: AtomicU64::new(len / 512),
+                config_generation: AtomicU32::new(0),
+                irq: Mutex::new(None),
                 disk_id: id_bytes,
                 flush,
                 metrics,
@@ -2547,6 +2613,13 @@ impl VirtioBlk {
     pub fn with_ephemeral(self, ephemeral: bool) -> Self {
         self.shared.ephemeral.store(ephemeral, Ordering::Relaxed);
         self
+    }
+
+    /// Return a cloneable handle for live online disk growth.
+    pub fn resize_handle(&self) -> BlkResizeHandle {
+        BlkResizeHandle {
+            shared: self.shared.clone(),
+        }
     }
 
     fn ensure_worker_started(&mut self, q_idx: usize) {
@@ -2656,9 +2729,13 @@ impl VirtioBackend for VirtioBlk {
     fn queue_max_size(&self, _q: usize) -> u16 {
         256
     }
+    fn config_generation(&self) -> u32 {
+        self.shared.config_generation.load(Ordering::Acquire)
+    }
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         let mut cfg = [0u8; 60];
-        cfg[0..8].copy_from_slice(&self.capacity_sectors.to_le_bytes());
+        let cap_sectors = self.shared.capacity_sectors.load(Ordering::Acquire);
+        cfg[0..8].copy_from_slice(&cap_sectors.to_le_bytes());
         cfg[12..16].copy_from_slice(&BLK_SEG_MAX.to_le_bytes()); // seg_max
         cfg[20..24].copy_from_slice(&4096u32.to_le_bytes()); // blk_size
         cfg[34..36].copy_from_slice(&(self.num_queues as u16).to_le_bytes()); // num_queues
@@ -2674,6 +2751,7 @@ impl VirtioBackend for VirtioBlk {
         }
     }
     fn attach(&mut self, mem: Arc<GuestMemory>, irq: IrqLine) {
+        *self.shared.irq.lock().unwrap() = Some(irq.clone());
         for slot in &self.shared.queues {
             let mut st = slot.state.lock().unwrap();
             st.mem = Some(mem.clone());
@@ -5311,5 +5389,56 @@ mod tests {
         // Reset disables fast_kick again until re-armed.
         dev.mmio_write(0x070, 4, 0);
         assert!(!fk.try_kick(0));
+    }
+
+    #[test]
+    fn virtio_blk_online_grow_updates_capacity_config_gen_and_irq() {
+        let mut path = std::env::temp_dir();
+        path.push(format!("mp-vmm-blk-grow-{}.img", std::process::id()));
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        f.set_len(64 * 1024).unwrap();
+        let metrics = Arc::new(BlkMetrics::default());
+        let blk = VirtioBlk::with_queues_and_id(
+            f,
+            false,
+            metrics,
+            DiskFlush::Fsync,
+            1,
+            "micropod-grow-test",
+        )
+        .unwrap();
+        let resizer = blk.resize_handle();
+        let mut ram = vec![0u8; 64 * 1024];
+        let mem = Arc::new(unsafe { GuestMemory::new(ram.as_mut_ptr(), 0x4000_0000, ram.len()) });
+        let dev = VirtioMmioDevice::new(0, mem, Box::new(blk));
+
+        let before_gen = dev.mmio_read(0x0fc, 4);
+        assert_eq!(resizer.capacity_bytes(), 64 * 1024);
+
+        // Shrink and unaligned sizes must fail cleanly.
+        assert!(resizer.grow(32 * 1024).is_err());
+        assert!(resizer.grow(64 * 1024 + 512).is_err());
+
+        // Live online grow to 128 KiB updates file size, config space, config_generation, and IRQ status.
+        let after = resizer.grow(128 * 1024).unwrap();
+        assert_eq!(after, 128 * 1024);
+        assert_eq!(resizer.capacity_bytes(), 128 * 1024);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 128 * 1024);
+        let cap_lo = dev.mmio_read(0x100, 4) as u64;
+        let cap_hi = dev.mmio_read(0x104, 4) as u64;
+        assert_eq!((cap_hi << 32) | cap_lo, (128 * 1024) / 512);
+        assert_eq!(dev.mmio_read(0x0fc, 4), before_gen.wrapping_add(1));
+        assert_ne!(
+            dev.mmio_read(0x060, 4) & 0x2,
+            0,
+            "expected VIRTIO_MMIO_INT_CONFIG"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }
