@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -218,6 +219,27 @@ type wave2ContentStore struct {
 	contentapi.ContentClient
 	blobs   map[string][]byte
 	created map[string]time.Time
+	labels  map[string]map[string]string
+	updates atomic.Int32
+}
+
+func (c *wave2ContentStore) Update(_ context.Context, req *contentapi.UpdateRequest, _ ...grpc.CallOption) (*contentapi.UpdateResponse, error) {
+	d := req.GetInfo().GetDigest()
+	if _, ok := c.blobs[d]; !ok {
+		return nil, status.Error(codes.NotFound, "missing blob")
+	}
+	c.updates.Add(1)
+	if c.labels == nil {
+		c.labels = map[string]map[string]string{}
+	}
+	if c.labels[d] == nil {
+		c.labels[d] = map[string]string{}
+	}
+	for _, path := range req.GetUpdateMask().GetPaths() {
+		key := strings.TrimPrefix(path, "labels.")
+		c.labels[d][key] = req.GetInfo().GetLabels()[key]
+	}
+	return &contentapi.UpdateResponse{Info: req.GetInfo()}, nil
 }
 
 func (c *wave2ContentStore) Info(_ context.Context, req *contentapi.InfoRequest, _ ...grpc.CallOption) (*contentapi.InfoResponse, error) {
@@ -230,6 +252,7 @@ func (c *wave2ContentStore) Info(_ context.Context, req *contentapi.InfoRequest,
 		Digest:    req.GetDigest(),
 		Size:      int64(len(b)),
 		CreatedAt: timestamppb.New(ts),
+		Labels:    maps.Clone(c.labels[req.GetDigest()]),
 	}}, nil
 }
 
