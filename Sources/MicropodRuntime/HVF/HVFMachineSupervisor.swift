@@ -226,6 +226,7 @@ public actor HVFMachineSupervisor {
     /// then one more `_ping`). Both run off the actor: a check takes
     /// seconds, and a stop or an exit must not wait for it.
     private var watchdogTask: Task<Void, Never>?
+    private var autoGrowTask: Task<Void, Never>?
     private var hangCheckTask: Task<Void, Never>?
     private var hangCheckGeneration: Int?
 
@@ -665,12 +666,21 @@ public actor HVFMachineSupervisor {
                 return true
             }
         }
+        if guestProbe is HVFLiveGuestProbe {
+            let layout = self.layout
+            let log = self.log
+            autoGrowTask = Task {
+                await HVFAutoDiskGrower.loop(layout: layout, log: log)
+            }
+        }
     }
 
     /// Ends the rounds and any check in flight.
     private func stopWatchdog() {
         watchdogTask?.cancel()
         watchdogTask = nil
+        autoGrowTask?.cancel()
+        autoGrowTask = nil
         hangCheckTask?.cancel()
         hangCheckTask = nil
         hangCheckGeneration = nil

@@ -81,6 +81,47 @@ public enum HVFMachineDisks {
         return blocks * (1024 << u32(0x18))
     }
 
+    /// True when the ext4 superblock at `url` supports Linux online `resize2fs`
+    /// (`EXT4_FEATURE_COMPAT_SPARSE_SUPER2` = `0x200` is clear). Legacy images
+    /// formatted with `sparse_super2` must grow offline via `grow(_:layout:)`.
+    public static func supportsOnlineGrow(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard (try? handle.seek(toOffset: 1024)) != nil, let data = try? handle.read(upToCount: 1024),
+            data.count == 1024
+        else { return false }
+        let sb = [UInt8](data)
+        let magic = UInt16(sb[0x38]) | UInt16(sb[0x39]) << 8
+        guard magic == 0xEF53 else { return false }
+        let compat =
+            UInt32(sb[0x5C]) | UInt32(sb[0x5D]) << 8 | UInt32(sb[0x5E]) << 16 | UInt32(sb[0x5F]) << 24
+        return (compat & 0x200) == 0
+    }
+
+    public struct OnlineGrowResult: Codable, Sendable, Equatable {
+        public var disk: String
+        public var beforeBytes: UInt64
+        public var afterBytes: UInt64
+        public var guestNotified: Bool
+    }
+
+    /// Grows an attached virtio-blk disk live via the running VMM's owner-only
+    /// telemetry Unix socket (`POST /v1/disks/grow`) and notifies guest-init to
+    /// run online `resize2fs` with zero VM restart. Returns nil when the VMM
+    /// predates the route or declines the request.
+    public static func growOnline(
+        _ disk: Disk, to targetBytes: UInt64, layout: HVFMachineLayout, timeout: Duration = .seconds(5)
+    ) async -> OnlineGrowResult? {
+        let path = "/v1/disks/grow?disk=\(disk.rawValue)&bytes=\(targetBytes)"
+        guard let body = await HVFUnixHTTP.post(layout.vmmTelemetrySocket.path, path, timeout: timeout),
+            let result = try? JSONDecoder().decode(OnlineGrowResult.self, from: body)
+        else { return nil }
+        if disk == .cache, result.afterBytes > 0 {
+            try? HVFMachineConfig.update(layout) { $0.cacheDiskBytes = result.afterBytes }
+        }
+        return result
+    }
+
     public struct Grown: Sendable, Equatable, Encodable {
         public var disk: Disk
         public var before: Sizes
