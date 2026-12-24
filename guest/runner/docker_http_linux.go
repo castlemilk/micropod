@@ -607,7 +607,7 @@ func (s *dockerEngine) containersSummary(w http.ResponseWriter, r *http.Request)
 		MicropodCache map[string]any    `json:"micropodCache,omitempty"`
 		created       time.Time
 	}
-	s.mu.Lock()
+	s.mu.RLock()
 	rows := make([]summaryRow, 0, len(s.containers))
 	for _, c := range s.containers {
 		if c.removed {
@@ -650,7 +650,7 @@ func (s *dockerEngine) containersSummary(w http.ResponseWriter, r *http.Request)
 		}
 		rows = append(rows, row)
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	slices.SortFunc(rows, func(a, b summaryRow) int {
 		if order := b.created.Compare(a.created); order != 0 {
 			return order
@@ -717,14 +717,14 @@ func (s *dockerEngine) wait(w http.ResponseWriter, r *http.Request, c *dockerCon
 
 func (s *dockerEngine) waitRemoved(ctx context.Context, c *dockerContainer) (dockerWaitStatus, bool) {
 	for {
-		s.mu.Lock()
+		s.mu.RLock()
 		if c.removed || c.Phase == "dead" {
 			result := c.waitStatus()
-			s.mu.Unlock()
+			s.mu.RUnlock()
 			return result, true
 		}
 		ch := c.changed
-		s.mu.Unlock()
+		s.mu.RUnlock()
 		select {
 		case <-ctx.Done():
 			return dockerWaitStatus{}, false

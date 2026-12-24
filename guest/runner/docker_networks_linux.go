@@ -582,28 +582,39 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 		return err
 	}
 	names := compileDockerNameFilter(filters["name"])
-	s.mu.Lock()
-	defaults := []*workerNetwork{{Name: "bridge", ID: networkID("bridge"), Driver: "bridge", Subnet: netip.MustParsePrefix("10.88.0.0/16")}, {Name: "none", ID: networkID("none"), Driver: "null"}}
-	nets := defaults
-	for _, n := range s.namedNetworks {
-		if !n.deleting && s.seesNetworkLocked(viewer, n) {
-			nets = append(nets, n)
-		}
-	}
+	s.mu.RLock()
+	var nets []*workerNetwork
 	if key != "" {
 		if builtin := builtinDockerNetwork(key); builtin != "" {
 			key = builtin
+			if builtin == "bridge" {
+				nets = []*workerNetwork{{Name: "bridge", ID: networkID("bridge"), Driver: "bridge", Subnet: netip.MustParsePrefix("10.88.0.0/16")}}
+			} else {
+				nets = []*workerNetwork{{Name: "none", ID: networkID("none"), Driver: "null"}}
+			}
 		} else {
 			n, err := s.findNetworkFor(viewer, key, false)
 			if err != nil {
-				s.mu.Unlock()
+				s.mu.RUnlock()
 				return err
 			}
 			if n == nil {
-				s.mu.Unlock()
+				s.mu.RUnlock()
 				return fail(404, "no such network")
 			}
 			key = n.ID
+			nets = []*workerNetwork{n}
+		}
+	} else {
+		nets = make([]*workerNetwork, 0, 2+len(s.namedNetworks))
+		nets = append(nets,
+			&workerNetwork{Name: "bridge", ID: networkID("bridge"), Driver: "bridge", Subnet: netip.MustParsePrefix("10.88.0.0/16")},
+			&workerNetwork{Name: "none", ID: networkID("none"), Driver: "null"},
+		)
+		for _, n := range s.namedNetworks {
+			if !n.deleting && s.seesNetworkLocked(viewer, n) {
+				nets = append(nets, n)
+			}
 		}
 	}
 	list := []map[string]any{}
@@ -651,7 +662,7 @@ func (s *dockerEngine) networks(w http.ResponseWriter, r *http.Request, path str
 		}
 		list = append(list, details)
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 	if key != "" {
 		if single == nil {
 			return fail(404, "no such network")

@@ -298,6 +298,10 @@ type dockerEngine struct {
 	// buildCacheUsage memoizes GET /system/df?type=build-cache for a short TTL
 	// with singleflight coalescing, invalidated on BuildKit solve/prune/restart.
 	buildCacheUsage buildCacheUsageCache
+	// dfFlight coalesces concurrent GET /system/df polls for identical scope
+	// and requested object types into a single pass without introducing stale
+	// responses for sequential callers.
+	dfFlight dfSingleFlight
 	// copyUpCache memoizes immutable empty-directory and absent-path volume
 	// copy-up metadata per content-addressed image digest so repeated starts
 	// (e.g. Postgres, Redis, anonymous volumes) skip containerd lease/view
