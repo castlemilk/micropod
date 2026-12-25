@@ -298,6 +298,8 @@ type dockerImageConfig struct {
 	env        []string          // image OCI Config.Env
 	// platform is the config's; zero when it names none.
 	platform ocispec.Platform
+	// Only a create populates these additional, immutable image defaults.
+	create *dockerImageCreateExtras
 }
 
 // setPlatform reports the config's platform in a listing row, as `docker

@@ -1263,6 +1263,66 @@ func (s *dockerEngine) create(ctx context.Context, spec dockerConfig, name strin
 	return s.createFor(ctx, spec, name, nil)
 }
 
+// dockerImageCreateExtras holds only image defaults. Request ports, mount
+// exclusions, volume names and the container's environment stay per create.
+type dockerImageCreateExtras struct {
+	infoHash [sha256.Size]byte
+	ports    []string
+	volumes  []string
+}
+
+// imageConfigForCreate runs after scoped resolution and a fresh CRI lookup.
+// Match both the full config ID and the current verbose response: a missing,
+// malformed or changed response must never inherit an earlier create's data.
+// Return true to publish a new config after the platform check.
+func (s *dockerEngine) imageConfigForCreate(img *cri.ImageStatusResponse) (dockerImageConfig, bool) {
+	info := img.GetInfo()["info"]
+	if info == "" {
+		return dockerImageConfig{}, false
+	}
+	data := []byte(info)
+	id := img.GetImage().GetId()
+	var hash [sha256.Size]byte
+	if fullDockerImageID(id) {
+		hash = sha256.Sum256(data)
+		if raw, ok := s.imageConfigs.configs.Load(id); ok {
+			c := raw.(dockerImageConfig)
+			if c.create != nil && c.create.infoHash == hash {
+				return c, false
+			}
+		}
+	}
+	var details dockerImageConfigSpec
+	if json.Unmarshal(data, &details) != nil || details.ImageSpec == nil {
+		// A malformed unrelated field must not bypass platform checks.
+		p, _ := imagePlatform(img)
+		return dockerImageConfig{platform: p}, false
+	}
+	c := details.config()
+	if cfg := details.ImageSpec.Config; cfg != nil {
+		extra := &dockerImageCreateExtras{infoHash: hash}
+		if len(cfg.ExposedPorts) > 0 {
+			extra.ports = make([]string, 0, len(cfg.ExposedPorts))
+			for key := range cfg.ExposedPorts {
+				if port, valid := parseDockerSummaryPort(key); valid {
+					extra.ports = append(extra.ports, port.key())
+				}
+			}
+		}
+		if len(cfg.Volumes) > 0 {
+			extra.volumes = make([]string, 0, len(cfg.Volumes))
+			for p := range cfg.Volumes {
+				if path.IsAbs(p) {
+					extra.volumes = append(extra.volumes, path.Clean(p))
+				}
+			}
+			slices.Sort(extra.volumes)
+		}
+		c.create = extra
+	}
+	return c, true
+}
+
 // createFor creates a container from the image ref means for platform (nil:
 // the request names none).
 func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name string, platform *ocispec.Platform) (*dockerContainer, error) {
@@ -1297,50 +1357,29 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	s.imageUses.note(img.GetImage().GetId())
 	// An image of another platform runs only through emulation; without it,
 	// say so now rather than with an exec format error at start.
+	imageConfig, remember := s.imageConfigForCreate(img)
 	imagePlatformName := ""
-	if p, ok := imagePlatform(img); ok {
+	if p := imageConfig.platform; p.Architecture != "" {
 		if runs, why := runsHere(p); !runs {
 			return nil, fail(http.StatusBadRequest, "cannot create a container from "+spec.Image+": "+why)
 		}
 		imagePlatformName = platforms.Format(p)
 	}
-	// Parse containerd's verbose OCI image info JSON once per create instead of
-	// five separate unmarshals (ports, image config cache, volumes, entrypoint/cmd, env).
-	imgInfoJSON := img.GetInfo()["info"]
-	var (
-		imageVolumePaths []string
-		imgEntrypoint    []string
-		imgCmd           []string
-		imgEnv           []string
-	)
-	if imgInfoJSON != "" {
-		var details dockerImageConfigSpec
-		if json.Unmarshal([]byte(imgInfoJSON), &details) == nil && details.ImageSpec != nil {
-			s.imageConfigs.store(img.GetImage().GetId(), details.config())
-			if cfg := details.ImageSpec.Config; cfg != nil {
-				if len(cfg.ExposedPorts) > 0 {
-					ports := maps.Clone(spec.ExposedPorts)
-					if ports == nil {
-						ports = make(map[string]struct{}, len(cfg.ExposedPorts))
-					}
-					for key := range cfg.ExposedPorts {
-						if port, valid := parseDockerSummaryPort(key); valid {
-							ports[port.key()] = struct{}{}
-						}
-					}
-					spec.ExposedPorts = ports
-				}
-				if len(cfg.Volumes) > 0 {
-					imageVolumePaths = make([]string, 0, len(cfg.Volumes))
-					for p := range cfg.Volumes {
-						if path.IsAbs(p) {
-							imageVolumePaths = append(imageVolumePaths, path.Clean(p))
-						}
-					}
-					slices.Sort(imageVolumePaths)
-				}
-				imgEntrypoint, imgCmd, imgEnv = cfg.Entrypoint, cfg.Cmd, cfg.Env
+	if remember {
+		s.imageConfigs.store(img.GetImage().GetId(), imageConfig)
+	}
+	var imageVolumePaths []string
+	if extra := imageConfig.create; extra != nil {
+		imageVolumePaths = extra.volumes
+		if extra.ports != nil {
+			ports := maps.Clone(spec.ExposedPorts)
+			if ports == nil {
+				ports = make(map[string]struct{}, len(extra.ports))
 			}
+			for _, key := range extra.ports {
+				ports[key] = struct{}{}
+			}
+			spec.ExposedPorts = ports
 		}
 	}
 	if err := s.configureDockerHealth(ctx, &spec, img.GetImage().GetId()); err != nil {
@@ -1419,7 +1458,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err := inheritedVolumesGone(spec); err != nil {
 		return nil, err
 	}
-	useServiceTmpfs, serviceTmpfsCap := shouldUseServiceTmpfs(s.cachePolicy.get(), spec, imgEntrypoint, imgCmd)
+	useServiceTmpfs, serviceTmpfsCap := shouldUseServiceTmpfs(s.cachePolicy.get(), spec, imageConfig.entrypoint, imageConfig.cmd)
 	anonymous, anonCreated, err := s.makeAnonymousVolumesWithBackingNoSyncLocked(ctx, spec, useServiceTmpfs, serviceTmpfsCap)
 	created := false
 	defer func() {
@@ -1473,7 +1512,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		return nil, err
 	}
 	closeMounts(files)
-	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imgEnv, Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, ExtraBindRoots: extraBindRoots, GrantedVolumes: grantedVolumes, StandIn: spec.standIn}, changed: make(chan struct{})}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: slices.Clone(imageConfig.env), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, ExtraBindRoots: extraBindRoots, GrantedVolumes: grantedVolumes, StandIn: spec.standIn}, changed: make(chan struct{})}
 	if s.creating == nil {
 		s.creating = make(map[string]*dockerContainer)
 	}

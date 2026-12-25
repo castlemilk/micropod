@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -246,16 +247,20 @@ func copyViewUseTimes(upper string, store *os.File) uint64 {
 		return 0
 	}
 	defer up.Close()
-	names, _ := readDirFd(up)
-	shards := make([]string, 0, len(names))
-	for _, name := range names {
-		if isSealedShardString(name) {
-			shards = append(shards, name)
+	// Keep only the (at most 256) shard names, not every file left by a
+	// reader at the root. Copy them before returning the dirent buffer.
+	var shards []string
+	rootBuf := dirWalkBufPool.Get().(*[]byte)
+	forEachDirent(int(up.Fd()), *rootBuf, func(name, _ []byte, typ uint8) {
+		if (typ == unix.DT_DIR || typ == unix.DT_UNKNOWN) && isSealedShardBytes(name) {
+			shards = append(shards, string(name))
 		}
-	}
+	})
+	dirWalkBufPool.Put(rootBuf)
 	if len(shards) == 0 {
 		return 0
 	}
+	sort.Strings(shards)
 	now := time.Now()
 	var copied atomic.Uint64
 	var seen atomic.Int64
@@ -268,7 +273,11 @@ func copyViewUseTimes(upper string, store *os.File) uint64 {
 			return
 		}
 		defer shard.Close()
-		entries, _ := readDirFd(shard)
+		// Reader exit only updates the store, so the upper can be streamed
+		// without collecting and sorting the shard before processing it.
+		fd := int(shard.Fd())
+		buf := dirWalkBufPool.Get().(*[]byte)
+		defer dirWalkBufPool.Put(buf)
 		var dst *os.File
 		defer func() {
 			if dst != nil {
@@ -276,38 +285,46 @@ func copyViewUseTimes(upper string, store *os.File) uint64 {
 			}
 		}()
 		var localCopied uint64
-		for _, e := range entries {
-			if seen.Add(1) > goUpperCountLimit {
-				break
+		done := false
+		forEachDirent(fd, *buf, func(e, eNul []byte, typ uint8) {
+			if done || seen.Add(1) > goUpperCountLimit {
+				done = true
+				return
 			}
-			if !isSealedEntryString(e) || e[:2] != name {
-				continue
+			if (typ != unix.DT_REG && typ != unix.DT_UNKNOWN) || !isSealedEntryBytes(e) || string(e[:2]) != name {
+				return
+			}
+			// Full copies were already statted for accounting. Only a
+			// metadata-only copy can supply a time for the store.
+			if !isMetacopy(fd, string(e)) {
+				return
 			}
 			var est unix.Stat_t
-			if unix.Fstatat(int(shard.Fd()), e, &est, unix.AT_SYMLINK_NOFOLLOW) != nil || est.Mode&unix.S_IFMT != unix.S_IFREG || !isMetacopy(int(shard.Fd()), e) {
-				continue
+			if fstatatRaw(fd, eNul, &est, unix.AT_SYMLINK_NOFOLLOW) != 0 || est.Mode&unix.S_IFMT != unix.S_IFREG {
+				return
 			}
 			if dst == nil {
 				if dst, err = openDirNoFollow(int(store.Fd()), name, filepath.Join(store.Name(), name)); err != nil {
-					break
+					done = true
+					return
 				}
 			}
 			var sst unix.Stat_t
-			if unix.Fstatat(int(dst.Fd()), e, &sst, unix.AT_SYMLINK_NOFOLLOW) != nil || sst.Mode&unix.S_IFMT != unix.S_IFREG {
-				continue
+			if fstatatRaw(int(dst.Fd()), eNul, &sst, unix.AT_SYMLINK_NOFOLLOW) != 0 || sst.Mode&unix.S_IFMT != unix.S_IFREG {
+				return
 			}
 			mt := time.Unix(est.Mtim.Unix())
 			if mt.After(now) {
 				mt = now
 			}
 			if !mt.After(time.Unix(sst.Mtim.Unix())) {
-				continue
+				return
 			}
 			ts := unix.NsecToTimespec(mt.UnixNano())
-			if unix.UtimesNanoAt(int(dst.Fd()), e, []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW) == nil {
+			if unix.UtimesNanoAt(int(dst.Fd()), string(e), []unix.Timespec{ts, ts}, unix.AT_SYMLINK_NOFOLLOW) == nil {
 				localCopied++
 			}
-		}
+		})
 		if localCopied > 0 {
 			copied.Add(localCopied)
 		}
