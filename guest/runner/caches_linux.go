@@ -1749,14 +1749,14 @@ type cacheRequest struct {
 	// an unscoped registry, which an injected npm_config_registry would
 	// override (projectNpmRegistry in docker_engine_linux.go), or an npmrc
 	// npm reads (the global or the user config) comes from a bind or a volume
-	// of the request and does (mountedConfigSets).
+	// of the request and does (probeConfigFiles).
 	projectNpmRegistry bool
 	// projectYarnRegistry: a .yarnrc.yml of the project or a mounted config
 	// sets npmRegistryServer, which YARN_NPM_REGISTRY_SERVER would override.
 	projectYarnRegistry bool
 	// projectGoProxy: a go env file Go reads (GOENV, else
 	// $XDG_CONFIG_HOME/go/env or ~/.config/go/env) comes from a bind or a
-	// volume of the request and sets GOPROXY (mountedConfigSets).
+	// volume of the request and sets GOPROXY (probeConfigFiles).
 	projectGoProxy bool
 	// emulated: the container's image is for another architecture and runs
 	// through x86-64 emulation (cacheTool.NativeOnly).
