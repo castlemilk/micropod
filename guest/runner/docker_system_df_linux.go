@@ -841,6 +841,11 @@ func (s *dockerEngine) imageDiskUsage(ctx context.Context, layers *layerUsage, u
 		if err := layers.prefetchSnapshots(ctx, keys); err != nil {
 			return nil, 0, err
 		}
+		// Workers can stop on parent cancellation before sizing every key.
+		// Never turn a partially filled snapshot map into a smaller rootfs.
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
 		layers.mu.Lock()
 		for id, cfg := range configs {
 			for _, key := range distinct(cfg.chains) {

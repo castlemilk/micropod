@@ -272,6 +272,20 @@ func TestContainerDFOnlyMeasuresReferencedSnapshots(t *testing.T) {
 	}
 }
 
+func TestContainerDFRejectsCancelledSnapshotMeasurements(t *testing.T) {
+	f := newDFFixture(t)
+	if _, ok := f.engine.imageConfigFor(t.Context(), f.app); !ok {
+		t.Fatal("failed to prime a two-layer image")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	layers := newLayerUsage(f.engine.node)
+	_, _, err := f.engine.imageDiskUsage(ctx, layers, map[string]int64{f.app: 1}, false)
+	if err == nil || len(layers.unpacked) != 0 {
+		t.Fatalf("cancelled measurements published sizes %v, err = %v", layers.unpacked, err)
+	}
+}
+
 func TestContainerDFSkipsEmptyViewAndChecksReferencedImages(t *testing.T) {
 	f := newDFFixture(t)
 	catalog := f.engine.node.imageStore.(*imageListTestCatalog)

@@ -674,6 +674,11 @@ func (n node) rememberPulledMetadata(ctx context.Context, raw string, anonymous 
 // so without the label's name it would read as dangling and a plain image
 // prune would remove it.
 func pulledAs(record *images.Image) []string {
+	// Only a labelled repo@digest record can yield a pulled name. Avoid
+	// parsing ordinary tags and config IDs for every inventory request.
+	if len(record.GetLabels()) == 0 || !strings.Contains(record.GetName(), "@") {
+		return nil
+	}
 	var out []string
 	named, err := reference.ParseNormalizedNamed(record.GetName())
 	canonical, ok := named.(reference.Canonical)
