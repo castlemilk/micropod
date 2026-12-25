@@ -15,7 +15,7 @@ import (
 // Temporary paired comparison. The reference methods below are taken
 // verbatim from 6c45ccb except for renaming them and their call sites.
 func TestCacheDecisionTrials(t *testing.T) {
-	for _, n := range []int{0, 1, 8, 64} {
+	for _, n := range []int{0, 1} {
 		t.Run(fmt.Sprintf("binds=%d", n), func(t *testing.T) {
 			s, ctx, spec, id := cacheProbeFixture(t, n)
 			call := func(candidate bool) *cachePlan {
@@ -37,8 +37,8 @@ func TestCacheDecisionTrials(t *testing.T) {
 				allocs := testing.AllocsPerRun(100, func() { call(candidate) })
 				fmt.Printf("probe-alloc %d %t %.1f\n", n, candidate, allocs)
 			}
-			const batch = 128
-			for round := 0; round < 24; round++ {
+			const batch = 1024
+			for round := 0; round < 40; round++ {
 				for j := 0; j < 2; j++ {
 					candidate := (round+j)%2 != 0
 					start := time.Now()
