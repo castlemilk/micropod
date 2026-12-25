@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 )
@@ -43,32 +42,23 @@ func TestRyukSocketIsolation(t *testing.T) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		}}}
 	t.Cleanup(reaper.CloseIdleConnections)
-	job := delegatedClient(t, s, owner.ID)
-	t.Cleanup(job.CloseIdleConnections)
-	create := func(name, sid, reap string) {
+	// Seed only the temporary volume store. The guest has no running
+	// daemon or engine gate. All cleanup operations go over the socket.
+	create := func(name, sid, reap, creator string) {
 		t.Helper()
-		body := fmt.Sprintf(`{"Name":%q,"Labels":{%q:%q,%q:%q}}`, name, tcSession, sid, tcReap, reap)
-		resp, err := job.Post("http://docker/v1.47/volumes/create", "application/json", strings.NewReader(body))
-		if err != nil {
+		if err := ensureVolumeBy(name, map[string]string{tcSession: sid, tcReap: reap}, creator); err != nil {
 			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode != http.StatusCreated {
-			t.Fatalf("create %s: %d %s", name, resp.StatusCode, b)
 		}
 	}
 	var owned []string
 	for i := range 8 {
 		name := fmt.Sprintf("ryuk-data-%d", i)
-		create(name, session, "true")
+		create(name, session, "true", owner.ID)
 		owned = append(owned, name)
 	}
-	create("ryuk-sibling", sibling, "true")
-	create("ryuk-retained", session, "false")
-	if err := ensureVolumeBy("ryuk-foreign", map[string]string{tcSession: session, tcReap: "true"}, other.ID); err != nil {
-		t.Fatal(err)
-	}
+	create("ryuk-sibling", sibling, "true", owner.ID)
+	create("ryuk-retained", session, "false", owner.ID)
+	create("ryuk-foreign", session, "true", other.ID)
 	list := func(want []string) {
 		t.Helper()
 		var response struct{ Volumes []volumeInfo }
@@ -108,8 +98,8 @@ func TestRyukSocketIsolation(t *testing.T) {
 	}
 	for _, name := range owned {
 		remove(name, http.StatusNoContent)
-		if code := getJSON(t, job, "/v1.47/volumes/"+name, nil); code != http.StatusNotFound {
-			t.Fatalf("inspect after cleanup: %s returned %d", name, code)
+		if _, err := inspectVolume(name); !os.IsNotExist(err) {
+			t.Fatalf("inspect after cleanup: %s returned %v", name, err)
 		}
 	}
 	remove(owned[0], http.StatusNotFound)
