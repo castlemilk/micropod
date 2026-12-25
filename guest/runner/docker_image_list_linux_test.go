@@ -128,6 +128,16 @@ func listImagesV147(engine *dockerEngine, filters string) *httptest.ResponseReco
 	return w
 }
 
+func TestFamilyImageListReadsOneCatalogPerRequest(t *testing.T) {
+	engine, runtime := imageListLabelFixture(t)
+	for i := 1; i <= 2; i++ {
+		body := mustCall(t, engine, onSocket(jobF), http.MethodGet, "json", http.StatusOK)
+		if !strings.Contains(body, "ci:alpha") || runtime.catalog.lists != i {
+			t.Fatalf("after %d family polls, got %d catalog reads and body %s", i, runtime.catalog.lists, body)
+		}
+	}
+}
+
 func TestDockerImageListV147LabelFilters(t *testing.T) {
 	// Positive label cases follow Moby's containerd setupLabelFilter and
 	// classic MatchKVList in API v1.47. CLI sets and SDK arrays are both valid.

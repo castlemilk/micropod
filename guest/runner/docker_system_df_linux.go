@@ -240,12 +240,17 @@ func (s *dockerEngine) computeSystemDiskUsage(ctx context.Context, viewer string
 			imgDoneOnce.Do(func() { close(imgDone) })
 		}
 	}
+	var pending []pendingDiskContainer
+	var using map[string]int64
 	if want["image"] || want["container"] {
+		pending, using = s.diskUsageContainers(viewer, want["container"])
+	}
+	if want["image"] || len(using) != 0 {
 		imgDone = make(chan struct{})
 		wg.Go(func() {
 			defer closeImgDone()
 			imgCtx, imgSpan := lifecycleStep(ctx, "df.images")
-			imgs, total, err := s.imageDiskUsage(imgCtx, viewer, layers)
+			imgs, total, err := s.imageDiskUsage(imgCtx, layers, using, want["image"])
 			endStep(imgSpan, err)
 			if err != nil {
 				imgErr = err
@@ -272,7 +277,7 @@ func (s *dockerEngine) computeSystemDiskUsage(ctx context.Context, viewer string
 	if want["container"] {
 		wg.Go(func() {
 			ctrCtx, ctrSpan := lifecycleStep(ctx, "df.containers")
-			ctrsOut = s.containerDiskUsage(ctrCtx, viewer, layers, imgDone)
+			ctrsOut = s.containerDiskUsage(ctrCtx, pending, layers, imgDone)
 			endStep(ctrSpan, nil)
 		})
 	}
@@ -767,10 +772,10 @@ type diskImage struct {
 	digests []string
 }
 
-// imageDiskUsage lists every image (images are the machine's, whoever asks)
-// with its sizes; Containers counts only the containers viewer sees, so a
-// delegated socket does not learn how many containers other jobs run.
-func (s *dockerEngine) imageDiskUsage(ctx context.Context, viewer string, layers *layerUsage) ([]dockerDiskUsageImage, int64, error) {
+// Image reports count every image, with references from visible containers.
+// Without type=image only the unpacked sizes of referenced images contribute
+// to SizeRootFs. Keep the inventory check, but skip compressed blob accounting.
+func (s *dockerEngine) imageDiskUsage(ctx context.Context, layers *layerUsage, using map[string]int64, includeImages bool) ([]dockerDiskUsageImage, int64, error) {
 	listCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	// Run CRI ListImages, the single containerd imageStore.List, and the
@@ -795,9 +800,11 @@ func (s *dockerEngine) imageDiskUsage(ctx context.Context, viewer string, layers
 		catWG.Go(func() {
 			layers.loadSnapshotCatalog(listCtx)
 		})
-		catWG.Go(func() {
-			layers.loadBlobCatalog(listCtx)
-		})
+		if includeImages {
+			catWG.Go(func() {
+				layers.loadBlobCatalog(listCtx)
+			})
+		}
 	}
 	catWG.Wait()
 	if listErr != nil {
@@ -806,10 +813,44 @@ func (s *dockerEngine) imageDiskUsage(ctx context.Context, viewer string, layers
 	if catalogErr != nil || catalog == nil {
 		return nil, 0, fail(http.StatusServiceUnavailable, "containerd image inventory could not be verified")
 	}
-	rows, _, err := s.node.visibleDockerImageNamesWithCatalog(listCtx, listed.GetImages(), catalog)
+	candidates := listed.GetImages()
+	if !includeImages {
+		used := make([]*cri.Image, 0, len(using))
+		for _, row := range candidates {
+			if using[row.GetId()] > 0 {
+				used = append(used, row)
+			}
+		}
+		candidates = used
+	}
+	rows, _, err := s.node.visibleDockerImageNamesWithCatalog(listCtx, candidates, catalog)
 	if err != nil {
 		return nil, 0, err
 	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.GetId())
+	}
+	if !includeImages {
+		// A partial inventory must never evict unrelated cached configurations.
+		configs := s.dockerImageConfigsWithPrune(listCtx, ids, false)
+		var keys []string
+		for _, cfg := range configs {
+			keys = append(keys, cfg.chains...)
+		}
+		if err := layers.prefetchSnapshots(ctx, keys); err != nil {
+			return nil, 0, err
+		}
+		layers.mu.Lock()
+		for id, cfg := range configs {
+			for _, key := range distinct(cfg.chains) {
+				layers.unpacked[id] += layers.snapshots[key]
+			}
+		}
+		layers.mu.Unlock()
+		return nil, 0, nil
+	}
+	configs := s.dockerImageConfigs(listCtx, ids)
 	// Each image's own ID record names its target (CRI writes one per
 	// image); the tags and digests are aliases of it.
 	targets := map[string]*types.Descriptor{}
@@ -818,21 +859,6 @@ func (s *dockerEngine) imageDiskUsage(ctx context.Context, viewer string, layers
 			targets[record.GetName()] = t
 		}
 	}
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.GetId())
-	}
-	configs := s.dockerImageConfigs(listCtx, ids)
-
-	s.mu.Lock()
-	using := map[string]int64{}
-	for _, c := range s.containers {
-		if !c.removed && seesContainer(viewer, c) {
-			using[c.ImageID]++
-		}
-	}
-	s.mu.Unlock()
-
 	measured := make([]diskImage, len(rows))
 	for i, row := range rows {
 		id := row.GetId()
@@ -1222,27 +1248,36 @@ func (s *dockerEngine) containerWritableLayerSizeE(ctx context.Context, layers *
 	return layers.snapshot(ctx, key)
 }
 
-// containerDiskUsage lists the containers viewer sees with their writable
-// layer: the retained rootfs snapshot of a container that keeps one, else
-// the runtime's own snapshot while it runs (an --rm or read-only container),
-// else nothing. When imgDone is non-nil, writable layer sizing runs in
-// parallel with imageDiskUsage and waits on imgDone before reading
-// layers.unpacked.
-func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, layers *layerUsage, imgDone <-chan struct{}) []dockerDiskUsageContainer {
-	type pending struct {
-		row          dockerDiskUsageContainer
-		layer, image string
-	}
-	s.mu.Lock()
-	var rows []pending
+type pendingDiskContainer struct {
+	row   dockerDiskUsageContainer
+	layer string
+}
+
+// Snapshot the rows and image reference counts together so both workers see
+// the same containers even if a job starts or finishes during the report.
+func (s *dockerEngine) diskUsageContainers(viewer string, includeRows bool) ([]pendingDiskContainer, map[string]int64) {
+	var rows []pendingDiskContainer
+	using := map[string]int64{}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for _, c := range s.containers {
 		if c.removed || !seesContainer(viewer, c) {
 			continue
 		}
-		row := s.containerListRowLocked(c)
-		rows = append(rows, pending{row: dockerDiskUsageContainer{dockerContainerListRow: row}, image: c.ImageID, layer: c.writableLayer()})
+		if c.ImageID != "" {
+			using[c.ImageID]++
+		}
+		if includeRows {
+			row := s.containerListRowLocked(c)
+			rows = append(rows, pendingDiskContainer{row: dockerDiskUsageContainer{dockerContainerListRow: row}, layer: c.writableLayer()})
+		}
 	}
-	s.mu.Unlock()
+	return rows, using
+}
+
+// Size writable layers concurrently with imageDiskUsage. Wait for the image
+// worker only when the unpacked layer sizes are needed.
+func (s *dockerEngine) containerDiskUsage(ctx context.Context, rows []pendingDiskContainer, layers *layerUsage, imgDone <-chan struct{}) []dockerDiskUsageContainer {
 	rwSizes := make([]int64, len(rows))
 	if len(rows) == 1 {
 		rwSizes[0] = s.containerWritableLayerSize(ctx, layers, rows[0].layer, dfConcurrency)
@@ -1273,7 +1308,7 @@ func (s *dockerEngine) containerDiskUsage(ctx context.Context, viewer string, la
 	for i, p := range rows {
 		p.row.SizeRw = rwSizes[i]
 		layers.mu.Lock()
-		unpacked := layers.unpacked[p.image]
+		unpacked := layers.unpacked[p.row.ImageID]
 		layers.mu.Unlock()
 		p.row.SizeRootFs = p.row.SizeRw + unpacked
 		out = append(out, p.row)
