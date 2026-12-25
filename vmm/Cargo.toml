@@ -23,7 +23,3 @@ codegen-units = 1
 inherits = "release"
 debug = "line-tables-only"
 strip = false
-
-# One-run comparison of optimized TX reassembly in the Cuttlefish test job.
-[profile.test.package.vmm-net]
-opt-level = 3
