@@ -36,7 +36,7 @@ export { CONTROL, SWIFT_READS, SWIFT_UNREAD, within };
 // The tests macos-scripts runs under macOS's /bin/bash 3.2: each runs a
 // shell script the Macs run. scripts/ci_changes.test.mjs fails if ci.yml
 // runs others, or if another test runs bash on a script the Macs run.
-export const MACOS_TESTS = ["scripts/check_shell_syntax.test.mjs", "scripts/e2e_hvf_caches_lib.test.mjs",
+export const MACOS_TESTS = ["scripts/check_shell_syntax.test.mjs", "scripts/ci_rig_go.test.mjs", "scripts/e2e_hvf_caches_lib.test.mjs",
     "scripts/pre_push_git_context.test.mjs", "scripts/release_lib.test.mjs", "scripts/rig_cutover_hvf.test.mjs",
     "scripts/stage_hvf_base_disk.test.mjs", "scripts/verify_release_payload.test.mjs"];
 
@@ -50,9 +50,9 @@ export const SHELL_CHECKED = /^(?:scripts|ci)\/[^/]+\.sh$/;
 export const JOB_INPUTS = {
     // On a rig, ci_rig_workspace.sh decides whether vmm/target survives.
     vmm: ["vmm/", "scripts/ci_rig_workspace.sh"],
-    guest: ["guest/", "vmm/guest-init/", "ci/runner/", ".go-version"],
+    guest: ["guest/", "vmm/guest-init/", "ci/runner/", "scripts/ci_rig_go.sh", ".go-version"],
     // Micropod's docker command, a Go module of its own.
-    dockercli: ["dockercli/", ".go-version"],
+    dockercli: ["dockercli/", "scripts/ci_rig_go.sh", ".go-version"],
     sdk: ["proto/", "sdk/", "api/", "Sources/MicropodCore/Generated/", "buf.yaml", "buf.lock", "buf.gen.yaml",
         "buf.gen.sdk.yaml", "scripts/gen-sdk.sh", "Tests/MicropodIntegrationTests/Support/mock-container",
         ".go-version", ".nvmrc"],
