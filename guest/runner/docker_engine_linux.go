@@ -1612,7 +1612,7 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 		user = facts.User
 	}
 	var roots *childProbeRoots
-	probed := spec
+	var probeMounts []dockerMount
 	// Gate host/virtio-fs proxy config probes so containers with no bind/volume
 	// mounts (e.g. postgres/redis/sidecar testcontainers), containers with
 	// explicit proxy env overrides, or non-Node images (for .yarnrc.yml) skip
@@ -1620,17 +1620,17 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 	builtinRunning := builtinDepproxy != nil && builtinDepproxy.running.Load()
 	haveNpmProxy := pol.NpmRegistry != "" || builtinRunning
 	haveGoProxy := pol.GoProxy != "" || builtinRunning
-	hasMountSource := false
 	if !off && (haveNpmProxy || haveGoProxy) {
 		if mounts, err := spec.mounts(); err == nil {
 			for _, m := range mounts {
 				if (m.Type == "bind" && m.tmpfs == nil) || m.Type == "volume" {
-					hasMountSource = true
+					probeMounts = mounts
 					break
 				}
 			}
 		}
 	}
+	hasMountSource := len(probeMounts) != 0
 	needNpmProbe := hasMountSource && haveNpmProxy && !envSet(env, "npm_config_registry", true)
 	needYarnProbe := needNpmProbe && !envSet(env, "YARN_NPM_REGISTRY_SERVER", false)
 	if needYarnProbe && facts.OK && requestCacheValue(spec) == "" && !facts.Binaries["node"] && !facts.Binaries["yarn"] && !facts.Binaries["corepack"] {
@@ -1644,7 +1644,8 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 			// A child's mounts as its create will hold them: a bind of a
 			// path in its creator's workspace volume is that volume's
 			// mount there (ownerViewBinds).
-			probed = *roots.spec
+			// Never fall back to the original mounts on a validation error.
+			probeMounts, _ = roots.spec.mounts()
 		}
 	}
 	if needNpmProbe || needYarnProbe {
@@ -1652,18 +1653,18 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 		if wd == "" {
 			wd = facts.WorkingDir
 		}
-		// mountedConfigSets over npmrcCandidates/yarnrcCandidates already walks
+		// The probes over npmrcCandidates/yarnrcCandidates already walk
 		// wd and every ancestor directory up to / across binds and named volumes,
 		// avoiding a duplicate virtio-fs ancestor walk via projectNpmRegistry.
 		if needNpmProbe {
-			req.projectNpmRegistry = s.mountedConfigSets(probed, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
+			req.projectNpmRegistry = s.probeConfigFiles(probeMounts, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
 		}
 		if needYarnProbe {
-			req.projectYarnRegistry = s.mountedConfigSets(probed, yarnrcCandidates(env, facts.Passwd, user, wd), yarnrcSetsRegistry, roots)
+			req.projectYarnRegistry = s.probeConfigFiles(probeMounts, yarnrcCandidates(env, facts.Passwd, user, wd), yarnrcSetsRegistry, roots)
 		}
 	}
 	if needGoProbe {
-		req.projectGoProxy = s.mountedConfigSets(probed, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
+		req.projectGoProxy = s.probeConfigFiles(probeMounts, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
 	}
 	plan, err := decideCachesFor(pol, spec, facts, req)
 	if err != nil {
@@ -1673,7 +1674,7 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 }
 
 // childProbeRoots holds the config probes of a create through a delegated
-// socket (projectNpmRegistry, mountedConfigSets) to what its child may bind:
+// socket (projectNpmRegistry, probeConfigFiles) to what its child may bind:
 // each bind's root (ownerViewBinds, then delegatedBinds, on a copy of the
 // request; empty when its binds are not inside its creator's mounts, so no
 // probe reads outside them: whether a probe found a setting shows in the
@@ -1832,38 +1833,39 @@ func (s *dockerEngine) projectConfigFileMatches(spec dockerConfig, imageWorkDir,
 	return false
 }
 
-// configVolumesDir is where mountedConfigSets finds named volumes (volumePath);
+// configVolumesDir is where probeConfigFiles finds named volumes (volumePath);
 // a variable only so tests can point it at a temporary directory.
 var configVolumesDir = filepath.Join(engineRoot, "volumes")
 
-// mountedConfigSets reports whether one of the files at the container paths
+// probeConfigFiles reports whether one of the files at the container paths
 // comes from a bind or a named volume of the request (the mount with the
 // longest target that covers the path decides) and match accepts what it
 // holds now. Files are opened below the bind (openConfigFile) or the volume
 // without following symlinks out of it; a missing or unreadable file counts
 // as no setting. A file a step writes after create (a clone into a volume, a
 // cd into a subproject) is not seen: the policy's proxy then wins over it.
-func (s *dockerEngine) mountedConfigSets(spec dockerConfig, paths []string, match func([]byte) bool, roots *childProbeRoots) bool {
-	mounts, _ := spec.mounts()
+// Only pass mounts from dockerConfig.mounts for this create. Their targets
+// are clean, absolute and never "/". Read the files anew on every request.
+func (s *dockerEngine) probeConfigFiles(mounts []dockerMount, paths []string, match func([]byte) bool, roots *childProbeRoots) bool {
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
 			continue
 		}
 		p = filepath.Clean(p)
 		var cover *dockerMount
-		for i, m := range mounts {
-			if !filepath.IsAbs(m.Target) {
+		for i := range mounts {
+			t := mounts[i].Target
+			if cover != nil && len(t) <= len(cover.Target) {
 				continue
 			}
-			t := filepath.Clean(m.Target)
-			if (p == t || strings.HasPrefix(p, t+"/") || t == "/") && (cover == nil || len(t) > len(filepath.Clean(cover.Target))) {
+			if strings.HasPrefix(p, t) && (len(p) == len(t) || p[len(t)] == '/') {
 				cover = &mounts[i]
 			}
 		}
 		if cover == nil || cover.tmpfs != nil {
 			continue
 		}
-		rel, err := filepath.Rel(filepath.Clean(cover.Target), p)
+		rel, err := filepath.Rel(cover.Target, p)
 		if err != nil || strings.HasPrefix(rel, "..") {
 			continue
 		}
