@@ -675,15 +675,19 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 				}
 				return inspectErr
 			}
-			candidates = append(candidates, v)
+			// Ryuk lists by session and reap labels. Reject unrelated
+			// volumes before resolving the viewer's mounts under s.mu.
+			if matchesLabels(v.Labels, filters["label"]) {
+				candidates = append(candidates, v)
+			}
 		}
-		list := make([]volumeInfo, 0, len(candidates))
+		list := candidates[:0]
 		s.mu.RLock()
 		for _, v := range candidates {
 			if !s.seesVolumeLocked(viewer, v) {
 				continue
 			}
-			match := matchesLabels(v.Labels, filters["label"])
+			match := true
 			for k, values := range filters {
 				if k == "label" || len(values) == 0 {
 					continue
