@@ -291,6 +291,53 @@ test("on the Cuttlefish rigs a skip needs the environment the rig jobs report no
     assert.deepEqual(runs(newRust), ["vmm"]);
 });
 
+test("a newer guest notice can veto native Mac reuse but cannot establish it", () => {
+    const host = "rig-macos25F84-xcode17F42";
+    const guest = host + "-sandbox";
+    const env = { CI_MACOS_LABEL: "micropod-ci", CI_GUEST_LABEL: "micropod-ci", CI_SWIFT_LABEL: "micropod-ci-swift" };
+    const images = { "10/docker-cli": host, "10/macos-scripts": host, "10/guest-go": guest };
+    const job = (id, name, label = "micropod-ci") => ({
+        id, name, labels: [label], status: "completed", conclusion: "success", startedAt: daysAgo(0.5),
+    });
+    function replay({ native = host, sandbox = guest, name = "docker-cli", label, diff = RECORD_DIFF, tied = false } = {}) {
+        const recent = githubIO((args) => {
+            const path = args.find((a) => a.startsWith("repos/"));
+            if (path.includes("/workflows/ci.yml/runs")) return "[103,102,101]";
+            if (path.includes("/runs/103/jobs")) return JSON.stringify(tied
+                ? [job(1, name, label), job(3, "guest-go")] : [job(3, "guest-go")]);
+            if (path.includes("/runs/102/jobs")) return JSON.stringify([job(2, "vmm-rust")]);
+            if (path.includes("/runs/101/jobs")) return JSON.stringify([job(1, name, label)]);
+            if (path.includes("/check-runs/3/")) return sandbox;
+            if (path.includes("/check-runs/2/")) return host + "-rustc1.99.1-cargo1.99.1";
+            if (path.includes("/check-runs/1/")) return native;
+            throw new Error(path);
+        });
+        return decide({ ...io({ images, diffs: { p0: diff } }), currentEnvironment: recent.currentEnvironment,
+            runsOn: (label, group) => runsOn(label, group, env) });
+    }
+    const same = replay({ diff: "M\0guest/runner/docker_http_linux.go\0" });
+    assert.equal(same.guest, true);
+    assert.equal(same.dockercli, false);
+    assert.equal(same.macos, false);
+    assert.equal(same.evidence.dockercli.image, host);
+    assert.equal(same.evidence.macos.run, 10, "only the green push proves success");
+    assert.equal(replay({ name: "macos-scripts" }).dockercli, false);
+    assert.equal(replay({ diff: "M\0dockercli/main.go\0" }).dockercli, true);
+    assert.equal(replay({ diff: "M\0.nvmrc\0" }).macos, true);
+    for (const mismatch of [
+        { native: "" }, { sandbox: "" }, { name: "unrelated" }, { label: "another-pool" },
+        { native: "rig-macos25F80-xcode17F113" }, { sandbox: "rig-macos25F80-xcode17F42-sandbox" },
+        { sandbox: "rig-macos25F84-xcode17F113-sandbox" }, { sandbox: host },
+        { tied: true, sandbox: "rig-macos25F80-xcode17F113-sandbox" },
+    ]) {
+        const d = replay(mismatch);
+        assert.equal(d.dockercli, true, JSON.stringify(mismatch));
+        assert.equal(d.macos, true, JSON.stringify(mismatch));
+    }
+    assert.equal(replay().guest, false, "the guest still has its own matching evidence");
+    assert.equal(replay({ sandbox: host }).guest, true);
+});
+
 test("a job the base skipped needs the older run that ran it, with its inputs unchanged since", () => {
     const green = [{ id: 11, sha: "p1", startedAt: daysAgo(1) }, { id: 10, sha: "p0", startedAt: daysAgo(2) }];
     const skippedSwift = ran(11, { "build-test (part 1)": { conclusion: "skipped" }, "build-test (part 2)": { conclusion: "skipped" } });
@@ -309,6 +356,10 @@ test("a failed or missing job is no evidence", () => {
     const failed = ran(10, { "vmm-rust": { conclusion: "failure" } });
     assert.equal(decide(io({ jobs: { 10: failed } })).vmm, true);
     assert.equal(decide(io({ jobs: { 10: ran(10).filter((j) => j.name !== "guest-go") } })).guest, true);
+    for (const part of [1, 2]) {
+        const partial = ran(10).filter((j) => j.name !== `build-test (part ${part})`);
+        assert.equal(decide(io({ jobs: { 10: partial } })).swift, true);
+    }
     const lookup = decide(io({ fail: "jobs" }));
     assert.deepEqual(runs(lookup), OUTPUTS);
     assert.match(lookup.evidence.swift.why, /evidence lookup failed/);
