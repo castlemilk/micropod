@@ -486,9 +486,7 @@ func (s *dockerEngine) listDockerImages(w http.ResponseWriter, r *http.Request, 
 	sc := s.imageScopeOf(ctx)
 	// A job family sees its own names under the names it gave, and none of
 	// another family's (docker_image_scope_linux.go).
-	if all, pulled, err = s.viewImageRows(ctx, sc, all, pulled); err != nil {
-		return err
-	}
+	all, pulled = s.viewImageRows(ctx, sc, all, pulled, catalogRows.GetImages())
 	// MicropodPulledAs (not Docker's) names the repo:tag@digest references
 	// the image was pulled as (pulledTagLabel); Docker clients ignore it.
 	withPulled := func(image *cri.Image, row map[string]any) map[string]any {
@@ -676,6 +674,11 @@ func (n node) rememberPulledMetadata(ctx context.Context, raw string, anonymous 
 // so without the label's name it would read as dangling and a plain image
 // prune would remove it.
 func pulledAs(record *images.Image) []string {
+	// Only a labelled repo@digest record can yield a pulled name. Avoid
+	// parsing ordinary tags and config IDs for every inventory request.
+	if len(record.GetLabels()) == 0 || !strings.Contains(record.GetName(), "@") {
+		return nil
+	}
 	var out []string
 	named, err := reference.ParseNormalizedNamed(record.GetName())
 	canonical, ok := named.(reference.Canonical)

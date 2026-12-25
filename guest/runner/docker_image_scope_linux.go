@@ -497,8 +497,8 @@ func (s *dockerEngine) familyHeldImages(ctx context.Context) map[string]bool {
 	if viewer == "" && header == "" {
 		return held
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for _, c := range s.containers {
 		if viewer != "" && seesContainer(viewer, c) || viewer == "" && c.CreatedBy == "" && c.Config.Labels[familyLabel] == header {
 			held[c.ImageID] = true
@@ -569,10 +569,16 @@ func (n node) ownImageTags(ctx context.Context, sc imageScope) (map[string]strin
 	if !sc.family() || n.imageStore == nil {
 		return nil, nil
 	}
-	records, err := n.scopeImageRecords(ctx, sc.key)
+	listed, err := n.imageStore.List(imageMetadataContext(ctx), &images.ListImagesRequest{})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list image records: %w", err)
 	}
+	return sc.ownTagsFromCatalog(listed.GetImages()), nil
+}
+
+// ownTagsFromCatalog uses the same snapshot for tag shadowing as for tag
+// visibility. publicImageName checks the family key before decoding a name.
+func (sc imageScope) ownTagsFromCatalog(records []*images.Image) map[string]string {
 	own := map[string]string{}
 	for _, record := range records {
 		name, kind := sc.publicImageName(record.GetName())
@@ -585,7 +591,7 @@ func (n node) ownImageTags(ctx context.Context, sc imageScope) (map[string]strin
 			}
 		}
 	}
-	return own, nil
+	return own
 }
 
 // scopeImageRecords are the records of the family with key.
@@ -668,14 +674,11 @@ func (s *dockerEngine) viewOneImage(ctx context.Context, sc imageScope, img *cri
 // a name of its own or of the machine's names, or one a container of its
 // own holds. Not an image only other families name, nor one nothing names.
 // pulled (by image ID, pulledAs) is translated the same way.
-func (s *dockerEngine) viewImageRows(ctx context.Context, sc imageScope, rows []*cri.Image, pulled map[string][]string) ([]*cri.Image, map[string][]string, error) {
-	if !sc.family() {
-		return rows, pulled, nil
+func (s *dockerEngine) viewImageRows(ctx context.Context, sc imageScope, rows []*cri.Image, pulled map[string][]string, records []*images.Image) ([]*cri.Image, map[string][]string) {
+	if !sc.family() || len(rows) == 0 {
+		return rows, pulled
 	}
-	own, err := s.node.ownImageTags(ctx, sc)
-	if err != nil {
-		return nil, nil, err
-	}
+	own := sc.ownTagsFromCatalog(records)
 	held := s.familyHeldImages(ctx)
 	out := make([]*cri.Image, 0, len(rows))
 	views := make(map[string][]string, len(pulled))
@@ -683,15 +686,12 @@ func (s *dockerEngine) viewImageRows(ctx context.Context, sc imageScope, rows []
 		if !held[row.GetId()] && !sc.namesImage(row.GetRepoTags(), row.GetRepoDigests(), pulled[row.GetId()]) {
 			continue
 		}
-		view := proto.Clone(row).(*cri.Image)
-		view.RepoTags = sc.viewImageNames(row.GetRepoTags(), own)
-		view.RepoDigests = sc.viewImageNames(row.GetRepoDigests(), nil)
-		out = append(out, view)
+		out = append(out, sc.viewImage(row, own))
 		if as := sc.viewImageNames(pulled[row.GetId()], nil); len(as) > 0 {
 			views[row.GetId()] = as
 		}
 	}
-	return out, views, nil
+	return out, views
 }
 
 // pullFamilyImage serves a job family's `docker pull` of a tag when its

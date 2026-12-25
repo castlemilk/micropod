@@ -240,6 +240,68 @@ func TestSystemDFImages(t *testing.T) {
 	}
 }
 
+func TestContainerDFOnlyMeasuresReferencedSnapshots(t *testing.T) {
+	f := newDFFixture(t)
+	id := strings.Repeat("a", 64)
+	f.engine.containers[id] = &dockerContainer{dockerRecord: dockerRecord{
+		ID: id, Name: "one", ImageID: f.base, Phase: "exited",
+	}}
+	// A different job uses the larger app image. Its second layer should
+	// never be sized, and the filtered read must leave its config cached.
+	other := strings.Repeat("b", 64)
+	f.engine.containers[other] = &dockerContainer{dockerRecord: dockerRecord{
+		ID: other, Name: "two", ImageID: f.app, Phase: "exited",
+	}}
+	if _, ok := f.engine.imageConfigFor(t.Context(), f.app); !ok {
+		t.Fatal("failed to prime the unrelated image config")
+	}
+	report, err := f.engine.computeSystemDiskUsage(onSocket(id), id, true, map[string]bool{"container": true})
+	if err != nil || len(report.Containers) != 1 || report.Containers[0].ID != id ||
+		report.Containers[0].SizeRootFs != 10_000 || report.Containers[0].SizeRw != 0 ||
+		report.Images != nil || report.LayersSize != 0 {
+		t.Fatalf("container-only report = %+v, err = %v", report, err)
+	}
+	if len(f.store.infos) != 0 || len(f.store.reads) != 0 || len(f.usage.calls) != 1 {
+		t.Fatalf("blob infos = %v, reads = %v, snapshots = %v", f.store.infos, f.store.reads, f.usage.calls)
+	}
+	if _, ok := f.engine.imageConfigs.configs.Load(f.app); !ok {
+		t.Fatal("container-only report evicted an unrelated config")
+	}
+	if catalog := f.engine.node.imageStore.(*imageListTestCatalog); catalog.lists != 1 {
+		t.Fatalf("expected one verified inventory, got %d", catalog.lists)
+	}
+}
+
+func TestContainerDFRejectsCancelledSnapshotMeasurements(t *testing.T) {
+	f := newDFFixture(t)
+	if _, ok := f.engine.imageConfigFor(t.Context(), f.app); !ok {
+		t.Fatal("failed to prime a two-layer image")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	layers := newLayerUsage(f.engine.node)
+	_, _, err := f.engine.imageDiskUsage(ctx, layers, map[string]int64{f.app: 1}, false)
+	if err == nil || len(layers.unpacked) != 0 {
+		t.Fatalf("cancelled measurements published sizes %v, err = %v", layers.unpacked, err)
+	}
+}
+
+func TestContainerDFSkipsEmptyViewAndChecksReferencedImages(t *testing.T) {
+	f := newDFFixture(t)
+	catalog := f.engine.node.imageStore.(*imageListTestCatalog)
+	catalog.err = status.Error(codes.Unavailable, "catalog offline")
+	w, body := f.df(t, "?type=container")
+	if w.Code != http.StatusOK || string(body["Containers"]) != "[]" || catalog.lists != 0 {
+		t.Fatalf("empty view = %d %s, catalog reads = %d", w.Code, w.Body, catalog.lists)
+	}
+	f.engine.containers["one"] = &dockerContainer{dockerRecord: dockerRecord{
+		ID: "one", Name: "one", ImageID: f.base, Phase: "exited",
+	}}
+	if w, _ := f.df(t, "?type=container"); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unverified image = %d %s", w.Code, w.Body)
+	}
+}
+
 // Containers carry their writable layer and that plus their image's layers;
 // volumes the disk their files take (a hard link once) and the containers
 // that mount them; a delegated socket sees only its own family's.
