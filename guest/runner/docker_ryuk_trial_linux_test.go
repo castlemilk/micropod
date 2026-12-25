@@ -44,6 +44,9 @@ func TestRyukTrials(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			fn(w, httptest.NewRequest(http.MethodGet, "/v1.47/volumes", nil))
+			if w.Code != http.StatusOK {
+				t.Fatal("unexpected response", w.Code)
+			}
 			return w
 		}
 		a, b := run(0), run(1)
@@ -92,6 +95,18 @@ func TestRyukTrials(t *testing.T) {
 	}
 }
 
+func (s *dockerEngine) seesOriginalLocked(viewer string, v volumeInfo) bool {
+	if viewer == "" || v.createdBy == viewer {
+		return true
+	}
+	owner := s.containers[viewer]
+	if owner == nil {
+		return false
+	}
+	mounts, _ := owner.Config.mounts()
+	return slices.ContainsFunc(mounts, func(m dockerMount) bool { return m.Type == "volume" && m.Source == v.Name && m.subpath() == "" })
+}
+
 func (s *dockerEngine) volumesOriginal(w http.ResponseWriter, r *http.Request, path string) error {
 	if path == "" && r.Method == "GET" {
 		filters, err := dockerFilters(r.URL.Query().Get("filters"), "label", "name", "driver", "dangling")
@@ -131,7 +146,7 @@ func (s *dockerEngine) volumesOriginal(w http.ResponseWriter, r *http.Request, p
 		list := make([]volumeInfo, 0, len(candidates))
 		s.mu.RLock()
 		for _, v := range candidates {
-			if !s.seesVolumeLocked(viewer, v) {
+			if !s.seesOriginalLocked(viewer, v) {
 				continue
 			}
 			match := matchesLabels(v.Labels, filters["label"])

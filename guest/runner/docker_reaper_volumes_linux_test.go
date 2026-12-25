@@ -33,29 +33,26 @@ func TestRyukVolumeListScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, tc := range []struct {
-		filter string
-		want   []string
-	}{
-		{"", []string{"mine", "other-role", "shared"}},
-		{`{"label":{"role=db":true}}`, []string{"mine", "shared"}},
-		{`{"label":["org.testcontainers.sessionId=testcontainers-session-other"]}`, []string{}},
-		{`{"label":["org.testcontainers.reap=false"]}`, []string{}},
-	} {
+	check := func(filter string, want ...string) {
+		t.Helper()
 		w := httptest.NewRecorder()
-		api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1.47/volumes?filters="+url.QueryEscape(tc.filter), nil))
+		api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1.47/volumes?filters="+url.QueryEscape(filter), nil))
 		var resp struct{ Volumes []volumeInfo }
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Volumes == nil {
-			t.Fatalf("list %q: %d %s", tc.filter, w.Code, w.Body)
+			t.Fatalf("list %q: %d %s", filter, w.Code, w.Body)
 		}
 		var got []string
 		for _, v := range resp.Volumes {
 			got = append(got, v.Name)
 		}
-		if !slices.Equal(got, tc.want) {
-			t.Fatalf("list %q: got %v, want %v", tc.filter, got, tc.want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("list %q: got %v, want %v", filter, got, want)
 		}
 	}
+	check("", "mine", "other-role", "shared")
+	check(`{"label":{"role=db":true}}`, "mine", "shared")
+	check(`{"label":["org.testcontainers.sessionId=testcontainers-session-other"]}`)
+	check(`{"label":["org.testcontainers.reap=false"]}`)
 	// A host volume can be visible through a full mount without being
 	// removable. A matching label alone must never grant deletion.
 	for _, name := range []string{"foreign", "other-session", "partial", "retained", "shared"} {
@@ -65,6 +62,9 @@ func TestRyukVolumeListScope(t *testing.T) {
 			t.Fatalf("delete %s: %d %s", name, w.Code, w.Body)
 		}
 	}
+	// The next request must observe a changed mount set.
+	owner.Config.HostConfig.Binds = nil
+	check("", "mine", "other-role")
 }
 
 func ryukVolumeFixture(t testing.TB, n int) *cleanupAPI {
@@ -96,14 +96,18 @@ func BenchmarkRyukVolumeList(b *testing.B) {
 	for _, n := range []int{1, 32, 256} {
 		b.Run(fmt.Sprintf("volumes=%d", n), func(b *testing.B) {
 			api := ryukVolumeFixture(b, n)
-			run := func() {
+			run := func() *httptest.ResponseRecorder {
 				w := httptest.NewRecorder()
 				api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1.47/volumes", nil))
 				if w.Code != http.StatusOK {
 					b.Fatal(w.Code, w.Body)
 				}
+				return w
 			}
-			run()
+			var resp struct{ Volumes []volumeInfo }
+			if err := json.Unmarshal(run().Body.Bytes(), &resp); err != nil || len(resp.Volumes) != 1 || resp.Volumes[0].Name != "data-000" {
+				b.Fatalf("unexpected warm list: %v %v", resp.Volumes, err)
+			}
 			b.ReportAllocs()
 			for b.Loop() {
 				run()
