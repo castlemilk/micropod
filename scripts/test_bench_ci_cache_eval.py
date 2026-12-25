@@ -44,6 +44,33 @@ class CacheEvalTests(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("host.go.warm-no-compilation", {a["id"] for a in result["assertions"] if not a["passed"]})
 
+    def test_go_edit_replay_and_revert_have_distinct_medians(self):
+        rows = [{"round": n, "phase": phase, "seconds": t * n, "compile_asm": count}
+                for n in (1, 2) for phase, t, count in (("edit", 0.2, 1), ("replay", 0.08, 0), ("revert", 0.1, 0))]
+        result = evaluate_host(self.host_receipt(rounds=2, go_progressive=rows), require_progressive=True)
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["evidence"]["go_progressive"], rows)
+        self.assertEqual({m["phase"]: m["value"] for m in result["metrics"] if m["name"] == "go_progressive_seconds_p50"},
+                         {"edit": 0.3, "replay": 0.12, "revert": 0.15})
+        receipt = {"run": "r", "captured_utc": "now", "revision": "rev", "passed": False,
+                   "layers": {"host": result}, "metrics": [], "assertions": []}
+        finish_receipt(receipt)
+        self.assertIn("Go revert 0.150 s", markdown_report(receipt))
+
+    def test_progression_cannot_pass_on_missing_or_invalid_steps(self):
+        edit = dict(round=1, phase="edit", seconds=0.2, compile_asm=1)
+        replay = dict(round=1, phase="replay", seconds=0.1, compile_asm=0)
+        revert = dict(replay, phase="revert")
+        self.assertEqual(evaluate_host(self.host_receipt(), require_progressive=True)["status"], "failed")
+        for rows in ([], [edit, replay], [replay, edit, revert], [edit, replay, replay],
+                     [dict(edit, compile_asm=0), replay, revert], [edit, dict(replay, compile_asm=1), revert],
+                     [edit, replay, dict(revert, compile_asm=1)], [edit, replay, dict(revert, round=2)],
+                     [edit, replay, dict(revert, round=True)], [edit, replay, dict(revert, seconds=float("nan"))]):
+            with self.subTest(rows=rows):
+                result = evaluate_host(self.host_receipt(rounds=1, go_progressive=rows))
+                self.assertEqual(result["status"], "failed")
+                self.assertNotIn("go_progressive", result["evidence"])
+
     def test_engine_evaluation_requires_complete_parallel_batches(self):
         raw = {
             "passed": True,
