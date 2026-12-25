@@ -48,6 +48,10 @@ func (spec dockerConfig) cleanupMount(m dockerMount) bool {
 }
 
 func (s *dockerEngine) openCleanupSocket(c *dockerContainer) (string, func(), error) {
+	return s.openCleanupSocketAt(c, filepath.Dir(engineGate))
+}
+
+func (s *dockerEngine) openCleanupSocketAt(c *dockerContainer, parent string) (string, func(), error) {
 	mounts, err := c.Config.mounts()
 	if err != nil {
 		return "", nil, err
@@ -56,7 +60,7 @@ func (s *dockerEngine) openCleanupSocket(c *dockerContainer) (string, func(), er
 		if !c.Config.cleanupMount(m) {
 			continue
 		}
-		dir, err := os.MkdirTemp(filepath.Dir(engineGate), "reaper-")
+		dir, err := os.MkdirTemp(parent, "reaper-")
 		if err != nil {
 			return "", nil, err
 		}

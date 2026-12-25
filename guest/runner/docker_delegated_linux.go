@@ -144,15 +144,27 @@ func (s *dockerEngine) seesNetworkLocked(viewer string, n *workerNetwork) bool {
 // seesVolumeLocked reports whether viewer may see and mount v: one created on
 // its socket, or one its own container mounts. Call with s.mu held.
 func (s *dockerEngine) seesVolumeLocked(viewer string, v volumeInfo) bool {
-	if viewer == "" || v.createdBy == viewer {
-		return true
+	return s.volumeVisibilityLocked(viewer)(v)
+}
+
+// volumeVisibilityLocked resolves the viewer's mounts at most once during
+// a list. Use the predicate only while holding the same s.mu read or write
+// lock. Never reuse it across requests or after a change to the owner.
+func (s *dockerEngine) volumeVisibilityLocked(viewer string) func(volumeInfo) bool {
+	var mounts []dockerMount
+	resolved := false
+	return func(v volumeInfo) bool {
+		if viewer == "" || v.createdBy == viewer {
+			return true
+		}
+		if !resolved {
+			if owner := s.containers[viewer]; owner != nil {
+				mounts, _ = owner.Config.mounts()
+			}
+			resolved = true
+		}
+		return slices.ContainsFunc(mounts, func(m dockerMount) bool { return m.Type == "volume" && m.Source == v.Name && m.subpath() == "" })
 	}
-	owner := s.containers[viewer]
-	if owner == nil {
-		return false
-	}
-	mounts, _ := owner.Config.mounts()
-	return slices.ContainsFunc(mounts, func(m dockerMount) bool { return m.Type == "volume" && m.Source == v.Name && m.subpath() == "" })
 }
 
 // volumeSubpathCovered reports whether sub lies at or beneath ownSub
