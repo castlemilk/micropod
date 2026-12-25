@@ -286,7 +286,7 @@ jobs:
             exit 1
           fi
           bash scripts/check_shell_syntax.sh
-          node --test scripts/check_shell_syntax.test.mjs scripts/e2e_hvf_caches_lib.test.mjs \
+          node --test scripts/check_shell_syntax.test.mjs scripts/ci_rig_go.test.mjs scripts/e2e_hvf_caches_lib.test.mjs \
             scripts/pre_push_git_context.test.mjs scripts/release_lib.test.mjs scripts/rig_cutover_hvf.test.mjs \
             scripts/stage_hvf_base_disk.test.mjs scripts/verify_release_payload.test.mjs
 
@@ -577,26 +577,7 @@ jobs:
       - name: Reuse preinstalled rig Go toolchain
         id: rig-go
         if: runner.environment == 'self-hosted'
-        run: |
-          set -euo pipefail
-          want="$(tr -d '[:space:]' < .go-version)"
-          for dir in \
-            "$HOME/go/pkg/mod/golang.org/toolchain@v0.0.1-go${want}.darwin-arm64/bin" \
-            "$HOME/.local/share/mise/installs/go/${want}/bin" \
-            "/opt/homebrew/opt/go/libexec/bin"; do
-            if [ -x "$dir/go" ] && [ "$("$dir/go" env GOVERSION 2>/dev/null || true)" = "go${want}" ]; then
-              printf '%s\n' "$dir" >> "$GITHUB_PATH"
-              echo "found=true" >> "$GITHUB_OUTPUT"
-              echo "Reusing preinstalled Go ${want} at $dir"
-              exit 0
-            fi
-          done
-          if command -v go >/dev/null 2>&1 && [ "$(go env GOVERSION 2>/dev/null || true)" = "go${want}" ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-            echo "Reusing PATH Go ${want} at $(command -v go)"
-            exit 0
-          fi
-          echo "found=false" >> "$GITHUB_OUTPUT"
+        run: bash scripts/ci_rig_go.sh "$(cat .go-version)"
       - uses: actions/setup-go@v6
         if: steps.rig-go.outputs.found != 'true'
         with:
@@ -661,9 +642,8 @@ jobs:
   # the app as micropod-docker): gofmt, vet, its tests (the no-Docker-
   # dependency guard, the NOTICE check, the conformance suite against its
   # recorded docker CLI outputs, all against recorded engines) and a
-  # darwin/arm64 build. It is a Mac program, so it runs on the macOS runner
-  # (a rig's, or GitHub's macos-26); a rig's shared Go caches are used as
-  # they are, not restored over.
+  # darwin/arm64 build. Use the same pinned toolchain as guest-go on the
+  # Mac rig, keeping its shared Go caches in place.
   docker-cli:
     needs: changes
     if: needs.changes.outputs.dockercli != 'false'
@@ -685,7 +665,12 @@ jobs:
       - name: Rig checkout
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci_rig_workspace.sh
+      - name: Reuse preinstalled rig Go toolchain
+        id: rig-go
+        if: runner.environment == 'self-hosted'
+        run: bash scripts/ci_rig_go.sh "$(cat .go-version)"
       - uses: actions/setup-go@v6
+        if: steps.rig-go.outputs.found != 'true'
         with:
           go-version-file: .go-version
           cache: ${{ runner.environment != 'self-hosted' }}
