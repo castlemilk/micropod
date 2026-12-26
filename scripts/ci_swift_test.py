@@ -92,7 +92,8 @@ def batch(
 ) -> list:
     """Group small XCTest classes (<= solo_above tests) from the same module
     into comma-separated xctest invocations to cut repeated 220 MB bundle loads.
-    Pinned slow classes and larger classes stay isolated and run first."""
+    Pinned slow classes run first. Start the slow MCP batch next, keeping
+    the same class groups and isolation for larger classes."""
     if max_classes <= 1:
         return [[name] for name in order]
     pinned = []
@@ -119,7 +120,11 @@ def batch(
         if group:
             batched.append(group)
     batched.sort(key=lambda items: (-sum(classes[n] for n in items), items[0]))
-    return pinned + solo + batched
+    # The batch containing CacheToolsTests often finishes last on CI.
+    # Promote the intact batch after packing so no class changes process.
+    remaining = solo + batched
+    remaining.sort(key=lambda group: "MicropodMCPTests.CacheToolsTests" not in group)
+    return pinned + remaining
 
 
 def swift_testing_filter(only: list, skip: list) -> list:
