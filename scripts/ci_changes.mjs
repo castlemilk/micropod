@@ -50,7 +50,7 @@ export const SHELL_CHECKED = /^(?:scripts|ci)\/[^/]+\.sh$/;
 export const JOB_INPUTS = {
     // On a rig, ci_rig_workspace.sh decides whether vmm/target survives.
     vmm: ["vmm/", "scripts/ci_rig_workspace.sh"],
-    guest: ["guest/", "vmm/guest-init/", "ci/runner/", "scripts/ci_rig_go.sh", ".go-version"],
+    guest: ["guest/", "vmm/guest-init/", "ci/runner/", "scripts/ci_guest_build.sh", "scripts/ci_rig_go.sh", ".go-version"],
     // Micropod's docker command, a Go module of its own.
     dockercli: ["dockercli/", "scripts/ci_rig_go.sh", ".go-version"],
     sdk: ["proto/", "sdk/", "api/", "Sources/MicropodCore/Generated/", "buf.yaml", "buf.lock", "buf.gen.yaml",

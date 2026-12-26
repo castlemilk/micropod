@@ -84,6 +84,7 @@ test("each job runs when its inputs change and only then", () => {
         "scripts/release_lib.test.mjs": ["swift", "lint", "macos"],
         ".githooks/pre-push": ["swift", "lint", "macos"],
         "scripts/fixtures/caches/qprobe.sh": ["swift", "lint", "macos"],
+        "scripts/ci_guest_build.sh": ["swift", "guest", "lint", "macos"],
         "scripts/ci_rig_go.sh": ["swift", "guest", "dockercli", "lint", "macos"],
         "scripts/some_new_script.sh": ["swift", "lint", "macos"],
         "ci/worker-pipeline.sh": ["swift", "lint", "macos"],
