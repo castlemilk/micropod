@@ -1263,6 +1263,66 @@ func (s *dockerEngine) create(ctx context.Context, spec dockerConfig, name strin
 	return s.createFor(ctx, spec, name, nil)
 }
 
+// dockerImageCreateExtras holds only image defaults. Request ports, mount
+// exclusions, volume names and the container's environment stay per create.
+type dockerImageCreateExtras struct {
+	infoHash [sha256.Size]byte
+	ports    []string
+	volumes  []string
+}
+
+// imageConfigForCreate runs after scoped resolution and a fresh CRI lookup.
+// Match both the full config ID and the current verbose response: a missing,
+// malformed or changed response must never inherit an earlier create's data.
+// Return true to publish a new config after the platform check.
+func (s *dockerEngine) imageConfigForCreate(img *cri.ImageStatusResponse) (dockerImageConfig, bool) {
+	info := img.GetInfo()["info"]
+	if info == "" {
+		return dockerImageConfig{}, false
+	}
+	data := []byte(info)
+	id := img.GetImage().GetId()
+	var hash [sha256.Size]byte
+	if fullDockerImageID(id) {
+		hash = sha256.Sum256(data)
+		if raw, ok := s.imageConfigs.configs.Load(id); ok {
+			c := raw.(dockerImageConfig)
+			if c.create != nil && c.create.infoHash == hash {
+				return c, false
+			}
+		}
+	}
+	var details dockerImageConfigSpec
+	if json.Unmarshal(data, &details) != nil || details.ImageSpec == nil {
+		// A malformed unrelated field must not bypass platform checks.
+		p, _ := imagePlatform(img)
+		return dockerImageConfig{platform: p}, false
+	}
+	c := details.config()
+	if cfg := details.ImageSpec.Config; cfg != nil {
+		extra := &dockerImageCreateExtras{infoHash: hash}
+		if len(cfg.ExposedPorts) > 0 {
+			extra.ports = make([]string, 0, len(cfg.ExposedPorts))
+			for key := range cfg.ExposedPorts {
+				if port, valid := parseDockerSummaryPort(key); valid {
+					extra.ports = append(extra.ports, port.key())
+				}
+			}
+		}
+		if len(cfg.Volumes) > 0 {
+			extra.volumes = make([]string, 0, len(cfg.Volumes))
+			for p := range cfg.Volumes {
+				if path.IsAbs(p) {
+					extra.volumes = append(extra.volumes, path.Clean(p))
+				}
+			}
+			slices.Sort(extra.volumes)
+		}
+		c.create = extra
+	}
+	return c, true
+}
+
 // createFor creates a container from the image ref means for platform (nil:
 // the request names none).
 func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name string, platform *ocispec.Platform) (*dockerContainer, error) {
@@ -1297,50 +1357,29 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	s.imageUses.note(img.GetImage().GetId())
 	// An image of another platform runs only through emulation; without it,
 	// say so now rather than with an exec format error at start.
+	imageConfig, remember := s.imageConfigForCreate(img)
 	imagePlatformName := ""
-	if p, ok := imagePlatform(img); ok {
+	if p := imageConfig.platform; p.Architecture != "" {
 		if runs, why := runsHere(p); !runs {
 			return nil, fail(http.StatusBadRequest, "cannot create a container from "+spec.Image+": "+why)
 		}
 		imagePlatformName = platforms.Format(p)
 	}
-	// Parse containerd's verbose OCI image info JSON once per create instead of
-	// five separate unmarshals (ports, image config cache, volumes, entrypoint/cmd, env).
-	imgInfoJSON := img.GetInfo()["info"]
-	var (
-		imageVolumePaths []string
-		imgEntrypoint    []string
-		imgCmd           []string
-		imgEnv           []string
-	)
-	if imgInfoJSON != "" {
-		var details dockerImageConfigSpec
-		if json.Unmarshal([]byte(imgInfoJSON), &details) == nil && details.ImageSpec != nil {
-			s.imageConfigs.store(img.GetImage().GetId(), details.config())
-			if cfg := details.ImageSpec.Config; cfg != nil {
-				if len(cfg.ExposedPorts) > 0 {
-					ports := maps.Clone(spec.ExposedPorts)
-					if ports == nil {
-						ports = make(map[string]struct{}, len(cfg.ExposedPorts))
-					}
-					for key := range cfg.ExposedPorts {
-						if port, valid := parseDockerSummaryPort(key); valid {
-							ports[port.key()] = struct{}{}
-						}
-					}
-					spec.ExposedPorts = ports
-				}
-				if len(cfg.Volumes) > 0 {
-					imageVolumePaths = make([]string, 0, len(cfg.Volumes))
-					for p := range cfg.Volumes {
-						if path.IsAbs(p) {
-							imageVolumePaths = append(imageVolumePaths, path.Clean(p))
-						}
-					}
-					slices.Sort(imageVolumePaths)
-				}
-				imgEntrypoint, imgCmd, imgEnv = cfg.Entrypoint, cfg.Cmd, cfg.Env
+	if remember {
+		s.imageConfigs.store(img.GetImage().GetId(), imageConfig)
+	}
+	var imageVolumePaths []string
+	if extra := imageConfig.create; extra != nil {
+		imageVolumePaths = extra.volumes
+		if extra.ports != nil {
+			ports := maps.Clone(spec.ExposedPorts)
+			if ports == nil {
+				ports = make(map[string]struct{}, len(extra.ports))
 			}
+			for _, key := range extra.ports {
+				ports[key] = struct{}{}
+			}
+			spec.ExposedPorts = ports
 		}
 	}
 	if err := s.configureDockerHealth(ctx, &spec, img.GetImage().GetId()); err != nil {
@@ -1419,7 +1458,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 	if err := inheritedVolumesGone(spec); err != nil {
 		return nil, err
 	}
-	useServiceTmpfs, serviceTmpfsCap := shouldUseServiceTmpfs(s.cachePolicy.get(), spec, imgEntrypoint, imgCmd)
+	useServiceTmpfs, serviceTmpfsCap := shouldUseServiceTmpfs(s.cachePolicy.get(), spec, imageConfig.entrypoint, imageConfig.cmd)
 	anonymous, anonCreated, err := s.makeAnonymousVolumesWithBackingNoSyncLocked(ctx, spec, useServiceTmpfs, serviceTmpfsCap)
 	created := false
 	defer func() {
@@ -1473,7 +1512,7 @@ func (s *dockerEngine) createFor(ctx context.Context, spec dockerConfig, name st
 		return nil, err
 	}
 	closeMounts(files)
-	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: imgEnv, Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, ExtraBindRoots: extraBindRoots, GrantedVolumes: grantedVolumes, StandIn: spec.standIn}, changed: make(chan struct{})}
+	c := &dockerContainer{dockerRecord: dockerRecord{ID: id, Name: name, NetworkID: network, NetworkIP: ip, SecondaryNetworks: endpoints, ImageID: img.Image.Id, ImagePlatform: imagePlatformName, ImageEnv: slices.Clone(imageConfig.env), Phase: "created", Created: time.Now().UTC(), Config: spec, CPUGrouped: group.name != "", Cache: plan, RunAs: runAs, EngineSocket: engineSocket, CreatedBy: createdBy, BindRoots: bindRoots, ExtraBindRoots: extraBindRoots, GrantedVolumes: grantedVolumes, StandIn: spec.standIn}, changed: make(chan struct{})}
 	if s.creating == nil {
 		s.creating = make(map[string]*dockerContainer)
 	}
@@ -1612,7 +1651,7 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 		user = facts.User
 	}
 	var roots *childProbeRoots
-	probed := spec
+	var probeMounts []dockerMount
 	// Gate host/virtio-fs proxy config probes so containers with no bind/volume
 	// mounts (e.g. postgres/redis/sidecar testcontainers), containers with
 	// explicit proxy env overrides, or non-Node images (for .yarnrc.yml) skip
@@ -1620,17 +1659,17 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 	builtinRunning := builtinDepproxy != nil && builtinDepproxy.running.Load()
 	haveNpmProxy := pol.NpmRegistry != "" || builtinRunning
 	haveGoProxy := pol.GoProxy != "" || builtinRunning
-	hasMountSource := false
 	if !off && (haveNpmProxy || haveGoProxy) {
 		if mounts, err := spec.mounts(); err == nil {
 			for _, m := range mounts {
 				if (m.Type == "bind" && m.tmpfs == nil) || m.Type == "volume" {
-					hasMountSource = true
+					probeMounts = mounts
 					break
 				}
 			}
 		}
 	}
+	hasMountSource := len(probeMounts) != 0
 	needNpmProbe := hasMountSource && haveNpmProxy && !envSet(env, "npm_config_registry", true)
 	needYarnProbe := needNpmProbe && !envSet(env, "YARN_NPM_REGISTRY_SERVER", false)
 	if needYarnProbe && facts.OK && requestCacheValue(spec) == "" && !facts.Binaries["node"] && !facts.Binaries["yarn"] && !facts.Binaries["corepack"] {
@@ -1644,7 +1683,8 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 			// A child's mounts as its create will hold them: a bind of a
 			// path in its creator's workspace volume is that volume's
 			// mount there (ownerViewBinds).
-			probed = *roots.spec
+			// Never fall back to the original mounts on a validation error.
+			probeMounts, _ = roots.spec.mounts()
 		}
 	}
 	if needNpmProbe || needYarnProbe {
@@ -1652,18 +1692,18 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 		if wd == "" {
 			wd = facts.WorkingDir
 		}
-		// mountedConfigSets over npmrcCandidates/yarnrcCandidates already walks
+		// The probes over npmrcCandidates/yarnrcCandidates already walk
 		// wd and every ancestor directory up to / across binds and named volumes,
 		// avoiding a duplicate virtio-fs ancestor walk via projectNpmRegistry.
 		if needNpmProbe {
-			req.projectNpmRegistry = s.mountedConfigSets(probed, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
+			req.projectNpmRegistry = s.probeConfigFiles(probeMounts, npmrcCandidates(env, facts.Passwd, user, wd), npmrcSetsRegistry, roots)
 		}
 		if needYarnProbe {
-			req.projectYarnRegistry = s.mountedConfigSets(probed, yarnrcCandidates(env, facts.Passwd, user, wd), yarnrcSetsRegistry, roots)
+			req.projectYarnRegistry = s.probeConfigFiles(probeMounts, yarnrcCandidates(env, facts.Passwd, user, wd), yarnrcSetsRegistry, roots)
 		}
 	}
 	if needGoProbe {
-		req.projectGoProxy = s.mountedConfigSets(probed, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
+		req.projectGoProxy = s.probeConfigFiles(probeMounts, goEnvCandidates(env, facts.Passwd, user), goEnvSetsProxy, roots)
 	}
 	plan, err := decideCachesFor(pol, spec, facts, req)
 	if err != nil {
@@ -1673,7 +1713,7 @@ func (s *dockerEngine) cacheDecisionFor(ctx context.Context, spec dockerConfig, 
 }
 
 // childProbeRoots holds the config probes of a create through a delegated
-// socket (projectNpmRegistry, mountedConfigSets) to what its child may bind:
+// socket (projectNpmRegistry, probeConfigFiles) to what its child may bind:
 // each bind's root (ownerViewBinds, then delegatedBinds, on a copy of the
 // request; empty when its binds are not inside its creator's mounts, so no
 // probe reads outside them: whether a probe found a setting shows in the
@@ -1832,38 +1872,39 @@ func (s *dockerEngine) projectConfigFileMatches(spec dockerConfig, imageWorkDir,
 	return false
 }
 
-// configVolumesDir is where mountedConfigSets finds named volumes (volumePath);
+// configVolumesDir is where probeConfigFiles finds named volumes (volumePath);
 // a variable only so tests can point it at a temporary directory.
 var configVolumesDir = filepath.Join(engineRoot, "volumes")
 
-// mountedConfigSets reports whether one of the files at the container paths
+// probeConfigFiles reports whether one of the files at the container paths
 // comes from a bind or a named volume of the request (the mount with the
 // longest target that covers the path decides) and match accepts what it
 // holds now. Files are opened below the bind (openConfigFile) or the volume
 // without following symlinks out of it; a missing or unreadable file counts
 // as no setting. A file a step writes after create (a clone into a volume, a
 // cd into a subproject) is not seen: the policy's proxy then wins over it.
-func (s *dockerEngine) mountedConfigSets(spec dockerConfig, paths []string, match func([]byte) bool, roots *childProbeRoots) bool {
-	mounts, _ := spec.mounts()
+// Only pass mounts from dockerConfig.mounts for this create. Their targets
+// are clean, absolute and never "/". Read the files anew on every request.
+func (s *dockerEngine) probeConfigFiles(mounts []dockerMount, paths []string, match func([]byte) bool, roots *childProbeRoots) bool {
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
 			continue
 		}
 		p = filepath.Clean(p)
 		var cover *dockerMount
-		for i, m := range mounts {
-			if !filepath.IsAbs(m.Target) {
+		for i := range mounts {
+			t := mounts[i].Target
+			if cover != nil && len(t) <= len(cover.Target) {
 				continue
 			}
-			t := filepath.Clean(m.Target)
-			if (p == t || strings.HasPrefix(p, t+"/") || t == "/") && (cover == nil || len(t) > len(filepath.Clean(cover.Target))) {
+			if strings.HasPrefix(p, t) && (len(p) == len(t) || p[len(t)] == '/') {
 				cover = &mounts[i]
 			}
 		}
 		if cover == nil || cover.tmpfs != nil {
 			continue
 		}
-		rel, err := filepath.Rel(filepath.Clean(cover.Target), p)
+		rel, err := filepath.Rel(cover.Target, p)
 		if err != nil || strings.HasPrefix(rel, "..") {
 			continue
 		}

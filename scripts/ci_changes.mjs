@@ -50,7 +50,7 @@ export const SHELL_CHECKED = /^(?:scripts|ci)\/[^/]+\.sh$/;
 export const JOB_INPUTS = {
     // On a rig, ci_rig_workspace.sh decides whether vmm/target survives.
     vmm: ["vmm/", "scripts/ci_rig_workspace.sh"],
-    guest: ["guest/", "vmm/guest-init/", "ci/runner/", "scripts/ci_rig_go.sh", ".go-version"],
+    guest: ["guest/", "vmm/guest-init/", "ci/runner/", "scripts/ci_guest_build.sh", "scripts/ci_rig_go.sh", ".go-version"],
     // Micropod's docker command, a Go module of its own.
     dockercli: ["dockercli/", "scripts/ci_rig_go.sh", ".go-version"],
     sdk: ["proto/", "sdk/", "api/", "Sources/MicropodCore/Generated/", "buf.yaml", "buf.lock", "buf.gen.yaml",
@@ -70,17 +70,18 @@ export const JOB_INPUTS = {
 };
 
 // The jobs behind each output and the runner label they run on.
-// `envMatch` identifies jobs on the same runner label that emit the identical
-// ci-environment schema (on a rig, only vmm-rust appends its Rust toolchain).
-const nonRustMacJob = (name) => name !== "vmm-rust";
+// Only native Mac jobs share a notice format. guest-go adds -sandbox and
+// vmm-rust includes the Rust toolchain, even on the same runner label.
+const swiftPart = (name) => /^build-test \(part [0-9]+\)$/.test(name);
+const nativeMacJob = (name) => name === "docker-cli" || name === "macos-scripts" || swiftPart(name);
 export const GROUPS = {
-    swift: { label: "macos-26", job: (name) => /^build-test \(part [0-9]+\)$/.test(name), envMatch: nonRustMacJob },
+    swift: { label: "macos-26", job: swiftPart, envMatch: nativeMacJob },
     lint: { label: "ubuntu-latest", job: (name) => name === "lint" },
     sdk: { label: "ubuntu-latest", job: (name) => name === "generated-sdk" },
     vmm: { label: "macos-26", job: (name) => name === "vmm-rust" },
     guest: { label: "ubuntu-24.04-arm", job: (name) => name === "guest-go" },
-    dockercli: { label: "macos-26", job: (name) => name === "docker-cli", envMatch: nonRustMacJob },
-    macos: { label: "macos-26", job: (name) => name === "macos-scripts", envMatch: nonRustMacJob },
+    dockercli: { label: "macos-26", job: (name) => name === "docker-cli", envMatch: nativeMacJob },
+    macos: { label: "macos-26", job: (name) => name === "macos-scripts", envMatch: nativeMacJob },
     other: { label: "ubuntu-latest", job: (name) => name === "cache-eval-fast" },
 };
 export const MAX_EVIDENCE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -151,6 +152,8 @@ export function evidenceFor(name, runs, io, memo) {
         }
         const jobs = memo(`jobs ${run.id}`, () => io.jobs(run.id)).filter((job) => group.job(job.name));
         if (!jobs.length || !jobs.every((job) => job.conclusion === "success")) continue;
+        // A partial jobs response must never stand in for both Swift parts.
+        if (name === "swift" && ![1, 2].every((part) => jobs.some((job) => job.name === `build-test (part ${part})`))) continue;
         const since = memo(`diff ${run.sha}`, () => classify(parseNameStatus(
             io.git(["diff", "--name-status", "-z", "--no-renames", run.sha, "HEAD"]))));
         if (since[name]) return { skip: false, why: `its inputs changed since run ${run.id} (${run.sha.slice(0, 9)})` };
@@ -158,7 +161,7 @@ export function evidenceFor(name, runs, io, memo) {
         const label = io.runsOn ? io.runsOn(group.label, name) : group.label;
         const envMatch = group.envMatch ?? group.job;
         const now = memo(`now ${label} ${name === "vmm" ? "vmm" : group.label === "macos-26" ? "mac" : name}`,
-            () => io.currentEnvironment(label, envMatch));
+            () => io.currentEnvironment(label, envMatch, envMatch === nativeMacJob));
         if (images.length !== 1 || !images[0] || !now || images[0] !== now) {
             const ran = images.map((image) => image || "an unknown image").join(" and ");
             return { skip: false, why: `run ${run.id} ran it on ${ran}, and ${label} now gives ${now || "an unknown image"}` };
@@ -170,7 +173,7 @@ export function evidenceFor(name, runs, io, memo) {
 
 // io: { event, full, now, git(args) -> stdout, greenRuns() -> [{id, sha, startedAt}] newest first,
 //       jobs(runId) -> [{id, name, conclusion}], environment(jobId) -> string,
-//       currentEnvironment(label, ofGroup(jobName) -> bool) -> string (of the group's jobs on label),
+//       currentEnvironment(label, ofGroup(jobName) -> bool, checkSandboxHost) -> string (of the group's jobs on label),
 //       runsOn(label, group) -> label (optional: the label a group's jobs run on in this run) }
 export function decide(io) {
     if (io.full) return everything("a full run was requested");
@@ -257,19 +260,33 @@ export function githubIO(call = gh) {
         // for another label, the newest image a matching ci.yml job reported there,
         // walking completed runs newest first and stopping as soon as one yields a
         // ci-environment notice.
-        currentEnvironment: (label, ofGroup = () => true) => {
+        currentEnvironment: (label, ofGroup = () => true, checkSandboxHost = false) => {
             if (label === "ubuntu-latest" || (process.env.CI_LINUX_LABEL && label === process.env.CI_LINUX_LABEL)) {
                 return environmentOfThisRunner();
             }
             const recent = recentRuns().filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
             let checked = 0;
+            let sandbox;
             for (const run of recent) {
                 const candidates = jobs(run)
-                    .filter((job) => job.labels?.includes(label) && ofGroup(job.name) && job.status === "completed"
+                    .filter((job) => job.labels?.includes(label) && (ofGroup(job.name) || (checkSandboxHost && job.name === "guest-go"))
+                        && job.status === "completed"
                         && job.conclusion !== "skipped" && job.startedAt)
-                    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+                    // Jobs can start in the same second. Check a tied guest
+                    // before accepting a native notice in either API order.
+                    .sort((a, b) => b.startedAt.localeCompare(a.startedAt)
+                        || Number(b.name === "guest-go") - Number(a.name === "guest-go"));
                 for (const job of candidates) {
+                    // A newer guest can reveal a changed host, but cannot
+                    // supply the native notice. Check the newest of each.
+                    if (checkSandboxHost && job.name === "guest-go") {
+                        sandbox ??= environment(job.id);
+                        if (!sandbox) return "";
+                        continue;
+                    }
                     const image = environment(job.id);
+                    if (checkSandboxHost && !image) return "";
+                    if (sandbox && sandbox !== `${image}-sandbox`) return "";
                     if (image) return image;
                     if (++checked >= 6) return "";
                 }

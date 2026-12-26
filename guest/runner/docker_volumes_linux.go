@@ -677,10 +677,11 @@ func (s *dockerEngine) volumes(w http.ResponseWriter, r *http.Request, path stri
 			}
 			candidates = append(candidates, v)
 		}
-		list := make([]volumeInfo, 0, len(candidates))
+		list := candidates[:0]
 		s.mu.RLock()
+		visible := s.volumeVisibilityLocked(viewer)
 		for _, v := range candidates {
-			if !s.seesVolumeLocked(viewer, v) {
+			if !visible(v) {
 				continue
 			}
 			match := matchesLabels(v.Labels, filters["label"])

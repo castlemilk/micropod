@@ -103,12 +103,20 @@ pub fn resolve_egress_tcp_target(
     resolve_egress_udp_target(cfg, dst_ip, remote_port, upstream_dns, host)
 }
 
+const HOST_QNAME: &[u8] = b"\x04host\x08micropod\x08internal\x00";
+// Header + wire name + type/class + one compressed IPv4 answer.
+const HOST_DNS_REPLY_LEN: usize = 12 + HOST_QNAME.len() + 4 + 16;
+
 /// Authoritative local DNS answer for `host.micropod.internal` on the egress
 /// gateway (`10.42.0.1:53`). Ensures HVF containers on both the default bridge
 /// and user-defined bridges resolve the host gateway consistently without
 /// leaking `.internal` queries upstream, while actual port reachability remains
 /// gated by `allowHostPorts` and `hostReach` (#175).
-fn try_local_host_dns_reply(query: &[u8], host_ip: Ipv4Addr) -> Option<Vec<u8>> {
+fn try_local_host_dns_reply<'a>(
+    query: &[u8],
+    host_ip: Ipv4Addr,
+    out: &'a mut [u8; HOST_DNS_REPLY_LEN],
+) -> Option<&'a [u8]> {
     if query.len() < 12 {
         return None;
     }
@@ -121,36 +129,16 @@ fn try_local_host_dns_reply(query: &[u8], host_ip: Ipv4Addr) -> Option<Vec<u8>> 
     if qdcount != 1 {
         return None;
     }
-    // Walk QNAME labels without following pointers (queries use uncompressed labels).
-    let mut off = 12usize;
-    let mut name = Vec::with_capacity(32);
-    loop {
-        if off >= query.len() {
-            return None;
-        }
-        let len = query[off] as usize;
-        off += 1;
-        if len == 0 {
-            break;
-        }
-        if (len & 0xC0) != 0 || off + len > query.len() || name.len() + len + 1 > 255 {
-            return None;
-        }
-        if !name.is_empty() {
-            name.push(b'.');
-        }
-        for &b in &query[off..off + len] {
-            name.push(b.to_ascii_lowercase());
-        }
-        off += len;
-    }
-    if off + 4 > query.len() {
+    // Match the uncompressed wire name directly. Its length bytes and root
+    // terminator distinguish label boundaries without allocating on misses.
+    let off = 12 + HOST_QNAME.len();
+    if query.len() < off + 4 || !query[12..off].eq_ignore_ascii_case(HOST_QNAME) {
         return None;
     }
     let qtype = u16::from_be_bytes([query[off], query[off + 1]]);
     let qclass = u16::from_be_bytes([query[off + 2], query[off + 3]]);
     let qend = off + 4;
-    if name.as_slice() != b"host.micropod.internal" || (qclass != 1 && qclass != 255) {
+    if qclass != 1 && qclass != 255 {
         return None;
     }
 
@@ -158,22 +146,18 @@ fn try_local_host_dns_reply(query: &[u8], host_ip: Ipv4Addr) -> Option<Vec<u8>> 
     let rd = flags & 0x0100;
     // QR=1 (0x8000) | AA=1 (0x0400) | RD (copied) | RA=1 (0x0080) | RCODE=0
     let resp_flags = 0x8480 | rd;
-    let mut out = Vec::with_capacity(qend + if answer_a { 16 } else { 0 });
-    out.extend_from_slice(&query[0..2]); // TXID
-    out.extend_from_slice(&resp_flags.to_be_bytes());
-    out.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
-    out.extend_from_slice(&(if answer_a { 1u16 } else { 0u16 }).to_be_bytes()); // ANCOUNT
-    out.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
-    out.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
-    out.extend_from_slice(&query[12..qend]); // Question section
-    if answer_a {
-        out.extend_from_slice(&[0xC0, 0x0C]); // Name pointer to QNAME at offset 12
-        out.extend_from_slice(&1u16.to_be_bytes()); // TYPE A
-        out.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
-        out.extend_from_slice(&60u32.to_be_bytes()); // TTL 60s
-        out.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH 4
-        out.extend_from_slice(&host_ip.octets());
+    // Echo the transaction ID and original question (including case).
+    // Additional records such as EDNS options are not part of this reply.
+    out[..qend].copy_from_slice(&query[..qend]);
+    out[2..4].copy_from_slice(&resp_flags.to_be_bytes());
+    out[6..12].fill(0);
+    if !answer_a {
+        return Some(&out[..qend]);
     }
+    out[7] = 1; // ANCOUNT
+    // Pointer to QNAME, type A, class IN, TTL 60s, RDLENGTH 4.
+    out[qend..qend + 12].copy_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+    out[qend + 12..].copy_from_slice(&host_ip.octets());
     Some(out)
 }
 
@@ -827,6 +811,58 @@ struct EgressShared {
     shutdown: AtomicBool,
 }
 
+/// Fill a bounded range of the readable TX chain. Never splice bytes across
+/// an unmapped descriptor or leave stale scratch bytes in a short packet.
+#[inline]
+fn copy_tx_bytes(
+    bufs: &[DescBuf],
+    mem: &GuestMemory,
+    mut skip: usize,
+    mut dst: &mut [u8],
+) -> Option<()> {
+    for b in bufs {
+        if dst.is_empty() {
+            break;
+        }
+        if b.is_write {
+            continue;
+        }
+        let len = b.len as usize;
+        if skip >= len {
+            skip -= len;
+            continue;
+        }
+        let src = &mem.read_slice(b.addr, len)?[skip..];
+        skip = 0;
+        let n = src.len().min(dst.len());
+        dst[..n].copy_from_slice(&src[..n]);
+        dst = &mut dst[n..];
+    }
+    dst.is_empty().then_some(())
+}
+
+/// UDP and ICMP share the header snapshot already taken for dispatch. Most
+/// DNS requests fit entirely there. For larger datagrams copy only the
+/// missing tail from guest RAM, keeping the original header intact.
+fn tx_datagram<'a>(
+    bufs: &[DescBuf],
+    mem: &GuestMemory,
+    eth: &'a [u8],
+    offset: usize,
+    len: usize,
+    scratch: &'a mut [u8],
+) -> Option<&'a [u8]> {
+    let prefix = eth.get(offset..)?;
+    if let Some(packet) = prefix.get(..len) {
+        return Some(packet);
+    }
+    let packet = scratch.get_mut(..len)?;
+    let (head, tail) = packet.split_at_mut(prefix.len());
+    head.copy_from_slice(prefix);
+    copy_tx_bytes(bufs, mem, VIRTIO_NET_HDR_LEN + eth.len(), tail)?;
+    Some(packet)
+}
+
 impl EgressShared {
     #[inline]
     fn upstream_dns(&self) -> Ipv4Addr {
@@ -1307,21 +1343,8 @@ impl EgressShared {
         }
         let mut hdr = [0u8; 128];
         let hdr_copy_len = total_len.min(hdr.len());
-        {
-            let mut copied = 0usize;
-            for b in bufs {
-                if b.is_write {
-                    continue;
-                }
-                if let Some(s) = mem.read_slice(b.addr, b.len as usize) {
-                    let take = s.len().min(hdr_copy_len - copied);
-                    hdr[copied..copied + take].copy_from_slice(&s[..take]);
-                    copied += take;
-                    if copied >= hdr_copy_len {
-                        break;
-                    }
-                }
-            }
+        if copy_tx_bytes(bufs, mem, 0, &mut hdr[..hdr_copy_len]).is_none() {
+            return false;
         }
 
         let eth = &hdr[VIRTIO_NET_HDR_LEN..hdr_copy_len];
@@ -1367,19 +1390,20 @@ impl EgressShared {
                 pending_tx,
                 pending_acks,
             ),
-            17 => {
+            17 | 1 => {
                 let flushed = pending_tx.flush(self, burst_now, pending_acks);
-                flushed
-                    | self.handle_udp_tx(
-                        bufs, mem, total_len, l4_off, ihl, ip_tot_len, src_ip, dst_ip,
-                    )
-            }
-            1 => {
-                let flushed = pending_tx.flush(self, burst_now, pending_acks);
-                flushed
-                    | self.handle_icmp_tx(
-                        bufs, mem, total_len, l4_off, ihl, ip_tot_len, src_ip, dst_ip,
-                    )
+                if ip_tot_len < ihl + 8 || total_len < VIRTIO_NET_HDR_LEN + 14 + ip_tot_len {
+                    return flushed;
+                }
+                let Some(packet) = tx_datagram(bufs, mem, eth, l4_off, ip_tot_len - ihl, scratch)
+                else {
+                    return flushed;
+                };
+                if proto == 17 {
+                    flushed | self.handle_udp_tx(packet, src_ip, dst_ip)
+                } else {
+                    flushed | self.handle_icmp_tx(packet, src_ip, dst_ip)
+                }
             }
             _ => false,
         }
@@ -1447,11 +1471,18 @@ impl EgressShared {
 
         // New outbound TCP connection (SYN without ACK)
         if (flags & (TCP_SYN | TCP_ACK)) == TCP_SYN {
+            // Only gateway DNS uses the resolver. Ordinary connects need
+            // neither its mutex nor the periodic resolv.conf metadata check.
+            let upstream = if dst_ip == self.cfg.host_ip && remote_port == 53 {
+                self.upstream_dns()
+            } else {
+                Ipv4Addr::UNSPECIFIED
+            };
             let target = match resolve_egress_tcp_target(
                 &self.cfg,
                 dst_ip,
                 remote_port,
-                self.upstream_dns(),
+                upstream,
                 &self.host,
             ) {
                 Ok(target) => target,
@@ -2002,55 +2033,26 @@ impl EgressShared {
         need_irq
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn handle_udp_tx(
-        &self,
-        bufs: &[DescBuf],
-        mem: &GuestMemory,
-        total_len: usize,
-        udp_off: usize,
-        ihl: usize,
-        ip_tot_len: usize,
-        src_ip: Ipv4Addr,
-        dst_ip: Ipv4Addr,
-    ) -> bool {
-        let mut raw = Vec::with_capacity(total_len.saturating_sub(VIRTIO_NET_HDR_LEN));
-        let mut skip = VIRTIO_NET_HDR_LEN;
-        for b in bufs {
-            if b.is_write {
-                continue;
-            }
-            let blen = b.len as usize;
-            if skip >= blen {
-                skip -= blen;
-                continue;
-            }
-            if let Some(s) = mem.read_slice(b.addr, blen) {
-                raw.extend_from_slice(&s[skip..]);
-                skip = 0;
-            }
-        }
-        if raw.len() < udp_off + 8 || ip_tot_len < ihl + 8 {
+    fn handle_udp_tx(&self, udp: &[u8], src_ip: Ipv4Addr, dst_ip: Ipv4Addr) -> bool {
+        // Dispatch checked the minimum transport header and IPv4 length.
+        let guest_port = u16::from_be_bytes([udp[0], udp[1]]);
+        let remote_port = u16::from_be_bytes([udp[2], udp[3]]);
+        let udp_len = u16::from_be_bytes([udp[4], udp[5]]) as usize;
+        let Some(payload) = udp.get(8..udp_len) else {
             return false;
-        }
-        let guest_port = u16::from_be_bytes([raw[udp_off], raw[udp_off + 1]]);
-        let remote_port = u16::from_be_bytes([raw[udp_off + 2], raw[udp_off + 3]]);
-        let udp_len = u16::from_be_bytes([raw[udp_off + 4], raw[udp_off + 5]]) as usize;
-        if udp_len < 8 || raw.len() < udp_off + udp_len {
-            return false;
-        }
-        let payload = &raw[udp_off + 8..udp_off + udp_len];
+        };
 
         // Only the gateway's DNS port asks for the resolver (and its lock).
         let upstream = if dst_ip == self.cfg.host_ip && remote_port == 53 {
-            if let Some(reply) = try_local_host_dns_reply(payload, self.cfg.host_ip) {
+            let mut answer = [0u8; HOST_DNS_REPLY_LEN];
+            if let Some(reply) = try_local_host_dns_reply(payload, self.cfg.host_ip, &mut answer) {
                 let key = UdpFlowKey {
                     guest_ip: src_ip,
                     guest_port,
                     remote_ip: dst_ip,
                     remote_port,
                 };
-                return self.send_udp(key, &reply);
+                return self.send_udp(key, reply);
             }
             self.upstream_dns()
         } else {
@@ -2165,39 +2167,7 @@ impl EgressShared {
         false
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn handle_icmp_tx(
-        &self,
-        bufs: &[DescBuf],
-        mem: &GuestMemory,
-        total_len: usize,
-        icmp_off: usize,
-        ihl: usize,
-        ip_tot_len: usize,
-        src_ip: Ipv4Addr,
-        dst_ip: Ipv4Addr,
-    ) -> bool {
-        let mut raw = Vec::with_capacity(total_len.saturating_sub(VIRTIO_NET_HDR_LEN));
-        let mut skip = VIRTIO_NET_HDR_LEN;
-        for b in bufs {
-            if b.is_write {
-                continue;
-            }
-            let blen = b.len as usize;
-            if skip >= blen {
-                skip -= blen;
-                continue;
-            }
-            if let Some(s) = mem.read_slice(b.addr, blen) {
-                raw.extend_from_slice(&s[skip..]);
-                skip = 0;
-            }
-        }
-        let icmp_len = ip_tot_len.saturating_sub(ihl);
-        if icmp_len < 8 || raw.len() < icmp_off + icmp_len {
-            return false;
-        }
-        let icmp = &raw[icmp_off..icmp_off + icmp_len];
+    fn handle_icmp_tx(&self, icmp: &[u8], src_ip: Ipv4Addr, dst_ip: Ipv4Addr) -> bool {
         if icmp[0] != 8 {
             return false; // Only handle ICMP Echo Request
         }
@@ -3658,26 +3628,46 @@ mod tests {
 
         let host_ip = Ipv4Addr::new(10, 42, 0, 1);
 
+        let mut answer = [0xff; HOST_DNS_REPLY_LEN];
         // Case-insensitive A lookup returns authoritative 10.42.0.1.
         let q_a = make_query(&[b"Host", b"Micropod", b"INTERNAL"], 1);
-        let r_a = try_local_host_dns_reply(&q_a, host_ip).expect("A answer");
+        let r_a = try_local_host_dns_reply(&q_a, host_ip, &mut answer).expect("A answer");
         assert_eq!(&r_a[0..2], &[0x12, 0x34]);
+        assert_eq!(&r_a[12..q_a.len()], &q_a[12..]);
         assert_eq!(u16::from_be_bytes([r_a[6], r_a[7]]), 1); // ANCOUNT=1
         assert_eq!(&r_a[r_a.len() - 4..], &[10, 42, 0, 1]);
 
         // AAAA lookup returns authoritative NOERROR NODATA (ANCOUNT=0).
         let q_aaaa = make_query(&[b"host", b"micropod", b"internal"], 28);
-        let r_aaaa = try_local_host_dns_reply(&q_aaaa, host_ip).expect("AAAA NODATA");
+        let r_aaaa =
+            try_local_host_dns_reply(&q_aaaa, host_ip, &mut answer).expect("AAAA NODATA");
         assert_eq!(u16::from_be_bytes([r_aaaa[2], r_aaaa[3]]) & 0x000F, 0); // NOERROR
         assert_eq!(u16::from_be_bytes([r_aaaa[6], r_aaaa[7]]), 0); // ANCOUNT=0
 
+        assert_eq!(r_aaaa.len(), q_aaaa.len());
+        assert_eq!(&r_aaaa[6..12], &[0; 6]);
+
+        // Additional records do not change the question or leak into the reply.
+        let mut edns = q_a.clone();
+        edns[11] = 1;
+        edns.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0]);
+        let reply = try_local_host_dns_reply(&edns, host_ip, &mut answer).unwrap();
+        assert_eq!(reply.len(), q_a.len() + 16);
+        assert_eq!(&reply[6..12], &[0, 1, 0, 0, 0, 0]);
+
         // Unrelated domain forwards upstream (None).
         let q_other = make_query(&[b"example", b"com"], 1);
-        assert!(try_local_host_dns_reply(&q_other, host_ip).is_none());
+        assert!(try_local_host_dns_reply(&q_other, host_ip, &mut answer).is_none());
+        let dotted = make_query(&[b"host.micropod", b"internal"], 1);
+        assert!(try_local_host_dns_reply(&dotted, host_ip, &mut answer).is_none());
+        let suffix = make_query(&[b"host", b"micropod", b"internal", b"org"], 1);
+        assert!(try_local_host_dns_reply(&suffix, host_ip, &mut answer).is_none());
 
         // Truncated or malformed packets never panic and return None.
-        assert!(try_local_host_dns_reply(&[0u8; 4], host_ip).is_none());
-        assert!(try_local_host_dns_reply(&q_a[..q_a.len() - 2], host_ip).is_none());
+        assert!(try_local_host_dns_reply(&[0u8; 4], host_ip, &mut answer).is_none());
+        for end in 0..q_a.len() {
+            assert!(try_local_host_dns_reply(&q_a[..end], host_ip, &mut answer).is_none());
+        }
     }
 
     // ---- through the TX path, with real host sockets ----
@@ -3721,6 +3711,86 @@ mod tests {
         udp[4..6].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
         udp.extend_from_slice(payload);
         guest_frame(0x0800, 17, dst, &udp)
+    }
+
+    #[test]
+    fn tx_datagrams_reuse_the_header_or_scratch_across_descriptor_splits() {
+        let base = 0x4000_0000u64;
+        let mut backing = vec![0u8; 4096];
+        let mem = unsafe { GuestMemory::new(backing.as_mut_ptr(), base, backing.len()) };
+        let desc = |start: usize, end: usize| DescBuf {
+            addr: base + start as u64,
+            len: (end - start) as u32,
+            is_write: false,
+        };
+        let start = VIRTIO_NET_HDR_LEN + 34;
+        for size in [0, 32, 128 - start - 8, 129 - start - 8, 1472] {
+            let data: Vec<u8> = (0..size).map(|i| i as u8).collect();
+            let mut frame = datagram(GUEST, 41000, 53, &data);
+            let end = frame.len();
+            frame.extend_from_slice(&[0xab; 12]); // Ethernet padding
+            mem.write_slice(base, frame.len())
+                .unwrap()
+                .copy_from_slice(&frame);
+            let split = 131.min(end);
+            let bufs = [
+                desc(0, start + 3),
+                DescBuf {
+                    is_write: true,
+                    ..desc(0, 12)
+                },
+                desc(start + 3, split),
+                desc(split, frame.len()),
+            ];
+            let mut hdr = [0u8; 128];
+            let n = hdr.len().min(frame.len());
+            copy_tx_bytes(&bufs, &mem, 0, &mut hdr[..n]).unwrap();
+            let eth = &hdr[VIRTIO_NET_HDR_LEN..n];
+            let mut scratch = [0xcd; 2048];
+            let packet = tx_datagram(&bufs, &mem, eth, 34, end - start, &mut scratch).unwrap();
+            assert_eq!(packet, &frame[start..end]);
+            if end <= n {
+                assert_eq!(packet.as_ptr(), eth[34..].as_ptr());
+                assert_eq!(scratch, [0xcd; 2048]);
+            } else {
+                assert!(tx_datagram(&bufs, &mem, eth, 34, end - start, &mut []).is_none());
+                let short = [desc(0, end - 1)];
+                assert!(tx_datagram(&short, &mem, eth, 34, end - start, &mut scratch).is_none());
+                let hole = [desc(0, n), desc(4096, 4097), desc(n, end)];
+                assert!(tx_datagram(&hole, &mem, eth, 34, end - start, &mut scratch).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn non_dns_syn_skips_resolver_refresh_and_udp_respects_ip_length() {
+        let cfg = NetConfig::primary_egress();
+        let gateway = cfg.host_ip;
+        let mut tx = Tx::new(cfg);
+        let expired = Instant::now() - Duration::from_secs(3);
+        {
+            let mut dns = tx.egress.shared.dns.lock().unwrap();
+            dns.env_override = false;
+            dns.last_check = expired;
+        }
+        tx.send(&syn(gateway, 40001, 47123));
+        assert_eq!(tx.egress.shared.dns.lock().unwrap().last_check, expired);
+        assert_eq!(tx.refused(), (0, 1, 0));
+
+        // Only the well-formed UDP packet should reach the gateway policy.
+        let mut frame = datagram(gateway, 40002, 47123, b"one");
+        tx.send(&frame[..frame.len() - 1]);
+        let len = VIRTIO_NET_HDR_LEN + 34 + 4;
+        for invalid in [0u16, 7, 12] {
+            frame[len..len + 2].copy_from_slice(&invalid.to_be_bytes());
+            frame.push(0);
+            tx.send(&frame);
+        }
+        assert_eq!(tx.refused(), (0, 1, 0));
+        frame[len..len + 2].copy_from_slice(&11u16.to_be_bytes());
+        tx.send(&frame);
+        assert_eq!(tx.refused(), (0, 2, 0));
+        assert!(tx.no_flows());
     }
 
     struct Tx {
@@ -4224,6 +4294,35 @@ mod tests {
              refuse, verdict kept {:?}; allow {:?} (new: {:?}, kept: {:?}, allow: {:?})",
             per[0][5], per[1][5], per[2][5], per[0], per[1], per[2]
         );
+    }
+
+    /// Compare TX decoding in release builds without sending any traffic.
+    /// Loopback is refused after parsing, before socket setup. Includes the
+    /// fixture's copy into guest RAM, so this measures work per submitted frame.
+    #[test]
+    #[ignore]
+    fn egress_udp_tx_cost() {
+        use std::hint::black_box;
+
+        const BATCH: u32 = 100_000;
+        let mut tx = Tx::new(NetConfig::primary_egress());
+        for size in [32, 512, 1472] {
+            let frame = datagram(Ipv4Addr::LOCALHOST, 41000, 12345, &vec![0xab; size]);
+            let mut samples = Vec::new();
+            for round in 0..10 {
+                let start = Instant::now();
+                for _ in 0..BATCH {
+                    black_box(tx.send(black_box(&frame)));
+                }
+                let elapsed = start.elapsed();
+                if round != 0 {
+                    samples.push(elapsed.as_nanos() as f64 / f64::from(BATCH));
+                }
+            }
+            assert!(tx.no_flows());
+            samples.sort_by(f64::total_cmp);
+            eprintln!("UDP {size} B payload, median {:.2} ns/frame: {samples:?}", samples[4]);
+        }
     }
 
     #[test]

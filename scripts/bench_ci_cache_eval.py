@@ -14,6 +14,7 @@ import argparse
 import csv
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -87,7 +88,28 @@ def integer_keys(value):
     return sorted(value, key=lambda item: int(item))
 
 
-def evaluate_host(raw):
+GO_PROGRESSIVE = (("edit", 1), ("replay", 0), ("revert", 0))
+
+
+def valid_go_progression(rows, rounds):
+    if type(rounds) is not int or not 1 <= rounds <= 50 or not isinstance(rows, list):
+        return False
+    if len(rows) != rounds * len(GO_PROGRESSIVE):
+        return False
+    for index, row in enumerate(rows):
+        block, step = divmod(index, len(GO_PROGRESSIVE))
+        phase, count = GO_PROGRESSIVE[step]
+        if not isinstance(row, dict) or type(row.get("round")) is not int or row["round"] != block + 1:
+            return False
+        if row.get("phase") != phase or type(row.get("compile_asm")) is not int or row["compile_asm"] != count:
+            return False
+        seconds = row.get("seconds")
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+            return False
+    return True
+
+
+def evaluate_host(raw, *, require_progressive=False):
     assertions = []
     metrics = []
     seed = raw.get("seed") or {}
@@ -134,6 +156,18 @@ def evaluate_host(raw):
             metrics.append(metric("host", key, seed[key], unit, phase="cold"))
     if isinstance(cold_compile, int):
         metrics.append(metric("host", "go_cold_compiler_or_assembler_invocations", cold_compile, "count", tool="go", phase="cold"))
+    # Imported receipts from before the progressive probe have no such
+    # section. Fresh runs must supply all three builds for every round.
+    if require_progressive or "go_progressive" in raw:
+        rows = raw.get("go_progressive")
+        complete = valid_go_progression(rows, raw.get("rounds"))
+        add("go.progressive", complete, "one compile/asm per new application edit, none for a replay or revert")
+        if complete:
+            evidence["go_progressive"] = rows
+            for phase, _ in GO_PROGRESSIVE:
+                seconds = [row["seconds"] for row in rows if row["phase"] == phase]
+                metrics.append(metric("host", "go_progressive_seconds_p50", statistics.median(seconds), "s",
+                                      tool="go", clients=1, phase=phase))
     for tool in TOOLS:
         for clients in integer_keys(medians.get(tool) or {}):
             value = medians[tool][clients]
@@ -580,6 +614,9 @@ def markdown_report(receipt) -> str:
         keys = []
         if evidence.get("go_cold_to_warm_speedup_x"):
             keys.append(f"Go speedup {evidence['go_cold_to_warm_speedup_x']}x")
+        for row in layer["metrics"]:
+            if row["name"] == "go_progressive_seconds_p50":
+                keys.append(f"Go {row['phase']} {row['value']:.3f} s")
         if evidence.get("coverage"):
             cov = evidence["coverage"]
             keys.append("coverage " + ",".join(k for k, v in cov.items() if v))
@@ -706,10 +743,10 @@ def main():
                     raw = load_json(args.host_receipt)
                 else:
                     out = work / "host-package-caches.json"
-                    result = execute_json([sys.executable, ROOT / "scripts/bench_package_caches.py",
+                    result = execute_json([sys.executable, ROOT / "scripts/bench_package_caches.py", "--progressive",
                                            "--clients", *args.clients, "--rounds", args.rounds, "--json", out], out)
                     raw = result["receipt"] or {"passed": False, "error": result["error"]}
-                receipt["layers"]["host"] = evaluate_host(raw)
+                receipt["layers"]["host"] = evaluate_host(raw, require_progressive=not args.host_receipt)
                 receipt["layers"]["host"]["source_receipt"] = str(args.host_receipt or work / "host-package-caches.json")
             except Exception as exc:
                 receipt["layers"]["host"] = layer_result([check("host.evaluator", False, str(exc))], [], {})

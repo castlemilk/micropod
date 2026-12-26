@@ -112,11 +112,13 @@ func TestDockerContainerListAncestorFilters(t *testing.T) {
 		name    string
 		filters map[string]any
 		all     bool
+		limit   string
 		want    []string
 		status  int
 	}{
 		{name: "no ancestor", want: []string{"sibling", "grandchild", "parent"}},
 		{name: "tag running", filters: map[string]any{"ancestor": []string{base}}, want: []string{"grandchild", "parent"}},
+		{name: "apply limit after ancestry", filters: map[string]any{"ancestor": []string{repo + ":sibling"}}, limit: "1", want: []string{"sibling"}},
 		{name: "latest all", filters: map[string]any{"ancestor": []string{repo}}, all: true, want: []string{"retained", "grandchild", "child", "parent"}},
 		{name: "full config ID", filters: map[string]any{"ancestor": []string{parent}}, want: []string{"grandchild", "parent"}},
 		{name: "short ID", filters: map[string]any{"ancestor": []string{parent[7:19]}}, want: []string{"grandchild", "parent"}},
@@ -135,6 +137,9 @@ func TestDockerContainerListAncestorFilters(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			query := url.Values{}
+			if tc.limit != "" {
+				query.Set("limit", tc.limit)
+			}
 			if tc.all {
 				query.Set("all", "1")
 			}

@@ -328,12 +328,14 @@ func TestAReapingThatLeavesPartOfAFamilyLeavesTheRestTheirTimeAndTriesAgain(t *t
 	s, owner, child, _, _ := familyFixture(t)
 	second := addChild(t, s, owner, 'e', "job-a-redis")
 	oldTimeout, oldDelay := reapChildTimeout, reapRetryDelay
-	reapChildTimeout, reapRetryDelay = time.Second, time.Second
+	reapChildTimeout, reapRetryDelay = time.Second, 100*time.Millisecond
 	t.Cleanup(func() { reapChildTimeout, reapRetryDelay = oldTimeout, oldDelay })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	time.AfterFunc(2500*time.Millisecond, holdLifecycle(t, ctx, s, child))
+	// Hold through the first reaping even on a slow rig. Only the second
+	// child should become available before its deadline.
+	release := holdLifecycle(t, ctx, s, child)
 	time.AfterFunc(500*time.Millisecond, holdLifecycle(t, ctx, s, second))
 	// remove answers when the first reaping is over.
 	if err := s.remove(ctx, owner, true); err != nil {
@@ -345,6 +347,7 @@ func TestAReapingThatLeavesPartOfAFamilyLeavesTheRestTheirTimeAndTriesAgain(t *t
 	if !childLeft || secondLeft {
 		t.Fatalf("after the first reaping: the child held past its deadline left %v, the one held for less %v; want only the first", childLeft, secondLeft)
 	}
+	release()
 	for s.left(child, second) != 0 {
 		select {
 		case <-ctx.Done():
@@ -365,7 +368,7 @@ func TestStuckChildrenOfAFamilyCostOneDeadlineInAll(t *testing.T) {
 	children := []*dockerContainer{child, addChild(t, s, owner, 'e', "job-a-redis"), addChild(t, s, owner, 'f', "job-a-kafka"),
 		addChild(t, s, owner, '9', "job-a-minio")}
 	oldTimeout, oldDelay := reapChildTimeout, reapRetryDelay
-	reapChildTimeout, reapRetryDelay = time.Second, time.Second
+	reapChildTimeout, reapRetryDelay = time.Second, 100*time.Millisecond
 	t.Cleanup(func() { reapChildTimeout, reapRetryDelay = oldTimeout, oldDelay })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -436,7 +439,10 @@ func TestEngineStartWaitsForAnOrphanedFamilyOnlySoLong(t *testing.T) {
 	t.Cleanup(func() { reapChildTimeout, orphanReapWait = oldTimeout, oldWait })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	time.AfterFunc(3*time.Second, holdLifecycle(t, ctx, s, child))
+	release := holdLifecycle(t, ctx, s, child)
+	// Keep a backstop if startup regresses and waits for the held child.
+	backstop := time.AfterFunc(3*time.Second, release)
+	defer backstop.Stop()
 
 	start := time.Now()
 	s.reapOrphanFamilies(ctx)
@@ -446,6 +452,7 @@ func TestEngineStartWaitsForAnOrphanedFamilyOnlySoLong(t *testing.T) {
 	if s.left(child) != 1 {
 		t.Fatal("the held child was reaped while it was held")
 	}
+	release()
 	for s.left(child) != 0 || s.hasNetworkNamed("app_default") || hasVolume("app_pgdata") {
 		select {
 		case <-ctx.Done():

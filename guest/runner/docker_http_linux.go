@@ -488,6 +488,31 @@ func (s *dockerEngine) containerListRowLocked(c *dockerContainer) dockerContaine
 	}
 }
 
+func containerListOrder(at time.Time, aid string, bt time.Time, bid string) int {
+	if order := bt.Compare(at); order != 0 {
+		return order
+	}
+	return cmp.Compare(aid, bid)
+}
+
+// keepNewest inserts c into a newest-first slice bounded by its capacity.
+// Once full, most candidates need only one comparison with the oldest.
+func keepNewest(rows []*dockerContainer, c *dockerContainer) []*dockerContainer {
+	i := len(rows)
+	for i > 0 && containerListOrder(c.Created, c.ID, rows[i-1].Created, rows[i-1].ID) < 0 {
+		i--
+	}
+	if i == cap(rows) {
+		return rows
+	}
+	if len(rows) < cap(rows) {
+		rows = rows[:len(rows)+1]
+	}
+	copy(rows[i+1:], rows[i:])
+	rows[i] = c
+	return rows
+}
+
 func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	filters, err := dockerFilterValues(q.Get("filters"), []string{"name", "ancestor", "network"},
@@ -525,6 +550,21 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 	list := []dockerContainerListRow{}
 	viewer := viewerOf(r.Context())
 	s.mu.RLock()
+	// For ps -l and small -n queries, defer mount, port and network
+	// expansion until we know which matches survive. Bound the insertion
+	// work under RLock independently of the requested limit. Ancestor
+	// matching needs the full set of image IDs after releasing the lock.
+	var buf [16]*dockerContainer
+	var newest []*dockerContainer
+	if !filterAncestor && limit > 0 && limit <= len(buf) && limit < len(s.containers) {
+		newest = buf[:0:limit]
+	}
+	appendRow := func(c *dockerContainer) {
+		list = append(list, s.containerListRowLocked(c))
+		if size {
+			layers[c.ID] = c.writableLayer()
+		}
+	}
 	for _, c := range s.containers {
 		if !all && c.stopped() || !seesContainer(viewer, c) {
 			continue
@@ -551,11 +591,19 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 			}
 			match = match && anyMatch
 		}
-		if match {
-			list = append(list, s.containerListRowLocked(c))
-			if size {
-				layers[c.ID] = c.writableLayer()
-			}
+		if !match {
+			continue
+		}
+		if newest != nil {
+			newest = keepNewest(newest, c)
+		} else {
+			appendRow(c)
+		}
+	}
+	if newest != nil {
+		list = make([]dockerContainerListRow, 0, len(newest))
+		for _, c := range newest {
+			appendRow(c)
 		}
 	}
 	s.mu.RUnlock()
@@ -570,14 +618,13 @@ func (s *dockerEngine) list(w http.ResponseWriter, r *http.Request) error {
 		}
 		list = slices.DeleteFunc(list, func(row dockerContainerListRow) bool { return !matching[row.ImageID] })
 	}
-	slices.SortFunc(list, func(a, b dockerContainerListRow) int {
-		if order := b.created.Compare(a.created); order != 0 {
-			return order
+	if newest == nil {
+		slices.SortFunc(list, func(a, b dockerContainerListRow) int {
+			return containerListOrder(a.created, a.ID, b.created, b.ID)
+		})
+		if limit > 0 && len(list) > limit {
+			list = list[:limit]
 		}
-		return cmp.Compare(a.ID, b.ID)
-	})
-	if limit > 0 && len(list) > limit {
-		list = list[:limit]
 	}
 	if size {
 		s.containerListSizes(r.Context(), list, layers)

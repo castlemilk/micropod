@@ -63,6 +63,25 @@ def check_services(probes, jobs, images):
     return reaper_id
 
 
+async def verify_cleanup(probe, ids, report, *, start, ready, checked, released):
+    """Time through the first all-404 poll, including Ryuk grace and polling delay."""
+    report["last_ready_to_checked_ms"] = (checked - ready) / 1e6
+    report["checked_to_clients_exited_ms"] = (released - checked) / 1e6
+    report["cleanup_polls"] = 0
+    while True:
+        report["cleanup_polls"] += 1
+        states = [probe.request("GET", f"/containers/{i}/json")[0] for i in ids]
+        require(all(code in (200, 404) for code in states), "Unexpected cleanup response")
+        now = time.monotonic_ns()
+        if all(code == 404 for code in states):
+            report["clients_exited_to_verified_cleanup_ms"] = (now - released) / 1e6
+            report["to_verified_cleanup_ms"] = (now - start) / 1e6
+            report["automatic_removal_status"] = states
+            return
+        require(now - released < 28_000_000_000, "Ryuk left a service or itself behind")
+        await asyncio.sleep(0.1)
+
+
 async def wave(args, report, folder):
     engine = Engine(args.socket, args.image, None, None, api_version="1.47")
     scopes = ["mp-tc-" + uuid4().hex[:24] for _ in range(8)]
@@ -92,8 +111,10 @@ async def wave(args, report, folder):
                 processes.append(proc)
                 readers.append(asyncio.create_task(wait_ready(proc, probe, row)))
             await asyncio.wait_for(asyncio.gather(*readers), 38)
-            report["start_to_last_ready_ms"] = (max(r["ready_ns"] for r in jobs) - start) / 1e6
+            ready = max(r["ready_ns"] for r in jobs)
+            report["start_to_last_ready_ms"] = (ready - start) / 1e6
             report["reaper_id"] = check_services(probes, jobs, images)
+            checked = time.monotonic_ns()
             for proc in processes:
                 proc.stdin.write(b"exit fixture\n")
                 await proc.stdin.drain()
@@ -106,15 +127,7 @@ async def wave(args, report, folder):
                 row["events"].extend(tail)
             released = time.monotonic_ns()
             ids = [r["id"] for r in jobs] + [report["reaper_id"]]
-            while True:
-                states = [probes[0].request("GET", f"/containers/{i}/json")[0] for i in ids]
-                require(all(code in (200, 404) for code in states), "Unexpected cleanup response")
-                if all(code == 404 for code in states):
-                    break
-                require(time.monotonic_ns() - released < 28_000_000_000, "Ryuk left a service or itself behind")
-                await asyncio.sleep(0.1)
-            report["to_verified_cleanup_ms"] = (time.monotonic_ns() - start) / 1e6
-            report["automatic_removal_status"] = states
+            await verify_cleanup(probes[0], ids, report, start=start, ready=ready, checked=checked, released=released)
         finally:
             for task in readers:
                 if not task.done():

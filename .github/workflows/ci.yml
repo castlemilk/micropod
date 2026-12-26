@@ -593,28 +593,7 @@ jobs:
       # sandbox microVM with real overlayfs (metacopy/index), drop_caches, and
       # ext4 loop-mount FITRIM support.
       - name: Vet, build sandbox guest helper, and cross-compile Linux ARM64 tests
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/guest-tests"
-          mkdir -p "$out"
-          export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
-          (cd vmm/guest-init && go vet ./... && go test -c -o "$out/guest-init.test" .) &
-          pid_init=$!
-          (cd guest && go vet ./... && go build -o /dev/null .) &
-          pid_guest=$!
-          (
-            cd guest/runner
-            go vet ./...
-            go test -c -o "$out/runner.test" . &
-            p1=$!
-            go test -c -o "$out/dontcache.test" ./cmd/dontcache &
-            p2=$!
-            go test -c -o "$out/porttrace.test" ./cmd/porttrace &
-            p3=$!
-            wait "$p1" "$p2" "$p3"
-          ) &
-          pid_runner=$!
-          wait "$pid_init" "$pid_guest" "$pid_runner"
+        run: bash scripts/ci_guest_build.sh
       - name: Test guest/runner and vmm/guest-init in micropod sandbox (including real overlay + FITRIM)
         run: |
           set -euo pipefail
@@ -637,6 +616,52 @@ jobs:
               (cd /repo/guest/runner && /work/runner.test -test.skip "^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$")
               (cd /repo/guest/runner && /work/runner.test -test.count=1 -test.v -test.run "^(TestLiveTrimUnderARealViewNeverLeavesAMetacopyWithoutData|TestReaderViewExitCopiesItsUseIntoTheStore|TestFitrimOnARealFilesystem)$")
             '
+
+      - name: Compare warm runner cross-compiles (qualification branch only)
+        working-directory: guest/runner
+        env:
+          GOOS: linux
+          GOARCH: arm64
+          CGO_ENABLED: '0'
+        run: |
+          python3 - <<'PY'
+          import filecmp
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+          import time
+
+          packages = {".": "runner.test", "./cmd/dontcache": "dontcache.test",
+                      "./cmd/porttrace": "porttrace.test"}
+          go = ["go", "test", "-c", "-o"]
+
+          def compile_group(arm, directory):
+              directory.mkdir()
+              start = time.monotonic_ns()
+              if arm == "single":
+                  subprocess.run(go + [str(directory) + "/", *packages], check=True)
+              else:
+                  procs = [subprocess.Popen(go + [str(directory / name), pkg])
+                           for pkg, name in packages.items()]
+                  statuses = [p.wait() for p in procs]
+                  if any(statuses):
+                      raise SystemExit(f"parallel compile failed: {statuses}")
+              return (time.monotonic_ns() - start) // 1000
+
+          for i in range(6):
+              with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
+                  root = Path(tmp)
+                  arms = ["parallel", "single"]
+                  if i % 2:
+                      arms.reverse()
+                  timings = {arm: compile_group(arm, root / arm) for arm in arms}
+                  for name in packages.values():
+                      if not filecmp.cmp(root / "parallel" / name, root / "single" / name, shallow=False):
+                          raise SystemExit(f"binary mismatch for {name}")
+                  print(f"compile-pair={i} first={arms[0]} parallel_us={timings['parallel']} "
+                        f"single_us={timings['single']} identical=3", flush=True)
+          PY
 
   # Micropod's docker command (dockercli/, a Go module of its own, shipped in
   # the app as micropod-docker): gofmt, vet, its tests (the no-Docker-

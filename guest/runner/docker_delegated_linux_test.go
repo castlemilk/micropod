@@ -398,7 +398,7 @@ func TestDelegatedReaperReapsOnlyItsFamily(t *testing.T) {
 }
 
 // useVolumeStore points the engine's volumes at a temporary directory.
-func useVolumeStore(t *testing.T) {
+func useVolumeStore(t testing.TB) {
 	t.Helper()
 	old := volumeStore
 	volumeStore = t.TempDir()

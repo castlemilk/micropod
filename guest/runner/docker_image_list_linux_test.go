@@ -128,6 +128,30 @@ func listImagesV147(engine *dockerEngine, filters string) *httptest.ResponseReco
 	return w
 }
 
+func TestPulledAsRequiresLabelledDigestRecord(t *testing.T) {
+	const repo = "docker.io/library/example"
+	d := "sha256:" + strings.Repeat("a", 64)
+	tag := &images.Image{Name: repo + ":warm", Labels: map[string]string{pulledTagLabel + "warm": "1"}}
+	record := &images.Image{Name: repo + "@" + d}
+	if len(pulledAs(tag)) != 0 || len(pulledAs(record)) != 0 {
+		t.Fatal("tag or unlabelled record invented a pinned pull")
+	}
+	record.Labels = tag.Labels
+	if got := pulledAs(record); !slices.Equal(got, []string{repo + ":warm@" + d}) {
+		t.Fatalf("lost pinned pull: %v", got)
+	}
+}
+
+func TestFamilyImageListReadsOneCatalogPerRequest(t *testing.T) {
+	engine, runtime := imageListLabelFixture(t)
+	for i := 1; i <= 2; i++ {
+		body := mustCall(t, engine, onSocket(jobF), http.MethodGet, "json", http.StatusOK)
+		if !strings.Contains(body, "ci:alpha") || runtime.catalog.lists != i {
+			t.Fatalf("after %d family polls, got %d catalog reads and body %s", i, runtime.catalog.lists, body)
+		}
+	}
+}
+
 func TestDockerImageListV147LabelFilters(t *testing.T) {
 	// Positive label cases follow Moby's containerd setupLabelFilter and
 	// classic MatchKVList in API v1.47. CLI sets and SDK arrays are both valid.

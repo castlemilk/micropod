@@ -123,7 +123,7 @@ class Fixture:
         self.zip_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.go_sum = None
 
-    def workspace(self, name):
+    def workspace(self, name, *, suffix=""):
         w = self.root / "checkouts" / name
         w.mkdir(parents=True)
         pkg = {"name": "micropod-cache-client", "version": "1.0.0", "dependencies": {NPM_NAME: "1.0.0"}}
@@ -132,7 +132,8 @@ class Fixture:
                  "node_modules/" + NPM_NAME: {"version": "1.0.0", "integrity": self.sri,
                                               "resolved": "https://offline.invalid/cache-fixture.tgz"}}})
         (w / "go.mod").write_text(f"module example.test/client\n\ngo 1.22\n\nrequire {MODULE} {VERSION}\n")
-        (w / "main.go").write_text(f'package main\nimport ("fmt"; "{MODULE}")\nfunc main() {{fmt.Println(shared.Message)}}\n')
+        message = "shared.Message" + (f" + {json.dumps(suffix)}" if suffix else "")
+        (w / "main.go").write_text(f'package main\nimport ("fmt"; "{MODULE}")\nfunc main() {{fmt.Println({message})}}\n')
         if self.go_sum:
             (w / "go.sum").write_bytes(self.go_sum)
         return w
@@ -171,10 +172,27 @@ class Fixture:
     def argv(self, tool):
         return ["npm", "ci"] if tool == "npm" else ["go", "build", "-x", "-trimpath", "-buildvcs=false", "-o", "app", "."]
 
-    def verify_output(self, tool, w, env):
+    def verify_output(self, tool, w, env, expected=TOKEN):
         argv = ["node", "-p", f"require('{NPM_NAME}')"] if tool == "npm" else [str(w / "app")]
         run, _ = command(argv, w, env)
-        need(run.stdout.strip() == TOKEN, f"Unexpected {tool} product from {w.name}")
+        need(run.stdout.strip() == expected, f"Unexpected {tool} product from {w.name}")
+
+    def progressive_go(self, cache, rounds):
+        """Change only the application, replay the edit, then restore the seeded source."""
+        env = self.environment(cache)
+        rows = []
+        for n in range(1, rounds + 1):
+            # Each edit is new to the cache. A fresh output directory forces
+            # every build to materialize its own product, including reverts.
+            edit = f"-edit-{n}"
+            for phase, suffix, expected in (("edit", edit, 1), ("replay", edit, 0), ("revert", "", 0)):
+                work = self.workspace(f"progressive-{n}-{phase}", suffix=suffix)
+                response, seconds = command(self.argv("go"), work, env)
+                count = len(COMPILER.findall(response.stderr))
+                need(count == expected, f"Go {phase} invoked compile/asm {count} times, expected {expected}")
+                self.verify_output("go", work, env, TOKEN + suffix)
+                rows.append(dict(round=n, phase=phase, seconds=round(seconds, 6), compile_asm=count))
+        return rows
 
     def controls(self, empty):
         w = self.workspace("empty-stores")
@@ -222,7 +240,7 @@ def snapshot(cache):
             "go_modules": sizes(cache["go-mod-cache"]), "go_build": sizes(cache["go-build-cache"])}
 
 
-def run(root, clients, rounds, record):
+def run(root, clients, rounds, record, *, progressive=False):
     fixture = Fixture(root)
     shared = stores(root / "shared")
     control = stores(root / "independent-control")
@@ -250,6 +268,12 @@ def run(root, clients, rounds, record):
                   warm_compiler_or_assembler_invocations=0)
     record["median_seconds"] = {t: {n: round(statistics.median(i["seconds"] for i in rows if i["tool"] == t
                                                                and i["clients"] == n), 6) for n in clients} for t in ("npm", "go")}
+    if progressive:
+        # Reuse the independently seeded private control only after the warm
+        # trials. No incremental build may change the measured shared store.
+        record["go_progressive"] = fixture.progressive_go(control, rounds)
+        fixture.payloads(control)
+        need(snapshot(shared) == record["after"], "Progressive builds changed the shared cache")
 
 
 def container_job(op, lock):
@@ -282,11 +306,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clients", type=int, nargs="+", default=[1, 4, 8, 16])
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--progressive", action="store_true", help="Measure offline Go edits, replays and reverts")
     parser.add_argument("--parent", type=Path, help="Existing directory in which to allocate fresh private stores")
     parser.add_argument("--bind-binary", type=Path, help="Measure the Micropod shared filesystem bind path with this compiled driver")
     parser.add_argument("--transport", choices=("unix", "direct"), default="unix")
     parser.add_argument("--json", type=Path, required=True)
     args = parser.parse_args()
+    if args.progressive and args.bind_binary:
+        parser.error("--progressive requires the host package benchmark")
     if not (1 <= args.rounds <= 50 and len(set(args.clients)) == len(args.clients) and all(1 <= n <= 64 for n in args.clients)):
         parser.error("Supply 1..50 rounds and unique concurrency levels from 1..64")
     record = dict(system=platform.system(), machine=platform.machine(), release=platform.release(), cpus=os.cpu_count(),
@@ -316,13 +343,14 @@ def main():
                                                if s["mode"] == mode and s["clients"] == n), 9) for n in levels}
                                             for mode in ("size-and-bind", "bind")}
             else:
-                run(root, args.clients, args.rounds, record)
+                run(root, args.clients, args.rounds, record, progressive=args.progressive)
         record["passed"] = True
     except Exception as e:
         record.update(passed=False, error=str(e))
     record["load_after"] = os.getloadavg()
     args.json.write_text(json.dumps(record, indent=2) + "\n")
-    print(json.dumps({k: v for k, v in record.items() if k in {"passed", "error", "seed", "median_seconds", "before", "after"}}))
+    print(json.dumps({k: v for k, v in record.items()
+                      if k in {"passed", "error", "seed", "median_seconds", "before", "after", "go_progressive"}}))
     return 0 if record["passed"] else 1
 
 

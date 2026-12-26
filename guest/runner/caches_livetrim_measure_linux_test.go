@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,66 @@ func TestCopyViewUseTimes(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(store, "cd")); !os.IsNotExist(err) {
 		t.Fatalf("a shard the store lacked was made: %v", err)
+	}
+}
+
+// Span multiple getdents buffers in one shard. A second shard and a
+// misfiled entry must not borrow the first shard's destination.
+func TestCopyViewUseTimesAcrossBuffers(t *testing.T) {
+	store, upper := t.TempDir(), t.TempDir()
+	const entries = dirWalkBufSize/66 + 1
+	for i := range entries {
+		name := fmt.Sprintf("ab%062x-d", i)
+		metacopyAt(t, filepath.Join(upper, "ab", name), time.Hour)
+		writeAged(t, filepath.Join(store, "ab", name), 1, 40*time.Hour)
+	}
+	misfiled := strings.Repeat("cd", 32) + "-a"
+	metacopyAt(t, filepath.Join(upper, "ab", misfiled), time.Hour)
+	wrong := filepath.Join(store, "ab", misfiled)
+	writeAged(t, wrong, 1, 40*time.Hour)
+	outside := filepath.Join(t.TempDir(), "outside")
+	writeAged(t, outside, 1, 40*time.Hour)
+	metacopyAt(t, filepath.Join(upper, "cd", misfiled), time.Hour)
+	if err := os.Mkdir(filepath.Join(store, "cd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(store, "cd", misfiled)); err != nil {
+		t.Fatal(err)
+	}
+	if n := copyViewUseTimes(upper, openDir(t, store)); n != entries {
+		t.Fatalf("copied %d mtimes across buffers, want %d", n, entries)
+	}
+	for _, p := range []string{wrong, outside} {
+		if age := time.Since(mtimeOf(t, p)); age < 39*time.Hour {
+			t.Fatalf("%s changed: %s old", p, age)
+		}
+	}
+}
+
+// Reader-compiled entries have no metacopy xattr. This path can also
+// be measured without permission to set trusted xattrs.
+func BenchmarkCopyViewUseTimesFullCopies(b *testing.B) {
+	upper := b.TempDir()
+	shard := filepath.Join(upper, "ab")
+	if err := os.Mkdir(shard, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	for i := range 512 {
+		if err := os.WriteFile(filepath.Join(shard, fmt.Sprintf("ab%062x-d", i)), nil, 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	store, err := os.Open(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer store.Close()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if n := copyViewUseTimes(upper, store); n != 0 {
+			b.Fatalf("copied %d full-entry mtimes", n)
+		}
 	}
 }
 

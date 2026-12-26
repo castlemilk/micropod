@@ -19,75 +19,30 @@ import (
 // A relay holds at most its listener's and the shared limit of connections;
 // one over either is closed at once, and a slot comes back when it closes.
 func TestRelayLimitsConnections(t *testing.T) {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			// Hold each connection open until its client closes.
-			go func() { io.Copy(io.Discard, c); c.Close() }()
-		}
-	}()
-	front, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	p := &publishedPort{listener: front, cancel: cancel}
 	slots, shared := make(chan struct{}, 2), make(chan struct{}, 3)
-	p.relay(ctx, front, l.Addr().String(), relayGuard{slots: slots, shared: shared})
+	p, addr := relayFront(t, holdTarget(t), relayGuard{slots: slots, shared: shared})
 	defer p.close()
-	open := func() net.Conn {
-		c, err := net.Dial("tcp4", front.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { c.Close() })
-		return c
-	}
-	closedAtOnce := func(c net.Conn) bool {
-		c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-		_, err := c.Read(make([]byte, 1))
-		var ne net.Error
-		return err != nil && !(errors.As(err, &ne) && ne.Timeout())
-	}
-	waitFor := func(what string, cond func() bool) {
-		t.Helper()
-		for deadline := time.Now().Add(3 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal(what)
-			}
-		}
-	}
-	a, b := open(), open()
-	if closedAtOnce(a) || closedAtOnce(b) {
-		t.Fatal("a connection within the limits was closed")
-	}
-	if !closedAtOnce(open()) {
+	a, b := dialHeld(t, addr), dialHeld(t, addr)
+	requireRelayEcho(t, a, 'a')
+	requireRelayEcho(t, b, 'b')
+	if !closedSoon(dialHeld(t, addr)) {
 		t.Fatal("a connection over the listener's limit was relayed")
 	}
 	if len(slots) != 2 || len(shared) != 2 {
 		t.Fatalf("slots in use %d/%d, want 2/2", len(slots), len(shared))
 	}
+	requireRelayEcho(t, a, 'c')
 	a.Close()
-	waitFor("a closed connection's slot never came back", func() bool { return len(slots) == 1 && len(shared) == 1 })
+	eventually(t, "a closed connection's slot never came back", func() bool { return len(slots) == 1 && len(shared) == 1 })
 	shared <- struct{}{} // other relays hold the rest of the engine-wide limit
 	shared <- struct{}{}
-	if !closedAtOnce(open()) {
+	if !closedSoon(dialHeld(t, addr)) {
 		t.Fatal("a connection over the engine-wide limit was relayed")
 	}
-	waitFor("a refused connection kept its listener slot", func() bool { return len(slots) == 1 })
+	eventually(t, "a refused connection kept its listener slot", func() bool { return len(slots) == 1 })
 	<-shared
-	if closedAtOnce(open()) {
-		t.Fatal("a connection within the limits again was closed")
-	}
-	_ = b
+	requireRelayEcho(t, dialHeld(t, addr), 'd')
+	requireRelayEcho(t, b, 'e')
 }
 
 // flakyAcceptor fails its first accepts as a process out of descriptors does.
@@ -121,7 +76,7 @@ func TestRelaySurvivesAcceptErrors(t *testing.T) {
 	}
 }
 
-// holdTarget accepts connections and keeps each until its client closes.
+// holdTarget echoes bytes on each connection until its client closes.
 func holdTarget(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -135,7 +90,7 @@ func holdTarget(t *testing.T) string {
 			if err != nil {
 				return
 			}
-			go func() { io.Copy(io.Discard, c); c.Close() }()
+			go func() { io.Copy(c, c); c.Close() }()
 		}
 	}()
 	return l.Addr().String()
@@ -163,6 +118,25 @@ func dialHeld(t *testing.T, addr string) net.Conn {
 	return c
 }
 
+// A completed round trip proves admission without waiting for a silent
+// connection to time out. The connection stays open to hold its slot.
+func requireRelayEcho(t *testing.T, c net.Conn, want byte) {
+	t.Helper()
+	if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte{want}); err != nil {
+		t.Fatalf("write to admitted relay: %v", err)
+	}
+	var got [1]byte
+	if _, err := io.ReadFull(c, got[:]); err != nil || got[0] != want {
+		t.Fatalf("relay echoed %q, %v; want %q", got[0], err, want)
+	}
+	if err := c.SetDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func closedSoon(c net.Conn) bool {
 	c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 	_, err := c.Read(make([]byte, 1))
@@ -184,32 +158,34 @@ func eventually(t *testing.T, what string, cond func() bool) {
 func TestRelayLimitsEachFamilysShare(t *testing.T) {
 	var family atomic.Value
 	family.Store("job-a")
-	shared := make(chan struct{}, 10)
+	slots, shared := make(chan struct{}, 10), make(chan struct{}, 10)
 	families := &familySlots{max: 2}
 	p, addr := relayFront(t, holdTarget(t), relayGuard{
 		admit:   func(netip.Addr) (string, bool) { return family.Load().(string), true },
 		pending: make(chan struct{}, relayPendingAdmissions),
-		slots:   make(chan struct{}, 10), shared: shared, families: families,
+		slots:   slots, shared: shared, families: families,
 	})
 	defer p.close()
 	a1, a2 := dialHeld(t, addr), dialHeld(t, addr)
-	if closedSoon(a1) || closedSoon(a2) {
-		t.Fatal("a family's connections within its share were closed")
-	}
+	requireRelayEcho(t, a1, 'a')
+	requireRelayEcho(t, a2, 'b')
 	if !closedSoon(dialHeld(t, addr)) {
 		t.Fatal("a family was relayed past its share of the shared limit")
 	}
 	family.Store("job-b")
-	if closedSoon(dialHeld(t, addr)) {
-		t.Fatal("another family was refused while the first held its share")
-	}
+	b := dialHeld(t, addr)
+	requireRelayEcho(t, b, 'c')
 	eventually(t, "the refused connection kept a shared slot", func() bool { return len(shared) == 3 })
 	a1.Close()
-	eventually(t, "a closed connection's family slot never came back", func() bool { return len(shared) == 2 })
+	// The relay releases the shared slot first and the listener slot last.
+	// Wait for both before asking for the same family's slot again.
+	eventually(t, "a closed connection's family slot never came back", func() bool {
+		return len(shared) == 2 && len(slots) == 2
+	})
 	family.Store("job-a")
-	if closedSoon(dialHeld(t, addr)) {
-		t.Fatal("a family within its share again was refused")
-	}
+	requireRelayEcho(t, dialHeld(t, addr), 'd')
+	requireRelayEcho(t, a2, 'e')
+	requireRelayEcho(t, b, 'f')
 }
 
 // A peer is admitted before it takes any slot, and at most
@@ -359,14 +335,14 @@ func TestGatewayRelaysShareTheirPortsSlots(t *testing.T) {
 		defer p.close()
 	}
 	at := func(gateway string) string { return net.JoinHostPort(gateway, strconv.Itoa(int(port))) }
-	for _, c := range []net.Conn{dialHeld(t, at("127.0.0.1")), dialHeld(t, at("127.0.0.2"))} {
-		if closedSoon(c) {
-			t.Fatal("a connection within the port's slots was closed")
-		}
-	}
+	a, b := dialHeld(t, at("127.0.0.1")), dialHeld(t, at("127.0.0.2"))
+	requireRelayEcho(t, a, 'a')
+	requireRelayEcho(t, b, 'b')
 	for _, gateway := range []string{"127.0.0.1", "127.0.0.2"} {
 		if !closedSoon(dialHeld(t, at(gateway))) {
 			t.Errorf("a connection past the port's slots was relayed at %s", gateway)
 		}
 	}
+	requireRelayEcho(t, a, 'c')
+	requireRelayEcho(t, b, 'd')
 }
