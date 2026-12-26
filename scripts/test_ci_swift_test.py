@@ -58,6 +58,22 @@ class SelectionTest(unittest.TestCase):
         # max_classes=1 disables batching.
         self.assertEqual(runner.batch(order, many, max_classes=1), [[c] for c in order])
 
+    def test_slow_mcp_batch_starts_after_pinned_classes_without_repacking(self):
+        pinned = "MicropodIntegrationTests.MicropodAPITests"
+        slow = "MicropodMCPTests.CacheToolsTests"
+        wire = "MicropodMCPTests.MCPWireTests"
+        classes = {pinned: 2, "A.Big": 20, "A.Other": 15, wire: 7, slow: 3}
+        order = runner.select(classes, [], [])
+        self.assertEqual(runner.batch(order, classes), [
+            [pinned], [wire, slow], ["A.Big"], ["A.Other"],
+        ])
+        self.assertEqual(runner.batch(order, classes, max_classes=1), [[c] for c in order])
+        # A filter that excludes the slow class must retain normal priority.
+        filtered = [c for c in order if c != slow]
+        self.assertEqual(runner.batch(filtered, classes), [
+            [pinned], ["A.Big"], ["A.Other"], [wire],
+        ])
+
     def test_swift_testing_follows_the_same_targets(self):
         self.assertEqual(runner.swift_testing_filter(["A", "B"], []), ["--filter", r"^(A|B)\."])
         self.assertEqual(runner.swift_testing_filter([], ["A"]), ["--skip", r"^(A)\."])
