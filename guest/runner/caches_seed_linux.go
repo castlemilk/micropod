@@ -212,17 +212,9 @@ func (q *sealedSeeder) run(ctx context.Context) {
 			idleSince = time.Time{}
 			continue
 		}
-		if !q.idle(set) {
-			idleSince = time.Time{}
+		if !q.readyToStart(set, q.now(), &idleSince) {
 			continue
 		}
-		if idleSince.IsZero() {
-			idleSince = time.Now()
-		}
-		if time.Since(idleSince) < seedIdleWindow {
-			continue
-		}
-		idleSince = time.Time{}
 		q.take(job)
 		go func() {
 			q.execute(ctx, job, set)
@@ -265,15 +257,16 @@ func (q *sealedSeeder) unwanted(j *seedJob) string {
 	return ""
 }
 
-// idle reports whether the machine's other work leaves room for a seed: busy
-// CPUs below seedIdleBusyCPUs, CPU pressure below seedPressureCPU, and no
-// container being created or started.
-func (q *sealedSeeder) idle(set sealedSettings) bool {
+// creatingOrStarting reports whether any container create or start is in flight.
+func (q *sealedSeeder) creatingOrStarting() bool {
 	s := q.engine
-	if s.capacity.creating.Load() > 0 || s.capacity.starting.Load() > 0 {
-		return false
-	}
-	k := s.capacity.latest()
+	return s.capacity.creating.Load() > 0 || s.capacity.starting.Load() > 0
+}
+
+// cpuQuiet reports whether CPU utilization and CPU PSI leave room for a seed,
+// independent of momentary container create/start pulses.
+func (q *sealedSeeder) cpuQuiet(set sealedSettings) bool {
+	k := q.engine.capacity.latest()
 	busy := k.cpuBusyFraction * float64(k.cpus)
 	if busy >= float64(set.idleBusyCPUs) {
 		return false
@@ -282,6 +275,35 @@ func (q *sealedSeeder) idle(set sealedSettings) bool {
 		return false
 	}
 	return true
+}
+
+// readyToStart advances idleSince across sustained cpuQuiet periods and reports
+// whether a queued batch may launch now. High CPU or PSI resets idleSince, while
+// a momentary container create/start only defers the launch tick without wiping
+// out an already-accumulated quiet window on a lightly loaded multi-core rig.
+func (q *sealedSeeder) readyToStart(set sealedSettings, now time.Time, idleSince *time.Time) bool {
+	if !q.cpuQuiet(set) {
+		*idleSince = time.Time{}
+		return false
+	}
+	if idleSince.IsZero() {
+		*idleSince = now
+	}
+	if now.Sub(*idleSince) < seedIdleWindow {
+		return false
+	}
+	if q.creatingOrStarting() {
+		return false
+	}
+	*idleSince = time.Time{}
+	return true
+}
+
+// idle reports whether the machine's other work leaves room for a seed: busy
+// CPUs below seedIdleBusyCPUs, CPU pressure below seedPressureCPU, and no
+// container being created or started.
+func (q *sealedSeeder) idle(set sealedSettings) bool {
+	return !q.creatingOrStarting() && q.cpuQuiet(set)
 }
 
 // busy reports whether a running seed must freeze: the machine's work other

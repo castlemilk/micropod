@@ -201,11 +201,20 @@ const (
 	harvestProxyUntrustedOff = "proxy-untrusted-off"
 )
 
+func sealedDefaultIdleBusyCPUsFor(cpus int) int {
+	return max(sealedDefaultSeedIdleBusyCPUs, cpus/2)
+}
+
+func sealedDefaultFreezeBusyCPUsFor(cpus int) int {
+	return max(sealedDefaultSeedFreezeBusy, cpus*3/4)
+}
+
 func (p cachePolicy) sealed() sealedSettings {
+	cpus := max(1, runtime.NumCPU())
 	s := sealedSettings{
 		mode: p.sealedMode(), configs: sealedDefaultConfigs, maxBytes: sealedDefaultMaxBytes,
-		scopeQuotaBytes: sealedDefaultScopeQuotaBytes, seedCPUs: min(sealedDefaultSeedCPUs, max(1, runtime.NumCPU()/2)),
-		idleBusyCPUs: sealedDefaultSeedIdleBusyCPUs, freezeBusyCPUs: sealedDefaultSeedFreezeBusy,
+		scopeQuotaBytes: sealedDefaultScopeQuotaBytes, seedCPUs: min(sealedDefaultSeedCPUs, max(1, cpus/2)),
+		idleBusyCPUs: sealedDefaultIdleBusyCPUsFor(cpus), freezeBusyCPUs: sealedDefaultFreezeBusyCPUsFor(cpus),
 		seedsPerHour: sealedDefaultSeedsPerHour, seedsPerScopeHour: sealedDefaultSeedsPerScopeHour,
 	}
 	g := p.SealedGo
