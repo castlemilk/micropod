@@ -1045,15 +1045,16 @@ func (c *rwLayerSizeCache) lookup(key string, now time.Time) (size int64, upper 
 		return 0, "", false, false
 	}
 	sameMtim := st.Mtim.Sec == e.mtimSec && st.Mtim.Nsec == e.mtimNsec
+	if !sameMtim {
+		// Directory changed: caller should re-walk synchronously, but we can
+		// still reuse e.upper to skip the containerd Snapshots.Mounts RPC.
+		return 0, e.upper, false, false
+	}
 	age := now.Sub(e.measuredAt)
-	if sameMtim && age < rwLayerUsageCacheTTL {
+	if age < rwLayerUsageCacheTTL {
 		return e.bytes, e.upper, true, false
 	}
 	if age < rwLayerUsageStaleTTL {
-		// Either the entry aged past the fresh TTL or the running container
-		// mutated the upperdir root mtime: serve the last measured size
-		// immediately and refresh asynchronously in the background. Explicit
-		// invalidations (archive writes, container deletion) delete the entry.
 		return e.bytes, e.upper, false, true
 	}
 	return 0, e.upper, false, false

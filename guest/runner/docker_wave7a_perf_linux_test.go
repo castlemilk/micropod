@@ -14,6 +14,7 @@ import (
 
 func TestWave7AActiveVolumeMtimeDriftUsesStaleWhileRevalidate(t *testing.T) {
 	f := newDFFixture(t)
+	useVolumeStore(t)
 	if err := ensureVolume("active-swr-vol", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestWave7AActiveVolumeMtimeDriftUsesStaleWhileRevalidate(t *testing.T) {
 	}
 }
 
-func TestWave7ARWLayerMtimeDriftUsesStaleWhileRevalidate(t *testing.T) {
+func TestWave7ARWLayerExtendedStaleWindow(t *testing.T) {
 	f := newDFFixture(t)
 	upper := t.TempDir()
 	if err := os.WriteFile(filepath.Join(upper, "a.bin"), make([]byte, 32<<10), 0644); err != nil {
@@ -112,24 +113,25 @@ func TestWave7ARWLayerMtimeDriftUsesStaleWhileRevalidate(t *testing.T) {
 		t.Fatalf("cold pass walks = %d, want 1", walks.Load())
 	}
 
-	// Mutate upperdir root mtime without explicit cache delete: must serve stale
-	// size immediately and refresh asynchronously in the background.
-	if err := os.WriteFile(filepath.Join(upper, "b.bin"), make([]byte, 64<<10), 0644); err != nil {
-		t.Fatal(err)
+	// Age entry to 2 minutes (between old 60s limit and new 3m stale TTL):
+	// must serve stale size immediately and refresh asynchronously.
+	raw, ok := f.engine.rwLayerSizes.entries.Load(layerKey)
+	if !ok {
+		t.Fatal("missing rwLayerSizes entry")
 	}
-	future := time.Now().Add(2 * time.Second)
-	if err := os.Chtimes(upper, future, future); err != nil {
-		t.Fatal(err)
-	}
+	entry := *raw.(*rwLayerSizeEntry)
+	entry.measuredAt = time.Now().Add(-2 * time.Minute)
+	f.engine.rwLayerSizes.entries.Store(layerKey, &entry)
+
 	rows2 := []dockerContainerListRow{{ID: cid, ImageID: f.base}}
 	f.engine.containerListSizes(context.Background(), rows2, layers)
 	if rows2[0].SizeRw != rows1[0].SizeRw {
-		t.Fatalf("mtime-drift stale pass returned %d, want cached %d", rows2[0].SizeRw, rows1[0].SizeRw)
+		t.Fatalf("extended stale pass returned %d, want cached %d", rows2[0].SizeRw, rows1[0].SizeRw)
 	}
 	select {
 	case <-walkDone:
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for async rw-layer refresh after mtime drift")
+		t.Fatal("timed out waiting for async rw-layer refresh at 2m age")
 	}
 }
 
