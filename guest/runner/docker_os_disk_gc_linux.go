@@ -145,8 +145,9 @@ func (s *dockerEngine) runOSDiskPressureGC(ctx context.Context) {
 	tick := time.NewTicker(osDiskGCPollInterval)
 	defer tick.Stop()
 	var (
-		lastRun   time.Time
-		fruitless bool
+		lastRun       time.Time
+		lastStaleScan time.Time
+		fruitless     bool
 	)
 	for {
 		select {
@@ -154,6 +155,11 @@ func (s *dockerEngine) runOSDiskPressureGC(ctx context.Context) {
 			return
 		case <-tick.C:
 			s.imageUses.save()
+			now := osDiskGCNow()
+			if lastStaleScan.IsZero() || now.Sub(lastStaleScan) >= staleTestcontainerSweepGap {
+				lastStaleScan = now
+				s.pruneStaleTestcontainers(ctx)
+			}
 			total, free, ok := osDiskGCSpace()
 			if !ok {
 				continue
