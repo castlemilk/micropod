@@ -994,7 +994,7 @@ func distinct(values []string) []string {
 
 const (
 	rwLayerUsageCacheTTL = 15 * time.Second
-	rwLayerUsageStaleTTL = 60 * time.Second
+	rwLayerUsageStaleTTL = 3 * time.Minute
 	maxRWLayerSizeCache  = 2048
 )
 
@@ -1045,16 +1045,15 @@ func (c *rwLayerSizeCache) lookup(key string, now time.Time) (size int64, upper 
 		return 0, "", false, false
 	}
 	sameMtim := st.Mtim.Sec == e.mtimSec && st.Mtim.Nsec == e.mtimNsec
-	if !sameMtim {
-		// Directory changed: caller should re-walk synchronously, but we can
-		// still reuse e.upper to skip the containerd Snapshots.Mounts RPC.
-		return 0, e.upper, false, false
-	}
 	age := now.Sub(e.measuredAt)
-	if age < rwLayerUsageCacheTTL {
+	if sameMtim && age < rwLayerUsageCacheTTL {
 		return e.bytes, e.upper, true, false
 	}
 	if age < rwLayerUsageStaleTTL {
+		// Either the entry aged past the fresh TTL or the running container
+		// mutated the upperdir root mtime: serve the last measured size
+		// immediately and refresh asynchronously in the background. Explicit
+		// invalidations (archive writes, container deletion) delete the entry.
 		return e.bytes, e.upper, false, true
 	}
 	return 0, e.upper, false, false
@@ -1416,7 +1415,7 @@ func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 				continue
 			}
 			if !w.idle {
-				if cached, ok := lookupCachedVolumeUsageTTL(w.row.Name, w.modGen, w.rootStat, now, volActiveUsageStaleTTL); ok {
+				if cached, ok := lookupCachedVolumeUsageStale(w.row.Name, w.modGen, w.rootStat, now, volActiveUsageStaleTTL); ok {
 					w.row.UsageData.Size = cached
 					out[i] = w.row
 					refreshCachedVolumeUsageAsync(w.row.Name, w.row.Mountpoint, w.modGen, w.rootStat, max(dfConcurrency/2, 2))
