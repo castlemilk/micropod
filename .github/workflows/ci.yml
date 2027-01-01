@@ -593,28 +593,7 @@ jobs:
       # sandbox microVM with real overlayfs (metacopy/index), drop_caches, and
       # ext4 loop-mount FITRIM support.
       - name: Vet, build sandbox guest helper, and cross-compile Linux ARM64 tests
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/guest-tests"
-          mkdir -p "$out"
-          export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
-          (cd vmm/guest-init && go vet ./... && go test -c -o "$out/guest-init.test" .) &
-          pid_init=$!
-          (cd guest && go vet ./... && go build -o /dev/null .) &
-          pid_guest=$!
-          (
-            cd guest/runner
-            go vet ./...
-            go test -c -o "$out/runner.test" . &
-            p1=$!
-            go test -c -o "$out/dontcache.test" ./cmd/dontcache &
-            p2=$!
-            go test -c -o "$out/porttrace.test" ./cmd/porttrace &
-            p3=$!
-            wait "$p1" "$p2" "$p3"
-          ) &
-          pid_runner=$!
-          wait "$pid_init" "$pid_guest" "$pid_runner"
+        run: bash scripts/ci_guest_build.sh
       - name: Test guest/runner and vmm/guest-init in micropod sandbox (including real overlay + FITRIM)
         run: |
           set -euo pipefail
