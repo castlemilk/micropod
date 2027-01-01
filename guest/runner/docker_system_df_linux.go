@@ -994,7 +994,7 @@ func distinct(values []string) []string {
 
 const (
 	rwLayerUsageCacheTTL = 15 * time.Second
-	rwLayerUsageStaleTTL = 60 * time.Second
+	rwLayerUsageStaleTTL = 3 * time.Minute
 	maxRWLayerSizeCache  = 2048
 )
 
@@ -1416,7 +1416,7 @@ func (s *dockerEngine) volumeDiskUsage(viewer string) []dockerDiskUsageVolume {
 				continue
 			}
 			if !w.idle {
-				if cached, ok := lookupCachedVolumeUsageTTL(w.row.Name, w.modGen, w.rootStat, now, volActiveUsageStaleTTL); ok {
+				if cached, ok := lookupCachedVolumeUsageStale(w.row.Name, w.modGen, w.rootStat, now, volActiveUsageStaleTTL); ok {
 					w.row.UsageData.Size = cached
 					out[i] = w.row
 					refreshCachedVolumeUsageAsync(w.row.Name, w.row.Mountpoint, w.modGen, w.rootStat, max(dfConcurrency/2, 2))

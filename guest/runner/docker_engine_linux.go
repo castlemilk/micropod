@@ -2444,7 +2444,7 @@ func (s *dockerEngine) startWithContext(request context.Context, c *dockerContai
 				}
 				log.Printf("remove Docker container %s after exit %d: %v", c.ID, c.Exit, ferr)
 			} else if c.RootFS != nil {
-				if _, rerr := s.reclaimDockerRootFSWithCommit(context.Background(), c, filepath.Join(dockerStateRoot, "retired", c.ID), finishRetireAfterReclaim); rerr != nil {
+				if _, rerr := s.reclaimDockerRootFSWithCommitAsyncRetired(context.Background(), c, filepath.Join(dockerStateRoot, "retired", c.ID), finishRetireAfterReclaim); rerr != nil {
 					log.Printf("reclaim rootfs for Docker container %s after exit %d: %v", c.ID, c.Exit, rerr)
 				} else {
 					s.mu.Lock()
@@ -3276,7 +3276,7 @@ func (s *dockerEngine) remove(ctx context.Context, c *dockerContainer, force boo
 			}
 			if err == nil && c.RootFS != nil {
 				reclaimCtx, reclaimSpan := lifecycleStep(context.WithoutCancel(ctx), "rootfs.reclaim")
-				_, reclaimErr := s.reclaimDockerRootFSWithCommit(reclaimCtx, c, filepath.Join(dockerStateRoot, "retired", c.ID), finishAfterReclaim)
+				_, reclaimErr := s.reclaimDockerRootFSWithCommitAsyncRetired(reclaimCtx, c, filepath.Join(dockerStateRoot, "retired", c.ID), finishAfterReclaim)
 				endStep(reclaimSpan, reclaimErr)
 				if reclaimErr != nil {
 					return reclaimErr

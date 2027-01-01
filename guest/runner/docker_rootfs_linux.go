@@ -745,6 +745,14 @@ func (s *dockerEngine) reclaimDockerRootFS(ctx context.Context, c *dockerContain
 }
 
 func (s *dockerEngine) reclaimDockerRootFSWithCommit(ctx context.Context, c *dockerContainer, retired string, onCommit func(committed bool) error) (bool, error) {
+	return s.reclaimDockerRootFSInternal(ctx, c, retired, onCommit, false)
+}
+
+func (s *dockerEngine) reclaimDockerRootFSWithCommitAsyncRetired(ctx context.Context, c *dockerContainer, retired string, onCommit func(committed bool) error) (bool, error) {
+	return s.reclaimDockerRootFSInternal(ctx, c, retired, onCommit, true)
+}
+
+func (s *dockerEngine) reclaimDockerRootFSInternal(ctx context.Context, c *dockerContainer, retired string, onCommit func(committed bool) error, asyncRetired bool) (bool, error) {
 	if c.RootFSBinding != nil {
 		if onCommit != nil {
 			_ = onCommit(false)
@@ -784,6 +792,15 @@ func (s *dockerEngine) reclaimDockerRootFSWithCommit(ctx context.Context, c *doc
 		if err := onCommit(committed); err != nil {
 			return committed, err
 		}
+	}
+	if asyncRetired {
+		// Containerd snapshot removal and onCommit durability have already
+		// completed; unlink the isolated retired/ state and log directory off
+		// the HTTP DELETE response path (boot recovery sweeps any leftover).
+		go func() {
+			_ = removeAllParallel(retired)
+		}()
+		return committed, nil
 	}
 	return committed, removeAllParallel(retired)
 }

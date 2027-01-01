@@ -92,7 +92,7 @@ type volUsageEntry struct {
 const (
 	volUsageCacheTTL       = 1 * time.Hour
 	volActiveUsageCacheTTL = 15 * time.Second
-	volActiveUsageStaleTTL = 60 * time.Second
+	volActiveUsageStaleTTL = 3 * time.Minute
 	maxVolCacheSize        = 2048
 )
 
@@ -218,6 +218,26 @@ func lookupCachedVolumeUsageTTL(name string, gen uint64, st unix.Stat_t, now tim
 	if e.modGen != gen || e.dev != st.Dev || e.ino != st.Ino ||
 		e.mtimSec != st.Mtim.Sec || e.mtimNsec != st.Mtim.Nsec ||
 		now.Sub(e.measuredAt) >= ttl {
+		return 0, false
+	}
+	return e.bytes, true
+}
+
+// lookupCachedVolumeUsageStale returns a cached active-volume size for
+// stale-while-revalidate as long as the volume's identity (dev, ino) and
+// explicit mutation generation (modGen) still match within ttl, tolerating
+// root-dir mtime churn from a running container writing into the volume.
+func lookupCachedVolumeUsageStale(name string, gen uint64, st unix.Stat_t, now time.Time, ttl time.Duration) (int64, bool) {
+	cur := volCacheGen.Load()
+	if cur == nil || cur.storeRoot != volumeStore || cur.cacheDir != cacheRoot {
+		return 0, false
+	}
+	raw, ok := cur.usage.Load(name)
+	if !ok {
+		return 0, false
+	}
+	e := raw.(*volUsageEntry)
+	if e.modGen != gen || e.dev != st.Dev || e.ino != st.Ino || now.Sub(e.measuredAt) >= ttl {
 		return 0, false
 	}
 	return e.bytes, true
