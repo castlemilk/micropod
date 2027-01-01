@@ -43,7 +43,7 @@ const VSOCK_HDR_LEN: usize = 44;
 const BUF_ALLOC: u32 = 4 * 1024 * 1024;
 const CREDIT_UPDATE_THRESHOLD: u32 = 256 * 1024;
 /// Minimum guest `peer_buf_alloc` before sending proactive in-flight credit
-/// requests when remaining peer credit drops to <= 25% of the window.
+/// requests when remaining peer credit drops to <= 50% of the window.
 const EARLY_CREDIT_MIN_WINDOW: u32 = 64 * 1024;
 const MAX_PKT_PAYLOAD: usize = 64 * 1024;
 
@@ -752,11 +752,8 @@ impl MuxInner {
                     let rem = c.peer_credit();
                     let need_early = c.peer_buf_alloc >= EARLY_CREDIT_MIN_WINDOW
                         && rem > 0
-                        && rem <= c.peer_buf_alloc / 4
+                        && rem <= c.peer_buf_alloc / 2
                         && !c.early_credit_requested;
-                    if need_early {
-                        c.early_credit_requested = true;
-                    }
                     (c.fwd_cnt, need_early)
                 };
                 pushed |= self.send_rx(
@@ -774,7 +771,14 @@ impl MuxInner {
                     },
                     &scratch[..n],
                 );
+                // Only latch `early_credit_requested` when we actually transmit
+                // the control frame. If the data frame above spilled into
+                // `rx_pending`, leave the flag unset so the next post-drain
+                // pump still solicits credit before hitting a zero-credit stall.
                 if send_early_credit_req && self.rx_pending.is_empty() {
+                    if let Some(c) = self.streams.get_mut(&key) {
+                        c.early_credit_requested = true;
+                    }
                     pushed |= self.send_rx(
                         VsockHdr::host_ctrl(hp, gp, VIRTIO_VSOCK_OP_CREDIT_REQUEST, 0, fwd_now),
                         &[],
@@ -1481,7 +1485,7 @@ impl VirtioVsock {
                         c.credit_requested = false;
                         try_pump = true;
                     }
-                    if c.peer_credit() > c.peer_buf_alloc / 2 {
+                    if c.peer_credit() > c.peer_buf_alloc - c.peer_buf_alloc / 4 {
                         c.early_credit_requested = false;
                     }
                     if payload_len > 0 && c.fd >= 0 {
@@ -2170,20 +2174,24 @@ mod tests {
         {
             let mut g = vsock.inner.lock().unwrap();
             let mut conn = Conn::new(key.0, key.1, a.into_raw_fd(), true);
-            // 64 KiB guest window with 48 KiB already in flight -> 16 KiB remaining.
-            // Reading 4 KiB leaves 12 KiB (<= 25% of 64 KiB) without stalling at 0.
+            // 64 KiB guest window with 28 KiB already in flight -> 36 KiB remaining.
+            // Reading 4 KiB leaves 32 KiB (<= 50% of 64 KiB) without stalling at 0.
+            // When `rx_pending` is non-empty (no guest RX descriptors attached in
+            // this unit test, so `send_rx` spills), the flag must NOT latch so a
+            // subsequent pump after ring drain can still fire the request.
             conn.peer_buf_alloc = 64 * 1024;
-            conn.tx_cnt = 48 * 1024;
+            conn.tx_cnt = 28 * 1024;
             conn.peer_fwd_cnt = 0;
             conn.host_readable = true;
             g.streams.insert(key, conn);
 
             let mut scratch = vec![0u8; 4096];
             let _ = g.pump_conn_host_to_guest(key, &mut scratch);
+            assert_eq!(g.rx_pending.len(), 1);
             let c = g.streams.get(&key).unwrap();
             assert!(
-                c.early_credit_requested,
-                "remaining credit <= 25% of window must arm early credit request"
+                !c.early_credit_requested,
+                "spilled data frame must not latch early_credit_requested before control frame is sent"
             );
             assert!(
                 !c.credit_requested,
@@ -2193,5 +2201,69 @@ mod tests {
             g.streams.remove(&key);
         }
         assert_eq!(metrics.credit_stalls.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn vsock_proactive_early_credit_request_arms_at_half_window_when_rx_ready() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        let payload = vec![0x88u8; 4096];
+        use std::io::Write;
+        b.write_all(&payload).unwrap();
+
+        let metrics = Arc::new(VsockMetrics::default());
+        let vsock = VirtioVsock::with_metrics(Vec::new(), HashMap::new(), metrics.clone());
+        let mut backing = vec![0u8; 64 * 1024];
+        let mem = Arc::new(unsafe { GuestMemory::new(backing.as_mut_ptr(), 0, backing.len()) });
+        let mut rxq = VirtQueue::new(16);
+        rxq.desc_addr = 0x1000;
+        rxq.avail_addr = 0x2000;
+        rxq.used_addr = 0x3000;
+        rxq.ready = true;
+        // Post two 8 KiB writable RX descriptors (one for RW, one for CREDIT_REQUEST).
+        for idx in 0u16..2 {
+            let desc_off = rxq.desc_addr + (idx as u64) * 16;
+            let buf_addr = 0x4000 + (idx as u64) * 8192;
+            mem.write_slice(desc_off, 8)
+                .unwrap()
+                .copy_from_slice(&buf_addr.to_le_bytes());
+            mem.write_u32(desc_off + 8, 8192);
+            mem.write_u16(desc_off + 12, 2); // VRING_DESC_F_WRITE
+            mem.write_u16(desc_off + 14, 0);
+            mem.write_u16(rxq.avail_addr + 4 + (idx as u64) * 2, idx);
+        }
+        mem.write_u16(rxq.avail_addr + 2, 2); // avail.idx = 2
+
+        let key = (40003, 2375);
+        {
+            let mut g = vsock.inner.lock().unwrap();
+            g.mem = Some(mem.clone());
+            g.rx_queue = Some(rxq);
+            let mut conn = Conn::new(key.0, key.1, a.into_raw_fd(), true);
+            conn.peer_buf_alloc = 64 * 1024;
+            conn.tx_cnt = 28 * 1024;
+            conn.peer_fwd_cnt = 0;
+            conn.host_readable = true;
+            g.streams.insert(key, conn);
+
+            let mut scratch = vec![0u8; 4096];
+            let pushed = g.pump_conn_host_to_guest(key, &mut scratch);
+            assert!(pushed);
+            assert!(g.rx_pending.is_empty());
+            let c = g.streams.get(&key).unwrap();
+            assert!(
+                c.early_credit_requested,
+                "remaining credit <= 50% of window with RX ring ready must transmit & arm early credit request"
+            );
+            assert!(!c.credit_requested);
+            // Verify both descriptors were used: RW frame then CREDIT_REQUEST.
+            assert_eq!(mem.read_u16(0x3000 + 2).unwrap(), 2);
+            let ctrl_hdr =
+                VsockHdr::decode(mem.read_slice(0x4000 + 8192, VSOCK_HDR_LEN).unwrap()).unwrap();
+            assert_eq!(ctrl_hdr.op, VIRTIO_VSOCK_OP_CREDIT_REQUEST);
+            g.streams.remove(&key);
+        }
+        assert_eq!(metrics.credit_stalls.load(Ordering::Relaxed), 0);
+        assert_eq!(metrics.rx_spills.load(Ordering::Relaxed), 0);
     }
 }

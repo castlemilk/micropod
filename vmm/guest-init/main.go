@@ -73,11 +73,12 @@ const (
 	solVsock                 = 287
 	soVMSocketsBufferSize    = 0
 	soVMSocketsBufferMaxSize = 2
-	// Match the Rust VMM's 2 MiB virtio-vsock BUF_ALLOC window so host-to-guest
-	// streaming (docker load, buildkit, exec, port broker) never hits Linux's
-	// 256 KiB default zero-credit stalls.
-	vsockBufferSize    uint64 = 2 * 1024 * 1024
-	vsockBufferMaxSize uint64 = 4 * 1024 * 1024
+	// Match the Rust VMM's 4 MiB virtio-vsock BUF_ALLOC window so host-to-guest
+	// streaming (docker load, buildkit, exec, port broker, depproxy) has ample
+	// credit headroom under concurrent streams and never hits Linux's 256 KiB
+	// default zero-credit stalls.
+	vsockBufferSize    uint64 = 4 * 1024 * 1024
+	vsockBufferMaxSize uint64 = 8 * 1024 * 1024
 	vmaddrCidAny              = 0xffffffff
 	vmaddrCidHost             = 2
 	portDocker                = 2375
