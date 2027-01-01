@@ -47,6 +47,7 @@ func TestWave7BReadyToStartSurvivesTransientCreateAndGatesLaunch(t *testing.T) {
 	// 20-vCPU rig with 6 busy vCPUs (30% busy, 14 idle vCPUs) and low PSI.
 	s.capacity.mu.Lock()
 	s.capacity.sample = kernelSample{
+		at:              time.Now(),
 		cpus:            20,
 		cpuBusyFraction: 0.30,
 	}
@@ -105,6 +106,7 @@ func TestWave7BReadyToStartSurvivesTransientCreateAndGatesLaunch(t *testing.T) {
 	}
 	s.capacity.mu.Lock()
 	s.capacity.sample = kernelSample{
+		at:              time.Now(),
 		cpus:            20,
 		cpuBusyFraction: 0.60, // 12 busy >= 10 idleBusyCPUs
 	}
