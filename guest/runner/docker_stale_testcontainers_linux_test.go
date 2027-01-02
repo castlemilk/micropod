@@ -101,3 +101,68 @@ func TestWave7DStaleTestcontainerCandidatesSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestWave7DOpenCleanupSocketDoesNotDeadlockUnderEngineMu(t *testing.T) {
+	useEngineGate(t)
+
+	s := &dockerEngine{containers: map[string]*dockerContainer{}}
+	c := &dockerContainer{
+		dockerRecord: dockerRecord{
+			ID:     "ryuk-container-id",
+			Config: ryukSpec(),
+		},
+	}
+
+	// openCleanupSocket is called by start() while s.mu is held. It must not
+	// re-enter s.mu (which deadlocked the entire Docker API on the first Ryuk start).
+	done := make(chan struct{})
+	var (
+		sockPath    string
+		closeSocket func()
+		err         error
+	)
+	go func() {
+		defer close(done)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		sockPath, closeSocket, err = s.openCleanupSocket(c)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("openCleanupSocket deadlocked while s.mu was held")
+	}
+	if err != nil || sockPath == "" {
+		t.Fatalf("openCleanupSocket = (%q, %v), want socket path and nil err", sockPath, err)
+	}
+
+	sid := ryukSpec().Labels[tcSession]
+	s.ryukSessionsMu.Lock()
+	gotActive := s.ryukSessions[sid]
+	s.ryukSessionsMu.Unlock()
+	if gotActive != 1 {
+		t.Fatalf("ryukSessions[%q] = %d, want 1", sid, gotActive)
+	}
+
+	// Closing must also work cleanly whether or not s.mu is held.
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		closeSocket()
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("closeSocket deadlocked while s.mu was held")
+	}
+
+	s.ryukSessionsMu.Lock()
+	gotAfter := s.ryukSessions[sid]
+	s.ryukSessionsMu.Unlock()
+	if gotAfter != 0 {
+		t.Fatalf("ryukSessions[%q] after close = %d, want 0", sid, gotAfter)
+	}
+}
