@@ -356,9 +356,35 @@ func (s *dockerEngine) readerGoMod(c *dockerContainer, held *heldBinds) ([]byte,
 		for _, wd := range workspaceDirs {
 			addRel(wd)
 		}
-		for _, def := range []string{"workspace", "work", "src", "app", "root/actions-runner/_work"} {
+		for _, def := range []string{"workspace", "work", "src", "app"} {
 			addRel(def)
 		}
+		// GitHub Actions runner checkouts live at
+		// /root/actions-runner/_work/<repo>/<repo>, so descending straight into
+		// each checkout root gives monorepo layouts (e.g.
+		// _work/shorted/shorted/services/shorted-api/go.mod) the same depth-2
+		// search coverage as bind-mounted workspaces.
+		const ghaWorkRel = "root/actions-runner/_work"
+		if _, err := statBeneath(upperDir, ghaWorkRel); err == nil {
+			for _, repo := range listSubdirsBeneath(upperDir, ghaWorkRel, 16) {
+				if strings.HasPrefix(repo, "_") {
+					continue
+				}
+				repoRel := path.Join(ghaWorkRel, repo)
+				checkoutRel := path.Join(repoRel, repo)
+				if st, err := statBeneath(upperDir, checkoutRel); err == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR {
+					addRel(checkoutRel)
+					continue
+				}
+				for _, sub := range listSubdirsBeneath(upperDir, repoRel, 4) {
+					if strings.HasPrefix(sub, "_") {
+						continue
+					}
+					addRel(path.Join(repoRel, sub))
+				}
+			}
+		}
+		addRel(ghaWorkRel)
 		var rootfsFallback []byte
 		depth2Budget := 64
 		for _, base := range candidates {
