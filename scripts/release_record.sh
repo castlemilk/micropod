@@ -106,11 +106,23 @@ fi
 jq --arg tag "$TAG" '. + {dispatch: {mode: "qualification", version: $tag}}' "$WORK/api-run.json" >"$WORK/run.json"
 
 mkdir -p "$WORK/assets"
+RELEASE_ID="$(jq -r .id "$WORK/release.json")"
+ASSET_CACHE="${MICROPOD_RELEASE_ASSET_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/micropod-release-assets}/$RELEASE_ID"
+mkdir -p "$ASSET_CACHE"
 echo "==> Downloading $TAG's assets"
-while IFS=$'\t' read -r name asset_id; do
-    gh_retry api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$asset_id" >"$WORK/assets/$name"
-    echo "  got $name"
-done < <(jq -r '.assets[] | [.name, .id] | @tsv' "$WORK/release.json")
+while IFS=$'\t' read -r name asset_id size; do
+    cached="$ASSET_CACHE/${asset_id}-${name}"
+    if [ -f "$cached" ] && [ "$(wc -c <"$cached" | tr -d ' ')" = "$size" ]; then
+        ln -sf "$cached" "$WORK/assets/$name"
+        echo "  cached $name"
+    else
+        part="$cached.part.$$"
+        gh_retry api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$asset_id" >"$part"
+        mv "$part" "$cached"
+        ln -sf "$cached" "$WORK/assets/$name"
+        echo "  got $name"
+    fi
+done < <(jq -r '.assets[] | [.name, .id, .size] | @tsv' "$WORK/release.json")
 
 args=(--release "$WORK/release.json" --run "$WORK/run.json" --assets "$WORK/assets" --policy "$POLICY")
 [ -z "$EVIDENCE" ] || args+=(--evidence "$EVIDENCE")

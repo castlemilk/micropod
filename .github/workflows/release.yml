@@ -240,12 +240,58 @@ jobs:
           go-version-file: .go-version
           cache: false
 
-      # The release builds from a clean .build. A restored build cache could
-      # leave an older commit's product in .build/release, which
-      # package_app.sh copies when present, and nothing proves an incremental
-      # release build is byte-for-byte a clean one. The cache this restored
-      # never helped anyway: checkout gives every source a new mtime, so all
-      # of it compiled again (v0.14.5: 604 steps, 725 s).
+      # On a self-hosted release-signing rig, keep SwiftPM's release scratch dir
+      # outside the workspace keyed by TOOLCHAIN + INPUTS (Xcode/SDK, Package.*,
+      # C headers, modulemaps, cli plist), restore tracked source mtimes via
+      # ci_source_mtimes.py, and remove every previous Micropod product binary
+      # and MicropodBuildInfo before compiling so no stale artifact can survive.
+      # Re-running with debug logging wipes the cache for a scratch build.
+      - name: Prepare release build cache
+        if: runner.environment == 'self-hosted'
+        env:
+          CLEAN_BUILD: ${{ runner.debug == '1' }}
+        run: |
+          set -euo pipefail
+          env_out="$(bash scripts/ci_swift_env.sh)"
+          printf '%s\n' "$env_out" >> "$GITHUB_ENV"
+          toolchain="$(printf '%s\n' "$env_out" | awk -F= '$1 == "TOOLCHAIN" {print $2}')"
+          inputs="$(printf '%s\n' "$env_out" | awk -F= '$1 == "INPUTS" {print $2}')"
+          [ -n "$toolchain" ] && [ -n "$inputs" ]
+          cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/micropod-release-cache"
+          key="${toolchain}-${inputs}"
+          swift_cache="$cache_root/swiftpm/$key"
+          mkdir -p "$cache_root/swiftpm" "$cache_root/oci-cargo" "$cache_root/source-downloads"
+          # Prune older toolchain/input keys so the rig disk stays bounded.
+          for old in "$cache_root/swiftpm"/*; do
+            [ -e "$old" ] || continue
+            [ "$(basename "$old")" = "$key" ] || rm -rf "$old"
+          done
+          if [ "$CLEAN_BUILD" = true ]; then
+            echo "Clean release build requested (debug logging): removing $swift_cache"
+            rm -rf "$swift_cache"
+          fi
+          python3 scripts/ci_source_mtimes.py --build-dir "$swift_cache"
+          # Never leave an earlier commit's product binaries or version stamp behind.
+          for rel_dir in "$swift_cache/release" "$swift_cache/arm64-apple-macosx/release"; do
+            rm -rf \
+              "$rel_dir/MicropodApp" \
+              "$rel_dir/MicropodRuntimeHost" \
+              "$rel_dir/MicropodRuntimeSetup" \
+              "$rel_dir/MicropodMCP" \
+              "$rel_dir/MicropodAPI" \
+              "$rel_dir/micropod" \
+              "$rel_dir/micropod-docker-shim" \
+              "$rel_dir/micropod-sharedfs" \
+              "$rel_dir/Micropod_MicropodApp.bundle" \
+              "$rel_dir/MicropodBuildInfo.build"
+          done
+          {
+            echo "MICROPOD_SWIFTPM_BUILD_PATH=$swift_cache"
+            echo "MICROPOD_SWIFTPM_CLEAN_ENV=1"
+            echo "CARGO_TARGET_DIR=$cache_root/oci-cargo"
+            echo "MICROPOD_SOURCE_DOWNLOADS=$cache_root/source-downloads"
+            echo "MICROPOD_RELEASE_CACHE_ROOT=$cache_root"
+          } >> "$GITHUB_ENV"
 
       # The release payload verifier is the release's HVF gate: prove it
       # refuses each missing or unsigned asset before trusting its pass.
@@ -318,10 +364,45 @@ jobs:
       # (docs/releasing.md, "Source archives").
       - name: Pack the source archives
         timeout-minutes: 30
+        env:
+          CLEAN_BUILD: ${{ runner.debug == '1' }}
         run: |
           set -euo pipefail
           python3 scripts/source_archives.py check dist/Micropod.app/Contents/Resources
-          python3 scripts/source_archives.py build --out dist/sources
+          sources_key="$(python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          lock = json.loads(Path("guest/sources.lock.json").read_text())
+          h = hashlib.sha256()
+          paths = ["guest/sources.lock.json", "scripts/source_archives.py"]
+          for c in lock.get("components", []):
+              paths.extend(c.get("repo_files", []))
+          for p in sorted(set(paths)):
+              h.update(p.encode() + b"\0" + Path(p).read_bytes() + b"\0")
+          print(h.hexdigest()[:24])
+          PY
+          )"
+          cache_dir="${MICROPOD_RELEASE_CACHE_ROOT:-}/sources/$sources_key"
+          if [ -n "${MICROPOD_RELEASE_CACHE_ROOT:-}" ] && [ "$CLEAN_BUILD" != true ] && [ -s "$cache_dir/micropod-source-SHA256SUMS" ] && (cd "$cache_dir" && shasum -a 256 -c micropod-source-SHA256SUMS >/dev/null); then
+            echo "==> Reusing verified source archives cache ($sources_key)"
+            rm -rf dist/sources
+            mkdir -p dist/sources
+            cp -c "$cache_dir"/micropod-source-* dist/sources/ 2>/dev/null || cp "$cache_dir"/micropod-source-* dist/sources/
+          else
+            python3 scripts/source_archives.py build --out dist/sources
+            if [ -n "${MICROPOD_RELEASE_CACHE_ROOT:-}" ]; then
+              mkdir -p "$MICROPOD_RELEASE_CACHE_ROOT/sources"
+              for old in "$MICROPOD_RELEASE_CACHE_ROOT/sources"/*; do
+                [ -e "$old" ] || continue
+                [ "$(basename "$old")" = "$sources_key" ] || rm -rf "$old"
+              done
+              stage="$cache_dir.tmp.$$"
+              rm -rf "$stage" "$cache_dir"
+              mkdir -p "$stage"
+              cp -c dist/sources/micropod-source-* "$stage/" 2>/dev/null || cp dist/sources/micropod-source-* "$stage/"
+              mv "$stage" "$cache_dir"
+            fi
+          fi
 
       # Download and verify the pinned Sparkle release tools once per job so
       # manifest signing, runtime-components signing, and appcast signing share
@@ -422,7 +503,11 @@ jobs:
           ln -sfn "../Micropod.app/Contents/MacOS/micropod-cli" dist/bin/micropod
           ln -sfn "../Micropod.app/Contents/MacOS/MicropodMCP" dist/bin/micropod-mcp
           tgz_name="Micropod.${VERSION#v}.tgz"
-          tar -czf "dist/$tgz_name" -C dist Micropod.app bin/micropod bin/micropod-mcp
+          if command -v pigz >/dev/null 2>&1; then
+            tar -cf - -C dist Micropod.app bin/micropod bin/micropod-mcp | pigz > "dist/$tgz_name"
+          else
+            tar -czf "dist/$tgz_name" -C dist Micropod.app bin/micropod bin/micropod-mcp
+          fi
           (cd dist && shasum -a 256 "$tgz_name") > "dist/$tgz_name.sha256"
           bash scripts/verify_release_payload.sh --developer-id --source "$GITHUB_SHA" \
             --summary "$GITHUB_STEP_SUMMARY" "dist/$tgz_name"
@@ -587,7 +672,7 @@ jobs:
   sdk:
     needs: frozen-qualification
     if: needs.frozen-qualification.outputs.frozen != 'true' && (github.event_name != 'workflow_dispatch' || (inputs.qualification_version != '' && inputs.publication_version == ''))
-    runs-on: [self-hosted, cuttlefish, macOS, release-signing]
+    runs-on: [self-hosted, cuttlefish, macOS, ARM64, micropod-ci]
     env:
       VERSION: ${{ inputs.qualification_version || github.ref_name }}
     steps:

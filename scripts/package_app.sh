@@ -40,8 +40,21 @@ sed -i '' "s/static let sourceRevision = \"unknown\"/static let sourceRevision =
 grep -q "\"$VERSION\"" "$BUILD_INFO" || { echo "!! failed to stamp $BUILD_INFO"; exit 1; }
 grep -q "\"$SOURCE_REVISION\"" "$BUILD_INFO" || { echo "!! failed to stamp the revision into $BUILD_INFO"; exit 1; }
 
-echo "==> Building release (swift build -c release)"
-swift build -c release
+BUILD_DIR="${MICROPOD_SWIFTPM_BUILD_PATH:-.build}"
+swift_build_args=(-c release)
+if [[ -n "${MICROPOD_SWIFTPM_BUILD_PATH:-}" ]]; then
+    swift_build_args+=(--scratch-path "$BUILD_DIR")
+fi
+echo "==> Building release (swift build ${swift_build_args[*]})"
+if [[ "${MICROPOD_SWIFTPM_CLEAN_ENV:-0}" == 1 ]]; then
+    build_user="${USER:-$(id -un)}"
+    clean_env=(HOME="$HOME" PATH="$PATH" USER="$build_user" LOGNAME="${LOGNAME:-$build_user}" TMPDIR="${TMPDIR:-/tmp}")
+    if [[ -n "${GIT_CONFIG_GLOBAL:-}" ]]; then clean_env+=(GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL"); fi
+    if [[ -n "${GIT_CONFIG_NOSYSTEM:-}" ]]; then clean_env+=(GIT_CONFIG_NOSYSTEM="$GIT_CONFIG_NOSYSTEM"); fi
+    env -i "${clean_env[@]}" swift build "${swift_build_args[@]}"
+else
+    swift build "${swift_build_args[@]}"
+fi
 
 echo "==> Assembling $APP_NAME.app"
 APP_BUNDLE="$DIST/$APP_NAME.app"
@@ -110,7 +123,7 @@ pathlib.Path(path).write_bytes(plistlib.dumps(metadata, sort_keys=False))
     "$ROOT/release/updater-policy.json"
 
 mkdir -p "$APP_BUNDLE/Contents/Library/LaunchDaemons"
-cp .build/release/MicropodRuntimeHost "$APP_BUNDLE/Contents/MacOS/MicropodRuntimeHost"
+cp "$BUILD_DIR/release/MicropodRuntimeHost" "$APP_BUNDLE/Contents/MacOS/MicropodRuntimeHost"
 python3 - "$APP_BUNDLE/Contents/Library/LaunchDaemons/com.skunkworq.micropod.runtime.host.plist" <<'PYPLIST'
 import pathlib,plistlib,sys
 pathlib.Path(sys.argv[1]).write_bytes(plistlib.dumps({
@@ -121,15 +134,15 @@ pathlib.Path(sys.argv[1]).write_bytes(plistlib.dumps({
     'KeepAlive':{'SuccessfulExit':False},'Umask':0o077,
 }))
 PYPLIST
-cp .build/release/MicropodApp "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+cp "$BUILD_DIR/release/MicropodApp" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 # Sparkle self-update framework: SwiftPM resolves it into the build dir at
 # @loader_path; the .app layout puts it in Contents/Frameworks, so add that
 # rpath. (update appcast signing: Sparkle EdDSA key, see docs/releasing.md)
-SPARKLE_FW="$(find .build/release -name "Sparkle.framework" -maxdepth 1 | head -1)"
+SPARKLE_FW="$(find "$BUILD_DIR/release" -name "Sparkle.framework" -maxdepth 1 | head -1)"
 if [ -z "$SPARKLE_FW" ]; then
-    SPARKLE_FW="$(find .build -name "Sparkle.framework" -path "*release*" | head -1)"
+    SPARKLE_FW="$(find "$BUILD_DIR" -name "Sparkle.framework" -path "*release*" | head -1)"
 fi
 if [ -n "$SPARKLE_FW" ]; then
     mkdir -p "$APP_BUNDLE/Contents/Frameworks"
@@ -144,15 +157,15 @@ fi
 # SwiftPM resource bundle (icons, brandbrain assets, Localizable.xcstrings):
 # must live under Contents/Resources — anything at the .app root makes
 # codesign fail with "unsealed contents". Bundle.micropodResources finds it.
-if [ -d ".build/release/Micropod_MicropodApp.bundle" ]; then
-    cp -R ".build/release/Micropod_MicropodApp.bundle" "$APP_BUNDLE/Contents/Resources/Micropod_MicropodApp.bundle"
+if [ -d "$BUILD_DIR/release/Micropod_MicropodApp.bundle" ]; then
+    cp -R "$BUILD_DIR/release/Micropod_MicropodApp.bundle" "$APP_BUNDLE/Contents/Resources/Micropod_MicropodApp.bundle"
     echo "==> Resource bundle: Micropod_MicropodApp.bundle (brandbrain + strings catalog)"
 fi
 
 codesign --force --sign - "$APP_BUNDLE" 2>/dev/null || true
 
 echo "==> Wrapping MicropodMCP (STDIO server)"
-cp .build/release/MicropodMCP "$DIST/micropod-mcp-bin"
+cp "$BUILD_DIR/release/MicropodMCP" "$DIST/micropod-mcp-bin"
 cat > "$DIST/micropod-mcp" <<'WRAP'
 #!/bin/bash
 # MCP STDIO server for Micropod.
@@ -164,23 +177,23 @@ chmod +x "$DIST/micropod-mcp" "$DIST/micropod-mcp-bin"
 # Bundle the Docker Engine API shim inside the .app so the app can auto-start
 # it — external agents (cuttlefish runner, Testcontainers, docker CLI) speak
 # Docker API over ~/.micropod/docker.sock.
-if [ -f ".build/release/micropod-docker-shim" ]; then
-    cp .build/release/micropod-docker-shim "$APP_BUNDLE/Contents/MacOS/micropod-docker-shim"
+if [ -f "$BUILD_DIR/release/micropod-docker-shim" ]; then
+    cp "$BUILD_DIR/release/micropod-docker-shim" "$APP_BUNDLE/Contents/MacOS/micropod-docker-shim"
     chmod +x "$APP_BUNDLE/Contents/MacOS/micropod-docker-shim"
-    cp .build/release/micropod-docker-shim "$DIST/micropod-docker-shim-bin"
+    cp "$BUILD_DIR/release/micropod-docker-shim" "$DIST/micropod-docker-shim-bin"
     chmod +x "$DIST/micropod-docker-shim-bin"
     echo "==> Docker shim bundled (micropod-docker-shim)"
 else
-    echo "!! micropod-docker-shim not found in .build/release — shim auto-start disabled"
+    echo "!! micropod-docker-shim not found in $BUILD_DIR/release — shim auto-start disabled"
 fi
 
 # Bundle the local HTTP API server — the app supervises it as a managed
 # agent (spawn on bootstrap, health-probe /health, restart on death,
 # terminate on quit) so scripts/curl have 127.0.0.1:45454 whenever the app runs.
-if [ -f ".build/release/MicropodAPI" ]; then
-    cp .build/release/MicropodAPI "$APP_BUNDLE/Contents/MacOS/MicropodAPI"
+if [ -f "$BUILD_DIR/release/MicropodAPI" ]; then
+    cp "$BUILD_DIR/release/MicropodAPI" "$APP_BUNDLE/Contents/MacOS/MicropodAPI"
     chmod +x "$APP_BUNDLE/Contents/MacOS/MicropodAPI"
-    cp .build/release/MicropodAPI "$DIST/micropod-api-bin"
+    cp "$BUILD_DIR/release/MicropodAPI" "$DIST/micropod-api-bin"
     chmod +x "$DIST/micropod-api-bin"
     # The sandbox runtime boots micro-VMs inside the API process.
     for api in "$APP_BUNDLE/Contents/MacOS/MicropodAPI" "$DIST/micropod-api-bin"; do
@@ -188,15 +201,15 @@ if [ -f ".build/release/MicropodAPI" ]; then
     done
     echo "==> HTTP API server bundled (MicropodAPI)"
 else
-    echo "!! MicropodAPI not found in .build/release — API agent disabled"
+    echo "!! MicropodAPI not found in $BUILD_DIR/release — API agent disabled"
 fi
 
 # The CLI and MCP server ride in the bundle so Sparkle updates them with the
 # app, which links ~/.local/bin/micropod and micropod-mcp to these at launch.
 # `micropod-cli`, not `micropod`: a case-insensitive volume would make that the
 # app's own `Micropod` executable.
-cp .build/release/micropod "$APP_BUNDLE/Contents/MacOS/micropod-cli"
-cp .build/release/MicropodMCP "$APP_BUNDLE/Contents/MacOS/MicropodMCP"
+cp "$BUILD_DIR/release/micropod" "$APP_BUNDLE/Contents/MacOS/micropod-cli"
+cp "$BUILD_DIR/release/MicropodMCP" "$APP_BUNDLE/Contents/MacOS/MicropodMCP"
 chmod +x "$APP_BUNDLE/Contents/MacOS/micropod-cli" "$APP_BUNDLE/Contents/MacOS/MicropodMCP"
 # `micropod sandbox` drives Virtualization.framework in-process.
 codesign --force --sign - --entitlements signing/micropod-cli.entitlements "$APP_BUNDLE/Contents/MacOS/micropod-cli"
@@ -228,30 +241,47 @@ else
 fi
 
 # The ARM Linux executables are read-only VM resources. The Mac client stays beside the CLI.
+# When MICROPOD_HVF_DISTRIBUTION supplies the qualified guest tools below, skip
+# building the Linux guest bundle (containerd, nerdctl, qemu, runner) and build
+# only the native macOS micropod-oci client.
 oci_tools="$ROOT/.build/oci-tools"
 oci_archive=()
-if command -v rustup >/dev/null && command -v go >/dev/null && rustup target list --installed | grep -qx aarch64-unknown-linux-musl; then
-    bash ci/build-runner-tools.sh "$oci_tools"
-fi
-if [[ -x "$oci_tools/client" && -x "$oci_tools/guest/service" && -x "$oci_tools/guest/runner/bin/job" ]]; then
-    for dir in "$APP_BUNDLE/Contents/Resources/micropod-oci-tools" "$DIST/micropod-oci-tools"; do
-        mkdir -p "$dir"
-        install -m 755 "$oci_tools/guest/service" "$oci_tools/guest/executor" "$oci_tools/guest/crun-1.31-arm64" "$dir/"
-        rm -rf "$dir/runner"
-        mkdir -p "$dir/runner"
-        cp -R "$oci_tools/guest/runner/." "$dir/runner/"
-        if [ -d "$oci_tools/guest/e2fsprogs" ]; then
-            rm -rf "$dir/e2fsprogs"
-            mkdir -p "$dir/e2fsprogs"
-            cp -R "$oci_tools/guest/e2fsprogs/." "$dir/e2fsprogs/"
-        fi
-    done
-    for client in "$APP_BUNDLE/Contents/MacOS/micropod-oci" "$DIST/micropod-oci"; do
-        install -m 755 "$oci_tools/client" "$client"
-        codesign --force --sign - "$client"
-    done
-    oci_archive=(micropod-oci micropod-oci-tools)
-    echo "==> Native CI guest service and client bundled"
+if [[ -n "${MICROPOD_HVF_DISTRIBUTION:-}" ]]; then
+    if command -v cargo >/dev/null; then
+        bash ci/build-runner-tools.sh --client-only "$oci_tools"
+    fi
+    if [[ -x "$oci_tools/client" ]]; then
+        for client in "$APP_BUNDLE/Contents/MacOS/micropod-oci" "$DIST/micropod-oci"; do
+            install -m 755 "$oci_tools/client" "$client"
+            codesign --force --sign - "$client"
+        done
+        oci_archive=(micropod-oci)
+        echo "==> Native CI client bundled (micropod-oci; guest tools from MICROPOD_HVF_DISTRIBUTION)"
+    fi
+else
+    if command -v rustup >/dev/null && command -v go >/dev/null && rustup target list --installed | grep -qx aarch64-unknown-linux-musl; then
+        bash ci/build-runner-tools.sh "$oci_tools"
+    fi
+    if [[ -x "$oci_tools/client" && -x "$oci_tools/guest/service" && -x "$oci_tools/guest/runner/bin/job" ]]; then
+        for dir in "$APP_BUNDLE/Contents/Resources/micropod-oci-tools" "$DIST/micropod-oci-tools"; do
+            mkdir -p "$dir"
+            install -m 755 "$oci_tools/guest/service" "$oci_tools/guest/executor" "$oci_tools/guest/crun-1.31-arm64" "$dir/"
+            rm -rf "$dir/runner"
+            mkdir -p "$dir/runner"
+            cp -R "$oci_tools/guest/runner/." "$dir/runner/"
+            if [ -d "$oci_tools/guest/e2fsprogs" ]; then
+                rm -rf "$dir/e2fsprogs"
+                mkdir -p "$dir/e2fsprogs"
+                cp -R "$oci_tools/guest/e2fsprogs/." "$dir/e2fsprogs/"
+            fi
+        done
+        for client in "$APP_BUNDLE/Contents/MacOS/micropod-oci" "$DIST/micropod-oci"; do
+            install -m 755 "$oci_tools/client" "$client"
+            codesign --force --sign - "$client"
+        done
+        oci_archive=(micropod-oci micropod-oci-tools)
+        echo "==> Native CI guest service and client bundled"
+    fi
 fi
 
 # Bundle the signed Rust Hypervisor.framework VMM and matching Linux initrd so
@@ -329,14 +359,14 @@ fi
 
 # Bundle the synchronized file-shares daemon — the shim auto-discovers it
 # at ~/micropod/share-cache/socket and rewrites directory binds through it.
-if [ -f ".build/release/micropod-sharedfs" ]; then
-    cp .build/release/micropod-sharedfs "$APP_BUNDLE/Contents/MacOS/micropod-sharedfs"
+if [ -f "$BUILD_DIR/release/micropod-sharedfs" ]; then
+    cp "$BUILD_DIR/release/micropod-sharedfs" "$APP_BUNDLE/Contents/MacOS/micropod-sharedfs"
     chmod +x "$APP_BUNDLE/Contents/MacOS/micropod-sharedfs"
-    cp .build/release/micropod-sharedfs "$DIST/micropod-sharedfs-bin"
+    cp "$BUILD_DIR/release/micropod-sharedfs" "$DIST/micropod-sharedfs-bin"
     chmod +x "$DIST/micropod-sharedfs-bin"
     echo "==> Shared-fs daemon bundled (micropod-sharedfs)"
 else
-    echo "!! micropod-sharedfs not found in .build/release — shared mounts will fall back to plain virtiofs"
+    echo "!! micropod-sharedfs not found in $BUILD_DIR/release — shared mounts will fall back to plain virtiofs"
 fi
 
 # Setup is copied outside this app before approval, so desktop replacement
@@ -361,7 +391,7 @@ codesign --force --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Staging micropod CLI"
-cp .build/release/micropod "$DIST/micropod"
+cp "$BUILD_DIR/release/micropod" "$DIST/micropod"
 chmod +x "$DIST/micropod"
 # `micropod sandbox` drives Virtualization.framework in-process.
 codesign --force --sign - --entitlements signing/micropod-cli.entitlements "$DIST/micropod"
@@ -375,7 +405,11 @@ if [[ "${MICROPOD_SKIP_TARBALL:-0}" == 1 ]]; then
     echo "==> Skipping pre-signing tarball (MICROPOD_SKIP_TARBALL=1)"
 else
     echo "==> Staging deduplicated tarball (Micropod.app + bin/ symlinks)"
-    tar -czf "$DIST/Micropod.$VERSION.tgz" -C "$DIST" "$APP_NAME.app" bin/micropod bin/micropod-mcp
+    if command -v pigz >/dev/null 2>&1; then
+        tar -cf - -C "$DIST" "$APP_NAME.app" bin/micropod bin/micropod-mcp | pigz > "$DIST/Micropod.$VERSION.tgz"
+    else
+        tar -czf "$DIST/Micropod.$VERSION.tgz" -C "$DIST" "$APP_NAME.app" bin/micropod bin/micropod-mcp
+    fi
     verify_targets+=("$DIST/Micropod.$VERSION.tgz")
 fi
 

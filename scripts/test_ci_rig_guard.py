@@ -456,20 +456,23 @@ class JobStartedHookTest(unittest.TestCase):
         # A guard slow to refuse, and the runner cancelling the step meanwhile
         # (a job's timeout-minutes, which the workflow sets): SIGINT, then
         # SIGTERM, to the hook's shell, as the runner's ProcessInvoker sends them.
+        ready = os.path.join(self.tmp, "guard-ready")
         write(os.path.join(self.hooks, "ci_rig_guard.py"),
-              "import time\ntime.sleep(2)\nprint('::error title=Not run on a Cuttlefish rig::x refused this job: slow')\n"
+              f"import pathlib, time\npathlib.Path({ready!r}).touch()\ntime.sleep(2)\n"
+              "print('::error title=Not run on a Cuttlefish rig::x refused this job: slow')\n"
               "raise SystemExit(1)\n")
         self.record()
         started = self.start_job()
         hook = None
         for _ in range(100):
-            table = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True).stdout
-            hook = next((int(line.split()[0]) for line in table.splitlines()
-                         if len(line.split()) > 2 and int(line.split()[1]) == started.pid and self.hook in line), None)
-            if hook:
-                break
+            if os.path.exists(ready):
+                table = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True).stdout
+                hook = next((int(line.split()[0]) for line in table.splitlines()
+                             if len(line.split()) > 2 and int(line.split()[1]) == started.pid and self.hook in line), None)
+                if hook:
+                    break
             time.sleep(0.05)
-        self.assertIsNotNone(hook, "the hook never started")
+        self.assertIsNotNone(hook, "the hook never reached ci_rig_guard.py")
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             os.kill(hook, sig)
         stdout, _ = started.communicate(timeout=60)

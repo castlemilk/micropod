@@ -20,10 +20,15 @@ if [[ ! "$runtime_source_revision" =~ ^([0-9a-f]{40}|unknown)$ ]]; then
     echo "MICROPOD_RUNTIME_SOURCE_REVISION must be a full git revision" >&2
     exit 1
 fi
+runtime_build_dir="${MICROPOD_SWIFTPM_BUILD_PATH:-.build}"
 if [[ "${MICROPOD_RUNTIME_SKIP_BUILD:-0}" != 1 ]]; then
-    swift build -c "$runtime_configuration" --product MicropodRuntimeHost
-    swift build -c "$runtime_configuration" --product MicropodRuntimeSetup
-    swift build -c "$runtime_configuration" --product MicropodAPI
+    swift_build_args=(-c "$runtime_configuration")
+    if [[ -n "${MICROPOD_SWIFTPM_BUILD_PATH:-}" ]]; then
+        swift_build_args+=(--scratch-path "$runtime_build_dir")
+    fi
+    swift build "${swift_build_args[@]}" --product MicropodRuntimeHost
+    swift build "${swift_build_args[@]}" --product MicropodRuntimeSetup
+    swift build "${swift_build_args[@]}" --product MicropodAPI
 fi
 mkdir -p "$runtime_project/dist"
 runtime_stage_root="$(mktemp -d "$runtime_project/dist/runtime-setup.XXXXXX")"
@@ -35,9 +40,9 @@ if [[ -n "${MICROPOD_RUNTIME_GUEST_TOOL:-}" ]]; then
 else
     (cd guest && env -u GOROOT GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$runtime_stage/Contents/Resources/micropod-guest" .)
 fi
-cp ".build/$runtime_configuration/MicropodRuntimeHost" "$runtime_stage/Contents/MacOS/"
-cp ".build/$runtime_configuration/MicropodRuntimeSetup" "$runtime_stage/Contents/MacOS/"
-cp ".build/$runtime_configuration/MicropodAPI" "$runtime_stage/Contents/MacOS/"
+cp "$runtime_build_dir/$runtime_configuration/MicropodRuntimeHost" "$runtime_stage/Contents/MacOS/"
+cp "$runtime_build_dir/$runtime_configuration/MicropodRuntimeSetup" "$runtime_stage/Contents/MacOS/"
+cp "$runtime_build_dir/$runtime_configuration/MicropodAPI" "$runtime_stage/Contents/MacOS/"
 python3 - "$runtime_stage" "$runtime_version" "$runtime_source_revision" <<'PY'
 import pathlib,plistlib,sys
 root=pathlib.Path(sys.argv[1])
