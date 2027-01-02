@@ -556,10 +556,11 @@ type cacheInspectCall struct {
 }
 
 const (
-	cacheInspectStatsTTL    = 5 * time.Second
-	cacheIdleUnitStatTTL    = 5 * time.Minute
-	cacheUnitStatMaxEntries = 1024
-	cacheInspectHTTPWorkers = 4
+	cacheInspectStatsTTL      = 5 * time.Second
+	cacheInspectStatsStaleTTL = 2 * time.Minute
+	cacheIdleUnitStatTTL      = 5 * time.Minute
+	cacheUnitStatMaxEntries   = 1024
+	cacheInspectHTTPWorkers   = 4
 )
 
 type cacheUnitStatEntry struct {
@@ -668,15 +669,17 @@ func (s *dockerEngine) invalidateCacheInspect() {
 	idleCacheUnitGen.Add(1)
 	s.cacheInspectFlight.mu.Lock()
 	s.cacheInspectFlight.cachedAt = time.Time{}
+	s.cacheInspectFlight.invalidateGen++
 	s.cacheInspectFlight.mu.Unlock()
 }
 
 // inspectCachesShared coalesces concurrent HTTP GET /micropod/caches?stats=1
-// walks into a single traversal and serves a short memoized snapshot (unless
-// fresh is true) so periodic UI/Prometheus scrapers do not re-walk hundreds of
-// thousands of cache files every scrape. Clean idle units also reuse validated
-// per-unit measurements across polls. Sequential callers and janitor passes
-// call inspectCaches directly for fresh post-eviction measurements.
+// walks into a single traversal and serves a short memoized snapshot with
+// stale-while-revalidate (unless fresh is true or invalidated by eviction) so
+// periodic UI/Prometheus scrapers do not stall for seconds walking hundreds of
+// thousands of cache files. Clean idle units also reuse validated per-unit
+// measurements across polls. Sequential callers and janitor passes call
+// inspectCaches directly for fresh post-eviction measurements.
 func (s *dockerEngine) inspectCachesShared(includeStats, fresh bool) cacheInspection {
 	if !includeStats {
 		return s.inspectCaches(false)
@@ -684,17 +687,42 @@ func (s *dockerEngine) inspectCachesShared(includeStats, fresh bool) cacheInspec
 	now := time.Now()
 	s.cacheInspectFlight.mu.Lock()
 	if !fresh && !s.cacheInspectFlight.cachedAt.IsZero() &&
-		s.cacheInspectFlight.cachedRoot == cacheRoot &&
-		now.Sub(s.cacheInspectFlight.cachedAt) < cacheInspectStatsTTL {
-		snap := s.cacheInspectFlight.cachedSnap
-		s.cacheInspectFlight.mu.Unlock()
-		return snap
+		s.cacheInspectFlight.cachedRoot == cacheRoot {
+		age := now.Sub(s.cacheInspectFlight.cachedAt)
+		if age < cacheInspectStatsTTL {
+			snap := s.cacheInspectFlight.cachedSnap
+			s.cacheInspectFlight.mu.Unlock()
+			return snap
+		}
+		if age < cacheInspectStatsStaleTTL {
+			snap := s.cacheInspectFlight.cachedSnap
+			if !s.cacheInspectFlight.refreshing && s.cacheInspectFlight.call == nil {
+				s.cacheInspectFlight.refreshing = true
+				gen := s.cacheInspectFlight.invalidateGen
+				root := cacheRoot
+				go func() {
+					refreshed := s.inspectCachesWithOptions(true, true, true, cacheInspectHTTPWorkers)
+					s.cacheInspectFlight.mu.Lock()
+					s.cacheInspectFlight.refreshing = false
+					if s.cacheInspectFlight.invalidateGen == gen && cacheRoot == root {
+						s.cacheInspectFlight.cachedSnap = refreshed
+						s.cacheInspectFlight.cachedAt = time.Now()
+						s.cacheInspectFlight.cachedRoot = root
+					}
+					s.cacheInspectFlight.mu.Unlock()
+				}()
+			}
+			s.cacheInspectFlight.mu.Unlock()
+			return snap
+		}
 	}
 	if c := s.cacheInspectFlight.call; c != nil {
 		s.cacheInspectFlight.mu.Unlock()
 		<-c.done
 		return c.snap
 	}
+	gen := s.cacheInspectFlight.invalidateGen
+	root := cacheRoot
 	c := &cacheInspectCall{done: make(chan struct{})}
 	s.cacheInspectFlight.call = c
 	s.cacheInspectFlight.mu.Unlock()
@@ -703,9 +731,11 @@ func (s *dockerEngine) inspectCachesShared(includeStats, fresh bool) cacheInspec
 	c.snap = snap
 	s.cacheInspectFlight.mu.Lock()
 	s.cacheInspectFlight.call = nil
-	s.cacheInspectFlight.cachedSnap = snap
-	s.cacheInspectFlight.cachedAt = time.Now()
-	s.cacheInspectFlight.cachedRoot = cacheRoot
+	if s.cacheInspectFlight.invalidateGen == gen && cacheRoot == root {
+		s.cacheInspectFlight.cachedSnap = snap
+		s.cacheInspectFlight.cachedAt = time.Now()
+		s.cacheInspectFlight.cachedRoot = root
+	}
 	s.cacheInspectFlight.mu.Unlock()
 	close(c.done)
 	return snap

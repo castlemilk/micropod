@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	leases "github.com/containerd/containerd/api/services/leases/v1"
@@ -84,6 +85,10 @@ type pulledLeaseClient interface {
 
 // retainNow is the clock retention dates its leases by (tests set it).
 var retainNow = time.Now
+
+// retainedPullGen advances whenever a retained pull lease is created, trimmed,
+// or released so GET /system/df's image cache invalidates immediately.
+var retainedPullGen atomic.Uint64
 
 // pulledRetainRenewAfter skips deleting and rebuilding an already-complete
 // retention lease when it was renewed within this window (out of 24 hours).
@@ -243,6 +248,7 @@ func (n node) retainPulled(ctx context.Context, name string, root, manifest ocis
 			return fmt.Errorf("lease %s %s: %w", r.GetType(), r.GetID(), err)
 		}
 	}
+	retainedPullGen.Add(1)
 	n.trimPulled(storeCtx)
 	return nil
 }
@@ -291,6 +297,8 @@ func (n node) trimPulled(ctx context.Context) {
 		}
 		if _, err := n.pulledLeases.Delete(ctx, &leases.DeleteRequest{ID: l.GetID()}); err != nil && status.Code(err) != codes.NotFound {
 			log.Printf("retained pulls: release %s: %v", l.GetLabels()[pulledLeaseName], err)
+		} else {
+			retainedPullGen.Add(1)
 		}
 	}
 }
@@ -349,6 +357,9 @@ func (n node) releasePulledLeases(ctx context.Context, held []*leases.Lease) int
 			continue
 		}
 		released++
+	}
+	if released > 0 {
+		retainedPullGen.Add(1)
 	}
 	return released
 }

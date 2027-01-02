@@ -88,7 +88,7 @@ func isLifecycleRoute(method, route string) bool {
 	case "POST /containers/create", "POST /containers/{id}/start", "POST /containers/{id}/restart",
 		"POST /containers/{id}/stop", "POST /volumes/create", "POST /images/create",
 		"DELETE /containers/{id}", "DELETE /volumes/{id}",
-		"POST /networks/create", "DELETE /networks/{id}":
+		"POST /networks/create", "DELETE /networks/{id}", "GET /system/df":
 		return true
 	default:
 		return false

@@ -259,14 +259,16 @@ type dockerEngine struct {
 	// runs next and whether a pass runs now (caches_pressure_linux.go).
 	cacheMeasured cacheMeasure
 	// cacheInspectFlight coalesces concurrent HTTP GET /micropod/caches?stats=1
-	// walks into a single traversal and serves a short 3s memoized snapshot so
-	// parallel/periodic scrapers never stampede disk I/O.
+	// walks into a single traversal and serves a short memoized snapshot with
+	// stale-while-revalidate so periodic scrapers never stampede disk I/O.
 	cacheInspectFlight struct {
-		mu         sync.Mutex
-		call       *cacheInspectCall
-		cachedSnap cacheInspection
-		cachedAt   time.Time
-		cachedRoot string
+		mu            sync.Mutex
+		call          *cacheInspectCall
+		refreshing    bool
+		invalidateGen uint64
+		cachedSnap    cacheInspection
+		cachedAt      time.Time
+		cachedRoot    string
 	}
 	janitorClock janitorClock
 	node         node
@@ -301,6 +303,10 @@ type dockerEngine struct {
 	// buildCacheUsage memoizes GET /system/df?type=build-cache for a short TTL
 	// with singleflight coalescing, invalidated on BuildKit solve/prune/restart.
 	buildCacheUsage buildCacheUsageCache
+	// dfImages memoizes containerd image + retained-layer disk usage for a short
+	// TTL on full containerd stores, invalidated immediately on any imageLock or
+	// retained-lease mutation while refreshing live container counts on read.
+	dfImages dfImageUsageCache
 	// dfFlight coalesces concurrent GET /system/df polls for identical scope
 	// and requested object types into a single pass without introducing stale
 	// responses for sequential callers.

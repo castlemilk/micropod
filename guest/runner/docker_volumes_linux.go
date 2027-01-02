@@ -92,7 +92,7 @@ type volUsageEntry struct {
 const (
 	volUsageCacheTTL       = 1 * time.Hour
 	volActiveUsageCacheTTL = 15 * time.Second
-	volActiveUsageStaleTTL = 3 * time.Minute
+	volActiveUsageStaleTTL = 15 * time.Minute
 	maxVolCacheSize        = 2048
 )
 
