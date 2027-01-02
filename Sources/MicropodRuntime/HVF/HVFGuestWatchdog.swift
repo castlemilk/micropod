@@ -170,8 +170,12 @@ public enum HVFGuestRoundClass: String, Sendable, CaseIterable {
     /// `_ping` failed, and no device activity between two valid readings
     /// from the VMM this supervisor launched. The live probe counts only a
     /// ping left unanswered for at least half its timeout; one that fails
-    /// sooner is `blind`. The only class that restarts.
+    /// sooner is `blind`.
     case dead
+    /// `_ping` explicitly answered HTTP 503 reporting a stalled/deadlocked
+    /// guest engine lock. Even while the Linux kernel still emits MMIO exits,
+    /// sustained `stalled` rounds escalate to `.hung` just like `dead`.
+    case stalled
     /// `_ping` failed, with device activity: a busy or starved engine.
     case silent
     /// `_ping` failed, and a reading is missing or not this VMM's (a stale
@@ -234,6 +238,7 @@ public struct HVFGuestObservation: Sendable, Equatable {
         switch kind {
         case .ok: return "ok"
         case .dead: return "dead (no _ping answer, no device activity)"
+        case .stalled: return "stalled (\(detail ?? "engine state lock stalled"))"
         case .silent: return "silent (no _ping answer, \(HVFGuestWatchdog.describe(deltas)))"
         case .blind, .paused: return "\(kind.rawValue)\(detail.map { " (\($0))" } ?? "")"
         }
@@ -282,7 +287,11 @@ public struct HVFGuestWatchdog: Sendable {
         public var restartsInLastHour: Int
 
         public var summary: String {
-            "\(rounds) dead rounds over \(seconds) s, no _ping answer and \(HVFGuestWatchdog.describe(deltas)); "
+            let reason =
+                (classes[HVFGuestRoundClass.stalled.rawValue] ?? 0) > 0 && deltas.isEmpty
+                ? "engine state lock stalled on _ping"
+                : "no _ping answer and \(HVFGuestWatchdog.describe(deltas))"
+            return "\(rounds) hung rounds over \(seconds) s, \(reason); "
                 + "failed rounds since the guest last answered: \(HVFGuestWatchdog.describe(classes))"
         }
     }
@@ -395,7 +404,7 @@ public struct HVFGuestWatchdog: Sendable {
         case .silent, .blind:
             streak = nil
             next = .unresponsive
-        case .dead:
+        case .dead, .stalled:
             var run = streak ?? DeadStreak(firstSlot: round.slot, lastSlot: round.slot)
             run.count += 1
             run.lastSlot = round.slot
@@ -547,11 +556,11 @@ public struct HVFLiveGuestProbe: HVFGuestProbing {
     /// streak outside the hang was 2.6 s.
     public let pingTimeout: Duration
     public let telemetryTimeout: Duration
-    let pinger: @Sendable (URL, Duration) async -> Bool
+    let pinger: @Sendable (URL, Duration) async -> HVFMachineClient.PingOutcome
 
     public init(
         layout: HVFMachineLayout, pingTimeout: Duration = .seconds(5), telemetryTimeout: Duration = .seconds(2),
-        ping: @escaping @Sendable (URL, Duration) async -> Bool = { await HVFMachineClient.ping($0, timeout: $1) }
+        ping: (@Sendable (URL, Duration) async -> Bool)? = nil
     ) {
         self.init(
             dockerSocket: layout.dockerSocket, telemetrySocket: layout.vmmTelemetrySocket,
@@ -562,7 +571,7 @@ public struct HVFLiveGuestProbe: HVFGuestProbing {
     public init(
         dockerSocket: URL, telemetrySocket: URL, consoleLog: URL, logsDirectory: URL,
         pingTimeout: Duration = .seconds(5), telemetryTimeout: Duration = .seconds(2),
-        ping: @escaping @Sendable (URL, Duration) async -> Bool = { await HVFMachineClient.ping($0, timeout: $1) }
+        ping: (@Sendable (URL, Duration) async -> Bool)? = nil
     ) {
         self.dockerSocket = dockerSocket
         self.telemetrySocket = telemetrySocket
@@ -570,13 +579,26 @@ public struct HVFLiveGuestProbe: HVFGuestProbing {
         self.logsDirectory = logsDirectory
         self.pingTimeout = pingTimeout
         self.telemetryTimeout = telemetryTimeout
-        pinger = ping
+        if let ping {
+            pinger = { socket, timeout in await ping(socket, timeout) ? .ok : .failed }
+        } else {
+            pinger = { socket, timeout in await HVFMachineClient.pingOutcome(socket, timeout: timeout) }
+        }
     }
 
     public func round(vmmPID: Int32) async -> HVFGuestObservation {
         let before = await reading()
         let asked = ContinuousClock.now
-        if await ping() { return .ok }
+        switch await pingOutcome() {
+        case .ok:
+            return .ok
+        case .stalled(let detail):
+            // An explicit HTTP 503 engine-lock stall proves the request reached
+            // the guest Docker server and its core mutex is wedged.
+            return HVFGuestObservation(kind: .stalled, detail: detail)
+        case .failed:
+            break
+        }
         // The rule rests on a ping the VMM accepted and the guest left
         // unanswered: its vsock connect wakes a live guest, and the readings
         // are seconds apart. A ping that fails sooner (no docker.sock, a
@@ -599,8 +621,12 @@ public struct HVFLiveGuestProbe: HVFGuestProbing {
     /// `_ping` with a hard deadline: the client's read timeout restarts with
     /// every byte, so a peer that dribbles could hold it longer.
     public func ping() async -> Bool {
+        await pingOutcome() == .ok
+    }
+
+    func pingOutcome() async -> HVFMachineClient.PingOutcome {
         let (socket, timeout, pinger) = (dockerSocket, pingTimeout, self.pinger)
-        return await HVFDeadline.first(within: timeout + .seconds(1)) { await pinger(socket, timeout) } ?? false
+        return await HVFDeadline.first(within: timeout + .seconds(1)) { await pinger(socket, timeout) } ?? .failed
     }
 
     func reading() async -> HVFVMMActivityReading? {

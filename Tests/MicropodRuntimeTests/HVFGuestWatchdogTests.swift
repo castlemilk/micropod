@@ -280,6 +280,38 @@ final class HVFGuestWatchdogTests: XCTestCase {
         XCTAssertEqual(watchdog.observe(round(120, .paused)).health, .frozen)
     }
 
+    func testStalledEngineLockRoundsEscalateToHungAndLiveProbeDetects503() async throws {
+        var watchdog = HVFGuestWatchdog(config: HVFGuestWatchdogConfig(mode: .restart))
+        let decisions = feed(&watchdog, Array(repeating: .stalled, count: 6))
+        XCTAssertEqual(decisions.count, 1)
+        let decision = try XCTUnwrap(decisions.values.first)
+        XCTAssertEqual(decision.kind, .restart)
+        XCTAssertEqual(watchdog.health, .hung)
+        XCTAssertTrue(decision.summary.contains("engine state lock stalled"), decision.summary)
+
+        let dir = URL(fileURLWithPath: "/tmp/mp-wd-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let docker = dir.appendingPathComponent("d.sock")
+        let telemetry = dir.appendingPathComponent("t.sock")
+        let engine = try UnixStubServer(
+            path: docker.path,
+            behavior: .http { _ in (503, #"{"message":"engine state lock stalled"}"#) })
+        defer { engine.stop() }
+        let vmm = try UnixStubServer(
+            path: telemetry.path,
+            behavior: .http { _ in (200, #"{"pid":42,"state":"running","mmio_exits":999}"#) })
+        defer { vmm.stop() }
+
+        let probe = HVFLiveGuestProbe(
+            dockerSocket: docker, telemetrySocket: telemetry,
+            consoleLog: dir.appendingPathComponent("console.log"), logsDirectory: dir,
+            pingTimeout: .seconds(5), telemetryTimeout: .seconds(2))
+        let observation = await probe.round(vmmPID: 42)
+        XCTAssertEqual(observation.kind, .stalled)
+        XCTAssertEqual(observation.detail, "engine state lock stalled")
+    }
+
     // MARK: Cadence
 
     func testAProbeThatTakesItsFullTimeoutStillRunsOneRoundEveryInterval() async {

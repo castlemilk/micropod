@@ -258,16 +258,40 @@ public struct HVFMachineClient: Sendable {
         return state.phase == .running
     }
 
+    /// Result of probing Docker `/_ping` on the guest socket.
+    public enum PingOutcome: Sendable, Equatable {
+        /// Guest answered HTTP 200.
+        case ok
+        /// Guest HTTP server answered HTTP 503 reporting a stalled core engine lock.
+        case stalled(String)
+        /// Unreachable, timed out, or unexpected status.
+        case failed
+    }
+
+    /// Docker `_ping` on `socket`, distinguishing a guest-reported engine lock
+    /// stall (HTTP 503 `"engine state lock stalled"`) from transport/timeout failures.
+    public static func pingOutcome(_ socket: URL, timeout: Duration = .seconds(2)) async -> PingOutcome {
+        let client = DockerClient(endpoint: .unix(socket.path), apiVersion: apiVersion)
+        guard client.reachable else { return .failed }
+        do {
+            let response = try await client.request("GET", "/_ping", timeout: timeout)
+            if response.status == 200 { return .ok }
+            if response.status == 503 {
+                let msg = response.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                if msg.localizedCaseInsensitiveContains("engine state lock stalled") {
+                    return .stalled(msg)
+                }
+            }
+            return .failed
+        } catch {
+            return .failed
+        }
+    }
+
     /// Docker `_ping` on `socket`. A failure is the expected answer while
     /// the guest boots, so it is a value, not an error.
     public static func ping(_ socket: URL, timeout: Duration = .seconds(2)) async -> Bool {
-        let client = DockerClient(endpoint: .unix(socket.path), apiVersion: apiVersion)
-        guard client.reachable else { return false }
-        do {
-            return try await client.request("GET", "/_ping", timeout: timeout).status == 200
-        } catch {
-            return false
-        }
+        await pingOutcome(socket, timeout: timeout) == .ok
     }
 
     // MARK: Start
