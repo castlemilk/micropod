@@ -1313,27 +1313,28 @@ pub const BLK_DEFAULT_QUEUES: usize = 8;
 
 /// Trigger a background UBC `fsync(2)` drain on `vmm-blk-flush` once this many
 /// bytes of guest writes accumulate since the last host sync (subject to
-/// `BLK_PROACTIVE_FLUSH_COOLDOWN_MS`, overridden at 2x = 256 MiB). Keeps macOS
-/// UBC dirty backlogs bounded while avoiding head-of-line-blocking proactive
-/// `fsync` storms in front of active foreground `jbd2` commits on 16-vCPU rigs.
-const BLK_PROACTIVE_FLUSH_BYTES: u64 = 128 * 1024 * 1024;
+/// `BLK_PROACTIVE_FLUSH_COOLDOWN_MS`, overridden at 2x = 128 MiB). Keeps macOS
+/// UBC dirty backlogs tightly bounded under sustained 100+ MB/s CI write bursts
+/// so foreground `jbd2` and BoltDB `fsync` commits never stall behind 500 MiB
+/// of accumulated dirty pages.
+const BLK_PROACTIVE_FLUSH_BYTES: u64 = 64 * 1024 * 1024;
 const BLK_PROACTIVE_FLUSH_COOLDOWN_MS: u64 = 250;
 /// On `DiskFlush::Fsync`, foreground guest flushes already run the exact same
-/// `fsync(2)` as a proactive UBC drain. Back off proactive drains while
-/// foreground flushes are active (8x cooldown = 2 s, 4x emergency watermark =
-/// 512 MiB) so background drains only fire during pure streaming writes without
-/// guest flushes instead of head-of-line blocking active jbd2/BoltDB commits.
-const BLK_PROACTIVE_FSYNC_COOLDOWN_MULT: u64 = 8;
-const BLK_PROACTIVE_FSYNC_EMERGENCY_MULT: u64 = 4;
+/// `fsync(2)` as a proactive UBC drain. Back off proactive drains slightly while
+/// foreground flushes are active (2x cooldown = 500 ms, 2x emergency watermark =
+/// 128 MiB) so background drains keep macOS UBC dirty pages <= 128 MiB during
+/// streaming write bursts without head-of-line blocking foreground jbd2 commits.
+const BLK_PROACTIVE_FSYNC_COOLDOWN_MULT: u64 = 2;
+const BLK_PROACTIVE_FSYNC_EMERGENCY_MULT: u64 = 2;
 /// Adaptive flush burst micro-coalescing: when the disk is idle (no host sync
 /// within `BLK_FLUSH_BURST_WINDOW_MS`), foreground `VIRTIO_BLK_T_FLUSH` runs
 /// immediately (0 us delay). When already inside a high-frequency flush burst,
 /// wait up to `BLK_FLUSH_COALESCE_WAIT_US` (or until
 /// `BLK_FLUSH_COALESCE_MAX_BATCH` flushes queue up) to coalesce concurrent
-/// commits across virtqueues into a single host sync.
+/// commits across all virtqueues into a single host sync.
 const BLK_FLUSH_BURST_WINDOW_MS: u64 = 25;
-const BLK_FLUSH_COALESCE_WAIT_US: u64 = 1_500;
-const BLK_FLUSH_COALESCE_MAX_BATCH: usize = 8;
+const BLK_FLUSH_COALESCE_WAIT_US: u64 = 2_500;
+const BLK_FLUSH_COALESCE_MAX_BATCH: usize = 16;
 
 impl BlkShared {
     #[inline]
@@ -1372,9 +1373,8 @@ impl BlkShared {
         } else {
             (self.proactive_flush_cooldown_ms, 2)
         };
-        // Emergency high-water mark (2x = 256 MiB on Barrier/Full, 4x = 512 MiB
-        // on Fsync): drain even inside the cooldown window if writes are
-        // streaming without guest flushes.
+        // Emergency high-water mark (2x = 128 MiB): drain even inside the
+        // cooldown window if writes are streaming without guest flushes.
         if unflushed >= self.proactive_flush_bytes.saturating_mul(emergency_mult) {
             return true;
         }
@@ -5107,14 +5107,12 @@ mod tests {
             metrics.clone(),
             FlushPolicy::with_sync(DiskFlush::Fsync, record),
             1024,
-            500, // 8x = 4000ms cooldown on Fsync; 4x = 4096B emergency watermark
+            500, // 2x = 1000ms cooldown on Fsync; 2x = 2048B emergency watermark
         )
         .unwrap();
         block.shared.record_host_sync_completed();
         assert!(!block.shared.proactive_drain_due(1024));
-        assert!(!block.shared.proactive_drain_due(2048));
-        assert!(!block.shared.proactive_drain_due(3072));
-        assert!(block.shared.proactive_drain_due(4096));
+        assert!(block.shared.proactive_drain_due(2048));
     }
 
     #[test]
