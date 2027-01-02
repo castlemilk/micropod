@@ -227,6 +227,95 @@ test("currentEnvironment walks completed runs lazily and past 6 skipped runs", (
     assert.deepEqual(jobCalls, [210, 209, 208, 207, 206, 205, 204, 203], "walks past 6 skipped runs to find vmm-rust's image");
 });
 
+test("greenRuns accepts successful push and workflow_dispatch runs on master", () => {
+    let seenArgs = null;
+    const call = (args) => {
+        seenArgs = args;
+        return JSON.stringify([{ id: 42, sha: "abc", startedAt: daysAgo(0.1) }]);
+    };
+    const fake = githubIO(call);
+    assert.deepEqual(fake.greenRuns(), [{ id: 42, sha: "abc", startedAt: daysAgo(0.1) }]);
+    assert.ok(!seenArgs.includes("event=push"), `should not filter out workflow_dispatch: ${seenArgs.join(" ")}`);
+    const jq = seenArgs[seenArgs.indexOf("--jq") + 1];
+    assert.match(jq, /\.event == "push" or \.event == "workflow_dispatch"/);
+    // When the same ancestor commit has both a partial push and a full workflow_dispatch,
+    // both runs are inspected for evidence.
+    const partialPush = ran(11, { "build-test (part 1)": { conclusion: "skipped" }, "build-test (part 2)": { conclusion: "skipped" } });
+    const fullDispatch = ran(12);
+    const d = decide(io({
+        ancestors: "p0\n",
+        green: [{ id: 11, sha: "p0", startedAt: daysAgo(0.5) }, { id: 12, sha: "p0", startedAt: daysAgo(0.4) }],
+        jobs: { 11: partialPush, 12: fullDispatch },
+    }));
+    assert.deepEqual(runs(d), []);
+    assert.equal(d.evidence.swift.run, 12);
+});
+
+test("currentEnvironments accepts heterogeneous active Cuttlefish rigs and invalidates upgraded builds", () => {
+    const annCalls = [];
+    const call = (args) => {
+        const endpoint = args.find((a) => a.startsWith("repos/")) || "";
+        if (endpoint.includes("/workflows/ci.yml/runs")) return JSON.stringify([302, 301, 300]);
+        if (endpoint.includes("/runs/302/jobs")) {
+            return JSON.stringify([
+                { id: 5001, name: "docker-cli", conclusion: "success", status: "completed", labels: ["micropod-ci"], startedAt: "2026-12-12T12:00:00Z", runnerName: "cuttlefish-Gamma-128GB" },
+                { id: 5002, name: "macos-scripts", conclusion: "success", status: "completed", labels: ["micropod-ci"], startedAt: "2026-12-12T11:59:00Z", runnerName: "cuttlefish-Gamma-64GB" },
+            ]);
+        }
+        if (endpoint.includes("/runs/301/jobs")) {
+            return JSON.stringify([
+                // Same runner with an older Xcode build — must not be re-queried or allowed.
+                { id: 5003, name: "docker-cli", conclusion: "success", status: "completed", labels: ["micropod-ci"], startedAt: "2026-12-12T10:00:00Z", runnerName: "cuttlefish-Gamma-128GB" },
+            ]);
+        }
+        if (endpoint.includes("/runs/300/jobs")) {
+            return JSON.stringify([
+                { id: 5004, name: "docker-cli", conclusion: "success", status: "completed", labels: ["micropod-ci"], startedAt: "2026-12-12T09:00:00Z", runnerName: "cuttlefish-Gamma-64GB" },
+            ]);
+        }
+        if (endpoint.includes("/check-runs/")) {
+            const id = Number(endpoint.match(/check-runs\/(\d+)\/annotations/)[1]);
+            annCalls.push(id);
+            return ({
+                5001: "rig-macos25F80-xcode17F113\n",
+                5002: "rig-macos25F84-xcode17F42\n",
+                5003: "rig-macos25F80-xcode17F99\n",
+                5004: "rig-macos25F84-xcode17F30\n",
+            })[id] || "";
+        }
+        return "";
+    };
+    const fake = githubIO(call);
+    const envs = fake.currentEnvironments("micropod-ci", (name) => name !== "vmm-rust");
+    assert.deepEqual(envs.sort(), ["rig-macos25F80-xcode17F113", "rig-macos25F84-xcode17F42"]);
+    assert.deepEqual(annCalls, [5001, 5002], "never fetches annotations twice for an already-seen runner");
+
+    // Split build-test parts across the two active rigs still skip cleanly; a retired build runs.
+    const toRig = (label, group) => runsOn(label, group, { CI_MACOS_LABEL: "micropod-ci" });
+    const splitImages = {
+        "10/build-test (part 1)": "rig-macos25F80-xcode17F113",
+        "10/build-test (part 2)": "rig-macos25F84-xcode17F42",
+        "10/docker-cli": "rig-macos25F84-xcode17F42",
+        "10/macos-scripts": "rig-macos25F80-xcode17F113",
+        "10/vmm-rust": "rig-macos25F80-xcode17F113-rustc1.99.1",
+    };
+    const allowed = (label, ofGroup) => {
+        if (label !== "micropod-ci") return [imageOf(label)];
+        return ofGroup("vmm-rust")
+            ? ["rig-macos25F80-xcode17F113-rustc1.99.1"]
+            : ["rig-macos25F80-xcode17F113", "rig-macos25F84-xcode17F42"];
+    };
+    const pooled = decide({ ...io({ images: splitImages }), runsOn: toRig, currentEnvironments: allowed });
+    assert.deepEqual(runs(pooled), []);
+    const upgraded = decide({
+        ...io({ images: { ...splitImages, "10/docker-cli": "rig-macos25F80-xcode17F99" } }),
+        runsOn: toRig,
+        currentEnvironments: allowed,
+    });
+    assert.deepEqual(runs(upgraded), ["dockercli"]);
+    assert.match(upgraded.evidence.dockercli.why, /xcode17F99.*micropod-ci now gives/);
+});
+
 test("a skip needs a run of that job no older than 7 days", () => {
     const d = decide(io({ green: [{ id: 10, sha: "p0", startedAt: daysAgo(7.5) }] }));
     assert.deepEqual(runs(d), OUTPUTS);

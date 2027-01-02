@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 // Which of ci.yml's jobs a push or pull request needs (ci.yml's `changes` job).
 //
-// A job is skipped only on evidence: a successful ci.yml push run on master,
-// at a first-parent ancestor, in which that job itself ran and passed, at
-// most 7 days old, on the runner image the job would get now, and none of
-// the job's inputs changed since. Then the job's inputs are exactly those
-// of a tree on which it passed, on the same image. The nearest green
-// ancestor (the base) first decides what this change set touches; each
-// skip then needs its own evidence run, which may be further back. The
+// A job is skipped only on evidence: a successful ci.yml push or
+// workflow_dispatch run on master, at a first-parent ancestor, in which that
+// job itself ran and passed, at most 7 days old, on an active runner image the
+// job would get now, and none of the job's inputs changed since. Then the job's
+// inputs are exactly those of a tree on which it passed, on the same image. The
+// nearest green ancestor (the base) first decides what this change set touches;
+// each skip then needs its own evidence run, which may be further back. The
 // image a job would get now is the newest one a ci.yml job on that runner
 // label reported (each job posts a ci-environment notice; this job's own
 // for ubuntu-latest), so a skip waits until no newer image has been seen.
 // The macOS jobs' label is the one ci.yml sent them to in this run
-// (runsOn: micropod-ci, or micropod-ci-swift for build-test's parts). On a Cuttlefish rig the "image" is the rig's macOS and Xcode
-// builds: rigs on different builds take turns as the newest, and evidence
-// skips a job only while the newest matches it.
+// (runsOn: micropod-ci, or micropod-ci-swift for build-test's parts). On a
+// Cuttlefish rig pool the "image" is each active rig's newest macOS and Xcode
+// builds (keyed by runner name across recent completed runs), so heterogeneous
+// rigs in the same pool do not invalidate each other while any rig's toolchain
+// upgrade immediately supersedes its own previous build.
 // Everything runs, failing closed, when there is no base, when a lookup or
 // diff fails, for any event but push and pull_request (a dispatch, whose
 // `full` input says so), or when a file that decides what runs (.github/,
@@ -157,7 +159,18 @@ export function evidenceFor(name, runs, io, memo) {
         const images = [...new Set(jobs.map((job) => memo(`image ${job.id}`, () => io.environment(job.id)) || ""))];
         const label = io.runsOn ? io.runsOn(group.label, name) : group.label;
         const envMatch = group.envMatch ?? group.job;
-        const now = memo(`now ${label} ${name === "vmm" ? "vmm" : group.label === "macos-26" ? "mac" : name}`,
+        const envKey = `${label} ${name === "vmm" ? "vmm" : group.label === "macos-26" ? "mac" : name}`;
+        if (io.currentEnvironments) {
+            const allowed = memo(`now-set ${envKey}`, () => io.currentEnvironments(label, envMatch));
+            const allowedSet = new Set((allowed || []).filter(Boolean));
+            if (!images.length || !allowedSet.size || images.some((image) => !image || !allowedSet.has(image))) {
+                const ran = images.map((image) => image || "an unknown image").join(" and ");
+                const gives = allowedSet.size ? [...allowedSet].join(" or ") : "an unknown image";
+                return { skip: false, why: `run ${run.id} ran it on ${ran}, and ${label} now gives ${gives}` };
+            }
+            return { skip: true, run: run.id, sha: run.sha, ageDays: Number((age / 864e5).toFixed(2)), image: images.join(" and ") };
+        }
+        const now = memo(`now ${envKey}`,
             () => io.currentEnvironment(label, envMatch));
         if (images.length !== 1 || !images[0] || !now || images[0] !== now) {
             const ran = images.map((image) => image || "an unknown image").join(" and ");
@@ -187,12 +200,16 @@ export function decide(io) {
     let green;
     try {
         green = new Map();
-        for (const run of io.greenRuns()) if (!green.has(run.sha)) green.set(run.sha, run);
+        for (const run of io.greenRuns()) {
+            const list = green.get(run.sha);
+            if (list) list.push(run);
+            else green.set(run.sha, [run]);
+        }
     } catch (error) {
         return everything(`could not list successful ci.yml runs: ${error.message.split("\n")[0]}`);
     }
     const base = chooseBase(ancestors, new Set(green.keys()));
-    if (!base) return everything(`no ancestor within ${ancestors.length} commits has a successful ci.yml push run`);
+    if (!base) return everything(`no ancestor within ${ancestors.length} commits has a successful ci.yml run`);
     let changes;
     try {
         changes = parseNameStatus(io.git(["diff", "--name-status", "-z", "--no-renames", base, "HEAD"]));
@@ -200,7 +217,7 @@ export function decide(io) {
         return everything(`could not diff against ${base}: ${error.message.split("\n")[0]}`);
     }
     const decision = { ...classify(changes), full: false, base, changed: changes.length, evidence: {} };
-    const runs = ancestors.filter((sha) => green.has(sha)).map((sha) => green.get(sha));
+    const runs = ancestors.flatMap((sha) => green.get(sha) ?? []);
     const cache = new Map();
     const memo = (key, compute) => {
         if (!cache.has(key)) cache.set(key, compute());
@@ -237,45 +254,84 @@ export function once(f) {
 export function githubIO(call = gh) {
     const repo = process.env.GITHUB_REPOSITORY || "castlemilk/micropod";
     const jobs = once((run) => JSON.parse(call(["api", `repos/${repo}/actions/runs/${run}/jobs?per_page=100`,
-        "--jq", "[.jobs[] | {id, name, conclusion, status, labels, startedAt: .started_at}]"])));
+        "--jq", "[.jobs[] | {id, name, conclusion, status, labels, startedAt: .started_at, runnerName: .runner_name}]"])));
     const environment = once((job) => call(["api", `repos/${repo}/check-runs/${job}/annotations`,
         "--jq", "[.[] | select(.title == \"ci-environment\") | .message][0] // \"\""]).trim());
     const recentRuns = once(() => JSON.parse(call(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`,
         "-f", "status=completed", "-f", `per_page=${MAX_EVIDENCE_RUNS}`, "--jq", "[.workflow_runs[] | .id]"])));
+    const currentEnvironment = (label, ofGroup = () => true) => {
+        if (label === "ubuntu-latest" || (process.env.CI_LINUX_LABEL && label === process.env.CI_LINUX_LABEL)) {
+            return environmentOfThisRunner();
+        }
+        const recent = recentRuns().filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
+        let checked = 0;
+        for (const run of recent) {
+            const candidates = jobs(run)
+                .filter((job) => job.labels?.includes(label) && ofGroup(job.name) && job.status === "completed"
+                    && job.conclusion !== "skipped" && job.startedAt)
+                .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+            for (const job of candidates) {
+                const image = environment(job.id);
+                if (image) return image;
+                if (++checked >= 6) return "";
+            }
+        }
+        return "";
+    };
+    // Active environments for a label: for hosted or VM images, the single
+    // newest image; for persistent Cuttlefish Mac rigs (`rig-*`), the newest
+    // image reported by each distinct active runner across up to 3 recent
+    // matching runs so heterogeneous rigs in the same pool do not invalidate
+    // each other while any rig's toolchain upgrade supersedes its old build.
+    const currentEnvironments = (label, ofGroup = () => true) => {
+        if (label === "ubuntu-latest" || (process.env.CI_LINUX_LABEL && label === process.env.CI_LINUX_LABEL)) {
+            const image = environmentOfThisRunner();
+            return image ? [image] : [];
+        }
+        const recent = recentRuns().filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
+        const byRunner = new Map();
+        let checked = 0;
+        let matchingRuns = 0;
+        for (const run of recent) {
+            const candidates = jobs(run)
+                .filter((job) => job.labels?.includes(label) && ofGroup(job.name) && job.status === "completed"
+                    && job.conclusion !== "skipped" && job.startedAt)
+                .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+            if (!candidates.length) continue;
+            let foundInRun = false;
+            for (const job of candidates) {
+                if (job.runnerName && byRunner.has(job.runnerName)) {
+                    foundInRun = true;
+                    continue;
+                }
+                const image = environment(job.id);
+                checked++;
+                if (image) {
+                    if (!image.startsWith("rig-") || !job.runnerName) {
+                        return byRunner.size ? [...new Set(byRunner.values())] : [image];
+                    }
+                    byRunner.set(job.runnerName, image);
+                    foundInRun = true;
+                }
+                if (checked >= 6) return [...new Set(byRunner.values())];
+            }
+            if (foundInRun && ++matchingRuns >= 3) break;
+        }
+        return [...new Set(byRunner.values())];
+    };
     return {
         event: process.env.GITHUB_EVENT_NAME,
         full: process.env.CI_FULL === "true",
         now: Date.now(),
         git: (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] }),
         greenRuns: () => JSON.parse(call(["api", "-X", "GET", `repos/${repo}/actions/workflows/ci.yml/runs`,
-            "-f", "branch=master", "-f", "event=push", "-f", "status=success", "-f", "per_page=100",
-            "--jq", "[.workflow_runs[] | select(.conclusion == \"success\") | {id, sha: .head_sha, startedAt: (.run_started_at // .created_at)}]"])),
+            "-f", "branch=master", "-f", "status=success", "-f", "per_page=100",
+            "--jq", "[.workflow_runs[] | select(.conclusion == \"success\" and (.event == \"push\" or .event == \"workflow_dispatch\")) | {id, sha: .head_sha, startedAt: (.run_started_at // .created_at)}]"])),
         jobs,
         environment,
         runsOn: (label, group) => runsOn(label, group),
-        // This job runs on the Linux label (isolated on Cuttlefish, or ubuntu-latest);
-        // for another label, the newest image a matching ci.yml job reported there,
-        // walking completed runs newest first and stopping as soon as one yields a
-        // ci-environment notice.
-        currentEnvironment: (label, ofGroup = () => true) => {
-            if (label === "ubuntu-latest" || (process.env.CI_LINUX_LABEL && label === process.env.CI_LINUX_LABEL)) {
-                return environmentOfThisRunner();
-            }
-            const recent = recentRuns().filter((id) => String(id) !== process.env.GITHUB_RUN_ID);
-            let checked = 0;
-            for (const run of recent) {
-                const candidates = jobs(run)
-                    .filter((job) => job.labels?.includes(label) && ofGroup(job.name) && job.status === "completed"
-                        && job.conclusion !== "skipped" && job.startedAt)
-                    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-                for (const job of candidates) {
-                    const image = environment(job.id);
-                    if (image) return image;
-                    if (++checked >= 6) return "";
-                }
-            }
-            return "";
-        },
+        currentEnvironment,
+        currentEnvironments,
     };
 }
 

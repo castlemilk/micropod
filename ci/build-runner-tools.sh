@@ -6,6 +6,11 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 allocation=false
+if [[ ${1:-} == --client-only ]]; then
+    shift
+    out=${1:-$root/.build/oci-tools}
+    exec bash "$root/ci/build-oci-service.sh" --client-only "$out"
+fi
 if [[ ${1:-} == --allocation ]]; then allocation=true; shift; fi
 out=${1:-$root/.build/oci-tools}
 if "$allocation"; then
