@@ -126,6 +126,11 @@ func (s *dockerEngine) dispatch(w http.ResponseWriter, r *http.Request) error {
 		if s.buildkitSocket != "" {
 			w.Header().Set("Builder-Version", "2")
 		}
+		// Verify the engine's state mutex is acquirable so /_ping never lies
+		// 200 OK while /info, /containers/json, and container starts are wedged.
+		if err := s.probeEngineLock(r.Context()); err != nil {
+			return err
+		}
 		w.WriteHeader(200)
 		if method == "GET" {
 			_, _ = io.WriteString(w, "OK")

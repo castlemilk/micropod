@@ -310,6 +310,12 @@ type dockerEngine struct {
 	// called with mu held) so stale testcontainer GC never reaps an active session.
 	ryukSessionsMu sync.Mutex
 	ryukSessions   map[string]int
+	// pingProbeMu guards pingProbeDone so concurrent /_ping callers share a
+	// single RLock liveness waiter when mu is contended, avoiding goroutine leaks
+	// during an engine deadlock. lastLockDumpUnix rate-limits goroutine dumps.
+	pingProbeMu      sync.Mutex
+	pingProbeDone    chan struct{}
+	lastLockDumpUnix atomic.Int64
 	// copyUpCache memoizes immutable empty-directory and absent-path volume
 	// copy-up metadata per content-addressed image digest so repeated starts
 	// (e.g. Postgres, Redis, anonymous volumes) skip containerd lease/view
