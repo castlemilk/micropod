@@ -244,6 +244,25 @@ func (s *dockerEngine) computeSystemDiskUsage(ctx context.Context, viewer string
 		imgDone = make(chan struct{})
 		wg.Go(func() {
 			defer closeImgDone()
+			useCache := s.node.snapStore != nil
+			var imgGen, retainGen uint64
+			if useCache {
+				imgGen = s.imageLock.generation()
+				retainGen = retainedPullGen.Load()
+				if cached, ok := s.dfImages.get(viewer, isFamilyScoped, imgGen, retainGen, time.Now()); ok {
+					layers.mu.Lock()
+					for id, sz := range cached.unpacked {
+						layers.unpacked[id] = sz
+					}
+					layers.mu.Unlock()
+					closeImgDone()
+					if want["image"] {
+						imagesOut = s.refreshDFImageContainerCounts(viewer, cached.images)
+						layersTotal = cached.layersTotal
+					}
+					return
+				}
+			}
 			imgCtx, imgSpan := lifecycleStep(ctx, "df.images")
 			imgs, total, err := s.imageDiskUsage(imgCtx, viewer, layers)
 			endStep(imgSpan, err)
@@ -265,6 +284,15 @@ func (s *dockerEngine) computeSystemDiskUsage(ctx context.Context, viewer string
 					retCtx, retSpan := lifecycleStep(ctx, "df.retained_layers")
 					layersTotal += s.node.retainedLayersSize(retCtx, layers)
 					endStep(retSpan, nil)
+				}
+				if useCache && s.imageLock.generation() == imgGen && retainedPullGen.Load() == retainGen {
+					layers.mu.Lock()
+					unpackedCopy := make(map[string]int64, len(layers.unpacked))
+					for id, sz := range layers.unpacked {
+						unpackedCopy[id] = sz
+					}
+					layers.mu.Unlock()
+					s.dfImages.put(viewer, isFamilyScoped, imgGen, retainGen, imagesOut, layersTotal, unpackedCopy, time.Now())
 				}
 			}
 		})
@@ -315,6 +343,97 @@ func (s *dockerEngine) computeSystemDiskUsage(ctx context.Context, viewer string
 		report.BuildCache = buildOut
 	}
 	return report, nil
+}
+
+const (
+	dfImageUsageCacheTTL = 15 * time.Second
+	maxDFImageCache      = 128
+)
+
+type dfImageCacheKey struct {
+	viewer       string
+	familyScoped bool
+}
+
+type dfImageCacheEntry struct {
+	imgGen      uint64
+	retainGen   uint64
+	at          time.Time
+	images      []dockerDiskUsageImage
+	layersTotal int64
+	unpacked    map[string]int64
+}
+
+// dfImageUsageCache memoizes containerd image + retained-layer disk usage for
+// a short TTL on full containerd stores. Any imageLock.generation() or
+// retainedPullGen bump invalidates cached entries immediately, and callers
+// refresh per-image Containers counts live from s.containers on read.
+type dfImageUsageCache struct {
+	mu      sync.Mutex
+	entries map[dfImageCacheKey]*dfImageCacheEntry
+}
+
+func cloneDFImages(src []dockerDiskUsageImage) []dockerDiskUsageImage {
+	if len(src) == 0 {
+		return []dockerDiskUsageImage{}
+	}
+	out := make([]dockerDiskUsageImage, len(src))
+	copy(out, src)
+	return out
+}
+
+func (c *dfImageUsageCache) get(viewer string, familyScoped bool, imgGen, retainGen uint64, now time.Time) (*dfImageCacheEntry, bool) {
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return nil, false
+	}
+	e, ok := c.entries[dfImageCacheKey{viewer: viewer, familyScoped: familyScoped}]
+	if !ok || e.imgGen != imgGen || e.retainGen != retainGen || now.Sub(e.at) >= dfImageUsageCacheTTL {
+		return nil, false
+	}
+	return e, true
+}
+
+func (c *dfImageUsageCache) put(viewer string, familyScoped bool, imgGen, retainGen uint64, imgs []dockerDiskUsageImage, layersTotal int64, unpacked map[string]int64, now time.Time) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[dfImageCacheKey]*dfImageCacheEntry)
+	}
+	if len(c.entries) >= maxDFImageCache {
+		clear(c.entries)
+	}
+	c.entries[dfImageCacheKey{viewer: viewer, familyScoped: familyScoped}] = &dfImageCacheEntry{
+		imgGen:      imgGen,
+		retainGen:   retainGen,
+		at:          now,
+		images:      cloneDFImages(imgs),
+		layersTotal: layersTotal,
+		unpacked:    unpacked,
+	}
+}
+
+func (s *dockerEngine) refreshDFImageContainerCounts(viewer string, imgs []dockerDiskUsageImage) []dockerDiskUsageImage {
+	out := cloneDFImages(imgs)
+	s.mu.RLock()
+	using := map[string]int64{}
+	for _, c := range s.containers {
+		if !c.removed && seesContainer(viewer, c) {
+			using[c.ImageID]++
+		}
+	}
+	s.mu.RUnlock()
+	for i := range out {
+		out[i].Containers = using[out[i].ID]
+	}
+	return out
 }
 
 const maxImmutableLayerSizeCache = 4096
