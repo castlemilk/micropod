@@ -306,8 +306,10 @@ type dockerEngine struct {
 	// responses for sequential callers.
 	dfFlight dfSingleFlight
 	// ryukSessions counts open Testcontainers Ryuk cleanup sockets per sessionId
-	// (guarded by mu) so stale testcontainer GC never reaps an active session.
-	ryukSessions map[string]int
+	// under its own leaf mutex (never acquiring mu, since openCleanupSocket is
+	// called with mu held) so stale testcontainer GC never reaps an active session.
+	ryukSessionsMu sync.Mutex
+	ryukSessions   map[string]int
 	// copyUpCache memoizes immutable empty-directory and absent-path volume
 	// copy-up metadata per content-addressed image digest so repeated starts
 	// (e.g. Postgres, Redis, anonymous volumes) skip containerd lease/view

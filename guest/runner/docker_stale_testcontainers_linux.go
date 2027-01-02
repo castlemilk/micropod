@@ -26,11 +26,13 @@ func (s *dockerEngine) staleTestcontainerCandidatesLocked(now time.Time) []*dock
 		return nil
 	}
 	activeSessions := map[string]struct{}{}
+	s.ryukSessionsMu.Lock()
 	for sid, n := range s.ryukSessions {
 		if n > 0 && sid != "" {
 			activeSessions[sid] = struct{}{}
 		}
 	}
+	s.ryukSessionsMu.Unlock()
 	for _, c := range s.containers {
 		if c.removed || c.stopped() {
 			continue

@@ -74,19 +74,19 @@ func (s *dockerEngine) openCleanupSocket(c *dockerContainer) (string, func(), er
 		session := c.Config.Labels[tcSession]
 		api := &cleanupAPI{engine: s, session: session, owner: c.ID, family: c.CreatedBy}
 		server := &http.Server{Handler: api, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
-		s.mu.Lock()
+		s.ryukSessionsMu.Lock()
 		if s.ryukSessions == nil {
 			s.ryukSessions = map[string]int{}
 		}
 		s.ryukSessions[session]++
-		s.mu.Unlock()
+		s.ryukSessionsMu.Unlock()
 		s.metrics.reaper.sessionsStarted.Add(1)
 		s.metrics.reaper.activeSessions.Add(1)
 		var closeOnce sync.Once
 		go func() { _ = server.Serve(l) }()
 		return name, func() {
 			closeOnce.Do(func() {
-				s.mu.Lock()
+				s.ryukSessionsMu.Lock()
 				if s.ryukSessions != nil {
 					if n := s.ryukSessions[session] - 1; n <= 0 {
 						delete(s.ryukSessions, session)
@@ -94,7 +94,7 @@ func (s *dockerEngine) openCleanupSocket(c *dockerContainer) (string, func(), er
 						s.ryukSessions[session] = n
 					}
 				}
-				s.mu.Unlock()
+				s.ryukSessionsMu.Unlock()
 				s.metrics.reaper.activeSessions.Add(-1)
 				s.metrics.reaper.sessionsClosed.Add(1)
 			})
